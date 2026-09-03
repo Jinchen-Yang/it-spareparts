@@ -1,0 +1,22 @@
+stateDiagram-v2
+  direction LR
+  state "待补全" as ENRICH
+  state "可领" as READY
+  state "已领" as CLAIMED
+  state "已售出" as SOLD
+  state "已终止" as CLOSED
+  state "已作废" as VOID
+  [*] --> ENRICH: 导入勾选并建档
+  ENRICH --> READY: 补全项齐（型号、主图、检测、文案）
+  READY --> ENRICH: 任一补全项失效
+  READY --> CLAIMED: 有人点「我来卖」
+  CLAIMED --> READY: 全部放弃
+  CLAIMED --> SOLD: 回填成交
+  SOLD --> CLAIMED: 撤销成交（需理由）
+  ENRICH --> VOID: 错建 / 重复
+  ENRICH --> CLOSED: 退回来源 / 遗失 / 并入
+  READY --> CLOSED: 退回来源 / 遗失 / 并入
+  CLAIMED --> CLOSED: 退回来源 / 遗失 / 并入
+  SOLD --> [*]
+  CLOSED --> [*]
+  VOID --> [*]

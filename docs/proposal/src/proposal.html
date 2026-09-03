@@ -1,0 +1,697 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>IT 备件二手变卖系统（spareparts-shop）架构与功能方案</title>
+<style>
+  :root{
+    --ink:#1F2937; --muted:#6B7280; --line:#D1D5DB; --brand:#2F5597; --brand-soft:#EEF3FB;
+    --accent:#B45309; --accent-soft:#FFF7E6; --ok:#166534; --ok-soft:#ECFDF5; --warn-soft:#FEF2F2;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{font-family:"Noto Sans SC","WenQuanYi Zen Hei",sans-serif;color:var(--ink);font-size:10.5pt;line-height:1.65}
+  h1,h2,h3,h4{font-weight:700;line-height:1.3;margin:0}
+  h1{font-size:17pt;color:var(--brand);border-left:6px solid var(--brand);padding-left:10px;margin:0 0 12px;break-after:avoid;page-break-after:avoid}
+  h2{font-size:12.5pt;margin:16px 0 8px;color:#111827;break-after:avoid;page-break-after:avoid}
+  h3{font-size:11pt;margin:12px 0 6px;color:#111827;break-after:avoid;page-break-after:avoid}
+  .keep{break-inside:avoid;page-break-inside:avoid}
+  /* step chain for the end-to-end flow */
+  .steps{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:6px 0}
+  .step{border:1px solid #C7D2E5;background:var(--brand-soft);border-radius:8px;padding:7px 9px;position:relative;min-height:66px}
+  .step .no{position:absolute;top:-9px;left:8px;background:var(--brand);color:#fff;border-radius:10px;font-size:8.5pt;padding:0 7px;font-weight:700}
+  .step .t{font-weight:700;margin-top:4px;font-size:10pt}
+  .step .d{font-size:8.8pt;color:#374151;line-height:1.4}
+  .step.ext{background:#FFF7E6;border-color:#F5D08A}
+  .inputs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:6px 0 2px}
+  .inputs .box{text-align:left}
+  .arrowrow{text-align:center;color:var(--brand);font-size:12pt;line-height:1;margin:0}
+  p{margin:6px 0}
+  ul,ol{margin:4px 0 8px;padding-left:1.4em}
+  li{margin:2px 0}
+  table{border-collapse:collapse;width:100%;margin:8px 0 12px;font-size:9.5pt;page-break-inside:auto}
+  th,td{border:1px solid var(--line);padding:5px 7px;vertical-align:top;text-align:left}
+  th{background:var(--brand-soft);color:#111827;font-weight:700}
+  tr{page-break-inside:avoid}
+  code{font-family:"JetBrains Mono","Noto Sans Mono","DejaVu Sans Mono",monospace;font-size:9pt;background:#F3F4F6;padding:0 3px;border-radius:3px}
+  .chapter{page-break-before:always}
+  .avoid{page-break-inside:avoid}
+  .callout{border:1px solid #C7D2E5;background:var(--brand-soft);border-radius:6px;padding:8px 12px;margin:8px 0}
+  .callout.amber{border-color:#F5D08A;background:var(--accent-soft)}
+  .callout.green{border-color:#A7F3D0;background:var(--ok-soft)}
+  .callout.red{border-color:#FECACA;background:var(--warn-soft)}
+  .callout b{color:#111827}
+  .kv{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px}
+  .tag{display:inline-block;font-size:8.5pt;padding:0 6px;border-radius:10px;border:1px solid var(--line);color:var(--muted);margin-left:4px;vertical-align:middle}
+  .tag.m0{border-color:#2F5597;color:#2F5597}
+  .tag.m1{border-color:#B45309;color:#B45309}
+  .tag.opt{border-color:#6B7280;color:#6B7280}
+  .fig{margin:10px auto;text-align:center;page-break-inside:avoid}
+  .fig svg{max-width:100%;height:auto}
+  .fig .cap{font-size:9pt;color:var(--muted);margin-top:4px}
+  .muted{color:var(--muted)}
+  .small{font-size:9pt}
+  /* cover */
+  .cover{height:247mm;display:flex;flex-direction:column;justify-content:space-between;page-break-after:always}
+  .cover .top{border-top:10px solid var(--brand);padding-top:60mm}
+  .cover .kicker{color:var(--brand);font-weight:700;letter-spacing:.2em;font-size:11pt}
+  .cover .title{font-size:30pt;font-weight:700;line-height:1.25;margin:14px 0 6px;color:#111827}
+  .cover .sub{font-size:14pt;color:#374151;margin-bottom:26px}
+  .cover .meta{display:grid;grid-template-columns:90px 1fr;gap:6px 12px;font-size:11pt;max-width:420px}
+  .cover .meta .k{color:var(--muted)}
+  .cover .foot{color:var(--muted);font-size:9.5pt;border-top:1px solid var(--line);padding-top:10px}
+  /* architecture layers */
+  .arch{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0;page-break-inside:avoid}
+  .layer{display:grid;grid-template-columns:120px 1fr;gap:10px;align-items:stretch;margin:6px 0}
+  .layer .name{background:var(--brand);color:#fff;border-radius:6px;padding:8px;font-weight:700;display:flex;align-items:center;justify-content:center;text-align:center;font-size:10pt}
+  .layer .boxes{display:flex;flex-wrap:wrap;gap:6px}
+  .box{border:1px solid #C7D2E5;background:var(--brand-soft);border-radius:6px;padding:5px 9px;font-size:9.5pt;flex:1 1 auto;min-width:110px;text-align:center}
+  .box.ext{background:#F3F4F6;border-style:dashed}
+  .cross{display:flex;gap:6px;margin-top:8px}
+  .cross .box{background:#F9FAFB}
+  .toc{columns:2;column-gap:24px;font-size:10pt}
+  .toc div{margin:2px 0;break-inside:avoid}
+  .toc .n{display:inline-block;width:2.2em;color:var(--brand);font-weight:700}
+  .price{font-size:22pt;font-weight:700;color:var(--brand)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .check{list-style:none;padding-left:0}
+  .check li::before{content:"☐ ";color:var(--brand)}
+</style>
+</head>
+<body>
+
+<!-- ================= 封面 ================= -->
+<section class="cover">
+  <div class="top">
+    <div class="kicker">合同附件 · 架构与功能方案</div>
+    <div class="title">IT 备件二手变卖系统</div>
+    <div class="sub">spareparts-shop —— 让退回件重新变成钱</div>
+    <div class="meta">
+      <div class="k">文件用途</div><div>明确双方对系统定位、架构、功能范围、分期交付、验收标准与报价的共同认知</div>
+      <div class="k">版本 / 日期</div><div>v1.0 · 2026 年 9 月 3 日</div>
+      <div class="k">配套系统</div><div>IT 备件智能管理系统（it-spareparts，已交付）</div>
+      <div class="k">代码仓库</div><div><code>github.com/Jinchen-Yang/spareparts-shop</code>（私有）</div>
+      <div class="k">甲方</div><div>______________________</div>
+      <div class="k">乙方</div><div>______________________</div>
+    </div>
+  </div>
+  <div class="foot">本方案中的「氚云」指甲方现用的低代码表单平台；「it-spareparts」指已交付的 IT 备件智能管理系统；「闲鱼」指阿里巴巴旗下二手交易平台。方案所述功能以第八章验收标准为准。</div>
+</section>
+
+<!-- ================= 目录 ================= -->
+<section>
+  <h1>目录</h1>
+  <div class="toc">
+    <div><span class="n">一</span>项目背景与目标</div>
+    <div><span class="n">二</span>系统定位与边界</div>
+    <div><span class="n">三</span>总体架构</div>
+    <div><span class="n">四</span>端到端业务流程</div>
+    <div><span class="n">五</span>功能设计（按模块）</div>
+    <div><span class="n">六</span>数据模型概览</div>
+    <div><span class="n">七</span>与现有系统的集成方式</div>
+    <div><span class="n">八</span>分期交付与验收标准</div>
+    <div><span class="n">九</span>报价</div>
+    <div><span class="n">十</span>甲方配合事项</div>
+    <div><span class="n">十一</span>交付前需甲方确认的口径</div>
+    <div><span class="n">十二</span>安全、合规与数据保护</div>
+    <div><span class="n">十三</span>风险与依赖说明</div>
+    <div><span class="n">十四</span>源代码与知识产权</div>
+    <div><span class="n">附录</span>页面清单 / 核心数据表 / 术语表</div>
+  </div>
+
+  <h2 style="margin-top:22px">一页看懂</h2>
+  <div class="callout">
+    <b>做什么：</b>把维保现场退回来、走不了企业客户销售的坏件 / 退换件 / 问题件，按<b>每一个 SN 一条档案</b>建档，自动补全图片、检测报告、型号信息和参考价，自动生成可以直接复制到闲鱼的<b>上架准备包</b>（文案 + 海报 + 检测报告打包），内部人员<b>「领单」</b>后去闲鱼卖出，卖掉后回来登记成交。<br>
+    <b>不做什么：</b>不替代氚云（仍是业务事实系统）、不并入 it-spareparts（独立系统，只读取参考价）、不做闲鱼自动上架（闲鱼无开放接口，人工发布）、不由系统裁决「谁去卖 / 卖给谁」（人工决定）。<br>
+    <b>报价：</b>人民币 <b>50,000 元整</b>，含 M0 + M1 两期全部开发、部署、培训与上线后 3 个月缺陷修复；服务器与 AI 接口费用按实际另计；M2 可选扩展另行报价（第九章）。
+  </div>
+</section>
+
+<!-- ================= 一 ================= -->
+<section class="chapter">
+  <h1>一、项目背景与目标</h1>
+  <h2>1.1 业务痛点</h2>
+  <ul>
+    <li>维保项目现场前置库不断退回坏件、换下的旧件、有问题的货。这些件<b>无法再走企业客户（2B）销售</b>，长期积压在坏品区，占用资金与空间。</li>
+    <li>处置靠个人：谁想卖、卖了什么、挂了多少钱、卖给了谁，<b>没有档案、没有记录</b>；同一件东西可能两个人同时在挂，也可能谁都没管。</li>
+    <li>每件东西的实拍图、检测报告散落在微信和个人电脑里，<b>写文案、做图、找参数</b>全靠手工，耗时且质量不一。</li>
+    <li>挂多少钱没有依据：该型号在公司里的历史售价、采购成本存放在 it-spareparts 中，但<b>没有人会在卖二手时去查</b>。</li>
+    <li>氚云记录了退回和入库事实，但它是表单系统，<b>不适合承载「单件从入库到卖出」的协作流程</b>。</li>
+  </ul>
+
+  <h2>1.2 项目目标</h2>
+  <table>
+    <tr><th style="width:90px">目标</th><th>说明</th><th style="width:150px">衡量方式</th></tr>
+    <tr><td>留档</td><td>每一个退回件（按 SN）在系统里有一条完整档案：来源单据、型号、测试结果、图片、检测报告、状态与经手人</td><td>100 件试点建档零漏检</td></tr>
+    <tr><td>补全与打扮</td><td>系统自动从 it-spareparts、联网搜索补充型号参数与描述，自动生成闲鱼文案、海报，把检测报告打包成一份可发给买家的 PDF</td><td>配置好 AI 接口后，任一件 3 分钟内得到可用草稿</td></tr>
+    <tr><td>协作</td><td>内部人员看到「可领清单」，点「我来卖」即认领；谁领了全员可见；卖掉后回来登记成交价和买家</td><td>两人同时认领同一件，两条记录都保留并可见</td></tr>
+    <tr><td>变现与沉淀</td><td>把积压的坏件变成现金；沉淀「哪个型号、什么成色、卖了多少钱」的成交数据，为后续定价提供依据</td><td>按人 / 按型号的已售出件数与金额可查</td></tr>
+  </table>
+
+  <h2>1.3 一句话定位</h2>
+  <div class="callout"><b>spareparts-shop 是一个独立于 it-spareparts 的、SN 级单件留档与 2C 变卖协作系统。</b> 它的输入是氚云导出的 Excel 和人工上传的图片 / 检测报告，输出是可复制到闲鱼的上架准备包与人工回填的成交记录。</div>
+</section>
+
+<!-- ================= 二 ================= -->
+<section class="chapter">
+  <h1>二、系统定位与边界</h1>
+  <h2>2.1 在公司业务中的位置</h2>
+  <div class="fig">{{SVG:position}}<div class="cap">图 2-1 spareparts-shop 与氚云、it-spareparts、维修子公司、闲鱼的关系</div></div>
+  <ul>
+    <li><b>氚云</b>仍是唯一的业务事实系统。本系统只消费它的 Excel 导出（第一版），不改写氚云的任何数据。</li>
+    <li><b>it-spareparts</b> 是项目 + 型号粒度的后事实展示板，不持有单件（SN）信息。本系统只通过只读接口读取某型号的历史售价与采购成本作为挂价参考，不共享数据库、不共享账号。</li>
+    <li><b>维修 / 变卖分流</b>在系统外由人判断（「一部分拿去维修，另一部分导入电商系统」）。进入本系统的件即视为「已决定变卖」。</li>
+    <li><b>闲鱼</b>没有面向普通卖家的商品发布接口，且第三方批量工具会触发平台风控。因此上架、议价、发货、售后全部由人在闲鱼 App 中完成，本系统只负责「准备好一切」和「记录结果」。</li>
+  </ul>
+
+  <h2>2.2 做与不做</h2>
+  <table>
+    <tr><th style="width:50%">本系统做</th><th>本系统明确不做</th></tr>
+    <tr>
+      <td>
+        <ul>
+          <li>氚云导出 Excel 的导入、预检、勾选建档</li>
+          <li>每个 SN 一条档案，全生命周期状态跟踪</li>
+          <li>检测报告 / 描述 PDF 留档，批量上传实拍图并自动匹配到档案</li>
+          <li>从 it-spareparts 读取该型号售价 / 采购成本，冻结为参考价快照</li>
+          <li>AI 文案、联网补全参数、海报合成、检测报告打包</li>
+          <li>上架准备包：一键复制、打包下载</li>
+          <li>领单（可多人并列）、放弃、转让、管理员登记线下结果</li>
+          <li>成交回填、按人 / 按型号统计、全程审计</li>
+        </ul>
+      </td>
+      <td>
+        <ul>
+          <li>不接氚云 API（当前未开通；未来可升级，见第七章）</li>
+          <li>不做闲鱼自动发布、自动改价、自动抓取行情</li>
+          <li>不由系统决定「谁去卖」：多人认领同一件时并列展示，由人线下商量</li>
+          <li>不由系统决定「卖给谁」，不管理买家</li>
+          <li>不替系统定价：参考价只是参考，挂多少由去卖的人定</li>
+          <li>不并入 it-spareparts、不改它的代码、不写它的数据库</li>
+          <li>不建模维修子公司的内部流程</li>
+        </ul>
+      </td>
+    </tr>
+  </table>
+</section>
+
+<!-- ================= 三 ================= -->
+<section class="chapter">
+  <h1>三、总体架构</h1>
+  <h2>3.1 分层架构</h2>
+  <div class="arch">
+    <div class="layer"><div class="name">输入层</div><div class="boxes">
+      <div class="box ext">氚云 Excel 导出<br><span class="small muted">入库单 / 返库单 / 人工整理表</span></div>
+      <div class="box ext">实拍图片 · 检测报告 PDF<br><span class="small muted">单件上传 / zip 批量</span></div>
+      <div class="box ext">it-spareparts 只读接口<br><span class="small muted">型号主数据 · 售价 / 采购成本</span></div>
+      <div class="box ext">联网搜索 · 大模型接口<br><span class="small muted">参数补全 · 文案生成</span></div>
+    </div></div>
+    <div class="layer"><div class="name">导入与档案层</div><div class="boxes">
+      <div class="box">导入中心<br><span class="small muted">双表头解析 · 预检 · 幂等</span></div>
+      <div class="box">单件档案<br><span class="small muted">SN 级 · 状态机 · 身份升级</span></div>
+      <div class="box">检测记录<br><span class="small muted">结论 · 成色 · 缺陷</span></div>
+      <div class="box">附件库<br><span class="small muted">去重 · 匹配收件箱 · 下载审计</span></div>
+    </div></div>
+    <div class="layer"><div class="name">补全与打扮层</div><div class="boxes">
+      <div class="box">型号身份快照</div>
+      <div class="box">参考价快照<br><span class="small muted">口径标注 · 夜间刷新</span></div>
+      <div class="box">打扮流水线<br><span class="small muted">文案 · 联网补全 · 海报 · 报告打包</span></div>
+      <div class="box">上架准备包<br><span class="small muted">版本化 · 一键复制 · zip</span></div>
+    </div></div>
+    <div class="layer"><div class="name">协作与交易层</div><div class="boxes">
+      <div class="box">可领清单 · 领单<br><span class="small muted">多人并列 · 放弃 · 转让</span></div>
+      <div class="box">成交回填<br><span class="small muted">成交价 · 买家摘要 · 卖出人</span></div>
+      <div class="box">统计视图<br><span class="small muted">在册 / 可领 / 已领 / 已售出</span></div>
+    </div></div>
+    <div class="cross">
+      <div class="box">账号与权限（三档角色 + 数据脱敏）</div>
+      <div class="box">全程审计日志</div>
+      <div class="box">系统设置（来源白名单 · 门槛开关 · 补全项）</div>
+      <div class="box">定时任务（参考价刷新 · 备份）</div>
+    </div>
+  </div>
+
+  <h2>3.2 技术架构</h2>
+  <table>
+    <tr><th style="width:120px">层</th><th>技术选型</th><th style="width:220px">说明</th></tr>
+    <tr><td>前端</td><td>React 18 + TypeScript + Ant Design 5，Vite 构建</td><td>与 it-spareparts 同栈，界面风格一致，用户无需重新适应</td></tr>
+    <tr><td>后端</td><td>Python 3.11 + FastAPI + SQLAlchemy 2.0 + Alembic</td><td>与 it-spareparts 同栈；状态机、导入幂等、审计在服务层统一实现</td></tr>
+    <tr><td>数据库</td><td>PostgreSQL 15（独立实例、独立数据卷）</td><td>与 it-spareparts 数据完全隔离，各自备份</td></tr>
+    <tr><td>文件存储</td><td>本地数据卷（图片 / PDF / 原始 Excel），按内容哈希去重；预留对象存储接口</td><td>附件卷纳入每日备份</td></tr>
+    <tr><td>AI 能力</td><td>兼容 OpenAI 接口的大模型（如 DeepSeek / 通义千问）+ 联网搜索接口；图片处理 Pillow；PDF 合并 pypdf</td><td>未配置 AI 接口时自动降级为模板文案，系统照常可用</td></tr>
+    <tr><td>部署</td><td>Docker Compose（db / app / frontend 三容器）+ Caddy HTTPS 反向代理</td><td>独立子域名；可与 it-spareparts 同机部署（过渡）或独立主机</td></tr>
+    <tr><td>安全</td><td>HTTPS、账号密码（PBKDF2）、签名令牌、权限键、数据脱敏白名单、下载审计</td><td>与 it-spareparts 同一套安全基线</td></tr>
+  </table>
+
+  <h2>3.3 部署拓扑</h2>
+  <ul>
+    <li>本系统是一组独立容器（数据库 / 后端 / 前端），拥有自己的域名（如 <code>shop.公司域名</code>）、数据库、文件卷、备份计划。</li>
+    <li>与 it-spareparts 之间只有一条连接：本系统用一个<b>只读账号</b>通过 HTTPS 调用 it-spareparts 的型号查询与价格接口，每晚按型号批量刷新一次参考价，白天可人工点「刷新」。</li>
+    <li>推荐服务器配置：4 核 / 8 GB 内存 / 100 GB SSD（图片量按每件 9 张估算，一年约 20–30 GB）。若与 it-spareparts 同机，需在现有 2 核 2 GB 基础上升级。</li>
+  </ul>
+</section>
+
+<!-- ================= 四 ================= -->
+<section class="chapter">
+  <h1>四、端到端业务流程</h1>
+  <div class="keep">
+    <div class="inputs">
+      <div class="box ext"><b>氚云导出 Excel</b><br><span class="small muted">退货 / 换货 / 坏件 / 问题件（SN、PN、测试结果…）</span></div>
+      <div class="box ext"><b>人工实拍图片、检测报告 / 描述 PDF</b><br><span class="small muted">单件上传或 zip 批量</span></div>
+      <div class="box ext"><b>it-spareparts 只读接口</b><br><span class="small muted">该型号的售价 / 采购成本（只作参考）</span></div>
+    </div>
+    <p class="arrowrow">▼</p>
+    <div class="steps">
+      <div class="step"><span class="no">①</span><div class="t">导入中心</div><div class="d">上传 · 预检报告 · 勾选 · 应用即建档</div></div>
+      <div class="step"><span class="no">②</span><div class="t">单件档案</div><div class="d">每个 SN 一条；无 SN 先发内部件号</div></div>
+      <div class="step"><span class="no">③</span><div class="t">信息补全</div><div class="d">检测报告 · 拍照匹配 · 型号信息 · 参考价</div></div>
+      <div class="step"><span class="no">④</span><div class="t">打扮</div><div class="d">AI 文案 · 联网补全 · 海报 · 报告打包</div></div>
+      <div class="step"><span class="no">⑤</span><div class="t">上架准备包</div><div class="d">补全项齐即就绪；一键复制 / 打包下载</div></div>
+      <div class="step"><span class="no">⑥</span><div class="t">领单</div><div class="d">「我来卖」；可多人并列；线下商量</div></div>
+      <div class="step ext"><span class="no">⑦</span><div class="t">闲鱼（系统外）</div><div class="d">人工发布 · 议价 · 发货 · 售后</div></div>
+      <div class="step"><span class="no">⑧</span><div class="t">成交回填</div><div class="d">成交价 · 买家摘要 · 卖出人；其余认领自动关闭</div></div>
+    </div>
+    <div class="cap muted small" style="text-align:center">图 4-1 从氚云导出到成交回填的主流程（橙色为系统外的人工动作）</div>
+  </div>
+
+  <h2>4.1 分步说明</h2>
+  <table>
+    <tr><th style="width:36px">#</th><th style="width:110px">环节</th><th>系统里发生什么</th><th style="width:110px">谁来做</th></tr>
+    <tr><td>①</td><td>导入</td><td>数据管理员把氚云「入库单」列表导出的 Excel 拖进导入中心；系统解析双表头，给出预检报告（多少行是候选、哪些行没有 SN、哪些行数量大于 1 将拆成几条、哪些型号解析不到主数据）；管理员勾选要建档的行后点「应用」</td><td>数据管理员</td></tr>
+    <tr><td>②</td><td>建档</td><td>每一个物理件生成一条档案，状态为「待补全」。以 SN 为身份；没有 SN 的用自贴码；两者都没有的先发一个内部件号，实物到手后再补录</td><td>系统自动</td></tr>
+    <tr><td>③</td><td>补全</td><td>质检上传检测报告 PDF、选成色、勾缺陷；拍照员批量拍照后按文件名整包上传，系统自动匹配到档案，匹配不上的进「待匹配」收件箱手工指派；系统自动从 it-spareparts 取型号信息与参考价</td><td>仓库 / 质检、拍照员</td></tr>
+    <tr><td>④</td><td>打扮</td><td>系统自动生成标题、描述、关键词（AI），联网补充参数与常见描述（每条带来源网址），合成海报，把检测报告、描述 PDF、截图合并成一份 PDF；人工在工作台上审阅、可改可换版</td><td>系统自动 + 任一操作员审阅</td></tr>
+    <tr><td>⑤</td><td>准备包就绪</td><td>型号、主图、检测记录、文案四项齐了，档案自动变为「可领」，出现在可领清单</td><td>系统自动</td></tr>
+    <tr><td>⑥</td><td>领单</td><td>销售同事在可领清单看到准备包摘要与参考价，点「我来卖」；件显示「已被 XX 领取」；第二个人也可以点，显示「已被 XX、YY 领取」，两人线下商量谁去卖</td><td>销售 / 内部人员</td></tr>
+    <tr><td>⑦</td><td>闲鱼上架</td><td>在准备包页一键复制标题和描述、下载图片与 PDF，去闲鱼 App 手工发布、议价、发货。系统不参与</td><td>领单人（系统外）</td></tr>
+    <tr><td>⑧</td><td>成交回填</td><td>卖掉后回来登记成交价、买家摘要、成交日期、实际卖出人；其余认领记录自动关闭；档案变为「已售出」</td><td>领单人 / 管理员</td></tr>
+  </table>
+
+  <h2>4.2 单件档案的状态</h2>
+  <div class="fig">{{SVG:state}}<div class="cap">图 4-2 单件档案核心状态（M0）；履约跟踪态（已挂出 / 已发货 / 售后中）为 M2 可选扩展</div></div>
+  <ul>
+    <li>「可领」的唯一条件是<b>补全项齐全</b>：型号信息、至少一张主图、检测记录、一版文案。挂价不是条件。</li>
+    <li>任一补全项失效（改了检测结论、删了主图、撤了文案），准备包自动标「过期」，档案退回「待补全」；已有的认领记录保留。</li>
+    <li>「已售出」必须填成交价；成交撤销需要理由并留审计。</li>
+    <li>同一件东西修好后再次进入、或售后退回再卖，作为新的一代档案重新建档并引用旧档案，不覆盖历史。</li>
+  </ul>
+
+  <h2>4.3 六个岗位各自在系统里做什么</h2>
+  <table>
+    <tr><th style="width:130px">岗位</th><th>日常动作</th><th style="width:130px">不需要做</th></tr>
+    <tr><td>仓库 / 质检</td><td>扫码打开档案 → 上传检测报告 PDF → 选成色、勾缺陷、填一句话结论 → 点「报告已传」</td><td>不决定卖不卖、不定价</td></tr>
+    <tr><td>拍照建档员</td><td>批量拍照 → 按 <code>SN__序号.jpg</code> 命名整包上传 → 处理待匹配收件箱 → 给无 SN 的件补录 SN</td><td>不写文案</td></tr>
+    <tr><td>数据管理员</td><td>每周导出氚云 Excel → 导入中心预检、勾选、应用 → 关注参考价刷新告警</td><td>不逐件补全</td></tr>
+    <tr><td>打扮审阅人（任一操作员）</td><td>在打扮工作台看自动草稿 → 改、换版、勾质量项 → 就绪</td><td>不需要自己从零写</td></tr>
+    <tr><td>销售 / 领单人</td><td>看可领清单 → 我来卖 → 复制准备包去闲鱼 → 卖掉后回填成交</td><td>不需要找图、找参数、查价</td></tr>
+    <tr><td>老板 / 管理层</td><td>看统计：在册、可领、已领、已售出件数与金额，按人、按型号</td><td>只读</td></tr>
+  </table>
+</section>
+
+<!-- ================= 五 ================= -->
+<section class="chapter">
+  <h1>五、功能设计（按模块）</h1>
+  <p class="muted small">标签说明：<span class="tag m0">M0</span> 首期交付　<span class="tag m1">M1</span> 二期交付（均包含在本次报价内）　<span class="tag opt">可选</span> M2 扩展，不在本次报价内，另行报价。</p>
+
+  <h2>5.1 导入中心 <span class="tag m0">M0</span></h2>
+  <table>
+    <tr><th style="width:150px">功能点</th><th>设计要点</th></tr>
+    <tr><td>Excel 上传</td><td>支持氚云「入库单」列表导出（主输入）、「退货返库单」宽表（前置证据）、以及甲方人工整理的单表头 Excel（系统提供模板）。三种来源共用一套列名别名字典，列名漂移时单点维护</td></tr>
+    <tr><td>氚云双表头解析</td><td>识别第一行字段码、第二行业务名；子表列按「备件明细.」前缀归属；氚云用纵向合并单元格表达「一张单多条明细」，系统按合并区域正确继承单头信息，不把普通空白误当续行</td></tr>
+    <tr><td>预检报告</td><td>上传后先出报告再写库：总行数、命中来源白名单的候选行数、无 SN 行数、数量大于 1 的行及将拆成几条、型号解析不到主数据的行、未知枚举值、被脱敏的列、与上一批的差异（新增 / 消失 / 变化）</td></tr>
+    <tr><td>勾选建档</td><td>默认勾选四类来源：坏件、有问题的货、换货退回、销售退货；采购入库检测坏品默认不勾；管理员可逐行取消或加选；点「应用」即建档并进入变卖</td></tr>
+    <tr><td>幂等与防重</td><td>同一文件（按内容哈希）重传直接返回上次结果；同一条氚云明细（按数据 ID）在不同批次里只追加版本，不重复建档；应用失败整批回滚、零写入</td></tr>
+    <tr><td>差异清单</td><td>上一批有、这一批没有的行只进差异清单，不删不隐藏；已建档的件其氚云原值变化（如测试结果改了）只记版本，不自动改档案状态</td></tr>
+    <tr><td>批次管理</td><td>批次列表、原始文件归档下载、预检报告回看、导出行数与氚云列表计数核对提醒</td></tr>
+  </table>
+
+  <h2>5.2 单件档案 <span class="tag m0">M0</span></h2>
+  <table>
+    <tr><th style="width:150px">功能点</th><th>设计要点</th></tr>
+    <tr><td>一件一档</td><td>每个物理件一条档案，展示号如 <code>EC-20260903-0001</code>；一行 Excel 数量为 N 时建档当下就生成 N 条</td></tr>
+    <tr><td>档案身份三级</td><td>SN → 备件自贴码 → 系统内部件号（U 码）。只允许向上升级（补录 SN），旧编号保留为可扫码别名；同一编号在活动档案中唯一，已售出 / 已终止的档案不阻塞同件再次建档</td></tr>
+    <tr><td>档案详情</td><td>时间线（每一次状态变化、谁做的、为什么）、附件九宫格、检测记录、型号信息、参考价卡片、文案与准备包版本、认领人列表、成交记录、来源单据信息（对内）</td></tr>
+    <tr><td>列表与筛选</td><td>按状态分组；按品类 / 品牌 / 项目 / 来源类型 / 成色 / 是否弱身份 / 领单人筛选；模糊搜索 SN、PN、自贴码、档案号</td></tr>
+    <tr><td>状态机</td><td>待补全 → 可领 → 已领 → 已售出，另有已终止、已作废；合法迁移在数据库层白名单校验，非法迁移拒绝；每次迁移写审计</td></tr>
+    <tr><td>终止与作废</td><td>终止原因：退回来源 / 遗失 / 并入其他档案 / 已拆分；作废只允许「待补全且无人认领」的错建档案；管理员可撤销终止并留痕</td></tr>
+    <tr><td>合并与拆分</td><td>同一件被建了两条档案时可合并（身份键、附件、认领迁移到存活档案，不可撤销）；一条档案实际对应多件时可拆分（例外情形）</td></tr>
+    <tr><td>来源类型改判</td><td>系统按入库类别、测试结果、故障现象自动归类（坏件 / 有问题的货 / 换货退回 / 销售退货 / 采购入库坏品），管理员可人工改判并留痕</td></tr>
+  </table>
+
+  <h2>5.3 检测记录与附件 <span class="tag m0">M0</span></h2>
+  <table>
+    <tr><th style="width:150px">功能点</th><th>设计要点</th></tr>
+    <tr><td>检测记录</td><td>上传检测报告 PDF / 描述 PDF、一句话结论、成色（全新未拆 / 99 新 / 95 新 / 9 成新 / 8 成新 / 功能件 / 故障件）、缺陷勾选并可绑定对应照片。补充而不改写氚云的「测试结果」</td></tr>
+    <tr><td>单件上传</td><td>在档案页直接上传图片 / 视频 / PDF，指定用途（主图、细节、标签特写、瑕疵、检测截图、报告、描述）</td></tr>
+    <tr><td>批量上传与自动匹配</td><td>zip 整包上传；按文件名 <code>{SN}__序号.jpg</code> 或按 SN 子目录自动匹配到档案；给出匹配报告（命中 / 未命中 / 一对多 / 重复）；未命中进「待匹配收件箱」手工指派，不丢弃</td></tr>
+    <tr><td>去重与完整性</td><td>同一内容的文件只存一份；每件校验至少一张整体图、一张标签特写；主图自动裁切 1:1（750×750）并保留原图</td></tr>
+    <tr><td>下载审计</td><td>所有下载经服务端短期令牌，记录谁在何时下载了什么</td></tr>
+    <tr><td>手机端按件拍照 <span class="tag opt">可选</span></td><td>扫码打开档案 → 按引导拍 9 张（整体 / 标签 / 接口 / 瑕疵 / 检测截图）自动绑定；收件箱视觉识别标签建议 SN / PN</td></tr>
+  </table>
+
+  <h2>5.4 型号身份与挂价参考 <span class="tag m0">M0</span></h2>
+  <table>
+    <tr><th style="width:150px">功能点</th><th>设计要点</th></tr>
+    <tr><td>型号解析</td><td>建档时用 PN 去 it-spareparts 查型号主数据（标准 PN、描述、品牌、品类、规格），冻结为「型号身份快照」；解析不到或多义的件标出，人工选择</td></tr>
+    <tr><td>参考价快照</td><td>按型号从 it-spareparts 拉取并冻结：<b>该型号近期逐笔销售订单价</b>（日期、数量、含税 / 未税单价）、汇总参考售价、<b>逐笔采购价</b>与移动加权成本、互通池区间价。每个指标标注口径（含税 / 未税、时间窗、样本数）与拉取时间</td></tr>
+    <tr><td>缺数据不按 0</td><td>没有参考的指标显示「无参考」，无权限的显示「受限」；页面固定提示「参考价来自公司 2B 口径，不等于 2C 挂价」</td></tr>
+    <tr><td>刷新策略</td><td>每晚按型号去重批量刷新（只刷新在册档案涉及的型号）；白天可人工点「刷新」；刷新失败保留旧快照并标「参考已过期」</td></tr>
+    <tr><td>挂价建议区间 <span class="tag opt">可选</span></td><td>按成色系数、品类衰减、2C 折价、成本底线给出可解释的建议区间；需 100 件试点数据校准后再启用</td></tr>
+  </table>
+
+  <h2>5.5 打扮工作台 <span class="tag m0">M0</span> <span class="tag m1">M1</span></h2>
+  <table>
+    <tr><th style="width:150px">功能点</th><th>设计要点</th></tr>
+    <tr><td>AI 文案生成 <span class="tag m0">M0</span></td><td>输入型号信息、检测记录、缺陷、来源类型、氚云故障现象与联网补全结果，生成标题（不超过 30 字，前 10 字放搜索词）、固定段落描述（主体信息 / 成色定义 / 版本配置 / 来源渠道 / 配件清单 / 关键参数 / 已知异常 / 交付方式）、关键词。未配置 AI 接口时走模板引擎</td></tr>
+    <tr><td>联网补全 <span class="tag m0">M0</span></td><td>用品牌 + 型号联网检索规格、产品名、兼容设备、常见描述用语，每条带来源网址，自动写入草稿对应段落并标注来源；人工整体审阅，可删改任一段</td></tr>
+    <tr><td>敏感词自检 <span class="tag m0">M0</span></td><td>本地词表（联系方式、二维码、竞品名、引流用语等）命中处高亮提示，默认不阻断</td></tr>
+    <tr><td>海报合成 <span class="tag m0">M0</span></td><td>以实拍主图为底，叠加品牌、型号、成色角标，输出 750×750 主图与海报（模板合成，不做 AI 生图）</td></tr>
+    <tr><td>检测报告打包 <span class="tag m0">M0</span></td><td>把检测报告 PDF、描述 PDF、检测截图合并成一份 PDF，封面自动生成（档案摘要、结论、缺陷、对外来源摘要）</td></tr>
+    <tr><td>版本管理 <span class="tag m0">M0</span></td><td>每次自动生成或人工修改都形成新版本，旧版本可查；已用于上架的版本被冻结引用</td></tr>
+    <tr><td>质量勾选 <span class="tag m0">M0</span></td><td>五项可选勾选：标题、描述含已知异常、瑕疵与图片对应、敏感词自检、图片与实物一致；显示「已审 / 未审」徽标；是否作为可领前提由开关控制（默认关）</td></tr>
+    <tr><td>提示词校准 <span class="tag m1">M1</span></td><td>按品类（硬盘 / 内存 / 板卡 / 光模块 / 电源…）分模板与提示词；A/B 对比；提示词版本化，换版不改历史</td></tr>
+    <tr><td>联网质量提升 <span class="tag m1">M1</span></td><td>来源评分、结果缓存、同型号去重，减少接口费用与噪音</td></tr>
+  </table>
+
+  <h2>5.6 上架准备包 <span class="tag m0">M0</span></h2>
+  <table>
+    <tr><th style="width:150px">功能点</th><th>设计要点</th></tr>
+    <tr><td>内容清单</td><td>分类路径、标题、描述、关键词、成色、参考价卡片（对内）、运费方式（包邮 / 到付 / 自定义，默认值可配）、有序图片（不超过 9 张或 8 图 + 1 视频）、海报、检测报告合并 PDF、对外来源摘要</td></tr>
+    <tr><td>粘贴视图</td><td>为闲鱼发布表单设计：一键复制标题、一键复制描述、图片与 PDF 打包下载；按闲鱼限制自动校验标题长度、图片张数与比例</td></tr>
+    <tr><td>对外 / 对内分离</td><td>进入准备包和下载包的来源摘要只写「公司自有退回件、来源单据编号、入库日期」，<b>不含项目名、客户名、需求单、人员</b>；项目与客户信息只在档案详情对内可见并按权限脱敏</td></tr>
+    <tr><td>就绪判定</td><td>补全项（型号、主图、检测记录、文案）齐即就绪；任一失效自动过期并退回</td></tr>
+  </table>
+
+  <h2>5.7 领单 <span class="tag m0">M0</span></h2>
+  <table>
+    <tr><th style="width:150px">功能点</th><th>设计要点</th></tr>
+    <tr><td>可领清单</td><td>全员可见；按品类、价位、项目、成色、同款件数筛选；每件显示准备包摘要与参考价</td></tr>
+    <tr><td>我来卖</td><td>点击即登记认领，件显示「已被 XX 领取」；<b>允许多人并列认领</b>，显示「已被 XX、YY 领取」；系统不按先后选出唯一有效人，也不生成裁决任务</td></tr>
+    <tr><td>放弃 / 转让</td><td>认领人可随时放弃；可指定同事转让，单步生效，受让人可再放弃；两条记录都保留</td></tr>
+    <tr><td>管理员登记线下结果</td><td>多人认领时线下定了谁去卖，其余人自行放弃，或由管理员登记结果（改派 / 释放，理由必填，只为留痕）；员工离职可批量改派</td></tr>
+    <tr><td>我领的</td><td>每人自己的认领列表、显示「已领 N 天」（纯展示，不自动释放）</td></tr>
+    <tr><td>长期未售提醒 <span class="tag m1">M1</span></td><td>阈值可配置的站内提示（默认 7 天）</td></tr>
+  </table>
+
+  <h2>5.8 成交回填 <span class="tag m0">M0</span></h2>
+  <table>
+    <tr><th style="width:150px">功能点</th><th>设计要点</th></tr>
+    <tr><td>已售出登记</td><td>必填成交价（买家实付）与成交日期；买家摘要（不存手机号）；实际卖出人（可以是线下指定的、没有点过认领的同事，系统自动补一条认领记录）；渠道与账号昵称可选</td></tr>
+    <tr><td>自动收口</td><td>登记成交后同一件的其余认领记录自动关闭，并在各自「我领的」列表中显示原因</td></tr>
+    <tr><td>成交撤销</td><td>需理由并留审计，档案回到「已领」；被关闭的其余认领不自动恢复</td></tr>
+    <tr><td>统计 <span class="tag m1">M1</span></td><td>本月在册 / 可领 / 已领 / 已售出件数；按人已售出件数与金额；按型号成交价与 2B 参考价对比（只展示，不算财务毛利）</td></tr>
+    <tr><td>履约跟踪 <span class="tag opt">可选</span></td><td>已挂出（链接 / 挂价）、已发货（快递单号）、售后中、已完结等状态与回填表单；发货 / 售后时限提醒；月度对账导出</td></tr>
+  </table>
+
+  <h2>5.9 账号、权限与审计 <span class="tag m0">M0</span></h2>
+  <table>
+    <tr><th style="width:150px">功能点</th><th>设计要点</th></tr>
+    <tr><td>三档角色</td><td><b>管理员</b>：一切，含登记线下结果、终止、作废、系统设置；<b>操作员</b>：导入、上传、补全、打扮、认领、成交回填、作废错建档案；<b>只读</b>：老板 / 财务看列表与统计</td></tr>
+    <tr><td>数据脱敏</td><td>成本类字段按权限键控制，无权限显示「受限」而不是 0；项目 / 客户信息按权限键脱敏</td></tr>
+    <tr><td>审计</td><td>状态迁移、认领事件、成交与撤销、终止与作废、下载、设置变更全部留痕（操作人、时间、理由、前后状态）</td></tr>
+    <tr><td>账号管理</td><td>独立账号体系（不与 it-spareparts 共享），改密、停用即时生效；预留钉钉登录字段</td></tr>
+  </table>
+
+  <h2>5.10 系统设置 <span class="tag m0">M0</span></h2>
+  <ul>
+    <li>来源白名单（默认勾选四类）与未知枚举处理；补全项清单（默认四项）。</li>
+    <li>两个可配置门槛，默认关闭：「建档后需业务负责人确认进入变卖」「五项质量勾选全部完成才可领」。</li>
+    <li>运费方式默认值、发货地；AI 文案 / 联网补全 / 视觉识别开关与接口配置；参考价刷新周期。</li>
+  </ul>
+
+  <div class="keep">
+  <h2>5.11 M2 可选扩展一览 <span class="tag opt">可选</span></h2>
+  <p class="small muted">以下功能在本次调研与评审中被识别为有价值，但不在甲方口述范围内，因此不计入本次报价；建议 100 件试点后按实际痛点勾选纳入。</p>
+  <table>
+    <tr><th style="width:150px">扩展</th><th>内容</th><th style="width:150px">解决什么</th></tr>
+    <tr><td>履约跟踪态</td><td>已挂出 / 已发货 / 售后中 / 已完结 / 暂停，与对应回填表单和时限提醒</td><td>追责与售后</td></tr>
+    <tr><td>实物交接与盘点</td><td>领走 / 出库 / 退回入区事件、月度盘点清单</td><td>档案与实物一致</td></tr>
+    <tr><td>渠道账号档案</td><td>公司登记的闲鱼账号主体、亮照状态、在售件数与经营性规范对照提示</td><td>平台合规风险</td></tr>
+    <tr><td>售后政策配置</td><td>按主体与品类的 7 天无理由 / 保修期 / 责任归属，写入文案售后段</td><td>纠纷预防</td></tr>
+    <tr><td>结算与财务</td><td>服务费 / 运费 / 维修费 → 净额；回款入账、开票标记</td><td>货款进公司账</td></tr>
+    <tr><td>老板看板</td><td>指标看板与下钻；同款批次视图</td><td>经营复盘</td></tr>
+    <tr><td>手机端任务页</td><td>扫码上传报告、按件拍照引导、待匹配收件箱视觉识别</td><td>一线效率</td></tr>
+    <tr><td>挂价建议算法</td><td>成色 / 品类 / 2C 折价系数，可解释区间</td><td>定价效率</td></tr>
+    <tr><td>回写 it-spareparts</td><td>把成交记录回写到 it-spareparts 的坏件变卖登记（需先解冻该功能）</td><td>项目毛利闭环</td></tr>
+    <tr><td>氚云自动接入</td><td>RPA 定时导出，或升级氚云专业版后通过 OpenAPI 自动拉取</td><td>减少人工导出</td></tr>
+  </table>
+  </div>
+</section>
+
+<!-- ================= 六 ================= -->
+<section class="chapter">
+  <h1>六、数据模型概览</h1>
+  <p>核心实体与关系如下；字段级设计见代码仓库 <code>docs/02-电商系统结构草案.md</code>。</p>
+  <table>
+    <tr><th style="width:150px">实体</th><th>含义</th><th style="width:230px">关键字段</th></tr>
+    <tr><td>导入批次</td><td>一次 Excel 上传</td><td>来源类型、文件哈希、表头快照、预检报告、状态</td></tr>
+    <tr><td>来源行 / 行版本</td><td>氚云每一条明细的稳定记录及其在各批次中的原文版本</td><td>稳定行键（数据 ID）、来源类型、是否候选、原文（白名单列）</td></tr>
+    <tr><td>单件档案</td><td>一个物理件</td><td>档案号、身份键（SN / 自贴码 / 内部号）、PN、型号快照、来源类型、状态、终止原因、代际</td></tr>
+    <tr><td>身份事件 / 别名</td><td>补录 SN 等身份升级记录，旧编号可扫码</td><td>旧键、新键、操作人、证据图片</td></tr>
+    <tr><td>检测记录</td><td>系统外检测的留档</td><td>结论、成色、缺陷、报告文件</td></tr>
+    <tr><td>附件 / 附件关联 / 收件箱</td><td>图片、视频、PDF 及其与档案的关系；待匹配文件</td><td>内容哈希、用途、匹配方式、匹配状态</td></tr>
+    <tr><td>型号身份快照</td><td>从 it-spareparts 冻结的型号信息</td><td>part_id、标准 PN、描述、品牌、品类、规格、时间</td></tr>
+    <tr><td>参考价快照 / 指标</td><td>从 it-spareparts 冻结的价格口径</td><td>指标名、值、含税 / 未税、时间窗、样本数、可见性、拉取时间</td></tr>
+    <tr><td>文案版本</td><td>每一版标题 / 描述 / 关键词</td><td>生成方式（AI / 模板 / 人工）、联网来源、敏感词命中</td></tr>
+    <tr><td>准备包版本</td><td>可复制到闲鱼的交付物集合</td><td>文案、图片顺序、海报、合并 PDF、zip、就绪状态、质量勾选</td></tr>
+    <tr><td>认领 / 认领事件</td><td>「我来卖」及其变化</td><td>认领人、状态、方式（自助 / 转让 / 管理员）、事件与理由</td></tr>
+    <tr><td>成交记录</td><td>人工登记的成交事实</td><td>成交价、日期、买家摘要、卖出人、渠道、状态</td></tr>
+    <tr><td>账号 / 审计日志 / 业务设置</td><td>系统表</td><td>角色、权限键、操作留痕、白名单与开关</td></tr>
+  </table>
+  <div class="callout small"><b>三条设计原则：</b>① 一个物理件一条档案，不按型号汇总，不按 Excel 行数；② 来源原文只追加不修改，任何时候能回答「这件东西从哪张单据哪一行来」；③ 参考价、型号信息、文案都以「快照 / 版本」保存，事后可追溯当时看到的是什么。</div>
+</section>
+
+<!-- ================= 七 ================= -->
+<section class="chapter">
+  <h1>七、与现有系统的集成方式</h1>
+  <h2>7.1 与氚云</h2>
+  <table>
+    <tr><th style="width:120px">阶段</th><th>方式</th><th style="width:150px">状态</th></tr>
+    <tr><td>第一版（本次）</td><td>人工在氚云列表页「导出全部数据」并勾选固定字段集（必须含主表 / 子表记录 ID），拖入本系统；每周或按需一次</td><td>本次交付</td></tr>
+    <tr><td>过渡（可选）</td><td>用 RPA 工具定时登录氚云导出并投递到监听目录，本系统自动预检</td><td>M2 可选</td></tr>
+    <tr><td>目标态（可选）</td><td>氚云 OpenAPI 存在（需专业版或向氚云客服申请接口密钥），届时本系统可定时增量拉取单据与附件，导入合同不变</td><td>取决于甲方氚云版本</td></tr>
+  </table>
+  <p class="small muted">说明：调研确认氚云提供 OpenAPI，但接口密钥在标准版需向客服申请、专业版可自助获取；甲方当前「与氚云无 API」是版本 / 权限现状而非技术限制。氚云自动化规则没有 Webhook 节点，只能发钉钉群消息，不能作为数据管道。</p>
+
+  <h2>7.2 与 it-spareparts</h2>
+  <table>
+    <tr><th style="width:120px">事项</th><th>方式</th></tr>
+    <tr><td>连接</td><td>本系统持有一个 it-spareparts 的<b>只读账号</b>，经 HTTPS 调用型号查询、型号全景、逐笔销售 / 采购、互通池参考四类接口；不直连数据库、不共享账号、不写任何数据</td></tr>
+    <tr><td>频率</td><td>每晚按型号去重批量刷新；白天人工点「刷新」；调用量约等于在册型号数（预计每晚数百次）</td></tr>
+    <tr><td>失效处理</td><td>令牌 12 小时自动续期；登录连续失败 2 次即停止并告警，保留旧快照并标「参考已过期」，不影响其他功能</td></tr>
+    <tr><td>回写</td><td>本次不回写；it-spareparts 的「坏件变卖登记」功能目前处于冻结状态。若甲方未来要求回写，按 M2 另行评估</td></tr>
+  </table>
+
+  <h2>7.3 与闲鱼</h2>
+  <ul>
+    <li>系统止步于准备包与人工回填；不做发布接口、不做抓取、不做批量工具。</li>
+    <li>闲鱼发布限制内置为准备包校验：标题不超过 30 字、图片不超过 9 张或 8 图 + 1 视频、主图 1:1、单条链接库存 1（一件一链接）。</li>
+    <li>平台自 2026 年 6 月起对「经营性卖家」有认定规则（一定件数 / 笔数 / 金额以上需亮照并承担 7 天无理由）。本系统按甲方口述默认允许员工个人账号，并在页面提示该规则供甲方权衡；账号策略见第十一章。</li>
+  </ul>
+</section>
+
+<!-- ================= 八 ================= -->
+<section class="chapter">
+  <h1>八、分期交付与验收标准</h1>
+  <h2>8.1 分期</h2>
+  <table>
+    <tr><th style="width:110px">阶段</th><th>范围</th><th style="width:90px">周期</th><th style="width:90px">是否含在报价内</th></tr>
+    <tr><td><b>M0</b> 口述闭环</td><td>账号三档；导入中心（氚云双表头解析、预检、勾选建档、幂等、差异）；单件档案（身份三级、数量拆分、状态机、终止 / 作废 / 合并）；检测记录与附件（单件 / zip 批量匹配 / 收件箱）；型号身份与参考价快照；打扮（AI 文案、联网补全、海报、报告打包、版本、质量勾选）；准备包粘贴视图与打包下载；领单（并列、放弃、转让、管理员登记）；成交回填；审计；部署上线；100 件试点</td><td>6 周</td><td>是</td></tr>
+    <tr><td><b>M1</b> 质量深化</td><td>按品类提示词模板与校准、联网补全质量与缓存、统计视图（在册 / 可领 / 已领 / 已售出，按人按型号）、长期未售提示、试点反馈修订</td><td>3 周</td><td>是</td></tr>
+    <tr><td><b>M2</b> 可选扩展</td><td>第 5.11 节所列扩展，按甲方勾选</td><td>另议</td><td>否，另行报价</td></tr>
+  </table>
+  <p class="small muted">周期自甲方提供真实样表（第十章第 1 条）之日起算；两期合计约 9–10 周。</p>
+
+  <h2>8.2 M0 验收标准</h2>
+  <ul class="check">
+    <li>用甲方真实氚云导出 Excel 导入两次：第二次幂等零新增；差异清单正确；非白名单列（人员、客户、供应商等）未入库；导入行数与氚云列表计数一致。</li>
+    <li>100 件真实样本建档：SN 重复零漏检；数量大于 1 的行按数量建 N 条；补录 SN 后身份升级且旧编号可扫码。</li>
+    <li>zip 上传 300 张图自动匹配率不低于 95%，未匹配全部进收件箱可处理；同一 zip 重传不产生重复文件。</li>
+    <li>两人同时认领同一件，两条记录都有效并显示「已被 X、Y 领取」；一人登记成交后另一条自动关闭；修改检测结论后旧准备包自动过期并退回待补全。</li>
+    <li>参考价缺失显示「无参考」而不是 0，每个指标带口径与拉取时间；无权限显示「受限」。</li>
+    <li>配置 AI 与联网接口后，任一档案 3 分钟内得到含来源网址的草稿准备包；未配置时仍能生成模板文案、海报与打包 zip。</li>
+    <li>所有状态迁移有审计记录，非法迁移被拒绝并有自动化测试覆盖。</li>
+    <li>独立部署在独立子域与独立数据库；每日备份含数据库与附件；<code>docker compose up</code> 一键启动。</li>
+    <li>试点中至少 20 件实际卖出并完成成交回填。</li>
+  </ul>
+
+  <div class="keep">
+  <h2>8.3 M1 验收标准</h2>
+  <ul class="check">
+    <li>人工修改文案产生新版本且旧版本可查；每条联网补全字段带来源且可一键删除。</li>
+    <li>统计视图与档案列表口径一致；按人已售出件数与金额可查。</li>
+    <li>按品类模板生成的文案经甲方抽检 20 件，可直接使用（不需大改）的比例不低于 80%。</li>
+  </ul>
+  </div>
+
+  <div class="keep">
+  <h2>8.4 性能与安全</h2>
+  <ul class="check">
+    <li>10 万行氚云导出预检在 2 分钟内完成；档案列表与详情响应小于 1 秒（万件规模）。</li>
+    <li>生产环境存在默认密钥或弱口令时应用拒绝启动；数据库端口仅本机访问；关键写操作均有审计。</li>
+  </ul>
+  </div>
+</section>
+
+<!-- ================= 九 ================= -->
+<section class="chapter">
+  <h1>九、报价</h1>
+  <div class="callout green avoid">
+    <div class="price">人民币 50,000 元整（¥50,000）</div>
+    <div>固定总价，覆盖第八章 M0 + M1 两期的全部范围。税费口径以正式合同约定为准。</div>
+  </div>
+
+  <h2>9.1 包含内容</h2>
+  <table>
+    <tr><th style="width:150px">项</th><th>内容</th></tr>
+    <tr><td>需求与设计</td><td>业务建模、系统结构草案、待裁决问题清单（已交付至代码仓库）、口径确认会议</td></tr>
+    <tr><td>开发</td><td>第五章标注 M0 与 M1 的全部功能；前后端与数据库；自动化测试</td></tr>
+    <tr><td>部署上线</td><td>Docker Compose 部署脚本、HTTPS 配置、每日备份与恢复演练脚本、上线检查</td></tr>
+    <tr><td>试点与培训</td><td>100 件试点全程陪跑；数据管理员、仓库 / 质检、销售三类岗位各一次操作培训；操作手册</td></tr>
+    <tr><td>质保</td><td>M1 验收后 3 个月内缺陷免费修复</td></tr>
+    <tr><td>源码</td><td>完整源码、数据库迁移脚本、部署脚本（第十四章）</td></tr>
+  </table>
+
+  <h2>9.2 不包含、按实际另计</h2>
+  <table>
+    <tr><th style="width:150px">项</th><th>说明</th><th style="width:170px">参考</th></tr>
+    <tr><td>服务器与域名</td><td>甲方自备（可与 it-spareparts 同机并升级配置，或新购）</td><td>4 核 8 GB 云主机约 ¥2,000–4,000 / 年</td></tr>
+    <tr><td>大模型与联网搜索接口</td><td>甲方自行开通，按调用量付费，密钥由甲方保管</td><td>每件文案 + 补全约 ¥0.1–0.3</td></tr>
+    <tr><td>氚云版本升级</td><td>仅当甲方希望自动对接氚云 OpenAPI 时需要</td><td>以氚云报价为准</td></tr>
+    <tr><td>M2 可选扩展</td><td>第 5.11 节所列，按甲方勾选范围另行报价</td><td>另议</td></tr>
+    <tr><td>质保期后维护</td><td>可选年度维护（缺陷修复、小调整、依赖升级、备份巡检）</td><td>建议按合同额 10%–15% / 年</td></tr>
+  </table>
+
+  <h2>9.3 付款节奏</h2>
+  <table>
+    <tr><th style="width:150px">节点</th><th style="width:100px">比例</th><th style="width:120px">金额</th><th>条件</th></tr>
+    <tr><td>合同签订</td><td>30%</td><td>¥15,000</td><td>签订后 5 个工作日内；乙方启动 M0</td></tr>
+    <tr><td>M0 验收通过</td><td>40%</td><td>¥20,000</td><td>第 8.2 节验收标准全部通过，100 件试点完成</td></tr>
+    <tr><td>M1 验收通过</td><td>30%</td><td>¥15,000</td><td>第 8.3 节验收标准通过；进入 3 个月质保</td></tr>
+  </table>
+
+  <div class="keep">
+  <h2>9.4 范围变更</h2>
+  <ul>
+    <li>第五章标注 M0 / M1 的功能为固定范围；口径调整（枚举值、默认值、文案模板、页面文字）在范围内免费。</li>
+    <li>新增模块、新增外部系统对接、状态机结构性变化按 M2 方式另行评估报价，双方书面确认后执行。</li>
+  </ul>
+  </div>
+</section>
+
+<!-- ================= 十 ================= -->
+<section class="chapter">
+  <h1>十、甲方配合事项</h1>
+  <table>
+    <tr><th style="width:36px">#</th><th style="width:170px">事项</th><th>说明</th><th style="width:100px">时点</th></tr>
+    <tr><td>1</td><td>真实样表</td><td>从氚云导出 1 份入库单（勾选含主表 / 子表记录 ID 的字段集）、1 份退货返库单宽表；如有人工整理的退货 / 换货 / 坏件表也提供 1 份。同时提供 5 个 SN 的标签照片、2 份检测报告 / 描述 PDF</td><td>签约后 1 周内，<b>周期起算点</b></td></tr>
+    <tr><td>2</td><td>it-spareparts 只读账号</td><td>由 it-spareparts 管理员创建一个只读模板账号供本系统调用参考价；口令轮换时同步</td><td>M0 第 2 周</td></tr>
+    <tr><td>3</td><td>服务器</td><td>提供 4 核 8 GB 云主机或升级现有主机；开放 443 端口与子域名解析</td><td>M0 第 3 周</td></tr>
+    <tr><td>4</td><td>AI 接口</td><td>开通大模型与联网搜索接口并提供密钥（乙方可协助选型开通）</td><td>M0 第 3 周</td></tr>
+    <tr><td>5</td><td>岗位与人员</td><td>指定数据管理员 1 人、仓库 / 质检 1 人、拍照建档 1 人、参与试点的销售 2 人、业务负责人 1 人</td><td>M0 第 1 周</td></tr>
+    <tr><td>6</td><td>100 件试点货</td><td>准备 100 件已判定进电商的真实退回件，含检测报告 / 描述 PDF；至少 20 件在试点期内实际售出</td><td>M0 第 5–6 周</td></tr>
+    <tr><td>7</td><td>口径拍板</td><td>第十一章所列问题在 M0 第 2 周前答复；未答复的按默认执行</td><td>M0 第 2 周</td></tr>
+    <tr><td>8</td><td>氚云导出周期</td><td>约定每周（或每批退回后）导出一次入库单</td><td>上线后持续</td></tr>
+  </table>
+</section>
+
+<!-- ================= 十一 ================= -->
+<section class="chapter">
+  <h1>十一、交付前需甲方确认的口径</h1>
+  <p class="small muted">以下为对系统输入合同或状态机有决定性影响的问题；每条给出默认做法，甲方不答复即按默认执行。完整清单（含次要问题）见代码仓库 <code>docs/03-待裁决问题.md</code>。</p>
+  <table>
+    <tr><th style="width:36px">#</th><th style="width:170px">决策项</th><th>默认做法</th><th style="width:70px">甲方拍板</th></tr>
+    <tr><td>B1</td><td>输入是什么</td><td>氚云入库单导出为主输入，退货返库单为前置证据，人工整理表为第三来源；三者共用一套列名字典。若导出被截断则按入库日期分段导出</td><td></td></tr>
+    <tr><td>B2</td><td>换货退回件的落点与所有权</td><td>默认建档，档案标「所有权待确认」，不阻断流程</td><td></td></tr>
+    <tr><td>B3</td><td>客户合同是否允许转售拆下旧件</td><td>不设硬门槛，档案上留可选备注；禁止转售的项目由业务负责人终止档案。可配置门槛默认关</td><td></td></tr>
+    <tr><td>B4</td><td>一行数量大于 1 怎么建档</td><td>建档当下拆成 N 条，先发内部件号，实物到手后逐件补录 SN</td><td></td></tr>
+    <tr><td>B5</td><td>「备件自贴码」是否全局唯一</td><td>视为公司内部唯一贴码，作为无 SN 时的身份键</td><td></td></tr>
+    <tr><td>B6</td><td>闲鱼账号与货款归属</td><td>允许员工个人账号，登记昵称即可；平台经营性规则风险以页面提示呈现，由甲方权衡是否改用公司商家号</td><td></td></tr>
+    <tr><td>B7</td><td>维修 / 变卖分流是否在系统内登记</td><td>系统外分流，进入系统即视为已决定变卖；不登记转维修 / 报废去向</td><td></td></tr>
+    <tr><td>B8</td><td>参考价取数与部署位置</td><td>it-spareparts 只读账号 + HTTPS 接口；同机部署仅为过渡，逻辑与数据完全隔离</td><td></td></tr>
+    <tr><td>B9</td><td>来源白名单初值</td><td>默认勾选：坏件、有问题的货、换货退回、销售退货；只认「已生效」单据</td><td></td></tr>
+    <tr><td>B10</td><td>多人认领同一件怎么展示</td><td>并列登记、并列展示，线下商量；成交回填即收口</td><td></td></tr>
+    <tr><td>B11</td><td>建档后是否还要一道「确认进入变卖」</td><td>不要；作为可配置开关保留，默认关</td><td></td></tr>
+    <tr><td>B12</td><td>AI 生成内容是否必须逐项人工确认后才可领</td><td>不强制；补全项齐即可领，质量勾选只作徽标，敏感词只高亮</td><td></td></tr>
+  </table>
+</section>
+
+<!-- ================= 十二 ================= -->
+<section class="chapter">
+  <h1>十二、安全、合规与数据保护</h1>
+  <table>
+    <tr><th style="width:150px">主题</th><th>措施</th></tr>
+    <tr><td>入库脱敏</td><td>氚云导出中的人员、客户、供应商、收款账户、快递单号、附件地址等列<b>不入库</b>，只记录列名；预检报告列出被脱敏的列供核对</td></tr>
+    <tr><td>对外信息隔离</td><td>准备包与下载包只含「公司自有退回件、来源单据编号、入库日期」，不含项目名、客户名、需求单号、人员；买家与平台看不到任何客户信息</td></tr>
+    <tr><td>权限与脱敏</td><td>三档角色；成本类、项目 / 客户类字段按权限键控制；无权限显示「受限」</td></tr>
+    <tr><td>审计与下载</td><td>所有状态变化、认领、成交、设置变更留痕；附件下载经服务端签发短期令牌并记录</td></tr>
+    <tr><td>传输与存储</td><td>全站 HTTPS；数据库仅本机访问；口令加盐哈希；每日备份含数据库与附件，定期恢复演练</td></tr>
+    <tr><td>存储介质数据</td><td>硬盘 / SSD 类件的数据擦除记录作为可选字段，默认提示不阻断；若客户合同有销毁义务，由甲方在分流环节处理（第十一章 B3）</td></tr>
+    <tr><td>平台合规</td><td>内置闲鱼发布限制与敏感词提示；经营性卖家规则以页面提示呈现；系统不做任何触碰平台风控的自动化</td></tr>
+    <tr><td>AI 数据边界</td><td>送往大模型与联网搜索的只有型号、规格、成色、缺陷等商品信息，不含项目、客户、人员</td></tr>
+  </table>
+</section>
+
+<!-- ================= 十三 ================= -->
+<section class="chapter">
+  <h1>十三、风险与依赖说明</h1>
+  <table>
+    <tr><th style="width:170px">风险</th><th>说明</th><th style="width:230px">缓解</th></tr>
+    <tr><td>氚云导出格式与规模</td><td>入库单导出多达 155 列、合并单元格续行数万；列名会随勾选变化</td><td>自研两遍解析（先读合并区域再读行）；列名别名字典单点维护；预检先于写库；建议氚云侧固定一份「电商导出视图」字段集</td></tr>
+    <tr><td>SN 缺失或一行多件</td><td>部分品类氚云不强制 SN；数量大于 1 的行 SN 格式无定论</td><td>身份三级 + 内部件号兜底；建档即拆分；补录后升级；弱身份件挂出时提示</td></tr>
+    <tr><td>AI 文案质量</td><td>首版文案可能需要较多人工修改</td><td>M1 按品类模板校准；模板降级路径保证无 AI 也能用；试点抽检 80% 可用为验收线</td></tr>
+    <tr><td>参考价口径</td><td>it-spareparts 的成本依赖其管理员定期重算；部分口径含税 / 未税混合</td><td>逐指标标注口径与时间；缺失显示「无参考」；建议 it-spareparts 侧每周重算一次</td></tr>
+    <tr><td>闲鱼平台规则变化</td><td>经营性卖家认定、发布限制可能调整</td><td>限制值全部可配置；账号策略由甲方决定</td></tr>
+    <tr><td>依赖甲方配合</td><td>样表、试点货、人员到位时间直接决定周期</td><td>周期自样表到位起算；配合事项清单（第十章）</td></tr>
+    <tr><td>同机部署资源</td><td>与 it-spareparts 同机时现有 2 核 2 GB 不足</td><td>升级至 4 核 8 GB，或独立主机</td></tr>
+  </table>
+</section>
+
+<!-- ================= 十四 ================= -->
+<section class="chapter">
+  <h1>十四、源代码与知识产权</h1>
+  <ul>
+    <li>完整源代码托管于私有仓库 <code>Jinchen-Yang/spareparts-shop</code>（GitHub），交付方式与 it-spareparts 一致：按合同约定向甲方开放访问或转交所有权。</li>
+    <li>数据库迁移文件、部署脚本、备份脚本、操作手册随代码一并交付。</li>
+    <li>第三方开源依赖均为 MIT / BSD / Apache 等宽松许可，无传染性许可风险；中文字体使用开源 Noto Sans CJK（OFL 许可）。</li>
+    <li>大模型与联网搜索接口由甲方以自己的账号开通，密钥不进入代码仓库。</li>
+  </ul>
+
+  <h1 style="margin-top:28px">附录 A：页面清单</h1>
+  <table>
+    <tr><th style="width:170px">页面</th><th>用户</th><th style="width:70px">阶段</th></tr>
+    <tr><td>登录 / 账号中心</td><td>所有人 / 管理员</td><td>M0</td></tr>
+    <tr><td>导入中心（上传 · 预检 · 勾选 · 批次）</td><td>数据管理员</td><td>M0</td></tr>
+    <tr><td>档案列表 / 档案详情</td><td>所有登录用户（按权限脱敏）</td><td>M0</td></tr>
+    <tr><td>报告与图片上传（单件 / zip / 收件箱）</td><td>仓库质检 / 拍照员</td><td>M0</td></tr>
+    <tr><td>打扮工作台</td><td>操作员</td><td>M0</td></tr>
+    <tr><td>准备包粘贴视图</td><td>领单人</td><td>M0</td></tr>
+    <tr><td>可领清单 / 我领的 / 成交回填</td><td>销售 / 内部人员</td><td>M0</td></tr>
+    <tr><td>系统设置</td><td>管理员</td><td>M0</td></tr>
+    <tr><td>统计视图</td><td>老板 / 管理员</td><td>M1</td></tr>
+    <tr><td>手机端任务页、看板、结算、渠道账号等</td><td>—</td><td>M2 可选</td></tr>
+  </table>
+
+  <h1 style="margin-top:28px">附录 B：核心数据表（约 20 张）</h1>
+  <p class="small"><code>sys_import_batch</code>、<code>f_source_line</code>、<code>f_source_line_version</code>、<code>unit_dossier</code>、<code>dossier_identity_event</code>、<code>dossier_identity_alias</code>、<code>dossier_state_transition</code>、<code>inspection_record</code>、<code>business_file</code>、<code>business_file_link</code>、<code>attachment_inbox</code>、<code>part_identity_snapshot</code>、<code>price_reference_snapshot</code>、<code>price_reference_metric</code>、<code>copy_version</code>、<code>listing_kit_version</code>、<code>listing_price</code>、<code>claim</code>、<code>claim_event</code>、<code>deal</code>、<code>sys_user</code>、<code>sys_audit_log</code>、<code>sys_business_setting</code></p>
+
+  <div class="keep">
+  <h1 style="margin-top:28px">附录 C：术语表</h1>
+  <table>
+    <tr><th style="width:150px">术语</th><th>含义</th></tr>
+    <tr><td>单件档案</td><td>以一个物理件为对象、以 SN（或自贴码 / 内部件号）唯一标识、贯穿从建档到售出的记录</td></tr>
+    <tr><td>弱身份件</td><td>暂时没有 SN 也没有自贴码、只有系统内部件号的档案；可补全、可认领、可售出，挂出时提示补录</td></tr>
+    <tr><td>来源快照 / 来源行</td><td>氚云导出文件的原文留存及其中每一条明细的稳定记录</td></tr>
+    <tr><td>补全项</td><td>档案变为「可领」必须具备的信息：型号信息、主图、检测记录、一版文案</td></tr>
+    <tr><td>参考价快照</td><td>从 it-spareparts 按型号冻结的一组价格口径，带含税 / 未税、时间窗、拉取时间标注；参考不等于定价</td></tr>
+    <tr><td>打扮</td><td>为一件档案自动生成上架准备包草稿的流水线：文案、联网补全、海报、报告打包</td></tr>
+    <tr><td>上架准备包</td><td>可直接复制到闲鱼发布表单的版本化交付物集合</td></tr>
+    <tr><td>领单</td><td>内部人员对一件档案登记「我去卖」；可多人并列，系统不裁决</td></tr>
+    <tr><td>成交回填</td><td>人工登记的成交事实：成交价、买家摘要、日期、卖出人</td></tr>
+    <tr><td>出清收入</td><td>成交回填中的含税成交额（买家实付）</td></tr>
+  </table>
+  </div>
+  <p class="muted small" style="margin-top:20px;text-align:center">—— 文档结束 ——</p>
+</section>
+</body>
+</html>
