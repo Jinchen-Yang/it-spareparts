@@ -16,9 +16,13 @@
                               it-spareparts（后事实展示板）
 ```
 
-## 当前状态：建模期
+## 当前状态：前端原型期
 
-仓库目前只有文档，没有代码。业务方逐条调整以下三份文档，定稿后再按结构开发：
+`frontend/` 是可点的前端原型（React + AntD，内存样例数据，无后端），11 个页面覆盖 M0 全部功能布局；
+顶栏可切换岗位身份。运行方式见 [`frontend/README.md`](frontend/README.md)。原型页面反推出的后端接口清单在
+[`docs/api-contract.md`](docs/api-contract.md)（自动生成）。给甲方的方案与报价在 [`docs/proposal/`](docs/proposal/)。
+
+业务方逐条调整以下三份文档与原型页面，定稿后再按契约开发后端：
 
 | 文档 | 内容 |
 | --- | --- |
