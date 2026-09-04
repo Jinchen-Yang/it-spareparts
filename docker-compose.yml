@@ -1,0 +1,10 @@
+# 原型演示：只有前端静态站，无后端、无数据库。
+# 启动：docker compose up -d --build   →  http://<服务器IP>:8090
+# 换端口：SHOP_PORT=80 docker compose up -d --build
+services:
+  frontend:
+    build: ./frontend
+    container_name: spareparts-shop-frontend
+    ports:
+      - "${SHOP_PORT:-8090}:80"
+    restart: unless-stopped
