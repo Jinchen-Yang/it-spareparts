@@ -220,12 +220,12 @@ export default function KitPasteViewPage() {
             text={copy.title}
             onCopy={copyText}
             extra={
-              <span style={{ fontSize: 12, color: titleOver ? "#BE564B" : undefined }} className={titleOver ? undefined : "muted"}>
+              <span style={{ fontSize: 12, color: titleOver ? "var(--c-danger)" : undefined }} className={titleOver ? undefined : "muted"}>
                 {titleLen}/30{titleOver ? " 超长" : ""}
               </span>
             }
           >
-            <Typography.Text strong style={{ fontSize: 15, color: titleOver ? "#BE564B" : undefined }}>
+            <Typography.Text strong style={{ fontSize: 15, color: titleOver ? "var(--c-danger)" : undefined }}>
               {highlight(copy.title, hits)}
             </Typography.Text>
           </CopyCard>
@@ -291,7 +291,7 @@ export default function KitPasteViewPage() {
 
         {/* 右列：图片 / 海报 / PDF / 参考价 / 勾选 / 动作 */}
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
-          <Card size="small" title="① 图片（有序）" extra={<span className={images.length > 9 ? undefined : "muted"} style={{ fontSize: 12, color: images.length > 9 ? "#BE564B" : undefined }}>{images.length}/9</span>}>
+          <Card size="small" title="① 图片（有序）" extra={<span className={images.length > 9 ? undefined : "muted"} style={{ fontSize: 12, color: images.length > 9 ? "var(--c-danger)" : undefined }}>{images.length}/9</span>}>
             {images.length === 0 ? (
               <span className="muted">准备包里还没有图片；请先上传主图 / 细节图</span>
             ) : (

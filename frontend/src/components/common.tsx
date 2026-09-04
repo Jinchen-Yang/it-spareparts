@@ -100,7 +100,7 @@ export function Thumb({ a, onClick }: { a: Attachment; onClick?: () => void }) {
   const isDoc = a.kind.endsWith("pdf") || a.kind === "report_bundle" || a.kind === "kit_bundle";
   return (
     <Tooltip title={`${a.fileName} · ${a.sizeKb} KB · ${a.uploadedBy}`}>
-      <div className="thumb" style={{ background: isDoc ? "#E9E5DE" : a.swatch, color: isDoc ? COLORS.text2 : "#fff", cursor: onClick ? "pointer" : "default" }} onClick={onClick}>
+      <div className="thumb" style={{ background: isDoc ? "var(--c-inset)" : a.swatch, color: isDoc ? COLORS.text2 : "#fff", cursor: onClick ? "pointer" : "default" }} onClick={onClick}>
         {isDoc ? "PDF" : ""}
         <span className="k">{FILE_KIND_LABEL[a.kind]}</span>
       </div>

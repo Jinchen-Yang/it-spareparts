@@ -19,7 +19,7 @@ const COMPLETENESS_OPTIONS: { value: CompletenessItem; label: string }[] = [
 
 function SettingRow({ label, desc, ref3, control }: { label: string; desc: string; ref3?: string; control: ReactNode }) {
   return (
-    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, padding: "10px 0", borderBottom: "1px dashed #F0EDE7" }}>
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, padding: "10px 0", borderBottom: "1px dashed var(--c-border-soft)" }}>
       <div>
         <div style={{ fontSize: 14 }}>
           {label}

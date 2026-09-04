@@ -296,7 +296,7 @@ function BenchView({ dossierId }: { dossierId: string }) {
               )}
               <div>
                 <div className="muted" style={{ fontSize: 12 }}>
-                  标题 <span style={viewing.title.length > 30 ? { color: "#BE564B" } : undefined}>{viewing.title.length}/30</span>
+                  标题 <span style={viewing.title.length > 30 ? { color: "var(--c-danger)" } : undefined}>{viewing.title.length}/30</span>
                 </div>
                 <Typography.Text strong style={{ fontSize: 15 }}>
                   {highlight(viewing.title, hits)}

@@ -378,7 +378,7 @@ function ZipTab({ inbox, dossiers, loading }: { inbox: InboxItem[]; dossiers: Do
     <Space direction="vertical" style={{ width: "100%" }} size={12}>
       <div className="dropzone">
         <InboxOutlined style={{ fontSize: 28 }} />
-        <div style={{ marginTop: 6, fontWeight: 500, color: "#2A2722" }}>把整包拍照 zip 拖到这里（原型：用下方按钮模拟）</div>
+        <div style={{ marginTop: 6, fontWeight: 500, color: "var(--c-text)" }}>把整包拍照 zip 拖到这里（原型：用下方按钮模拟）</div>
         <div style={{ marginTop: 10 }}>
           <Button type="primary" onClick={() => setOpen(true)}>模拟上传 zip</Button>
         </div>
@@ -411,7 +411,7 @@ function ZipTab({ inbox, dossiers, loading }: { inbox: InboxItem[]; dossiers: Do
               <div className="l">命中（已挂到档案）</div>
             </div>
             <div className="kpi">
-              <div className="n" style={{ color: report.pending ? "#B07C33" : undefined }}>{report.pending}</div>
+              <div className="n" style={{ color: report.pending ? "var(--c-warning)" : undefined }}>{report.pending}</div>
               <div className="l">待匹配（进收件箱）</div>
             </div>
             <div className="kpi">
@@ -520,7 +520,7 @@ function PendingTab({ inbox, dossiers, loading }: { inbox: InboxItem[]; dossiers
     { title: "zip", dataIndex: "zipName", render: (v: string) => <span className="muted">{v}</span> },
     { title: "解析出的 SN", dataIndex: "parsedSn", render: (v: string | null) => (v ? <span className="mono">{v}</span> : <span className="muted">（无）</span>) },
     { title: "用途", dataIndex: "parsedKind", width: 90, render: (v: FileKind) => FILE_KIND_LABEL[v] },
-    { title: "原因", dataIndex: "reason", render: (v: string | undefined) => <span style={{ color: "#B07C33" }}>{v ?? "—"}</span> },
+    { title: "原因", dataIndex: "reason", render: (v: string | undefined) => <span style={{ color: "var(--c-warning)" }}>{v ?? "—"}</span> },
     { title: "操作", key: "ops", width: 460, render: (_, r) => <PendingRowActions item={r} options={options} /> },
   ];
   return (
@@ -631,7 +631,7 @@ export default function UploadInboxPage() {
           <div className="l">缺检测记录（活动档案）</div>
         </div>
         <div className="kpi">
-          <div className="n" style={{ color: kpi.pending ? "#B07C33" : undefined }}>{kpi.pending}</div>
+          <div className="n" style={{ color: kpi.pending ? "var(--c-warning)" : undefined }}>{kpi.pending}</div>
           <div className="l">收件箱待匹配</div>
         </div>
       </div>

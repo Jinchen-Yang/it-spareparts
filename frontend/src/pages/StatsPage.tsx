@@ -59,7 +59,7 @@ export default function StatsPage() {
       },
     },
     { title: "领单人", dataIndex: "claimant" },
-    { title: "已领天数", dataIndex: "days", width: 100, align: "right", render: (v: number) => <span style={{ color: "#B07C33", fontWeight: 600 }}>{v} 天</span> },
+    { title: "已领天数", dataIndex: "days", width: 100, align: "right", render: (v: number) => <span style={{ color: "var(--c-warning)", fontWeight: 600 }}>{v} 天</span> },
   ];
 
   return (

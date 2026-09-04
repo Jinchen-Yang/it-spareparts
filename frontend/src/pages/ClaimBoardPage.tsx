@@ -84,7 +84,7 @@ export default function ClaimBoardPage() {
               hoverable
               styles={{ body: { padding: 12 } }}
               cover={
-                <div style={{ height: 120, background: main?.swatch ?? "#E9E5DE", borderRadius: "12px 12px 0 0", position: "relative" }}>
+                <div style={{ height: 120, background: main?.swatch ?? "var(--c-inset)", borderRadius: "12px 12px 0 0", position: "relative" }}>
                   <div style={{ position: "absolute", left: 10, top: 8 }}>
                     <ProvenanceTag kind={d.provenanceKind} />
                   </div>

@@ -31,7 +31,7 @@ function rowSelectable(r: CandidateRow): boolean {
 function Kpi({ n, l, warn }: { n: number; l: string; warn?: boolean }) {
   return (
     <div className="kpi">
-      <div className="n" style={warn && n > 0 ? { color: "#BE564B" } : undefined}>{n}</div>
+      <div className="n" style={warn && n > 0 ? { color: "var(--c-danger)" } : undefined}>{n}</div>
       <div className="l">{l}</div>
     </div>
   );
@@ -313,7 +313,7 @@ export default function ImportCenterPage() {
 
       <div className="split" style={{ marginBottom: 16 }}>
         <div className="dropzone">
-          <CloudUploadOutlined style={{ fontSize: 32, color: "#3E6FD1" }} />
+          <CloudUploadOutlined style={{ fontSize: 32, color: "var(--c-accent)" }} />
           <div style={{ margin: "8px 0 14px", fontSize: 14 }}>把 Excel 拖到这里，或选择文件（原型：输入文件名模拟）</div>
           <Space wrap>
             <Select<DocType> value={docType} onChange={setDocType} style={{ width: 220 }} options={DOC_TYPES.map((k) => ({ value: k, label: DOC_TYPE_LABEL[k] }))} />

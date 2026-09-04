@@ -104,6 +104,7 @@ export default function MyClaimsPage() {
     { title: "档案号", dataIndex: "dossierNo", width: 160, render: (v, d) => <Link to={`/dossiers/${d.dossierId}`} className="mono">{v}</Link> },
     {
       title: "型号",
+      width: 300,
       render: (_, d) => (
         <>
           <span className="mono">{d.pnStd}</span>
@@ -161,7 +162,7 @@ export default function MyClaimsPage() {
         <div className="kpi"><div className="n">{mySold.length}</div><div className="l">我卖出的件</div></div>
         <div className="kpi"><div className="n">{fmtMoney(mySold.reduce((s, d) => s + (d.deal?.soldPrice ?? 0), 0))}</div><div className="l">我卖出的金额</div></div>
       </div>
-      <Table<Dossier> rowKey="dossierId" size="small" loading={mine.loading} dataSource={mine.data ?? []} columns={columns} pagination={false} locale={{ emptyText: "你还没有认领任何件，去可领清单看看" }} />
+      <Table<Dossier> rowKey="dossierId" size="small" loading={mine.loading} dataSource={mine.data ?? []} columns={columns} pagination={false} scroll={{ x: 1300 }} locale={{ emptyText: "你还没有认领任何件，去可领清单看看" }} />
       <Card size="small" title="我卖出的" style={{ marginTop: 16 }}>
         <Table<Dossier>
           rowKey="dossierId"

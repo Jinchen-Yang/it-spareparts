@@ -37,7 +37,7 @@ export default function AppShell() {
               ) : (
                 <Link to={i.path}>
                   {i.label}
-                  {i.stage === "M1" && <Tag color="orange" style={{ marginLeft: 6, fontSize: 10, lineHeight: "16px" }}>M1</Tag>}
+                  {i.stage === "M1" && <Tag style={{ marginLeft: 6, fontSize: 10, lineHeight: "16px", color: COLORS.warning, borderColor: COLORS.warning, background: "transparent" }}>M1</Tag>}
                 </Link>
               ),
           })),
@@ -47,26 +47,33 @@ export default function AppShell() {
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
-      <Header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: `1px solid ${COLORS.border}`, padding: "0 20px" }}>
-        <Space size={12}>
-          <div style={{ width: 28, height: 28, borderRadius: 8, background: COLORS.accent, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700 }}>S</div>
-          <Typography.Text strong style={{ fontSize: 16 }}>备件变卖</Typography.Text>
-          <Typography.Text type="secondary">spareparts-shop · 原型（数据为样例，刷新即重置）</Typography.Text>
+      <Header className="shell-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: `1px solid ${COLORS.border}`, padding: "0 18px" }}>
+        <Space size={12} align="center">
+          <div className="brand-mark">S</div>
+          <div style={{ lineHeight: 1.1 }}>
+            <div className="brand-eyebrow">spareparts · shop / prototype</div>
+            <Typography.Text strong style={{ fontSize: 15 }}>备件变卖</Typography.Text>
+          </div>
+          <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>数据为样例，刷新即重置</Typography.Text>
         </Space>
-        <Space size={12}>
-          <span className="muted" style={{ fontSize: 12 }}>以谁的身份查看：</span>
+        <Space size={10}>
+          <span className="brand-eyebrow">viewing as</span>
           <Select
             size="small"
-            style={{ width: 200 }}
+            style={{ width: 220 }}
             value={user.userId}
             options={store.users.map((u) => ({ value: u.userId, label: `${u.name} · ${u.title}（${ROLE_LABEL[u.role]}）` }))}
-            onChange={(v) => login(v).then(() => { if (current?.roles && !current.roles.includes(store.users.find((u) => u.userId === v)!.role)) nav("/ready"); })}
+            onChange={(v) =>
+              login(v).then(() => {
+                if (current?.roles && !current.roles.includes(store.users.find((u) => u.userId === v)!.role)) nav("/ready");
+              })
+            }
           />
         </Space>
       </Header>
       <Layout>
-        <Sider width={228} style={{ borderRight: `1px solid ${COLORS.border}`, background: COLORS.surface }} breakpoint="lg" collapsedWidth={0}>
-          <Menu mode="inline" selectedKeys={current ? [current.key] : []} items={items} style={{ border: 0, padding: "8px 8px" }} />
+        <Sider width={220} style={{ borderRight: `1px solid ${COLORS.border}`, background: COLORS.header }} breakpoint="lg" collapsedWidth={0}>
+          <Menu mode="inline" theme="dark" selectedKeys={current ? [current.key] : []} items={items} style={{ border: 0, padding: "8px 8px", background: COLORS.header }} />
         </Sider>
         <Content>
           <Suspense fallback={<div style={{ padding: 60, textAlign: "center" }}><Spin /></div>}>

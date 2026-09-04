@@ -93,7 +93,7 @@ const FAULTS: Record<string, string[]> = {
   CPU: ["客户升级换下，功能正常", "针脚轻微弯曲已复位"],
   整机配件: ["转速报警", "换新退回，功能正常"],
 };
-const SWATCHES = ["#5B7DB1", "#7C8C6E", "#A67B5B", "#6E7C8C", "#8C6E7C", "#4F6D8F", "#6B8E7A", "#9A7B6B"];
+const SWATCHES = ["#2F5F9E", "#3A6E8F", "#4A5F8A", "#2B6F6B", "#5B5F9E", "#35507A", "#3D7A94", "#4C6D93"];
 
 function fakeSn(brand: string): string {
   const alpha = "ABCDEFGHJKLMNPQRSTUVWXYZ";
