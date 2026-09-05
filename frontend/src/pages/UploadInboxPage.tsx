@@ -16,7 +16,7 @@ import {
   type FileKind,
   type InboxItem,
 } from "../domain/types";
-import { CompletenessTags, IdentityText, PageHeader, StageTag, StatusBadge, Thumb } from "../components/common";
+import { CompletenessTags, IdentityText, PageHeader, StageTag, StatusBadge, Thumb, RepairabilityTag } from "../components/common";
 
 const ACTIVE: DossierStatus[] = ["enrich", "ready", "claimed"];
 
@@ -572,7 +572,7 @@ function WeakIdentityBlock({ dossiers, loading }: { dossiers: Dossier[]; loading
     { title: "档案号", dataIndex: "dossierNo", width: 140, render: (v: string, r) => <Link to={`/dossiers/${r.dossierId}`}>{v}</Link> },
     { title: "当前身份", key: "identity", render: (_, r) => <IdentityText d={r} /> },
     { title: "PN", dataIndex: "pnStd", render: (v: string, r) => <span className="mono">{v || r.pnRaw || "—"}</span> },
-    { title: "拆分", key: "split", width: 90, render: (_, r) => (r.sourceQtyTotal > 1 ? `${r.sourceQtySplitIndex}/${r.sourceQtyTotal}` : "—") },
+    { title: "仓库 / 库位", key: "loc", width: 200, render: (_, r) => <Space size={4}><span className="mono" style={{ fontSize: 12 }}>{r.h3Warehouse} · {r.h3Location}</span><RepairabilityTag location={r.h3Location} size="small" /></Space> },
     { title: "状态", dataIndex: "status", width: 90, render: (v: DossierStatus) => <StatusBadge status={v} /> },
     { title: "补录 SN", key: "sn", width: 360, render: (_, r) => <WeakIdentityRow d={r} /> },
   ];

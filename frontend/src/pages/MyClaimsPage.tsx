@@ -59,7 +59,7 @@ export function DealModal({ d, onClose }: { d: Dossier | null; onClose: () => vo
           listPrice: d.priceRef?.metrics.find((m) => m.metric === "ref_sale_price")?.value ?? undefined,
         }}
       >
-        <Form.Item name="soldPrice" label="成交价（买家实付，含税）" rules={[{ required: true, message: "成交价必填，缺失不按挂价" }]}>
+        <Form.Item name="soldPrice" label="成交价（买家实付）" extra="闲鱼 / 淘宝渠道恒不含税，回填的就是实收价，不要按含税录" rules={[{ required: true, message: "成交价必填，缺失不按挂价" }]}>
           <InputNumber min={1} style={{ width: "100%" }} prefix="¥" />
         </Form.Item>
         <Space size={12} style={{ display: "flex" }}>
@@ -78,10 +78,10 @@ export function DealModal({ d, onClose }: { d: Dossier | null; onClose: () => vo
         </Form.Item>
         <Space size={12} style={{ display: "flex" }}>
           <Form.Item name="channel" label="渠道" style={{ flex: 1 }}>
-            <Radio.Group options={[{ value: "xianyu", label: "闲鱼" }, { value: "other", label: "其他" }]} />
+            <Radio.Group options={[{ value: "xianyu", label: "闲鱼" }, { value: "taobao", label: "淘宝" }, { value: "other", label: "其他" }]} />
           </Form.Item>
-          <Form.Item name="channelAccountText" label="账号昵称（可选）" style={{ flex: 2 }}>
-            <Input placeholder="例：小赵的闲鱼" />
+          <Form.Item name="channelAccountText" label="渠道账号（别名）" extra="用别名 XY-01…/TB-01…；账号原名里带员工姓名，属敏感信息，不入库" style={{ flex: 2 }}>
+            <Input placeholder="例：XY-01" />
           </Form.Item>
         </Space>
       </Form>

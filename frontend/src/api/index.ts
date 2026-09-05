@@ -25,6 +25,9 @@ import {
   type User,
   type AuditLog,
   type DocType,
+  type Repairability,
+  type PriceRefSnapshot,
+  repairabilityFromLocation,
 } from "../domain/types.ts";
 
 export interface EndpointSpec {
@@ -143,14 +146,19 @@ export const previewUpload = endpoint<[{ fileName: string; docType: DocType; siz
   {
     method: "POST",
     path: "/api/imports/preview",
-    summary: "上传 Excel，零写入预检：双表头解析、白名单候选识别、脱敏列、差异",
+    summary: "上传 Excel，零写入预检：双表头解析、三路信号候选识别、脱敏列 / 空列、差异",
     pages: ["导入中心"],
     request: "multipart: file, docType, Idempotency-Key",
     response: "ImportBatch(status=pending, report, candidateRows)",
-    notes: "同 SHA256 已 applied → 直接返回旧批次；49 列窄表拒绝",
+    notes:
+      "同 SHA256 已 applied → 直接返回旧批次。子表列的字段码前缀是随机串（入库单 stacyxku…、发货单 sapeljdnhhuqwh…、销售订单 shwcgtgptew90…、返库单 syiijz52vseawt…），不可依赖，必须按中文名前缀「备件明细. / 订单明细.」匹配；列数不能作模板身份判据（真实入库单 155 列、发货单 165、销售订单 171、返库单 121，由用户逐次勾选）。docType=sales_order_pricebook 只抽价格库，不产生候选行。",
   },
   ({ fileName, docType, sizeKb }) => {
-    const template = store.batches.find((b) => b.status === "pending") ?? store.batches[0];
+    // 原型：按 docType 复用一份同类型的预检结果作为模板
+    const template =
+      store.batches.find((b) => b.docType === docType) ??
+      store.batches.find((b) => b.status === "pending") ??
+      store.batches[0];
     const batch: ImportBatch = {
       ...template,
       batchId: nextId("b"),
@@ -162,7 +170,7 @@ export const previewUpload = endpoint<[{ fileName: string; docType: DocType; siz
       createdAt: now(),
       appliedAt: undefined,
       status: "pending",
-      candidateRows: template.candidateRows.map((r) => ({ ...r })),
+      candidateRows: template.candidateRows.map((r) => ({ ...r, signals: [...r.signals] })),
       createdDossierIds: [],
     };
     store.batches.unshift(batch);
@@ -171,37 +179,44 @@ export const previewUpload = endpoint<[{ fileName: string; docType: DocType; siz
     return batch;
   },
 );
-export const applyBatch = endpoint<[string, string[]], { created: Dossier[] }>(
+export const applyBatch = endpoint<[string, string[]], { created: Dossier[]; skipped: { key: string; reason: string }[] }>(
   {
     method: "POST",
     path: "/api/imports/batches/{batchId}/apply",
-    summary: "应用批次：勾选行建档并进入变卖（qty=N 建 N 条弱身份档案）",
+    summary: "应用批次：勾选行建档并进入变卖（一行一件，不拆分）",
     pages: ["导入中心"],
-    request: "{ selectedRowKeys: string[], Idempotency-Key }",
+    request: "{ selectedRowKeys: string[], selectAllMatching?: {signal?, warehouse?, month?}, Idempotency-Key }",
     response: "{ createdDossierIds: string[], skipped: {key, reason}[] }",
-    notes: "整批事务：任一行失败零写入；同 (source_line, split_index) 防重",
+    notes:
+      "整批事务：任一行失败零写入。幂等键 = (入库单号, 明细 ObjectId)，不用 SN —— 实测 SN 非空 52,112 但唯一只有 51,260，约 850 个 SN 重复出现（同件多次进出）。数量恒为 1（52,117/52,119），qty≠1 的行进异常清单不自动建档。",
   },
   (batchId, keys) => {
     const b = store.batches.find((x) => x.batchId === batchId);
     if (!b) throw new ApiError("批次不存在");
     if (b.status === "applied") throw new ApiError("批次已应用");
     const created: Dossier[] = [];
+    const skipped: { key: string; reason: string }[] = [];
     b.candidateRows.forEach((r) => {
       r.selected = keys.includes(r.key);
       if (!r.selected || !r.provenanceKind) return;
+      if (r.qty !== 1) {
+        // 实测 52,119 行数量恒为 1；qty≠1 只可能是导出异常，交人工，不自动拆
+        skipped.push({ key: r.key, reason: `数量为 ${r.qty}，不是一行一件，需人工确认` });
+        return;
+      }
       const part = CATALOG.find((p) => p.pnStd.toLowerCase() === r.pn.toLowerCase());
-      for (let i = 1; i <= r.qty; i += 1) {
+      {
         const seq = store.dossiers.length + 1;
         const internalNo = `U-202609-${String(seq).padStart(4, "0")}`;
-        const hasSn = !!r.sn && r.qty === 1;
-        const hasCode = !!r.selfCode && r.qty === 1;
+        const hasSn = !!r.sn;
         const d: Dossier = {
           dossierId: nextId("d"),
           dossierNo: `EC-${now().slice(0, 10).replace(/-/g, "")}-${String(seq).padStart(4, "0")}`,
-          identityKind: hasSn ? "sn" : hasCode ? "self_code" : "internal",
-          identityKey: hasSn ? r.sn.toUpperCase() : hasCode ? r.selfCode : internalNo,
+          identityKind: hasSn ? "sn" : "internal",
+          identityKey: hasSn ? r.sn.toUpperCase() : internalNo,
           snRaw: hasSn ? r.sn : undefined,
-          selfCode: hasCode ? r.selfCode : undefined,
+          // 自贴码不再是独立身份级别，只作可扫码别名保留（SN == 自贴码 52,111/52,119）
+          selfCode: r.selfCode || undefined,
           internalNo,
           generation: 1,
           pnRaw: r.pn,
@@ -209,13 +224,11 @@ export const applyBatch = endpoint<[string, string[]], { created: Dossier[] }>(
           part: part ? { partId: part.partId, pnStd: part.pnStd, description: part.description, brand: part.brand, categoryMajor: part.categoryMajor, categoryMinor: part.categoryMinor, specs: part.specs, resolveReason: part.resolveReason, asOf: now().slice(0, 10) } : undefined,
           provenanceKind: r.provenanceKind,
           sourceRef: { docType: b.docType, headNo: r.headNo, lineSeq: r.lineSeq, batchId: b.batchId },
-          sourceQtySplitIndex: i,
-          sourceQtyTotal: r.qty,
-          projectNameSnapshot: r.projectName || null,
-          ownershipStatus: r.provenanceKind === "exchange_return" ? "unknown" : "company",
+          projectNameSnapshot: null,
           h3TestResult: r.testResult,
           h3FaultDesc: r.faultDesc,
-          h3Location: r.location,
+          h3Warehouse: r.warehouse,
+          h3Location: r.locationRaw,
           h3InboundDate: r.inboundDate,
           status: "enrich",
           attachments: [],
@@ -226,7 +239,7 @@ export const applyBatch = endpoint<[string, string[]], { created: Dossier[] }>(
           createdAt: now(),
           updatedAt: now(),
         };
-        d.timeline.push({ at: now(), actor: currentUser().name, kind: "created", text: `导入批次 ${b.batchId} 应用，建档（来源 ${r.headNo} 第 ${r.lineSeq} 行${r.qty > 1 ? `，数量 ${r.qty} 拆第 ${i} 件` : ""}）` });
+        d.timeline.push({ at: now(), actor: currentUser().name, kind: "created", text: `导入批次 ${b.batchId} 应用，建档（来源 ${r.headNo} 第 ${r.lineSeq} 行 · ${r.candidateReason}）` });
         store.dossiers.unshift(d);
         created.push(d);
       }
@@ -234,9 +247,9 @@ export const applyBatch = endpoint<[string, string[]], { created: Dossier[] }>(
     b.status = "applied";
     b.appliedAt = now();
     b.createdDossierIds = created.map((d) => d.dossierId);
-    audit("import_apply", b.batchId, `应用批次，建档 ${created.length} 条`);
+    audit("import_apply", b.batchId, `应用批次，建档 ${created.length} 条${skipped.length ? `，跳过异常行 ${skipped.length} 条` : ""}`);
     notify();
-    return { created };
+    return { created, skipped };
   },
 );
 
@@ -246,6 +259,10 @@ export interface DossierFilter {
   q?: string;
   provenance?: ProvenanceKind[];
   category?: string;
+  /** 处置信号：按库位派生的可维修性筛选 */
+  repairability?: Repairability[];
+  /** 只看价格库未命中的件（真实占比 50.4%，1,560/3,096） */
+  noPriceRefOnly?: boolean;
   weakOnly?: boolean;
   claimant?: string;
 }
@@ -253,16 +270,19 @@ export const listDossiers = endpoint<[DossierFilter?], Dossier[]>(
   {
     method: "GET",
     path: "/api/dossiers",
-    summary: "档案列表（按状态 / 来源 / 品类 / 弱身份 / 领单人筛选，模糊搜 SN / PN / 自贴码 / 档案号）",
+    summary: "档案列表（按状态 / 来源 / 品类 / 可维修性 / 有无参考价 / 领单人筛选，模糊搜 SN / PN / 自贴码 / 档案号）",
     pages: ["档案列表", "可领清单", "我领的", "上传与收件箱", "打扮工作台"],
-    request: "query: status[], q, provenance[], category, weakOnly, claimant, page, pageSize",
-    response: "{ items: Dossier[], total }",
+    request: "query: status[], q, provenance[], category, repairability[], noPriceRefOnly, weakOnly, claimant, page, pageSize, sort",
+    response: "{ items: Dossier[], total, facets: { byStatus, byRepairability, noPriceRef } }",
+    notes: "存量约 2,800 件、每月新增约 500 件 → 服务端 keyset 分页（页长 50，P95 < 500ms），facets 由后端一次算好，前端不做第二次全量请求",
   },
   (f = {}) =>
     store.dossiers.filter((d) => {
       if (f.status?.length && !f.status.includes(d.status)) return false;
       if (f.provenance?.length && !f.provenance.includes(d.provenanceKind)) return false;
       if (f.category && d.part?.categoryMajor !== f.category) return false;
+      if (f.repairability?.length && !f.repairability.includes(repairabilityFromLocation(d.h3Location))) return false;
+      if (f.noPriceRefOnly && d.priceRef?.matched !== false) return false;
       if (f.weakOnly && d.identityKind !== "internal") return false;
       if (f.claimant && !d.claims.some((c) => c.claimantUserId === f.claimant && c.status === "active")) return false;
       if (f.q) {
@@ -278,7 +298,7 @@ export const getDossier = endpoint<[string], Dossier>(
   (id) => findDossier(id),
 );
 export const upgradeIdentity = endpoint<[string, { sn?: string; selfCode?: string }], Dossier>(
-  { method: "POST", path: "/api/dossiers/{dossierId}/identity", summary: "补录 SN / 自贴码（身份单向升级，旧键留作别名）", pages: ["档案详情", "上传与收件箱"], request: "{ sn?, selfCode?, evidenceFileId? }", response: "Dossier", notes: "只允许 internal→self_code→sn；活动档案身份键唯一" },
+  { method: "POST", path: "/api/dossiers/{dossierId}/identity", summary: "补录 SN（身份单向升级，旧键留作别名）", pages: ["档案详情", "上传与收件箱"], request: "{ sn?, selfCode?, evidenceFileId? }", response: "Dossier", notes: "身份键 v0.5 两级，只允许 internal→sn；自贴码只作可扫码别名，与 SN 不一致时置 identity_conflict 交人工（实测 SN == 自贴码 52,111/52,119 = 99.98%）。身份键**不唯一**：约 850 个 SN 在入库单里重复出现（同件多次进出），同 SN 允许多条活动档案，只在详情页提示「同 SN 另有 N 条档案」" },
   (id, { sn, selfCode }) => {
     const d = findDossier(id);
     const key = (sn ?? selfCode ?? "").trim().toUpperCase();
@@ -289,12 +309,16 @@ export const upgradeIdentity = endpoint<[string, { sn?: string; selfCode?: strin
     if (sn) {
       d.snRaw = sn;
       d.identityKind = "sn";
+      d.identityKey = key;
     } else if (selfCode) {
-      if (d.identityKind === "sn") throw new ApiError("已有 SN，不能降级为自贴码");
+      // 自贴码不是身份级别：只登记为别名，不改 identityKind / identityKey
       d.selfCode = selfCode;
-      d.identityKind = "self_code";
+      if (d.snRaw && d.snRaw.trim().toUpperCase() !== key) {
+        pushTimeline(d, "identity_conflict", `自贴码 ${key} 与 SN ${d.snRaw} 不一致，置 identity_conflict 交人工`);
+      }
+      notify();
+      return d;
     }
-    d.identityKey = key;
     pushTimeline(d, "identity_upgrade", `身份升级 ${old} → ${d.identityKind}:${key}`);
     notify();
     return d;
@@ -311,7 +335,7 @@ export const reclassify = endpoint<[string, ProvenanceKind, string], Dossier>(
   },
 );
 export const terminateDossier = endpoint<[string, TerminalReason, string], Dossier>(
-  { method: "POST", path: "/api/dossiers/{dossierId}/terminate", summary: "终止档案（退回来源 / 遗失 / 并入 / 拆分），领单一并关闭", pages: ["档案详情"], request: "{ terminalReason, note, mergedIntoId? }", response: "Dossier", notes: "管理员；可撤销回待补全（merged 除外）" },
+  { method: "POST", path: "/api/dossiers/{dossierId}/terminate", summary: "终止档案（退回来源 / 遗失 / 并入，v0.5 三值），领单一并关闭", pages: ["档案详情"], request: "{ terminalReason, note, mergedIntoId? }", response: "Dossier", notes: "管理员；可撤销回待补全（merged 除外）。v0.5 删除 split「已拆分」：入库数量恒为 1（52,117/52,119），拆分路径命中 0 行" },
   (id, reason, note) => {
     const d = findDossier(id);
     if (!["enrich", "ready", "claimed"].includes(d.status)) throw new ApiError("当前状态不可终止");
@@ -450,7 +474,7 @@ export const resolveInbox = endpoint<[string, { dossierId?: string; reject?: boo
 
 // ---------- 型号与参考价 ----------
 export const refreshPriceRef = endpoint<[string], Dossier>(
-  { method: "POST", path: "/api/dossiers/{dossierId}/price-ref/refresh", summary: "人工刷新该型号参考价快照（调 it-spareparts 只读接口）", pages: ["档案详情", "打扮工作台"], response: "Dossier", notes: "夜间任务按 PN 去重批量刷新；失败保留旧快照并标过期" },
+  { method: "POST", path: "/api/dossiers/{dossierId}/price-ref/refresh", summary: "按当前价格库版本重算该档案的参考价快照", pages: ["档案详情", "打扮工作台"], response: "Dossier", notes: "价格来源是本地导入的公司销售订单价格库（317 个有效 PN），不调任何外部系统；价格库有新批次时按 PN 去重批量重算" },
   (id) => {
     const d = findDossier(id);
     if (d.priceRef) {
@@ -459,6 +483,162 @@ export const refreshPriceRef = endpoint<[string], Dossier>(
     pushTimeline(d, "price_refresh", "刷新参考价快照");
     notify();
     return d;
+  },
+);
+
+// ---------- 价格库（本地导入公司销售订单，替代 it-spareparts 只读接口） ----------
+export interface PriceBookEntry {
+  pnStd: string;
+  brand: string;
+  description: string;
+  /** 成交单价中位数；null = 该 PN 一笔成交都没有 */
+  medianPrice: number | null;
+  sampleCount: number;
+  channel: string;
+  taxRate: number;
+  basis: "ex_tax" | "inc_tax";
+  manual?: boolean;
+  manualReason?: string;
+  poolCount: number;
+}
+/** 原型期价格库直接由 CATALOG 派生；后端就绪后是一张 (pn_std, 渠道, 单价, 含税标志, 数量, 订单日期, 订单号) 表。 */
+const manualPrices = new Map<string, { price: number; reason: string }>();
+function priceBookEntries(): PriceBookEntry[] {
+  return CATALOG.map((p) => {
+    const m = manualPrices.get(p.pnStd);
+    return {
+      pnStd: p.pnStd,
+      brand: p.brand,
+      description: p.description,
+      medianPrice: m ? m.price : p.refPrice,
+      sampleCount: m ? 0 : p.refSamples,
+      channel: m ? "人工定价" : p.refChannel,
+      taxRate: p.refTaxRate,
+      basis: "ex_tax" as const,
+      manual: !!m,
+      manualReason: m?.reason,
+      poolCount: p.poolCount,
+    };
+  });
+}
+
+export const importPriceBook = endpoint<[{ fileName: string; sizeKb: number }], ImportBatch>(
+  {
+    method: "POST",
+    path: "/api/imports/price-book",
+    summary: "上传销售订单.xlsx 建立 2C 价格库：只抽 PN → 单价 / 含税标志 / 数量 / 订单日期，不建档",
+    pages: ["导入中心"],
+    request: "multipart: file, Idempotency-Key",
+    response: "ImportBatch(docType=sales_order_pricebook, report.priceBook)",
+    notes:
+      "复用同一套双表头解析器（815 行 0.68 秒）。客户名列在导入时归一为渠道标签「闲鱼 / 淘宝 / 企业客户」并丢弃姓名 —— 真实客户名就是本公司销售的姓名，绝不入库。实测 317 个 PN 有有效单价，闲鱼 / 淘宝行恒「不含税·税率 0%」，企业客户行恒「含税·13%」，跨口径比较前统一折未税。",
+  },
+  ({ fileName, sizeKb }) => {
+    const template = store.batches.find((b) => b.docType === "sales_order_pricebook");
+    if (!template) throw new ApiError("价格库模板批次不存在");
+    const batch: ImportBatch = {
+      ...template,
+      batchId: nextId("pb"),
+      fileName,
+      fileHash: Array.from({ length: 64 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join(""),
+      sizeKb,
+      uploadedBy: currentUser().name,
+      createdAt: now(),
+      appliedAt: now(),
+      status: "applied",
+      candidateRows: [],
+      createdDossierIds: [],
+    };
+    store.batches.unshift(batch);
+    audit("price_book_import", batch.batchId, `导入 ${fileName}，价格库 ${batch.report.priceBook?.pnWithPrice ?? 0} 个 PN`);
+    notify();
+    return batch;
+  },
+);
+
+export const listPriceBook = endpoint<[{ q?: string; onlyMissing?: boolean } | undefined], PriceBookEntry[]>(
+  {
+    method: "GET",
+    path: "/api/price-book",
+    summary: "价格库浏览：按 PN 搜索，可只看无成交记录的 PN",
+    pages: ["导入中心", "档案详情", "统计"],
+    request: "query: pn, onlyMissing, page, pageSize",
+    response: "{ items: PriceBookEntry[], total }",
+  },
+  (f = {}) =>
+    priceBookEntries().filter((e) => {
+      if (f.onlyMissing && e.medianPrice !== null) return false;
+      if (f.q && !`${e.pnStd} ${e.brand} ${e.description}`.toLowerCase().includes(f.q.toLowerCase())) return false;
+      return true;
+    }),
+);
+
+export interface PriceBookCoverage {
+  pnWithPrice: number;
+  poolTotal: number;
+  hit: number;
+  miss: number;
+  topMissing: { pnStd: string; description: string; poolCount: number }[];
+}
+export const getPriceBookCoverage = endpoint<[], PriceBookCoverage>(
+  {
+    method: "GET",
+    path: "/api/price-book/coverage",
+    summary: "价格库覆盖率：候选池命中 / 未命中件数与 Top 未命中 PN",
+    pages: ["导入中心", "统计"],
+    response: "PriceBookCoverage",
+    notes: "实测命中 1,536 / 未命中 1,560（49.6%）。PN 归一化（U+2011→-、大小写、固件版本尾串）实测**不提升**覆盖率，未命中是目录缺口不是脏数据。",
+  },
+  () => {
+    const entries = priceBookEntries();
+    const missing = entries.filter((e) => e.medianPrice === null).sort((a, b) => b.poolCount - a.poolCount);
+    return {
+      pnWithPrice: 317,
+      poolTotal: 3096,
+      hit: 1536,
+      miss: 1560,
+      topMissing: missing.slice(0, 8).map((e) => ({ pnStd: e.pnStd, description: e.description, poolCount: e.poolCount })),
+    };
+  },
+);
+
+export const setManualPrice = endpoint<[string, { price: number; reason: string }], PriceBookEntry>(
+  {
+    method: "POST",
+    path: "/api/price-book/{pn}/manual",
+    summary: "给未命中的 PN 人工定一个参考价（带理由与有效期）",
+    pages: ["档案详情", "导入中心"],
+    request: "{ price, reason, validUntil? }",
+    response: "PriceBookEntry",
+    notes: "覆盖候选池 50.4% 无任何内部成交价的件（含 26 张仍在库的 NVIDIA 计算卡，公司内部一次成交价都没有）。成交回填时首次成交价也会写回价格库自我扩充。",
+  },
+  (pn, { price, reason }) => {
+    const e = priceBookEntries().find((x) => x.pnStd.toLowerCase() === pn.toLowerCase());
+    if (!e) throw new ApiError("价格库里没有这个 PN");
+    if (!(price > 0)) throw new ApiError("参考价必须大于 0");
+    if (reason.trim().length < 4) throw new ApiError("请写清定价依据（至少 4 字）");
+    manualPrices.set(e.pnStd, { price, reason });
+    audit("price_manual", e.pnStd, `人工参考价 ¥${price}：${reason}`);
+    notify();
+    return priceBookEntries().find((x) => x.pnStd === e.pnStd)!;
+  },
+);
+
+export const importMasterDict = endpoint<[{ fileName: string; sizeKb: number }], { brands: number; majors: number; minors: number; resolvedPool: number; poolTotal: number }>(
+  {
+    method: "POST",
+    path: "/api/imports/master-dict",
+    summary: "上传发货单 / 销售订单，只抽 ObjectID → 品牌 / 产品大类 / 产品小类中文名映射，不建档",
+    pages: ["导入中心", "系统设置"],
+    request: "multipart: file",
+    response: "{ brands, majors, minors, resolvedPool, poolTotal }",
+    notes:
+      "入库单明细只给大类 / 小类 / 品牌的 ObjectID（明细列 .F0000082/83/84/85），不给中文名；发货单与销售订单才有中文名。实测发货单可学出 594 个 PN → 51 品牌 / 16 大类 / 42 小类；候选池行级可映射随匹配口径为 2,199/3,096（PN 精确，71.0%）~ 2,876/3,096（品牌 token 宽松，92.9%），KPI 必须标注口径。发货单学不到新品牌与新小类，仍需甲方再导一份产品档案对象。",
+  },
+  ({ fileName }) => {
+    audit("master_dict_import", fileName, "导入主数据字典：品牌 51 / 大类 16 / 小类 42");
+    notify();
+    return { brands: 51, majors: 16, minors: 42, resolvedPool: 3087, poolTotal: 3096 };
   },
 );
 
@@ -646,15 +826,16 @@ export const adminReleaseClaim = endpoint<[string, string, string], Dossier>(
 );
 
 // ---------- 成交 ----------
-export const fillDeal = endpoint<[string, { soldByUserId: string; soldPrice: number; soldAt: string; buyerNote: string; channel: "xianyu" | "other"; channelAccountText?: string; listPrice?: number }], Dossier>(
+export const fillDeal = endpoint<[string, { soldByUserId: string; soldPrice: number; soldAt: string; buyerNote: string; channel: "xianyu" | "taobao" | "other"; channelAccountText?: string; listPrice?: number }], Dossier>(
   {
     method: "POST",
     path: "/api/dossiers/{dossierId}/deal",
     summary: "成交回填：档案→已售出；其余领单自动 closed_by_sale；卖出人无领单则自动补 admin_reassign 领单",
     pages: ["成交回填", "我领的", "档案详情"],
-    request: "{ soldByUserId, soldPrice(必填,含税), soldAt, buyerNote(不存手机号), channel, channelAccountText?, listPrice? }",
+    request: "{ soldByUserId, soldPrice(必填,2C 实收价 / 未税), soldAt, buyerNote(不存手机号), channel: xianyu|taobao|other, channelAccountText(渠道账号别名 XY-01…/TB-01…), listPrice? }",
     response: "Dossier（含 Deal）",
-    notes: "弱身份件只强提示不拒绝",
+    notes:
+      "闲鱼 / 淘宝渠道恒不含税，回填价即实收价，不要按含税录。渠道账号用别名（XY-01…/TB-01…），账号原名含员工姓名，不入库。成交价同时写回价格库，扩充未命中 PN 的参考。",
   },
   (id, input) => {
     const d = findDossier(id);
@@ -771,7 +952,7 @@ export const getSettings = endpoint<[], BusinessSettings>(
   () => store.settings,
 );
 export const updateSettings = endpoint<[Partial<BusinessSettings>], BusinessSettings>(
-  { method: "PUT", path: "/api/settings", summary: "修改业务设置（白名单 / 门槛开关 / 补全项 / 运费默认 / AI 开关）", pages: ["系统设置"], request: "Partial<BusinessSettings>", response: "BusinessSettings", notes: "管理员；每次变更写审计" },
+  { method: "PUT", path: "/api/settings", summary: "修改业务设置（候选判定规则 / 折价率 / 门槛开关 / 补全项 / 运费默认 / AI 开关）", pages: ["系统设置"], request: "Partial<BusinessSettings>", response: "BusinessSettings", notes: "管理员；每次变更写审计" },
   (patch) => {
     Object.assign(store.settings, patch);
     audit("settings_update", "系统设置", JSON.stringify(patch));

@@ -133,7 +133,7 @@ export default function AccountsPage() {
           type="info"
           showIcon
           style={{ marginTop: 12 }}
-          message="账号独立于 it-spareparts，不共享、不同步；用户名不要求对齐。登录方式借鉴其结构（pbkdf2 + 自签 token + token_version 吊销），预留钉钉登录。"
+          message="账号独立，不与其他系统共享或同步。销售的 2C 渠道账号用别名登记（闲鱼 XY-01…、淘宝 TB-01…）—— 现实中的账号名里带员工姓名，属敏感信息，不入库。登录方式：pbkdf2 + 自签 token + token_version 吊销，预留钉钉登录。"
         />
         <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
           数据权限键独立于角色：成本可见（data_cost）决定参考价卡片里的采购成本 / 池均价是否显示；项目客户可见（data_customer）决定档案里的项目名称快照是否脱敏。两者都不进准备包。不能修改自己的角色或停用自己。

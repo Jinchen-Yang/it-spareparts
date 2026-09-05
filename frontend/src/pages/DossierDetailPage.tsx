@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { adminReleaseClaim, cancelDeal, claimDossier, getDossier, reclassify, removeAttachment, reopenDossier, terminateDossier, upgradeIdentity, voidDossier, withdrawClaim } from "../api";
 import { useCurrentUser, useQuery } from "../api/useStore";
 import { CHECKLIST_LABEL, PROVENANCE_LABEL, TERMINAL_REASON_LABEL, type Claim, type Dossier, type ProvenanceKind, type TerminalReason } from "../domain/types";
-import { ClaimStatusTag, ClaimantChips, CompletenessTags, IdentityText, KV, PageHeader, PriceRefCard, ProvenanceTag, StatusBadge, Thumb, fmtMoney } from "../components/common";
+import { ClaimStatusTag, ClaimantChips, CompletenessTags, IdentityText, KV, PageHeader, PriceRefCard, ProvenanceTag, StatusBadge, Thumb, fmtMoney, RepairabilityTag } from "../components/common";
 import { DealModal } from "./MyClaimsPage";
 import { COLORS } from "../theme";
 
@@ -98,9 +98,9 @@ export default function DossierDetailPage() {
             <StatusBadge status={d.status} />
             <IdentityText d={d} />
             <ProvenanceTag kind={d.provenanceKind} />
-            {d.sourceQtyTotal > 1 && <Tag>数量 {d.sourceQtyTotal} 拆第 {d.sourceQtySplitIndex} 件</Tag>}
+            <RepairabilityTag location={d.h3Location} />
             {d.generation > 1 && <Tag color="purple">第 {d.generation} 代</Tag>}
-            {d.ownershipStatus === "unknown" && <Tag color="gold">换货件，所有权待确认</Tag>}
+            {d.priceRef?.matched === false && <Tag color="red">无参考价</Tag>}
             {d.status === "closed" && d.terminalReason && <Tag color="red">{TERMINAL_REASON_LABEL[d.terminalReason]}</Tag>}
           </Space>
         }
@@ -126,7 +126,7 @@ export default function DossierDetailPage() {
                 label: "概览",
                 children: (
                   <Space direction="vertical" size={12} style={{ width: "100%" }}>
-                    <Card size="small" title="型号身份快照（来自 it-spareparts，只读）" extra={d.part && <span className="muted" style={{ fontSize: 12 }}>as of {d.part.asOf} · {d.part.resolveReason === "exact" ? "精确匹配" : "近似匹配"}</span>}>
+                    <Card size="small" title="型号身份快照（主数据字典，只读）" extra={d.part && <span className="muted" style={{ fontSize: 12 }}>as of {d.part.asOf} · {d.part.resolveReason === "exact" ? "精确匹配" : "近似匹配"}</span>}>
                       {d.part ? (
                         <KV items={[["标准 PN", <span className="mono">{d.part.pnStd}</span>], ["原始 PN", <span className="mono">{d.pnRaw}</span>], ["描述", d.part.description], ["品牌 / 品类", `${d.part.brand} · ${d.part.categoryMajor} / ${d.part.categoryMinor}`], ["规格", Object.entries(d.part.specs).map(([k, v]) => `${k}: ${v}`).join("，")]]} />
                       ) : (
@@ -134,7 +134,15 @@ export default function DossierDetailPage() {
                       )}
                     </Card>
                     <Card size="small" title="氚云原值（只读）">
-                      <KV items={[["测试结果", d.h3TestResult], ["故障现象", d.h3FaultDesc || "—"], ["入库日期 / 库位", `${d.h3InboundDate} · ${d.h3Location}`], ["氚云采购单价 / 销售单价", `${fmtMoney(d.h3PurchaseUnitPrice)} / ${fmtMoney(d.h3SalesUnitPrice)}（税基未知，仅旁证）`]]} />
+                      <KV
+                        items={[
+                          ["测试结果", <Space size={6}>{d.h3TestResult}{d.h3TestResult === "成品" && <span className="muted" style={{ fontSize: 12 }}>（候选池 94.6% 的件测试结果都是「成品」，处置结论看库位）</span>}</Space>],
+                          ["故障现象", d.h3FaultDesc || <span className="muted">源系统未记录（真实数据里 98.8% 为空，文案与成色只能靠检测记录）</span>],
+                          ["入库日期", d.h3InboundDate],
+                          ["入库仓库 / 库位", <Space size={6}><span>{d.h3Warehouse || "—"}</span><span className="mono">{d.h3Location || "—"}</span><RepairabilityTag location={d.h3Location} size="small" /></Space>],
+                          ["氚云自带价格", <span className="muted">采购单价 104/52,119 非空且值全为 0、销售单价只覆盖销售退货 491 行 → 不作价格旁证{d.h3SalesUnitPrice ? `（本件销售退货原价 ${fmtMoney(d.h3SalesUnitPrice)}）` : ""}</span>],
+                        ]}
+                      />
                     </Card>
                     <Card size="small" title="来源凭证（对内）" extra={<span className="muted" style={{ fontSize: 12 }}>准备包只带对外摘要</span>}>
                       <KV
@@ -247,10 +255,10 @@ export default function DossierDetailPage() {
                 children: d.deal ? (
                   <Card size="small" title={`成交记录 ${d.deal.dealNo}`} extra={<Tag color={d.deal.status === "sold" ? "green" : "red"}>{d.deal.status === "sold" ? "已售出" : "已撤销"}</Tag>}>
                     <Descriptions size="small" column={2} items={[
-                      { label: "成交价（含税，买家实付）", children: fmtMoney(d.deal.soldPrice) },
+                      { label: "成交价（未税实收，买家实付）", children: fmtMoney(d.deal.soldPrice) },
                       { label: "成交日期", children: d.deal.soldAt },
                       { label: "卖出人", children: d.deal.soldByName },
-                      { label: "渠道 / 账号", children: `${d.deal.channel === "xianyu" ? "闲鱼" : "其他"}${d.deal.channelAccountText ? " · " + d.deal.channelAccountText : ""}` },
+                      { label: "渠道 / 账号", children: `${d.deal.channel === "xianyu" ? "闲鱼" : d.deal.channel === "taobao" ? "淘宝" : "其他"}${d.deal.channelAccountText ? " · 渠道号 " + d.deal.channelAccountText : ""}` },
                       { label: "当时挂价", children: fmtMoney(d.deal.listPrice) },
                       { label: "买家摘要", children: d.deal.buyerNote },
                       { label: "回填", children: `${d.deal.filledBy} · ${fmt(d.deal.filledAt)}` },
@@ -278,7 +286,7 @@ export default function DossierDetailPage() {
 
       {dealOpen && <DealModal d={d} onClose={() => setDealOpen(false)} />}
       <Modal open={snModal} title="补录 SN（身份升级）" okText="升级身份" cancelText="取消" onCancel={() => setSnModal(false)} onOk={() => run(upgradeIdentity(d.dossierId, { sn }), "身份已升级").then(() => setSnModal(false))}>
-        <p className="muted">当前：{d.identityKind} · {d.identityKey}。只允许 内部件号 → 自贴码 → SN 单向升级，旧键留作可扫码别名；活动档案身份键唯一。</p>
+        <p className="muted">当前：{d.identityKind} · {d.identityKey}。只允许 内部件号 → SN 单向升级；自贴码与 SN 不一致时置 identity_conflict 交人工（实测 SN == 自贴码 52,111/52,119 = 99.98%）。注意身份键<b>不唯一</b>：约 850 个 SN 在入库单里重复出现（同件多次进出），同 SN 允许多条活动档案，系统只提示不拦。</p>
         <Input placeholder="输入实物标签上的 SN" value={sn} onChange={(e) => setSn(e.target.value)} />
       </Modal>
       <Modal open={provModal} title="改判来源类型" okText="改判" cancelText="取消" onCancel={() => setProvModal(false)} onOk={() => prov && run(reclassify(d.dossierId, prov, provReason || "人工改判"), "已改判").then(() => setProvModal(false))}>

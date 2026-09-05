@@ -1,13 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Alert, App, Button, Card, Checkbox, Input, InputNumber, Radio, Space, Switch, Table, Tag, TimePicker, Typography } from "antd";
+import { Alert, App, Button, Card, Checkbox, Input, InputNumber, Radio, Select, Space, Switch, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import dayjs from "dayjs";
 import { getSettings, listAudit, updateSettings } from "../api";
 import { useQuery } from "../api/useStore";
-import { PROVENANCE_LABEL, type AuditLog, type BusinessSettings, type ProvenanceKind } from "../domain/types";
+import { type AuditLog, type BusinessSettings } from "../domain/types";
 import { PageHeader, StageTag } from "../components/common";
-
-const PROVENANCE_KINDS = Object.keys(PROVENANCE_LABEL) as ProvenanceKind[];
 
 type CompletenessItem = BusinessSettings["completenessItems"][number];
 const COMPLETENESS_OPTIONS: { value: CompletenessItem; label: string }[] = [
@@ -37,7 +34,33 @@ function fmtTime(iso: string): string {
 }
 
 function cloneSettings(s: BusinessSettings): BusinessSettings {
-  return { ...s, provenanceWhitelist: [...s.provenanceWhitelist], completenessItems: [...s.completenessItems] };
+  return {
+    ...s,
+    candidateRules: {
+      ...s.candidateRules,
+      testResults: [...s.candidateRules.testResults],
+      warehouses: [...s.candidateRules.warehouses],
+      locationKeywords: [...s.candidateRules.locationKeywords],
+    },
+    discountRates: { ...s.discountRates },
+    completenessItems: [...s.completenessItems],
+  };
+}
+
+/** 三路信号各是一组可自由增删的 tag，甲方改库位命名不需要改代码。 */
+function RuleTags({ value, onChange, placeholder }: { value: string[]; onChange: (v: string[]) => void; placeholder: string }) {
+  return (
+    <Select
+      mode="tags"
+      value={value}
+      onChange={onChange}
+      placeholder={placeholder}
+      style={{ minWidth: 320 }}
+      tokenSeparators={[",", "，", " "]}
+      open={false}
+      suffixIcon={null}
+    />
+  );
 }
 
 export default function SettingsPage() {
@@ -98,7 +121,7 @@ export default function SettingsPage() {
         title="系统设置"
         sub={
           <span>
-            管理员：来源白名单、可配置门槛、补全项、上架默认值与 AI 开关；每次变更写审计
+            管理员：候选判定规则、折价率、可配置门槛、补全项、上架默认值与 AI 开关；每次变更写审计
             <StageTag stage="M0" />
           </span>
         }
@@ -106,16 +129,90 @@ export default function SettingsPage() {
       />
       {settings.error && <Alert type="error" showIcon message={settings.error} style={{ marginBottom: 12 }} />}
 
-      <Card size="small" title="来源白名单" loading={!draft && settings.loading} style={{ marginBottom: 12 }}>
+      <Card size="small" title="候选判定规则（三路信号，任一命中即候选）" loading={!draft && settings.loading} style={{ marginBottom: 12 }}>
         {draft && (
           <>
-            <Checkbox.Group<ProvenanceKind>
-              value={draft.provenanceWhitelist}
-              onChange={(v) => patch({ provenanceWhitelist: v })}
-              options={PROVENANCE_KINDS.map((k) => ({ value: k, label: PROVENANCE_LABEL[k] }))}
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="真正把件标成「不可卖修」的是库位，不是测试结果"
+              description="实测 2026-03~09（C 信号全集口径，未过滤数据状态）：测试结果∈{坏品,废品} 命中 191 行、仓库∈{坏品仓,废品仓} 命中 186 行，而库位含「不可维修 / 尸体 / 坏件 / 报废」命中 2,943 行 —— 其中 2,930 行测试结果仍写「成品」。三者并集且数据状态=已生效 = 3,096 件候选池，池内 2,929 件只靠库位命中。"
+            />
+            <SettingRow
+              label="信号 A：测试结果"
+              desc="备件明细.测试结果 命中任一值即候选。实测取值只有 成品 / 坏品 / 废品 三种。"
+              ref3="A∪B∪C 的 A"
+              control={
+                <RuleTags
+                  value={draft.candidateRules.testResults}
+                  onChange={(v) => patch({ candidateRules: { ...draft.candidateRules, testResults: v } })}
+                  placeholder="坏品、废品"
+                />
+              }
+            />
+            <SettingRow
+              label="信号 B：仓库"
+              desc="备件明细.入库仓库名 命中任一值即候选。实测该信号完全被 A 覆盖（B 但不在 A 的行数为 0）。"
+              ref3="A∪B∪C 的 B"
+              control={
+                <RuleTags
+                  value={draft.candidateRules.warehouses}
+                  onChange={(v) => patch({ candidateRules: { ...draft.candidateRules, warehouses: v } })}
+                  placeholder="门头沟坏品仓、门头沟废品仓"
+                />
+              }
+            />
+            <SettingRow
+              label="信号 C：库位关键词"
+              desc="备件明细.库位名 含任一子串即候选，也是「可维修性」标签的判据。实测库位共 166 个取值，只有 5 个属于这一类（候选池口径；C 信号全集口径下「硬盘不可维修-1」为 2,773）：硬盘不可维修-1 (2,772)、坏件 (69)、SSD固态报废 (48)、卡不可维修 (27)、尸体卡 (26)。仓库新起一个语义等价但字面不同的库位名会被静默漏掉，需配合「未知库位」清单。"
+              ref3="A∪B∪C 的 C（占候选池 95%）"
+              control={
+                <RuleTags
+                  value={draft.candidateRules.locationKeywords}
+                  onChange={(v) => patch({ candidateRules: { ...draft.candidateRules, locationKeywords: v } })}
+                  placeholder="不可维修、尸体、坏件、报废"
+                />
+              }
+            />
+            <SettingRow
+              label="只认这个数据状态"
+              desc="单头 Status 必须等于该值才建档。坏件类单据在氚云被撤销重录是常态（坏件子集非已生效占 12.6%，全量只有 1.4%），预检会列出被排除的单号。"
+              control={
+                <Input
+                  style={{ width: 160 }}
+                  value={draft.candidateRules.requireDataStatus}
+                  onChange={(e) => patch({ candidateRules: { ...draft.candidateRules, requireDataStatus: e.target.value } })}
+                />
+              }
             />
             <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
-              导入预览默认勾选这些来源；口述四类（坏件 / 有问题的货 / 换货 / 退货）为默认值，采购入库坏品默认不勾（应退供应商）。白名单只影响默认勾选，数据管理员仍可逐行取消。
+              规则只影响导入预检的默认勾选与候选理由，数据管理员仍可逐行取消或加选；入库类别（维保拆旧返件 / 其他入库 / 销售退货）只作分组标签，不再作白名单。
+            </div>
+          </>
+        )}
+      </Card>
+
+      <Card size="small" title="成色折价率（挂价建议用，不写死在前端）" loading={!draft && settings.loading} style={{ marginBottom: 12 }}>
+        {draft && (
+          <>
+            <SettingRow
+              label="功能件折价率"
+              desc="相对参考成交价的折扣。注意：参考价本身绝大多数已经是闲鱼 / 淘宝 2C 成交价（按行数 89.3%、按金额 98.9%），这里只折成色，不要再折一次渠道。"
+              control={<InputNumber min={0} max={1} step={0.05} value={draft.discountRates.functional} onChange={(v) => patch({ discountRates: { ...draft.discountRates, functional: v ?? 0.4 } })} />}
+            />
+            <SettingRow
+              label="故障件折价率"
+              desc="不可维修库位的件默认走这一档。"
+              control={<InputNumber min={0} max={1} step={0.05} value={draft.discountRates.faulty} onChange={(v) => patch({ discountRates: { ...draft.discountRates, faulty: v ?? 0.25 } })} />}
+            />
+            <SettingRow
+              label="配件级折价率"
+              desc="只能拆件 / 论斤处置的件（废品仓）。"
+              control={<InputNumber min={0} max={1} step={0.05} value={draft.discountRates.partsOnly} onChange={(v) => patch({ discountRates: { ...draft.discountRates, partsOnly: v ?? 0.15 } })} />}
+            />
+            <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
+              这三个系数目前没有实测数据支撑，需要用真实 2C 流水校准后再改；在校准完成前，统计页的「预估回收金额」只作量级参考。
             </div>
           </>
         )}
@@ -213,18 +310,9 @@ export default function SettingsPage() {
               }
             />
             <SettingRow
-              label="参考价刷新时间"
-              desc="每晚按型号去重刷新 it-spareparts 挂价参考快照；参考账号 token 失效时告警。"
-              control={
-                <TimePicker
-                  format="HH:mm"
-                  allowClear={false}
-                  value={dayjs(draft.priceRefreshTime, "HH:mm")}
-                  onChange={(v) => {
-                    if (v) patch({ priceRefreshTime: v.format("HH:mm") });
-                  }}
-                />
-              }
+              label="参考价重算"
+              desc="v0.5 不再有夜间定时任务：参考价改为「价格库版本变化时本地重算」—— 上传新的销售订单价格库即触发一次同步重算，按 pn_std 去重、只重算受影响的档案，旧快照不覆盖。M0 无任何外部调用。"
+              control={<Tag color="default">上传触发 · 非定时任务</Tag>}
             />
           </>
         )}

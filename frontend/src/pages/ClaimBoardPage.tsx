@@ -5,7 +5,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { claimDossier, listDossiers } from "../api";
 import { useCurrentUser, useQuery } from "../api/useStore";
 import type { Dossier } from "../domain/types";
-import { ClaimantChips, IdentityText, PageHeader, ProvenanceTag, StageTag, fmtMoney } from "../components/common";
+import { ClaimantChips, IdentityText, PageHeader, ProvenanceTag, StageTag, fmtMoney, RepairabilityTag } from "../components/common";
 import { COLORS } from "../theme";
 
 function refPrice(d: Dossier): number | null {
@@ -86,7 +86,10 @@ export default function ClaimBoardPage() {
               cover={
                 <div style={{ height: 120, background: main?.swatch ?? "var(--c-inset)", borderRadius: "12px 12px 0 0", position: "relative" }}>
                   <div style={{ position: "absolute", left: 10, top: 8 }}>
-                    <ProvenanceTag kind={d.provenanceKind} />
+                    <Space size={4}>
+                      <ProvenanceTag kind={d.provenanceKind} />
+                      <RepairabilityTag location={d.h3Location} size="small" />
+                    </Space>
                   </div>
                   {same > 1 && (
                     <Tag style={{ position: "absolute", right: 8, top: 8 }} color="blue">
@@ -107,8 +110,8 @@ export default function ClaimBoardPage() {
                 <IdentityText d={d} />
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", margin: "4px 0" }}>
-                <span className="muted" style={{ fontSize: 12 }}>2B 参考售价</span>
-                <Tooltip title="it-spareparts 30 天参考售价（含税）；参考不等于挂价">
+                <span className="muted" style={{ fontSize: 12 }}>参考成交价</span>
+                <Tooltip title="公司销售订单价格库同 PN 成交中位价（未税）。按行数 89.3%、按金额 98.9% 来自闲鱼 / 淘宝 2C 成交；参考不等于挂价，也不要再打一次渠道折">
                   <span style={{ fontWeight: 600, color: COLORS.accentStrong }}>{fmtMoney(p)}</span>
                 </Tooltip>
               </div>

@@ -36,9 +36,9 @@ export default function StatsPage() {
     { title: "在册", dataIndex: "inStock", width: 80, align: "right" },
     { title: "已售", dataIndex: "sold", width: 80, align: "right" },
     { title: "平均成交价", dataIndex: "avgSold", width: 120, align: "right", render: (v: number | null) => fmtMoney(v) },
-    { title: "2B 参考售价", dataIndex: "refSale", width: 120, align: "right", render: (v: number | null) => fmtMoney(v) },
+    { title: "参考成交价", dataIndex: "refSale", width: 120, align: "right", render: (v: number | null) => fmtMoney(v) },
     {
-      title: "成交价 / 2B 参考",
+      title: "成交价 / 参考价",
       key: "discount",
       width: 140,
       align: "right",
@@ -105,7 +105,7 @@ export default function StatsPage() {
         <Card
           size="small"
           title="按型号"
-          extra={<span className="muted" style={{ fontSize: 12 }}>「成交价 / 2B 参考」= 平均成交价 ÷ it-spareparts 2B 参考售价，即折扣率展示；两者缺一则不算</span>}
+          extra={<span className="muted" style={{ fontSize: 12 }}>「成交价 / 参考价」= 平均成交价 ÷ 公司销售订单价格库同 PN 成交中位价；参考价缺失（候选池 50.4% 未命中）则不算</span>}
         >
           <Table<PartRow> size="small" rowKey="pnStd" loading={stats.loading} columns={partCols} dataSource={s?.byPart ?? []} pagination={{ pageSize: 15, showSizeChanger: false }} />
         </Card>
