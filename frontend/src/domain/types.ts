@@ -99,6 +99,12 @@ export function repairabilityReason(location: string | null | undefined): string
  *  - **大小写混排**：`02312RBV al15seb120n`；
  *  - **首尾与内部多余空白**：`ST1200MM0009  V0230U2000000000`。
  * 只做「可逆归一」：不切分「PN + 固件版本」这类多段值（是否切分属 03 N7 待裁决）。
+ *
+ * **归一化之后必须整值精确相等，绝不允许子串匹配。** 真实数据里有 230 行产品名称是
+ * `ST1200MM0009 V0230U2000000000 1XH200-003`（希捷 1.2T 硬盘，尾缀含 `1XH200`）。
+ * 任何 `includes("H200")` 式的规则都会把这 230 块盘认成 NVIDIA H200 计算卡——
+ * 一次子串误配就是把 ¥285 的硬盘按六位数定价，或者反过来。
+ * 见 `docs/04-真实样表验证报告.md` §12.3。
  */
 export function normalizePn(raw: string | null | undefined): string {
   return (raw ?? "")
