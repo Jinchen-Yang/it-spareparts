@@ -10,6 +10,8 @@
 全部要求。改页面时同步维护 `endpoint({...})` 登记，然后 `cd frontend && npm run api-contract`。
 在业务方明确说"按这个契约开始做后端"之前，不要在本仓库生成后端代码。前端约定见 `frontend/README.md`。
 
+服务器环境、工作流红线、项目状态快照与接手指引见 [`docs/handoff/`](docs/handoff/README.md)（新机器/新 AI 接手先读）；零基础业务导览（术语表）在 [`docs/onboarding/index.html`](docs/onboarding/index.html)。
+
 ## 必读文档（按顺序）
 
 1. `docs/01-业务建模.md` — 业务版图、术语表、角色、端到端主流程、单件档案状态机、领单规则、系统边界
