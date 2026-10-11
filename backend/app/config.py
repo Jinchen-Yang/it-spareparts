@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     vision_model_name: str = ""
     vision_model_api_key: SecretStr = SecretStr("")
     vision_model_base_url: str = ""
+    vision_model_timeout_seconds: float = Field(default=45, ge=1, le=45)
     search_model_provider: str = ""
     search_model_name: str = ""
     search_model_api_key: SecretStr = SecretStr("")

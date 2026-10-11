@@ -8,12 +8,12 @@ export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
 
 export const signUpload = endpoint(
-  { method: "POST", path: "/api/uploads/sign", summary: "获取单张图片的 OSS 直传签名", pages: ["PN 详情", "批量上传"], request: "{ filename, bytes, content_type }", response: "UploadTicket { upload_id, method, url, fields, headers, expires_at, max_bytes }", notes: "JPEG / PNG / WebP，单张最多 20 MiB；浏览器直传，不向 OSS 附带系统 cookie 或 CSRF 令牌。" },
+  { method: "POST", path: "/api/uploads/sign", summary: "获取单张图片的 OSS 直传签名", pages: ["PN 详情", "批量上传", "手机拍照建档"], request: "{ filename, bytes, content_type }", response: "UploadTicket { upload_id, method, url, fields, headers, expires_at, max_bytes }", notes: "JPEG / PNG / WebP，单张最多 20 MiB；浏览器直传，不向 OSS 附带系统 cookie 或 CSRF 令牌。" },
   (input: { filename: string; bytes: number; content_type: string }, signal?: AbortSignal) => request<UploadTicket>("/api/uploads/sign", { method: "POST", body: input, signal }),
 );
 
 export const registerImage = endpoint(
-  { method: "POST", path: "/api/images", summary: "OSS 上传完成后登记到 PN 图集", pages: ["PN 详情", "批量上传"], request: "{ upload_id, pn_id, source: phone|upload, is_defect? }", response: "ImageRegistration { image, duplicate, restored, gallery_revision }", notes: "新建 201；去重或恢复 200。同 PN 内按文件内容去重，上传成功后才能登记；登记失败可使用原 upload_id 重试。" },
+  { method: "POST", path: "/api/images", summary: "OSS 上传完成后登记到 PN 图集", pages: ["PN 详情", "批量上传", "手机拍照建档"], request: "{ upload_id, pn_id, source: phone|upload, is_defect? }", response: "ImageRegistration { image, duplicate, restored, gallery_revision }", notes: "新建 201；去重或恢复 200。同 PN 内按文件内容去重，上传成功后才能登记；登记失败可使用原 upload_id 重试。" },
   (input: { upload_id: string; pn_id: string; source: "phone" | "upload"; is_defect?: boolean }, signal?: AbortSignal) => request<ImageRegistration>("/api/images", { method: "POST", body: input, signal }),
 );
 

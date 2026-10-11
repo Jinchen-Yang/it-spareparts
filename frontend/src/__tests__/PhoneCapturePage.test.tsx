@@ -1,0 +1,187 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
+import { ConfigProvider } from "antd";
+import zhCN from "antd/locale/zh_CN";
+import { MemoryRouter } from "react-router-dom";
+import PhoneCapturePage from "../pages/PhoneCapturePage";
+import { compressPhonePhoto } from "../capture/compressPhonePhoto";
+import { onUnauthorized, setCsrfToken, type Pn } from "../api";
+import type { ImageRegistration, PnImage, UploadTicket } from "../api/images";
+
+vi.mock("../capture/compressPhonePhoto", () => ({
+  compressPhonePhoto: vi.fn(async (file: File) => new File(["compressed-jpeg"], file.name.replace(/\.[^.]*$/, ".jpg"), { type: "image/jpeg" })),
+}));
+
+const mainImage: PnImage = {
+  id: "image-existing", pn_id: "pn-existing", url: "https://images.invalid/original/existing.jpg",
+  thumb_url: "https://images.invalid/thumb/existing.webp", width: 800, height: 600, bytes: 100,
+  content_type: "image/jpeg", source: "upload", status: "gallery", sort_order: 0, is_defect: false,
+  thumbnail_status: "ready", created_at: "2026-10-11T00:00:00Z",
+};
+
+const existingPn: Pn = {
+  id: "pn-existing", pn_norm: "H3C-PN-001", pn_display: "H3C-PN-001", source: "self", fill_status: "confirmed",
+  confidence: null, brand: "新华三", category_major: "存储", category_minor: "硬盘", summary: "用于核对贴码照片的已有商品资料",
+  specs: {}, has_image: true, main_image: mainImage, gallery_revision: 1, images: [mainImage], candidates: [],
+  created_at: "2026-10-11T00:00:00Z", updated_at: "2026-10-11T00:00:00Z", skus: [],
+};
+
+interface RegistrationInput { upload_id: string; pn_id: string; source: "phone"; is_defect?: boolean }
+
+function json(value: unknown, status = 200) {
+  return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+}
+
+function uploadTicket(number: number): UploadTicket {
+  return {
+    upload_id: `phone-upload-${number}`, method: "POST", url: `https://uploads.invalid/phone-${number}`,
+    fields: { key: `temporary/phone-${number}`, policy: "offline-policy", signature: "offline-signature" }, headers: {},
+    expires_at: "2099-01-01T00:00:00Z", max_bytes: 20 * 1024 * 1024,
+  };
+}
+
+function registered(body: RegistrationInput): ImageRegistration {
+  return {
+    image: { ...mainImage, id: `image-${body.upload_id}`, pn_id: body.pn_id, source: "phone", thumbnail_status: "pending", thumb_url: null },
+    duplicate: false, restored: false, gallery_revision: 2,
+  };
+}
+
+function renderCapture() {
+  return render(<ConfigProvider locale={zhCN} theme={{ token: { motion: false } }}><MemoryRouter initialEntries={["/m/capture"]}><PhoneCapturePage /></MemoryRouter></ConfigProvider>);
+}
+
+function choosePhoto(label: string, name: string) {
+  const input = screen.getByLabelText(label) as HTMLInputElement;
+  fireEvent.change(input, { target: { files: [new File([`original-${name}`], name, { type: "image/jpeg" })] } });
+  return input;
+}
+
+beforeEach(() => {
+  configure({ asyncUtilTimeout: 10_000 });
+  setCsrfToken("offline-phone-csrf");
+  vi.mocked(compressPhonePhoto).mockClear();
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
+    matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(),
+    addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+  })));
+  const computedStyle = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element) => computedStyle(element));
+  const NativeURL = URL;
+  vi.stubGlobal("URL", class extends NativeURL {
+    static createObjectURL = vi.fn(() => "blob:offline-phone-preview");
+    static revokeObjectURL = vi.fn();
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  setCsrfToken(null);
+  onUnauthorized(null);
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("手机拍照建档页面", () => {
+  it("核对已有 PN 后才登记贴码照，单张相机输入可连续拍两面，拍另一个 PN 清除旧确认", async () => {
+    let signed = 0;
+    const registrations: RegistrationInput[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/uploads/sign" && init?.method === "POST") return json(uploadTicket(++signed));
+      if (path.startsWith("https://uploads.invalid/") && init?.method === "POST") return new Response(null, { status: 204 });
+      if (path === "/api/recognize" && init?.method === "POST") return json({ candidates: [{ raw_pn: "H3C-PN-001", pn_norm: "H3C-PN-001", confidence: 0.98, pn: existingPn }] });
+      if (path === "/api/pn/pn-existing" && init?.method === "GET") return json(existingPn);
+      if (path === "/api/images" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as RegistrationInput;
+        registrations.push(body);
+        return json(registered(body), 201);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderCapture();
+    const labelInput = choosePhoto("拍摄贴码照片", "贴码.jpg");
+    expect(labelInput.getAttribute("capture")).toBe("environment");
+    expect(labelInput.multiple).toBe(false);
+    const candidates = await screen.findByRole("list", { name: "识别出的 PN 候选" });
+    expect(registrations).toHaveLength(0);
+    fireEvent.click(within(candidates).getByRole("button", { name: /H3C-PN-001/ }));
+    await screen.findByRole("heading", { name: "H3C-PN-001" });
+    expect(screen.getByText("新华三 · 存储 · 硬盘")).toBeTruthy();
+    expect(screen.getByAltText("H3C-PN-001 已有图片").getAttribute("src")).toBe(mainImage.thumb_url);
+    expect(screen.getByAltText("已有通用图片 1").getAttribute("src")).toBe(mainImage.thumb_url);
+    expect(registrations).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "确认是这个 PN，保存贴码照片" }));
+    await screen.findByText("贴码照片已加入这个 PN 的图集。");
+    expect(registrations).toEqual([{ upload_id: "phone-upload-1", pn_id: "pn-existing", source: "phone" }]);
+    const nextInput = screen.getByLabelText("拍摄下一面") as HTMLInputElement;
+    expect(nextInput.getAttribute("capture")).toBe("environment");
+    expect(nextInput.getAttribute("type")).toBe("file");
+    expect(nextInput.multiple).toBe(false);
+    choosePhoto("拍摄下一面", "正面.jpg");
+    await screen.findByText("已完成 1 次追加。");
+    expect(nextInput.value).toBe("");
+    expect(screen.getByLabelText("拍摄下一面")).toBe(nextInput);
+    choosePhoto("拍摄下一面", "背面.jpg");
+    await screen.findByText("已完成 2 次追加。");
+    expect(nextInput.value).toBe("");
+    expect(registrations.map(({ upload_id, pn_id, source }) => ({ upload_id, pn_id, source }))).toEqual([
+      { upload_id: "phone-upload-1", pn_id: "pn-existing", source: "phone" },
+      { upload_id: "phone-upload-2", pn_id: "pn-existing", source: "phone" },
+      { upload_id: "phone-upload-3", pn_id: "pn-existing", source: "phone" },
+    ]);
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/uploads/sign")).toHaveLength(3);
+    expect(fetchMock.mock.calls.filter(([path]) => String(path).startsWith("https://uploads.invalid/"))).toHaveLength(3);
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/recognize")).toHaveLength(1);
+    expect(compressPhonePhoto).toHaveBeenCalledTimes(3);
+    for (const [path, init] of fetchMock.mock.calls.filter(([path]) => path === "/api/images" || path === "/api/uploads/sign")) {
+      expect(new Headers(init?.headers).get("X-CSRF-Token"), String(path)).toBe("offline-phone-csrf");
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "拍另一个 PN" }));
+    await screen.findByRole("heading", { name: "拍清楚 PN 标签" });
+    expect(screen.queryByRole("heading", { name: "H3C-PN-001" })).toBeNull();
+    expect(screen.queryByLabelText("拍摄下一面")).toBeNull();
+    expect(screen.queryByText("已完成 2 次追加。")).toBeNull();
+    choosePhoto("拍摄贴码照片", "另一个零件.jpg");
+    await screen.findByRole("list", { name: "识别出的 PN 候选" });
+    expect(registrations).toHaveLength(3);
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/recognize")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "确认是这个 PN，保存贴码照片" })).toBeNull();
+  }, 60_000);
+
+  it("识别失败后手输新 PN，查无资料时仍需明确确认才新建并登记照片", async () => {
+    const newPn: Pn = { ...existingPn, id: "pn-new", pn_norm: "NEW-PN-42", pn_display: "NEW-PN-42", brand: null, has_image: false, main_image: null, images: [], fill_status: "pending" };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/uploads/sign") return json(uploadTicket(1));
+      if (path.startsWith("https://uploads.invalid/")) return new Response(null, { status: 204 });
+      if (path === "/api/recognize") return json({ detail: "识别服务暂不可用，请手动输入 PN" }, 503);
+      if (path === "/api/pn/lookup?raw=NEW-PN-42") return json({ detail: "未找到 PN" }, 404);
+      if (path === "/api/pn" && init?.method === "POST") return json(newPn, 201);
+      if (path === "/api/images" && init?.method === "POST") return json(registered(JSON.parse(String(init.body))), 201);
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderCapture();
+    choosePhoto("选择贴码照片", "新件贴码.jpg");
+    await screen.findByText("识别服务暂不可用，请手动输入 PN");
+    fireEvent.change(screen.getByLabelText("手动输入 PN"), { target: { value: " NEW-PN-42 " } });
+    fireEvent.click(screen.getByRole("button", { name: /查\s*找/ }));
+    await screen.findByRole("heading", { name: "NEW-PN-42" });
+    expect(screen.getByText("没有找到这个完整 PN。请确认标签上的编号无误，再新建并保存贴码照片。")).toBeTruthy();
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/pn" || path === "/api/images")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "确认新建这个 PN 并保存照片" }));
+    await screen.findByText("正在拍摄这个 PN");
+    const writes = fetchMock.mock.calls.filter(([path]) => path === "/api/pn" || path === "/api/images");
+    expect(writes.map(([path]) => path)).toEqual(["/api/pn", "/api/images"]);
+    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({ pn_display: "NEW-PN-42" });
+    expect(JSON.parse(String(writes[1][1]?.body))).toEqual({ upload_id: "phone-upload-1", pn_id: "pn-new", source: "phone" });
+    expect(screen.getByRole("link", { name: "查看 PN 图集" }).getAttribute("href")).toBe("/pn/pn-new");
+    expect(screen.getByLabelText("拍摄下一面")).toBeTruthy();
+  }, 60_000);
+});

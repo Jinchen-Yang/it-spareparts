@@ -6,6 +6,7 @@ export { ApiError, onUnauthorized, setCsrfToken } from "./client.ts";
 export type * from "./types.ts";
 export * from "./images.ts";
 export * from "./uploads.ts";
+export * from "./recognize.ts";
 export { CONTRACT, type EndpointSpec } from "./registry.ts";
 
 export const login = endpoint(
@@ -14,12 +15,12 @@ export const login = endpoint(
 );
 
 export const getSession = endpoint(
-  { method: "GET", path: "/api/auth/me", summary: "恢复当前登录状态", pages: ["登录", "商品列表", "PN 详情", "批量上传", "账号管理"], response: "Session { user, csrf_token }", notes: "401 时清除前端用户数据和 CSRF 令牌，返回登录页。" },
+  { method: "GET", path: "/api/auth/me", summary: "恢复当前登录状态", pages: ["登录", "商品列表", "PN 详情", "批量上传", "手机拍照建档", "账号管理"], response: "Session { user, csrf_token }", notes: "401 时清除前端用户数据和 CSRF 令牌，返回登录页。" },
   (signal?: AbortSignal) => request<Session>("/api/auth/me", { signal }),
 );
 
 export const logout = endpoint(
-  { method: "POST", path: "/api/auth/logout", summary: "注销当前会话", pages: ["商品列表", "PN 详情", "批量上传", "账号管理"], response: "204，无响应体", notes: "写请求携带 X-CSRF-Token；服务端清除会话 cookie。" },
+  { method: "POST", path: "/api/auth/logout", summary: "注销当前会话", pages: ["商品列表", "PN 详情", "批量上传", "手机拍照建档", "账号管理"], response: "204，无响应体", notes: "写请求携带 X-CSRF-Token；服务端清除会话 cookie。" },
   () => request<void>("/api/auth/logout", { method: "POST" }),
 );
 
@@ -35,13 +36,18 @@ export const listPn = endpoint(
 );
 
 export const getPn = endpoint(
-  { method: "GET", path: "/api/pn/{id}", summary: "读取 PN 详情、图库、候选图与好坏件描述", pages: ["PN 详情"], response: "Pn，含两个 SKU、images、candidates、main_image、gallery_revision", notes: "图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。" },
+  { method: "GET", path: "/api/pn/{id}", summary: "读取 PN 详情、图库、候选图与好坏件描述", pages: ["PN 详情", "手机拍照建档"], response: "Pn，含两个 SKU、images、candidates、main_image、gallery_revision", notes: "图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。" },
   (id: string, signal?: AbortSignal) => request<Pn>(`/api/pn/${encodeURIComponent(id)}`, { signal }),
 );
 
 export const createPn = endpoint(
-  { method: "POST", path: "/api/pn", summary: "确认新建 PN", pages: ["商品列表"], request: "{ pn_display }", response: "201，Pn", notes: "归一后精确去重；新建状态为待填，好坏件各一份零库存 SKU。" },
-  (pn_display: string) => request<Pn>("/api/pn", { method: "POST", body: { pn_display } }),
+  { method: "POST", path: "/api/pn", summary: "确认新建 PN", pages: ["商品列表", "手机拍照建档"], request: "{ pn_display }", response: "201，Pn", notes: "归一后精确去重；新建状态为待填，好坏件各一份零库存 SKU。" },
+  (pn_display: string, signal?: AbortSignal) => request<Pn>("/api/pn", { method: "POST", body: { pn_display }, signal }),
+);
+
+export const lookupPn = endpoint(
+  { method: "GET", path: "/api/pn/lookup", summary: "按完整 PN 精确查找已有资料", pages: ["手机拍照建档"], request: "query: raw", response: "Pn，未找到为 404", notes: "用于手动确认 PN 和并发新建冲突恢复。未找到才提供明确新建按钮；网络失败不会被当作新 PN。" },
+  (raw: string, signal?: AbortSignal) => request<Pn>(`/api/pn/lookup?raw=${encodeURIComponent(raw)}`, { signal }),
 );
 
 export const updatePn = endpoint(

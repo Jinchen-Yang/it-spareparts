@@ -42,6 +42,18 @@ beforeEach(() => {
 afterEach(() => { queues.splice(0).forEach((queue) => queue.dispose()); setCsrfToken(null); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("电脑批量上传队列", () => {
+  it("批量收集时不逐文件复制通知列表，分批匹配后完整保序", async () => {
+    transfers((names) => matchResponse(names));
+    const changed = vi.fn();
+    const queue = new BulkUploadQueue(changed);
+    queues.push(queue);
+    const ids = Array.from({ length: 1_000 }, (_, index) => queue.add(file(`${index}.jpg`)));
+    expect(changed).not.toHaveBeenCalled();
+    await queue.match(ids);
+    expect(changed).toHaveBeenCalledTimes(6);
+    expect(changed.mock.calls[5][0].map((item: BulkUploadItem) => item.name)).toEqual(Array.from({ length: 1_000 }, (_, index) => `${index}.jpg`));
+  });
+
   it("超过 200 个文件分批匹配，保留同名文件与路径，未匹配时不创建 PN 或上传", async () => {
     const mock = transfers((names) => matchResponse(names));
     const state = createQueue();
