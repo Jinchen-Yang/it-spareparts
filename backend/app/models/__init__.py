@@ -106,6 +106,7 @@ class SKU(Base):
     title: Mapped[str] = mapped_column(String(200), default="")
     description: Mapped[str] = mapped_column(Text, default="")
     qty_on_hand: Mapped[int] = mapped_column(Integer, default=0)
+    stock_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     desc_status: Mapped[str] = mapped_column(String(24), default="pending")
     desc_confidence: Mapped[float | None]
     pn: Mapped[PN] = relationship(back_populates="skus")
@@ -200,3 +201,7 @@ class AuditLog(Base):
     entity_id: Mapped[UUID]
     detail: Mapped[dict] = mapped_column(JSONB, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+# 独立模块避免图片、数量账的模型相互混杂。
+from app.inventory_models import ImportBatch, ImportRow, StockTxn  # noqa: E402, F401

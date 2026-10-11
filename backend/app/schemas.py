@@ -134,6 +134,7 @@ class SkuResponse(BaseModel):
     title: str
     description: str
     qty_on_hand: int
+    stock_revision: int
     desc_status: FillStatus
     desc_confidence: float | None
 
