@@ -3,7 +3,7 @@ import { changedSkuDescriptions } from "../pages/productDetailForm";
 import type { Sku } from "../api/types";
 
 const skus: Sku[] = (["good", "bad"] as const).map((grade) => ({
-  id: grade, pn_id: "pn", grade, title: "", description: "", qty_on_hand: 0, desc_status: "pending", desc_confidence: null,
+  id: grade, pn_id: "pn", grade, title: "", description: "", qty_on_hand: 0, stock_revision: 0, desc_status: "pending", desc_confidence: null,
 }));
 const draft = { good_title: "", good_description: "", bad_title: "", bad_description: "" };
 

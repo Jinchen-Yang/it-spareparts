@@ -11,7 +11,7 @@ const product: Pn = {
   id: "pn-1", pn_norm: "PN-001", pn_display: "PN-001", source: "self", fill_status: "pending", confidence: null,
   brand: "", category_major: "", category_minor: "", summary: "", specs: { 容量: "32 GB", 频率: 2400, 接口: { 类型: "DDR4", 通道: [1, 2] } }, has_image: false, main_image: null, gallery_revision: 0, images: [], candidates: [],
   created_at: "2026-10-11T00:00:00Z", updated_at: "2026-10-11T00:00:00Z",
-  skus: ["good", "bad"].map((grade) => ({ id: `sku-${grade}`, pn_id: "pn-1", grade: grade as "good" | "bad", title: "", description: "", qty_on_hand: 0, desc_status: "pending", desc_confidence: null })),
+  skus: ["good", "bad"].map((grade) => ({ id: `sku-${grade}`, pn_id: "pn-1", grade: grade as "good" | "bad", title: "", description: "", qty_on_hand: 0, stock_revision: 0, desc_status: "pending", desc_confidence: null })),
 };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 const session = () => json({ user, csrf_token: "offline-csrf" });

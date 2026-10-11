@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 24 个接口，涉及 8 个页面。
+共 40 个接口，涉及 10 个页面。
 
 ## 按接口
 
@@ -20,11 +20,27 @@
 | POST | `/api/pn/{id}/refill` | 请求补全 PN 资料并查找图片 | — | 202，{ job: ResearchJob, created, message } | 无请求体；同 PN 24 小时内复用已有任务，不支持强制绕过。新建 PN 会自动排队。 | PN 详情、手机商品 |
 | GET | `/api/pn/{id}/runs` | 查看 PN 最近补全任务及运行记录 | query: limit=20（1–100） | ResearchHistory { latest_job, runs, threshold } | 记录阈值、来源、实际生效和跳过字段、候选图片、节点过程及 token 用量。图片只展示 OSS 图库中的结果，不自动加载来源站图片。 | PN 详情、手机商品 |
 | GET | `/api/agent-runs/{id}` | 读取单次补全运行详情 | — | AgentRun { status, steps, result, models, cost_tokens, threshold, error } | — | PN 详情、手机商品 |
+| GET | `/api/imports/config` | 读取 Excel 模板配置状态 | — | ImportConfiguration | 未收到真实模板时 configured=false，禁止提交文件，不猜测表头。 | 库存导入 |
+| GET | `/api/imports` | 查询导入批次 | query: page, page_size | PageResult&lt;ImportBatch&gt; | 仅汇总数量，不返回 SN 和原表明细。 | 库存导入 |
+| GET | `/api/imports/{id}` | 查看批次预览和当前状态 | — | ImportBatch | — | 库存导入 |
+| POST | `/api/imports/preview` | 上传 Excel 并预览各 PN 增加数量 | query: filename；body: 原始文件字节 application/octet-stream | 201，ImportBatch | 最多 10 MiB、5000 个实物行；每个有效行 +1，SN 可空。相同文件 SHA256 返回 409，预览不增加库存。 | 库存导入 |
+| POST | `/api/imports/{id}/confirm` | 确认整批入库 | — | ImportBatch | 确认重试幂等。新 PN 自动建好坏件 SKU，数量按各行归集。 | 库存导入 |
+| POST | `/api/imports/{id}/revert` | 按原因撤销整批入库 | { reason } | ImportBatch | 任一 SKU 库存不足则整批拒绝，不部分撤销。 | 库存导入 |
+| POST | `/api/sku/{id}/adjust` | 按盘点结果修正数量 | { quantity, expected_revision, reason } | Sku | 所有登录员工可修正，必须写原因。版本冲突后重新读取数量，由员工重新确认。 | PN 详情 |
+| GET | `/api/sku/{id}/ledger` | 读取数量变动流水 | query: page, page_size | PageResult&lt;StockLedgerItem&gt; | 仅数量、原因、操作人和时间，不含 SN。 | PN 详情 |
+| GET | `/api/pn/{id}/price-ref` | 只读查询历史售价与采购价 | — | PriceReference | 参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。 | PN 详情 |
+| GET | `/api/exports/{kind}.csv` | 导出库存、商品或待填 PN | kind: stock / products / pending-pn | 带 BOM 的 CSV 文件 | 上限 10000 个 PN，超限明确报错；不含 SN，转义公式前缀，商品主图链接会过期。 | 库存导入 |
+| POST | `/api/alias-merges/preview` | 预览两个 PN 合并后的数量及图片处理 | { source_pn_id, target_pn_id } | MergePreview { source, target, quantities, images, version_token } | 主 PN 的商品资料保留；预览不变更库存。前台不展示 SN。 | PN 别名合并 |
+| POST | `/api/alias-merges` | 确认预览并创建 PN 别名合并任务 | { source_pn_id, target_pn_id, version_token, idempotency_key } | 202，AliasMerge | 同一次确认重试沿用 UUID；409 时重新预览并确认。云端完成图片复制后一次性发布数量与图库。 | PN 别名合并 |
+| GET | `/api/alias-merges` | 读取 PN 合并任务记录 | query: page=1, page_size=20 | PageResult&lt;AliasMerge&gt; | — | PN 别名合并 |
+| GET | `/api/alias-merges/{id}` | 读取合并进度与结果 | — | AliasMerge { status, copied, total, attempts, error_code } | — | PN 别名合并 |
+| POST | `/api/alias-merges/{id}/retry` | 恢复失败的 PN 合并任务 | — | AliasMerge | 沿原快照和已完成的图片复制继续，不重新记账。 | PN 别名合并 |
+| POST | `/api/alias-merges/{id}/cancel` | 取消尚未完成的 PN 合并并解除预留 | — | AliasMerge | 已完成的合并不能撤销；取消后重新操作必须重新预览。 | PN 别名合并 |
 | POST | `/api/auth/login` | 账号密码登录 | { username, password } | Session { user, csrf_token } | 服务端设置 HttpOnly 会话 cookie；密码和令牌不写入浏览器持久存储。 | 登录 |
 | GET | `/api/auth/me` | 恢复当前登录状态 | — | Session { user, csrf_token } | 401 时清除前端用户数据和 CSRF 令牌，返回登录页。 | 登录、商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | POST | `/api/auth/logout` | 注销当前会话 | — | 204，无响应体 | 写请求携带 X-CSRF-Token；服务端清除会话 cookie。 | 商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
-| GET | `/api/pn` | 查询 PN 商品列表 | query: q, category, missing_image, fill_status, page, page_size | PageResult&lt;Pn&gt;，含 main_image 和 gallery_revision | category 为大类；默认包含零库存 PN。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。 | 商品列表、批量上传、手机商品 |
-| GET | `/api/pn/{id}` | 读取 PN 详情、图库、候选图与好坏件描述 | — | Pn，含两个 SKU、images、candidates、main_image、gallery_revision | 图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。 | PN 详情、手机拍照建档、手机商品、手机原图 |
+| GET | `/api/pn` | 查询 PN 商品列表 | query: q, category, missing_image, fill_status, page, page_size | PageResult&lt;Pn&gt;，含 main_image 和 gallery_revision | category 为大类；默认包含零库存 PN。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。 | 商品列表、批量上传、手机商品、PN 别名合并 |
+| GET | `/api/pn/{id}` | 读取 PN 详情、图库、候选图与好坏件描述 | — | Pn，含两个 SKU、images、candidates、main_image、gallery_revision | 图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。 | PN 详情、手机拍照建档、手机商品、手机原图、PN 别名合并 |
 | POST | `/api/pn` | 确认新建 PN | { pn_display } | 201，Pn | 归一后精确去重；新建状态为待填，好坏件各一份零库存 SKU。 | 商品列表、手机拍照建档 |
 | GET | `/api/pn/lookup` | 按完整 PN 精确查找已有资料 | query: raw | Pn，未找到为 404 | 用于手动确认 PN 和并发新建冲突恢复。未找到才提供明确新建按钮；网络失败不会被当作新 PN。 | 手机拍照建档 |
 | PATCH | `/api/pn/{id}` | 人工修改 PN 参数和好坏件描述 | PnUpdate { brand?, category_major?, category_minor?, summary?, specs?, skus?: [{ grade, title, description }] } | Pn | 修改后补全状态为已确认；不在此调整库存。 | PN 详情 |
@@ -53,6 +69,9 @@
 - `POST /api/pn/{id}/refill` — 请求补全 PN 资料并查找图片
 - `GET /api/pn/{id}/runs` — 查看 PN 最近补全任务及运行记录
 - `GET /api/agent-runs/{id}` — 读取单次补全运行详情
+- `POST /api/sku/{id}/adjust` — 按盘点结果修正数量
+- `GET /api/sku/{id}/ledger` — 读取数量变动流水
+- `GET /api/pn/{id}/price-ref` — 只读查询历史售价与采购价
 - `GET /api/auth/me` — 恢复当前登录状态
 - `POST /api/auth/logout` — 注销当前会话
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
@@ -86,6 +105,27 @@
 - `POST /api/pn/{id}/refill` — 请求补全 PN 资料并查找图片
 - `GET /api/pn/{id}/runs` — 查看 PN 最近补全任务及运行记录
 - `GET /api/agent-runs/{id}` — 读取单次补全运行详情
+- `GET /api/pn` — 查询 PN 商品列表
+- `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
+
+### 库存导入
+
+- `GET /api/imports/config` — 读取 Excel 模板配置状态
+- `GET /api/imports` — 查询导入批次
+- `GET /api/imports/{id}` — 查看批次预览和当前状态
+- `POST /api/imports/preview` — 上传 Excel 并预览各 PN 增加数量
+- `POST /api/imports/{id}/confirm` — 确认整批入库
+- `POST /api/imports/{id}/revert` — 按原因撤销整批入库
+- `GET /api/exports/{kind}.csv` — 导出库存、商品或待填 PN
+
+### PN 别名合并
+
+- `POST /api/alias-merges/preview` — 预览两个 PN 合并后的数量及图片处理
+- `POST /api/alias-merges` — 确认预览并创建 PN 别名合并任务
+- `GET /api/alias-merges` — 读取 PN 合并任务记录
+- `GET /api/alias-merges/{id}` — 读取合并进度与结果
+- `POST /api/alias-merges/{id}/retry` — 恢复失败的 PN 合并任务
+- `POST /api/alias-merges/{id}/cancel` — 取消尚未完成的 PN 合并并解除预留
 - `GET /api/pn` — 查询 PN 商品列表
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
 
