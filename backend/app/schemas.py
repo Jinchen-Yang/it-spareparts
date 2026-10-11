@@ -158,6 +158,7 @@ class PnResponse(BaseModel):
     updated_at: datetime
     skus: list[SkuResponse]
     gallery_revision: int
+    merged_into_id: UUID | None = None
     main_image: ImageResponse | None = None
 
 

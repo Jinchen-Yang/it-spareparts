@@ -139,14 +139,14 @@ TEST_DATABASE_URL=postgresql+psycopg://shop:shop@localhost:5432/shop_test uv run
 
 `confirm_import(..., on_pn_created=...)` 提供同事务的新 PN 回调：数据库 `INSERT ... RETURNING` 精确区分本批新建 PN，幂等确认和已有 PN 不重复触发。整合 AI 模块时将其接到 `app.agents.jobs.enqueue_research(database, pn)`，只添加真实可执行任务，入队失败与入库一起回滚；本分支没有创建假任务。原表描述仍作为后台导入附记，不擅自覆盖商品描述。
 
-## PN 别名合并的后续实现契约（设计，尚未启用）
+## PN 别名合并
 
-合并必须让两个型号共用图库和数量。以下是与云端图片复制接口协作的两阶段设计，当前没有可用合并接口，不能用别名标签冒充合并。
+已实现人工预览、后台云复制和最后原子发布。`POST /api/alias-merges/preview` 接收源 PN 与主 PN，返回双方描述、好坏件数量、图片、预计结果和版本令牌；员工确认后用 `POST /api/alias-merges` 提交相同 PN、令牌及 UUID 幂等键。`GET /api/alias-merges` 查看持久任务列表，`GET /api/alias-merges/{id}` 查询进度，`POST /{id}/retry` 重试失败任务，`POST /{id}/cancel` 取消尚未发布任务。
 
-1. **预览**：`POST /api/alias-merges/preview` 接收源 PN 与目标主 PN，返回两边品牌、描述、好坏件数量、图片与同 SHA 重复项；展示合并后的数量、保留描述、图片次序以及双方 `gallery_revision` / `stock_revision`。员工明确选主 PN；目标描述默认保留，源描述留在历史审计。不自动判断同型号。
-2. **准备事务**：`POST /api/alias-merges` 带预览版本和客户端幂等键，固定 PN UUID、SKU UUID 顺序加锁，核对版本、余额上限和重定向。发现活跃上传意图、AI 或打包任务就返回冲突。独立的 `pn_merge_reservation(pn_id PRIMARY KEY, merge_id)` 同时占用双方，避免 A→B 与 B→C 并行。为目标 PN 分配新图片编号，保存快照和复制清单后提交；图库和数量此时不变。
-3. **云端复制**：后台 `alias_merge` 任务在 OSS / 同地域函数计算内带源版本条件复制成目标 `PN_编号` 文件；应用服务器不接收图片字节。目的对象禁止覆盖，记录 SHA、大小和版本。同 SHA 源图去重但保留来源审计；瑕疵标记冲突在预览中明确，不能悄悄把瑕疵图当好件主图。失败可恢复，副本尚未发布，库存不动。
-4. **原子发布**：再次固定顺序锁双方，核验预留、版本和全部复制结果。一个事务内发布图库、将源好坏件数量减到 0 并加到目标、两侧记 `merge` 流水、将源 `ImportRow.sku_id` 重指目标（保证历史批次未来可撤销）、源 PN 标记 `merged_into_id=目标`、增加版本并释放预留。原入库流水保留原 SKU，由双向合并流水串起去向。
-5. **后续访问**：保留源 PN 和唯一 `pn_norm`，查询、精确文件名匹配及后续导入都解析到主 PN；主列表隐藏源行。所有写入口检查预留或重定向，不能继续向已合并源写入。清理只处理确定无引用的未发布副本，不删被其他请求采用的图。
+- 准备事务依次锁 PN、任务、SKU，双 PN 预留防止 A→B 与 B→C 同时发生；有上传、图片处理、AI 或打包任务时拒绝开始。预留期间双方不能改商品、图片或数量。
+- `process_one_merge` 每轮处理一张图片，先持久化源 ETag、目标编号与复制清单，调用 `CloudImages.copy` 在云端复制成主 PN 的文件名。应用只读取 HEAD 元数据，不接收图片字节。租约令牌阻止旧 worker 在重试或取消后发布；失败三次停止自动重试，员工可重试或取消。
+- 所有副本准备好后，一笔事务发布图库、增加目标数量、将源数量归零、双方留下合并流水，并把历史导入明细关联到目标 SKU，保证以后整批撤销仍正确。描述保留目标版本，源描述留在合并快照。
+- 同 SHA 保留目标图片身份；目标曾删除的图不复活，源已删除图不搬入图库。其余重复图只要任一方已在图库，就保留图库身份；目标原为候选时追加至图库尾部。重复图的瑕疵标记取双方较保守值，预览明确展示。新图片追加，不覆盖目标主图或顺序。
+- 源 PN 永久保留为只读跳转；精确查询、文件名匹配和后续导入沿合并链归集到主 PN，主列表及导出隐藏源行。复制失败、取消和服务崩溃都不部分迁移数量。取消后未发布副本保留在任务清单中，只有确认无引用后才能回收；不能用通用生命周期直接删除 `img/`。
 
-拟用 `pn_merge` 字段：`id`、`source_pn_id`、`target_pn_id`、`idempotency_key`（唯一）、`status`（preparing / copying / ready / applied / failed / cancelled）、`snapshot`、`copy_manifest`、`created_by`、`created_at`、`applied_at`、`error_code`。重试复用同一合并 ID、编号和目的对象；取消释放预留。发布必须幂等，不能部分图片成功就先迁移库存。
+新增写模块必须在持有 PN 行锁后调用 `app.services.alias_guard.assert_pn_writable`；AI 入队/结果发布、打包创建也适用。`pn_merge` 与 `pn_merge_reservation` 是实际模型，不使用只打标签、不合并图库的替代实现。原库存迁移为 `0007_inventory`，合并迁移为 `0008_alias_merges`。

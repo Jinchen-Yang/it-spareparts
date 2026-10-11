@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.image_schemas import RegisterImageInput
 from app.models import PN, Image, UploadIntent, UploadSession, now_utc
+from app.services.alias_guard import assert_pn_writable
 from app.services.cloud_images import CloudImages
 from app.services.gallery import audit, finish_change, gallery_images, lock_pn
 from app.services.image_names import image_filename
@@ -49,6 +50,7 @@ def reserve_remote_image(
     is_defect: bool = False,
 ) -> tuple[Image, bool]:
     """调用方先锁 PN；只预留编号，不提交或发起网络操作。"""
+    assert_pn_writable(database, pn)
     image = database.scalar(select(Image).where(Image.pn_id == pn.id, Image.sha256 == info.sha256))
     if image is not None:
         return image, False
@@ -89,6 +91,7 @@ def publish_remote_image(
     audit_detail: dict | None = None,
 ) -> tuple[bool, bool]:
     """云复制成功后在 PN 锁内发布；AI 可禁止恢复人工删除的图片。"""
+    assert_pn_writable(database, pn)
     if status not in {"gallery", "candidate"}:
         raise ValueError("发布图片只能进入图库或候选区")
     duplicate = image.status in {"gallery", "candidate"}

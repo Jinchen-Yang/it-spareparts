@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from app.api.aliases import router as aliases_router
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
 from app.api.images import router as images_router
@@ -126,6 +127,7 @@ def create_app(
     application.include_router(images_router, prefix="/api")
     application.include_router(recognize_router, prefix="/api")
     application.include_router(inventory_router, prefix="/api")
+    application.include_router(aliases_router, prefix="/api")
     return application
 
 

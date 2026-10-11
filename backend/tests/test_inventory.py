@@ -363,6 +363,8 @@ def test_product_export_uses_common_main_image_even_for_bad_grade(
                 Image(
                     pn_id=UUID(pn["id"]),
                     oss_key=name,
+                    file_no=order + 1,
+                    filename=name,
                     width=1,
                     height=1,
                     bytes=1,
@@ -429,3 +431,71 @@ def test_new_pn_hook_failure_rolls_back_entire_confirm(
     assert client.get("/api/pn/lookup?raw=DEMO-PN").status_code == 404
     with postgres_database.sessions() as database:
         assert database.scalar(select(func.count()).select_from(StockTxn)) == 0
+
+
+def test_stock_export_does_not_load_photo_rows(login_client, postgres_database):
+    from sqlalchemy import event
+
+    client = login_client()
+    client.post("/api/pn", json={"pn_display": "EXPORT-BOUNDED"})
+    statements = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    event.listen(postgres_database.engine, "before_cursor_execute", capture)
+    try:
+        for kind in ["stock", "pending-pn"]:
+            assert client.get(f"/api/exports/{kind}.csv").status_code == 200
+        assert not any("FROM image" in sql for sql in statements)
+        statements.clear()
+        assert client.get("/api/exports/products.csv").status_code == 200
+        photo_queries = [sql for sql in statements if "FROM image" in sql]
+        assert len(photo_queries) == 1 and "row_number() OVER" in photo_queries[0]
+    finally:
+        event.remove(postgres_database.engine, "before_cursor_execute", capture)
+
+
+@pytest.mark.parametrize("different_skus", [False, True])
+def test_concurrent_opening_external_reference_is_exactly_once(
+    login_client, postgres_database, users, different_skus
+):
+    client = login_client()
+    a = client.post("/api/pn", json={"pn_display": "OPENING-A"}).json()
+    b = client.post("/api/pn", json={"pn_display": "OPENING-B"}).json()
+    sku_a = next(sku for sku in a["skus"] if sku["grade"] == "bad")["id"]
+    sku_b = next(sku for sku in b["skus"] if sku["grade"] == "bad")["id"]
+    ids = [sku_a, sku_b if different_skus else sku_a]
+    barrier = Barrier(2)
+
+    def opening(sku_id):
+        with postgres_database.sessions() as database:
+            barrier.wait()
+            try:
+                txn = apply_opening(
+                    database,
+                    sku_id=UUID(sku_id),
+                    quantity=4,
+                    external_reference="legacy:concurrent:account",
+                    actor_id=users["admin"].id,
+                    reason="旧系统期初",
+                )
+                database.commit()
+                return str(txn.id)
+            except HTTPException as error:
+                return error.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        result = list(pool.map(opening, ids))
+    if different_skus:
+        assert sum(value == 409 for value in result) == 1
+    else:
+        assert result[0] == result[1] and result[0] != 409
+    with postgres_database.sessions() as database:
+        assert database.scalar(select(func.sum(SKU.qty_on_hand))) == 4
+        assert (
+            database.scalar(
+                select(func.count()).select_from(StockTxn).where(StockTxn.kind == "opening")
+            )
+            == 1
+        )

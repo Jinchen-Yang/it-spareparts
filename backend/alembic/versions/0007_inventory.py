@@ -1,7 +1,7 @@
 """库存账与模板适配基础
 
 迁移编号：0007_inventory
-上一步：0003_images_queue
+上一步：0004_cloud_image_intents
 创建时间：2026-10-11 07:25:44.670802
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0007_inventory"
-down_revision: str | Sequence[str] | None = "0003_images_queue"
+down_revision: str | Sequence[str] | None = "0004_cloud_image_intents"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

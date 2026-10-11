@@ -71,6 +71,7 @@ class PN(Base):
     specs: Mapped[dict] = mapped_column(JSONB, default=dict)
     summary: Mapped[str] = mapped_column(Text, default="")
     has_image: Mapped[bool] = mapped_column(Boolean, default=False)
+    merged_into_id: Mapped[UUID | None] = mapped_column(ForeignKey("pn.id"), index=True)
     next_image_no: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     gallery_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
@@ -231,4 +232,5 @@ class AuditLog(Base):
 
 
 # 独立模块避免图片、数量账的模型相互混杂。
+from app.alias_models import AliasMerge, PnMergeReservation  # noqa: E402, F401
 from app.inventory_models import ImportBatch, ImportRow, StockTxn  # noqa: E402, F401

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import get_settings
 from app.db import Database
 from app.models import Image
+from app.services.alias_merges import process_one_merge
 from app.services.cloud_images import CloudImages, create_cloud_images
 from app.services.image_processing import ImageValidationError
 from app.services.queue import claim_job, complete_job, fail_job, renew_lease
@@ -21,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 def run_once(sessions: sessionmaker[Session], storage: Storage, cloud: CloudImages) -> bool:
     """可注入同一个真实或 fake 存储，处理一笔任务；无任务时返回 False。"""
+    if process_one_merge(sessions, storage, cloud):
+        return True
     if recover_one(sessions, cloud, storage):
         return True
     with sessions.begin() as session:

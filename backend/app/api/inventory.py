@@ -21,7 +21,7 @@ from app.inventory_schemas import (
     StockAdjust,
     StockLedgerPage,
 )
-from app.models import PN, SKU, ImportBatch, StockTxn
+from app.models import PN, SKU, Image, ImportBatch, StockTxn
 from app.schemas import SkuResponse
 from app.services.gallery import StorageDep
 from app.services.import_adapter import (
@@ -170,7 +170,10 @@ def export_csv(
     storage: StorageDep,
 ):
     statement = (
-        select(PN).options(selectinload(PN.skus), selectinload(PN.images)).order_by(PN.pn_norm)
+        select(PN)
+        .where(PN.merged_into_id.is_(None))
+        .options(selectinload(PN.skus))
+        .order_by(PN.pn_norm)
     )
     if kind == "pending-pn":
         statement = statement.where(PN.fill_status.in_(["pending", "needs_review"]))
@@ -178,6 +181,32 @@ def export_csv(
     products = database.scalars(statement.limit(10001)).all()
     if len(products) > 10000:
         raise HTTPException(413, "导出超过 10000 个 PN，请联系管理员分批导出")
+    main_by_pn = {}
+    if kind == "products" and products:
+        # 数据库窗口函数每个 PN 最多返回一张通用主图，库存导出不读取图库。
+        ranked = (
+            select(
+                Image.id,
+                func.row_number()
+                .over(
+                    partition_by=Image.pn_id,
+                    order_by=(Image.sort_order, Image.created_at, Image.id),
+                )
+                .label("position"),
+            )
+            .where(
+                Image.pn_id.in_([pn.id for pn in products]),
+                Image.status == "gallery",
+                Image.is_defect.is_(False),
+            )
+            .subquery()
+        )
+        main_by_pn = {
+            image.pn_id: image
+            for image in database.scalars(
+                select(Image).join(ranked, ranked.c.id == Image.id).where(ranked.c.position == 1)
+            ).all()
+        }
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow(
@@ -194,12 +223,9 @@ def export_csv(
         ]
     )
     for pn in products:
+        main = main_by_pn.get(pn.id)
+        image_url = storage.signed_get(main.oss_key) if main else ""
         for sku in pn.skus:
-            main = next(
-                (image for image in pn.images if image.status == "gallery" and not image.is_defect),
-                None,
-            )
-            image_url = storage.signed_get(main.oss_key) if main and kind == "products" else ""
             writer.writerow(
                 [
                     _cell(value)

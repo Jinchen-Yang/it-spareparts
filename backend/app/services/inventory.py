@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.inventory_schemas import MAX_IMPORT_ROWS, MAX_QUANTITY, NormalizedImportRow
 from app.models import PN, SKU, AuditLog, ImportBatch, ImportRow, StockTxn, now_utc
+from app.services.alias_guard import assert_pn_writable, lock_writable_pns, resolve_pn
 from app.services.import_adapter import ImportAdapter, InvalidImportFile
 
 
@@ -43,7 +44,11 @@ def preview_import(
         raise InvalidImportFile(f"有效行须为 1 至 {MAX_IMPORT_ROWS} 行")
     if len({row.row_number for row in rows}) != len(rows):
         raise InvalidImportFile("模板解析出现重复行号，请检查列映射")
-    totals = Counter((row.pn, row.grade) for row in rows)
+    existing_pns = database.scalars(
+        select(PN).where(PN.pn_norm.in_({row.pn for row in rows}))
+    ).all()
+    canonical_names = {pn.pn_norm: resolve_pn(database, pn.id).pn_norm for pn in existing_pns}
+    totals = Counter((canonical_names.get(row.pn, row.pn), row.grade) for row in rows)
     batch = ImportBatch(
         file_name=filename,
         file_sha256=digest,
@@ -99,6 +104,9 @@ def _batch(database: Session, batch_id: UUID) -> ImportBatch:
 
 
 def _lock_skus(database: Session, ids) -> dict[UUID, SKU]:
+    ids = set(ids)
+    pn_ids = database.scalars(select(SKU.pn_id).where(SKU.id.in_(ids)).distinct()).all()
+    lock_writable_pns(database, pn_ids)
     return {
         sku.id: sku
         for sku in database.scalars(
@@ -144,15 +152,40 @@ def confirm_import(
             [dict(pn_norm=name, pn_display=name, created_by=actor_id) for name in pn_names],
         ).all()
     )
-    pns = database.scalars(select(PN).where(PN.pn_norm.in_(pn_names)).order_by(PN.id)).all()
+    originals = database.scalars(select(PN).where(PN.pn_norm.in_(pn_names)).order_by(PN.id)).all()
+    resolved = {pn.pn_norm: resolve_pn(database, pn.id) for pn in originals}
+    roots = {pn.id: pn for pn in resolved.values()}
+    # 连同原始别名一起锁，等待期间主PN若变化则拒绝本次确认，让调用者刷新重试。
+    locked_ids = set(roots) | {pn.id for pn in originals}
+    database.scalars(
+        select(PN)
+        .where(PN.id.in_(locked_ids))
+        .order_by(PN.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    for original in originals:
+        if resolve_pn(database, original.id).id != resolved[original.pn_norm].id:
+            raise HTTPException(409, "PN 合并关系已变化，请刷新后重新确认")
+    pns = list(roots.values())
+    for pn in pns:
+        assert_pn_writable(database, pn)
     database.execute(
         pg_insert(SKU).on_conflict_do_nothing(index_elements=[SKU.pn_id, SKU.grade]),
-        [dict(pn_id=pn.id, grade=grade) for pn in pns for grade in ("bad", "good")],
+        [
+            dict(pn_id=pn.id, grade=grade)
+            for pn in sorted(pns, key=lambda pn: pn.id)
+            for grade in ("bad", "good")
+        ],
     )
-    pn_names_by_id = {pn.id: pn.pn_norm for pn in pns}
+    sku_ids = {
+        (sku.pn_id, sku.grade): sku.id
+        for sku in database.scalars(select(SKU).where(SKU.pn_id.in_(roots))).all()
+    }
     by_key = {
-        (pn_names_by_id[sku.pn_id], sku.grade): sku.id
-        for sku in database.scalars(select(SKU).where(SKU.pn_id.in_(pn_names_by_id))).all()
+        (name, grade): sku_ids[pn.id, grade]
+        for name, pn in resolved.items()
+        for grade in ("bad", "good")
     }
     skus = _lock_skus(database, by_key.values())
     totals = Counter(by_key[row.pn_norm, row.grade] for row in rows)

@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from app.models import PN, AgentJob, Image, now_utc
+from app.models import PN, AgentJob, Image, PnMergeReservation, now_utc
 
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 120
@@ -71,7 +71,12 @@ def claim_job(
         job = session.scalar(
             select(AgentJob)
             .join(PN, PN.id == AgentJob.pn_id)
-            .where(AgentJob.kind == "thumbnail", due)
+            .where(
+                AgentJob.kind == "thumbnail",
+                due,
+                PN.merged_into_id.is_(None),
+                ~PN.id.in_(select(PnMergeReservation.pn_id)),
+            )
             .order_by(AgentJob.available_at, AgentJob.created_at, AgentJob.id)
             .with_for_update(skip_locked=True, of=[PN, AgentJob])
             .limit(1)

@@ -76,7 +76,7 @@ class LocalCloudImages:
         content_type: str,
         expected_bytes: int | None = None,
     ) -> None:
-        object_key(source_key, ("uploads/",))
+        object_key(source_key, ("uploads/", "img/"))
         object_key(target_key, ("img/",))
         if (
             not isinstance(sha256, str)

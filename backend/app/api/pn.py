@@ -4,6 +4,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import RedirectResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
@@ -11,6 +12,7 @@ from sqlalchemy.orm import selectinload
 from app.auth import AuthDep, SessionDep
 from app.models import PN, SKU, now_utc
 from app.schemas import FillStatus, PnCreate, PnDetail, PnPage, PnUpdate
+from app.services.alias_guard import assert_pn_writable, resolve_pn
 from app.services.gallery import StorageDep
 from app.services.pn import normalize_pn
 from app.services.product_views import serialize_pn
@@ -30,11 +32,14 @@ def list_pn(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
-    conditions = []
+    conditions = [PN.merged_into_id.is_(None)]
     if q.strip():
         normalized = normalize_pn(q)
+        alias = database.scalar(select(PN).where(PN.pn_norm == normalized))
+        alias_id = resolve_pn(database, alias.id).id if alias else None
         conditions.append(
             or_(
+                PN.id == alias_id,
                 PN.pn_norm.contains(normalized, autoescape=True),
                 PN.brand.icontains(q.strip(), autoescape=True),
                 PN.summary.icontains(q.strip(), autoescape=True),
@@ -77,7 +82,7 @@ def lookup_pn(
     )
     if pn is None:
         raise HTTPException(404, "PN 不存在")
-    return serialize_pn(pn, storage)
+    return serialize_pn(resolve_pn(database, pn.id), storage)
 
 
 @router.get("/{pn_id}", response_model=PnDetail)
@@ -87,6 +92,8 @@ def get_pn(pn_id: UUID, database: SessionDep, auth: AuthDep, storage: StorageDep
     )
     if pn is None:
         raise HTTPException(404, "PN 不存在")
+    if pn.merged_into_id is not None:
+        return RedirectResponse(f"/api/pn/{resolve_pn(database, pn.id).id}", status_code=307)
     return serialize_pn(pn, storage)
 
 
@@ -119,6 +126,7 @@ def update_pn(
     )
     if pn is None:
         raise HTTPException(404, "PN 不存在")
+    assert_pn_writable(database, pn)
     for key, value in payload.model_dump(exclude_unset=True, exclude={"skus"}).items():
         setattr(pn, key, value)
     if payload.skus:
