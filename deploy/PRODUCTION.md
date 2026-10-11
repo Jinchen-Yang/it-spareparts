@@ -38,7 +38,7 @@ docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.
 
 图片/打包编排由 `worker` 处理，LangGraph 研究由独立 `agent` 进程（`python -m app.agents.worker`）处理，两者共享新库与镜像且不发布端口。`RESEARCH_TIMEOUT_SECONDS` 默认60、最大120秒；模型/搜索请求失败留运行记录，不影响图库上传。
 
-Nginx 单独覆盖配置提供 `/healthz`、75 秒 API 超时、同源代理；访问日志关闭以免签名查询串进入日志。后端与前端相邻更新，避免 Nginx 缓存旧后端地址。不要用 `down -v`、全局 prune 或对已有服务执行 restart。
+Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登记200秒、识别240秒的前端等待预算）、同源代理；访问日志关闭以免签名查询串进入日志。后端与前端相邻更新，避免 Nginx 缓存旧后端地址。不要用 `down -v`、全局 prune 或对已有服务执行 restart。
 
 ## 旧数据迁移
 

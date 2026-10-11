@@ -288,6 +288,8 @@ def test_production_preflight_and_isolation():
     assert compose["services"]["migrate"]["profiles"] == ["migration"]
     assert "alembic" not in str(compose["services"]["backend"]["command"])
     assert "cloud" not in " ".join(compose["services"])
+    nginx = (ROOT / "deploy/nginx.production.conf").read_text()
+    assert "proxy_read_timeout 300s;" in nginx  # 多步云登记/识别不能被生产代理提前截断。
 
 
 def test_migration_oss_uses_v4_and_rejects_existing_mismatched_content(monkeypatch):
