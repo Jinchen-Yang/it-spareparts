@@ -1,3 +1,5 @@
+import type { PnImage } from "./image-types.ts";
+
 export interface User {
   id: string;
   username: string;
@@ -46,6 +48,10 @@ export interface Pn {
   summary: string | null;
   specs: Record<string, unknown>;
   has_image: boolean;
+  main_image: PnImage | null;
+  gallery_revision: number;
+  images?: PnImage[];
+  candidates?: PnImage[];
   created_at: string;
   updated_at: string;
   skus: Sku[];

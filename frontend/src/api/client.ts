@@ -38,10 +38,11 @@ function errorMessage(payload: unknown, status: number): string {
 
 export async function request<T>(
   path: string,
-  options: { method?: string; body?: unknown; signal?: AbortSignal; publicRequest?: boolean } = {},
+  options: { method?: string; body?: unknown; headers?: HeadersInit; signal?: AbortSignal; publicRequest?: boolean } = {},
 ): Promise<T> {
   const method = options.method ?? "GET";
-  const headers = new Headers({ Accept: "application/json" });
+  const headers = new Headers(options.headers);
+  headers.set("Accept", "application/json");
   if (options.body !== undefined) headers.set("Content-Type", "application/json");
   if (!["GET", "HEAD"].includes(method) && !options.publicRequest) {
     if (!csrfToken) throw new ApiError(403, "会话校验已失效，请重新登录");

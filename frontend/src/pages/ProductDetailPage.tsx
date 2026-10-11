@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
-import { Alert, Button, Card, Descriptions, Empty, Form, Input, Modal, Space, Spin, Tabs, Tag, Typography } from "antd";
+import { useCallback, useEffect, useState } from "react";
+import { Alert, Button, Card, Descriptions, Form, Input, Modal, Space, Spin, Tabs, Typography } from "antd";
 import { ArrowLeftOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
 import { Link, useParams } from "react-router-dom";
 import { getPn, updatePn, type Pn } from "../api";
 import PnStatus from "../components/PnStatus";
 import RequestError from "../components/RequestError";
+import { changedSkuDescriptions } from "./productDetailForm";
+import PnGallery from "../components/PnGallery";
 
 interface EditValues {
   brand: string;
@@ -53,6 +55,16 @@ export default function ProductDetailPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [form] = Form.useForm<EditValues>();
+  const updateGallery = useCallback((updated: Pn) => {
+    setPn((current) => current?.id === updated.id ? {
+      ...current,
+      images: updated.images,
+      candidates: updated.candidates,
+      main_image: updated.main_image,
+      has_image: updated.has_image,
+      gallery_revision: updated.gallery_revision,
+    } : current);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -86,12 +98,10 @@ export default function ProductDetailPage() {
     setSaving(true);
     setSaveError(null);
     try {
+      const skus = changedSkuDescriptions(pn.skus, values);
       const updated = await updatePn(pn.id, {
         brand: values.brand?.trim() || "", category_major: values.category_major?.trim() || "", category_minor: values.category_minor?.trim() || "", summary: values.summary || "", specs,
-        skus: [
-          { grade: "good", title: values.good_title || "", description: values.good_description || "" },
-          { grade: "bad", title: values.bad_title || "", description: values.bad_description || "" },
-        ],
+        ...(skus.length ? { skus } : {}),
       });
       setPn(updated);
       setEditing(false);
@@ -130,7 +140,7 @@ export default function ProductDetailPage() {
               <Typography.Title level={2} className="section-title">参数</Typography.Title>
               {Object.keys(pn.specs).length ? <Descriptions column={1} size="small" items={Object.entries(pn.specs).map(([key, value]) => ({ key, label: key, children: <span className="description-text">{displayValue(value)}</span> }))} /> : <Typography.Text type="secondary">暂无参数，可编辑补充。</Typography.Text>}
             </Card>
-            <Card title="PN 图集" extra={<Tag>尚未开放</Tag>}><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="图片上传与图集管理将在后续开放" /></Card>
+            <PnGallery key={pn.id} pn={pn} onPnChange={updateGallery} />
           </div>
           <div className="grade-grid">
             {(["good", "bad"] as const).map((grade) => {

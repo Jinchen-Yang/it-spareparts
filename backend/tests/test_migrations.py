@@ -15,5 +15,14 @@ def test_all_migrations_render_postgresql_sql_without_a_database():
     sql = output.getvalue()
     assert "CREATE TABLE alembic_version" in sql
     assert ScriptDirectory.from_config(config).get_current_head() in sql
-    for table in ("users", "auth_session", "pn", "sku"):
+    for table in (
+        "users",
+        "auth_session",
+        "pn",
+        "sku",
+        "image",
+        "upload_session",
+        "agent_job",
+        "audit_log",
+    ):
         assert f"CREATE TABLE {table}" in sql

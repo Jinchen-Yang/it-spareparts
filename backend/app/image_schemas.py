@@ -1,0 +1,77 @@
+"""图片上传与图库管理契约；不接收客户端指定的对象 key 或哈希。"""
+
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field, StringConstraints, model_validator
+
+from app.schema_base import StrictInput
+
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_GALLERY_REVISION = 2_147_483_647
+ImageMime = Literal["image/jpeg", "image/png", "image/webp"]
+
+
+class UploadSignInput(StrictInput):
+    filename: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+    bytes: Annotated[int, Field(gt=0, le=MAX_UPLOAD_BYTES, strict=True)]
+    content_type: ImageMime
+
+
+class UploadSignResponse(BaseModel):
+    upload_id: UUID
+    method: Literal["POST"]
+    url: str
+    fields: dict[str, str]
+    headers: dict[str, str]
+    expires_at: datetime
+    max_bytes: int = MAX_UPLOAD_BYTES
+
+
+class RegisterImageInput(StrictInput):
+    upload_id: UUID
+    pn_id: UUID
+    source: Literal["phone", "upload"]
+    is_defect: bool = False
+
+
+class ImageUpdate(StrictInput):
+    expected_revision: Annotated[int, Field(ge=0, le=MAX_GALLERY_REVISION, strict=True)]
+    sort_order: Annotated[int, Field(ge=0, strict=True)] | None = None
+    is_defect: bool | None = None
+    status: Literal["gallery"] | None = None
+
+    @model_validator(mode="after")
+    def require_changes(self):
+        changes = self.model_fields_set - {"expected_revision"}
+        if not changes or any(getattr(self, field) is None for field in changes):
+            raise ValueError("请提供排序、瑕疵标记或移入图库操作")
+        return self
+
+
+class ImageResponse(BaseModel):
+    id: UUID
+    pn_id: UUID
+    url: str
+    thumb_url: str | None
+    width: int
+    height: int
+    bytes: int
+    content_type: str
+    source: Literal["phone", "upload", "crawl", "legacy"]
+    status: Literal["gallery", "candidate", "deleted"]
+    sort_order: int
+    is_defect: bool
+    thumbnail_status: Literal["pending", "ready", "failed"]
+    created_at: datetime
+
+
+class ImageMutationResponse(BaseModel):
+    image: ImageResponse
+    gallery_revision: int
+
+
+class ImageRegistrationResponse(ImageMutationResponse):
+    duplicate: bool
+    restored: bool

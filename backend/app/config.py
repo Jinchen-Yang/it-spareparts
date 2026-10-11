@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     database_url: SecretStr = SecretStr("postgresql+psycopg://shop:shop@localhost:5432/shop")
     session_ttl_seconds: int = Field(default=28800, ge=300, le=2592000)
 
-    # 凭据在对应能力启用时才要求提供；步骤 0 不访问 OSS 或模型服务。
+    # 凭据在对应能力使用时才要求提供，启动和健康检查不访问外部服务。
     oss_endpoint: str = ""
     oss_bucket: str = ""
     oss_access_key_id: SecretStr = SecretStr("")

@@ -37,7 +37,17 @@ def test_upgrade_downgrade_and_replay(postgres_database):
         head = ScriptDirectory.from_config(config).get_current_head()
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == head
         tables = set(inspect(connection).get_table_names(schema=postgres_database.test_schema))
-        assert {"users", "auth_session", "pn", "sku", "alembic_version"} <= tables
+        assert {
+            "users",
+            "auth_session",
+            "pn",
+            "sku",
+            "image",
+            "upload_session",
+            "agent_job",
+            "audit_log",
+            "alembic_version",
+        } <= tables
         connection.commit()
         command.downgrade(config, "base")
         assert connection.scalar(text("SELECT count(*) FROM alembic_version")) == 0

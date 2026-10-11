@@ -9,7 +9,7 @@ import { onUnauthorized, setCsrfToken, type Pn, type User } from "../api";
 const user: User = { id: "staff-1", username: "worker", display_name: "员工甲", role: "user", active: true, created_at: "2026-10-11T00:00:00Z" };
 const product: Pn = {
   id: "pn-1", pn_norm: "PN-001", pn_display: "PN-001", source: "self", fill_status: "pending", confidence: null,
-  brand: "", category_major: "", category_minor: "", summary: "", specs: { 容量: "32 GB", 频率: 2400, 接口: { 类型: "DDR4", 通道: [1, 2] } }, has_image: false,
+  brand: "", category_major: "", category_minor: "", summary: "", specs: { 容量: "32 GB", 频率: 2400, 接口: { 类型: "DDR4", 通道: [1, 2] } }, has_image: false, main_image: null, gallery_revision: 0, images: [], candidates: [],
   created_at: "2026-10-11T00:00:00Z", updated_at: "2026-10-11T00:00:00Z",
   skus: ["good", "bad"].map((grade) => ({ id: `sku-${grade}`, pn_id: "pn-1", grade: grade as "good" | "bad", title: "", description: "", qty_on_hand: 0, desc_status: "pending", desc_confidence: null })),
 };

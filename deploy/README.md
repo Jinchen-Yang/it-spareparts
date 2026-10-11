@@ -35,6 +35,18 @@ docker compose --env-file deploy/.env up -d --build
 
 前端为 `http://localhost:28080`，后端健康检查为 `http://localhost:28081/api/health`，数据库就绪检查为 `http://localhost:28081/api/ready`。前端把 `/api/` 代理给后端，浏览器无需配置跨域。启动前检查端口是否空闲；如有冲突，在 `deploy/.env` 内改 `SHOP_FRONTEND_PORT`、`SHOP_BACKEND_PORT`，仍使用 20000–29999。
 
-compose 项目为 `it-shop-next`，四个容器均为 `it-shop-next-*`。数据库只在独立 compose 网络内可用，使用独立数据卷。后端先执行迁移再启动，worker 和前端等待后端数据库就绪。步骤 0 的 worker 只提供可停止的空闲进程，步骤 2 才接入任务队列。
+compose 项目为 `it-shop-next`，四个容器均为 `it-shop-next-*`。数据库只在独立 compose 网络内可用，使用独立数据卷。后端先执行迁移再启动，worker 和前端等待后端数据库就绪。worker 从 PostgreSQL 领取图片缩略图任务；本地直跑时另外启动 `uv run python -m app.worker`。
 
-`deploy/.env.example` 的数据库密码仅为本地测试值；真实 `.env` 已被 Git 忽略。修改 `POSTGRES_USER`、`POSTGRES_PASSWORD` 或 `POSTGRES_DB` 时，需同步修改 `CONTAINER_DATABASE_URL`，并对 URL 中账号和密码的特殊字符编码（例如 `@` 写为 `%40`）；`DATABASE_URL` 则供本地直跑使用。OSS 和模型配置留空即可运行步骤 0。开发 compose 仅绑定本机回环地址，不加入生产入口网络。HTTPS 验收域名、生产切换和 PR #1 的处理留待业务方确认。
+`deploy/.env.example` 的数据库密码仅为本地测试值；真实 `.env` 已被 Git 忽略。修改 `POSTGRES_USER`、`POSTGRES_PASSWORD` 或 `POSTGRES_DB` 时，需同步修改 `CONTAINER_DATABASE_URL`，并对 URL 中账号和密码的特殊字符编码（例如 `@` 写为 `%40`）；`DATABASE_URL` 则供本地直跑使用。OSS 和模型配置留空仍可启动并使用账号、商品资料功能；上传会明确提示存储未配置。开发 compose 仅绑定本机回环地址，不加入生产入口网络。HTTPS 验收域名、生产切换和 PR #1 的处理留待业务方确认。
+
+## OSS 配置说明（由业务方环境执行）
+
+使用新系统自己的私有 bucket，`OSS_ENDPOINT` 填完整公网 HTTPS Endpoint，例如 `https://oss-cn-hangzhou.aliyuncs.com`；`OSS_BUCKET` 只填 bucket 名。RAM 子账号仅授权该 bucket 内 `uploads/`、`img/`、`thumb/`、`bundle/` 对象的读写和临时对象清理，不提供管理其他 bucket 的权限。AccessKey 只写服务器环境变量，浏览器仅收到有效期 10 分钟的受限上传表单。
+
+上传使用 OSS PostObject：表单绑定唯一临时 key、类型、最大大小和禁止覆盖。正式图片由后端对真实内容计算 SHA256 后保存到 PN 目录，前端不能直写正式图片。建议这个独立 bucket 不开启版本控制；OSS 的 `x-oss-forbid-overwrite` 在启用或暂停版本控制时会被忽略（见 [OSS 官方 PostObject 文档](https://www.alibabacloud.com/help/en/oss/developer-reference/postobject)）。正式 key 仍由已校验内容的哈希决定，但临时对象可能产生额外历史版本。
+
+bucket CORS 允许实际使用的前端 Origin 执行 `POST`、`GET`、`HEAD`，允许 `Content-Type` 请求头；不要启用跨域 Cookie。开发时可单独添加 `http://localhost:28080`。生产和验收 Origin 需采用业务方最终确认的 HTTPS 地址，此处不预选域名。
+
+为 `uploads/` 和 `bundle/` 分别配置 1 天过期清理；不要对 `img/`、`thumb/` 配置相同规则。图片软删除只改数据库状态，原图继续保留。当前支持静态 JPEG、PNG、WebP，默认单张最大 20 MiB；HEIC、SVG 和动画图片会明确拒绝，需先转换格式。
+
+云环境验证使用显式注入的内存存储替身，运行实际图片解码和缩略图处理，不请求真实 OSS。真实 bucket 的权限、CORS、生命周期与直传连通性需在业务方环境配置后验收。
