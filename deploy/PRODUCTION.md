@@ -29,14 +29,15 @@ docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.
 docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml up -d db
 # 数据结构升级必须显式执行，应用启动不偷偷执行迁移。
 docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml --profile migration run --rm migrate
-docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml up -d backend worker agent frontend
+# 首次启动暂不启动agent，先完成旧图和数量迁移。
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml up -d backend worker frontend
 # 首个管理员由业务方交互输入密码，没有预置账号密码。
 docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml exec backend python -m app.cli create-admin --username admin --display-name 管理员
 ```
 
 数据库和后端不发布宿主机端口，仅前端绑定 `0.0.0.0:2xxxx`。没有注册公网域名或开放防火墙的命令。高位端口是否允许长期直达由现场入口方案决定；当前不接受通过 HTTP 登录代替 HTTPS 验收。
 
-图片/打包编排由 `worker` 处理，LangGraph 研究由独立 `agent` 进程（`python -m app.agents.worker`）处理，两者共享新库与镜像且不发布端口。`RESEARCH_TIMEOUT_SECONDS` 默认60、最大120秒；模型/搜索请求失败留运行记录，不影响图库上传。
+图片/打包编排由 `worker` 处理；迁移期间保留普通worker，但暂不运行AI消费者。LangGraph 研究由独立 `agent` 进程（`python -m app.agents.worker`）处理，两者共享新库与镜像且不发布端口。`RESEARCH_TIMEOUT_SECONDS` 默认60、最大120秒；模型/搜索请求失败留运行记录，不影响图库上传。
 
 Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登记200秒、识别240秒的前端等待预算）、同源代理；访问日志关闭以免签名查询串进入日志。后端与前端相邻更新，避免 Nginx 缓存旧后端地址。不要用 `down -v`、全局 prune 或对已有服务执行 restart。
 
@@ -44,7 +45,27 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 
 [迁移工具说明](migrate_legacy/README.md)列出仅允许读取的旧表、文件根目录和幂等规则。优先在隔离机器恢复旧库备份，文件卷只读挂载；执行端一次性把照片传到 OSS，不让新应用服务器承接图片处理流量。
 
+**整个迁移窗口保持新系统 `agent` 停止。** 新PN会与AI研究任务在同一事务入队，旧照片却在后续步骤上传；提前运行AI可能抢先设置主图或生成同SHA候选图，不能依赖迁移速度避开竞争。首次启动命令因此只启动backend、worker和frontend。
+
+若 `it-shop-next-agent` 此前已经启动，业务方在预检/迁移前只停止这个新系统AI进程，并等命令完成、确认进程已经退出：
+
+```bash
+# 仅操作it-shop-next，禁止套用到it-shop-prod或it-spareparts。
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next stop --timeout 180 agent
+# 已创建过该容器时，结果必须为 false 0；未退出则不得开始迁移。
+docker inspect --format '{{.State.Running}} {{.State.Pid}}' it-shop-next-agent
+```
+
+停止进程不会撤销此前已生成的AI图片；若曾运行，先按dry-run冲突报告核对已有图库/候选图，不自动删除或挪图。排队任务保留，恢复后由租约机制继续处理，不手工删除任务记录。
+
 先 dry-run，核对报告与旧系统显示；旧系统冻结写入并再次备份后，针对同一不可变快照执行显式 `--apply`。工具仅迁移 PN、未删除的 PN 层图片、旧 PN 数量账余额。**旧数量账仅坏件**，不把旧单件档案、待确认候选、SN 条数或历史流水当期初重复增加。任何负余额、缺文件、哈希不符、归一冲突都阻止整批预检通过。
+
+**全部旧PN、照片和数量迁移成功，且报告与图库/期初核对通过后**，再由业务方显式启动AI消费者。任何中断、失败或重跑期间都保持agent停止，不能先启动它“继续补全”再回来重跑迁移：
+
+```bash
+# 只在迁移与核对全部成功后执行；仅启动新系统agent，不重建其他服务。
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next up -d --no-deps agent
+```
 
 ## 验收、切换与回退
 
