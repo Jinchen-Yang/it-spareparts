@@ -5,7 +5,8 @@ import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { GlobalUploadProvider, useUploads } from "../uploads/GlobalUploadProvider";
 import { uploadResumable, type ResumableUploadOptions } from "../api/resumable";
 import type { ImageRegistration } from "../api/images";
-import { uploadTotals } from "../components/FloatingUploadPanel";
+import FloatingUploadPanel, { uploadTotals } from "../components/FloatingUploadPanel";
+import { PnUploadQueue, type PnUploadItem } from "../uploads/PnUploadQueue";
 vi.mock("../api/resumable", async (original) => ({ ...await original<typeof import("../api/resumable")>(), uploadResumable: vi.fn(), cancelResumable: vi.fn() }));
 const outputs: { options: ResumableUploadOptions; finish: () => void }[] = [];
 function UploadPage({ name }: { name: string }) {
@@ -59,4 +60,22 @@ it("总进度按字节加权，暂停/失败时不承诺完成时间", () => {
   const base = { id: 1, pn: { id: "a", pn_display: "a", pn_norm: "a", brand: null, category_major: null }, name: "a.jpg", uploaded: false, retryable: false, progress: 50 };
   expect(uploadTotals([{ ...base, stage: "uploading", bytes: 50, totalBytes: 100, speed: 50 }, { ...base, id: 2, stage: "queued", bytes: 0, totalBytes: 900 }])).toMatchObject({ progress: 5, eta: 19, remaining: 2 });
   expect(uploadTotals([{ ...base, stage: "paused", bytes: 50, totalBytes: 100, speed: 99 }])).toMatchObject({ speed: 0, eta: null });
+});
+
+it("全局面板成功结果仅用缩略图，暂停和失败保留本地预览", () => {
+  const queue = new PnUploadQueue(vi.fn(), vi.fn());
+  const base = { id: 1, pn: { id: "a", pn_display: "PN-A", pn_norm: "a", brand: null, category_major: null }, name: "照片.jpg", progress: 100, uploaded: true, retryable: false };
+  const image = { id: "image", filename: "已归档.jpg", url: "https://offline.example/original", thumbnail_status: "pending", thumb_url: null } as ImageRegistration["image"];
+  const items: PnUploadItem[] = [
+    { ...base, stage: "done", image },
+    { ...base, id: 2, stage: "duplicate", image: { ...image, thumbnail_status: "ready", thumb_url: "https://offline.example/thumb" } },
+    { ...base, id: 3, stage: "paused", previewUrl: "blob:paused" },
+    { ...base, id: 4, stage: "failed", previewUrl: "blob:failed", retryable: true },
+  ];
+  render(<FloatingUploadPanel queue={queue} items={items} storageNotice={null} restoring={false} />);
+  fireEvent.click(screen.getByRole("button", { name: /待完成 2 张/ }));
+  expect(screen.getAllByRole("img").map((image) => image.getAttribute("src"))).toEqual(["blob:paused", "blob:failed", "https://offline.example/thumb"]);
+  fireEvent.error(screen.getByAltText("PN-A：已归档.jpg"));
+  expect(screen.getAllByRole("img").map((image) => image.getAttribute("src"))).toEqual(["blob:paused", "blob:failed"]);
+  queue.dispose();
 });

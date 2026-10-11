@@ -30,7 +30,7 @@ function statusLabel(item: PnUploadItem) {
   }
 }
 
-function UploadPreview({ item, loaded }: { item: PnUploadItem; loaded: () => void }) {
+export function UploadPreview({ item, loaded }: { item: PnUploadItem; loaded: () => void }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const remote = item.image?.thumbnail_status === "ready" ? item.image.thumb_url : null;
   const src = remote && remote !== failedUrl ? remote : item.previewUrl;

@@ -47,11 +47,15 @@ it("拖入11张整批拒绝，不生成预览或请求", async () => {
   page(); const row = await screen.findByLabelText("向 PN-A 拖入图片"); fireEvent.drop(row, { dataTransfer: transfer(11) });
   expect((await within(row).findByRole("alert")).textContent).toContain("本次未上传"); expect(URL.createObjectURL).not.toHaveBeenCalled(); expect(uploadResumable).not.toHaveBeenCalled();
 });
-it("缩略图就绪前保留本地预览，载入后才释放", async () => {
+it("已完成图片等待缩略图，缩略图失败不回退原图", async () => {
   const actions = { retry: vi.fn(), cancel: vi.fn(), remove: vi.fn(), previewLoaded: vi.fn() };
-  const item: PnUploadItem = { id: 1, pn: pn("A"), name: "背面.jpg", previewUrl: "blob:preview", uploaded: true, retryable: false, progress: 100, stage: "done", image: { thumb_url: null, thumbnail_status: "pending" } as PnImage };
+  const item: PnUploadItem = { id: 1, pn: pn("A"), name: "背面.jpg", uploaded: true, retryable: false, progress: 100, stage: "done", image: { url: "https://offline.example/original", thumb_url: null, thumbnail_status: "pending" } as PnImage };
   const view = render(<PnUploadStrip items={[item]} actions={actions} />);
-  expect(screen.getByRole("img").getAttribute("src")).toBe("blob:preview");
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(screen.getByText("暂无预览")).toBeTruthy();
   view.rerender(<PnUploadStrip items={[{ ...item, image: { ...item.image!, thumb_url: "https://offline.example/thumb", thumbnail_status: "ready" } }]} actions={actions} />);
+  expect(screen.getByRole("img").getAttribute("src")).toBe("https://offline.example/thumb");
   fireEvent.load(screen.getByRole("img")); await waitFor(() => expect(actions.previewLoaded).toHaveBeenCalledWith(1));
+  fireEvent.error(screen.getByRole("img"));
+  expect(screen.queryByRole("img")).toBeNull(); expect(screen.getByText("暂无预览")).toBeTruthy();
 });

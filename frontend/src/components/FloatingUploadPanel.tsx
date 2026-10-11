@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { UploadPreview } from "./PnDropUpload";
 import { Button, Progress, Space } from "antd";
 import { DownOutlined, UpOutlined, CloudUploadOutlined } from "@ant-design/icons";
 import { canCancelUpload, canPauseUpload, isUnfinished, isUploading, type PnUploadItem, type PnUploadQueue } from "../uploads/PnUploadQueue";
@@ -41,7 +42,7 @@ export default function FloatingUploadPanel({ queue, items, storageNotice, resto
         <Button size="small" disabled={!items.some((item) => !isUnfinished(item))} onClick={() => queue.clearFinished()}>清理已完成</Button>
       </Space>
       <ul className="global-upload-files" aria-label="全局上传任务">{visible.map((item) => <li key={item.id}>
-        {item.previewUrl && <img src={item.previewUrl} alt={`${item.pn.pn_display}：${item.name}`} loading="lazy" />}
+        <UploadPreview item={item} loaded={() => queue.previewLoaded(item.id)} />
         <div className="global-upload-file"><strong className="pn-text">{item.pn.pn_display}</strong><span className="global-upload-name" title={item.name}>{item.name}</span>
           <span role="status">{labels[item.stage]} · {item.progress}%</span>
           {item.stage === "uploading" && <><progress max={100} value={item.progress} aria-label={`${item.name} 上传进度`} /><small>{formatBytes(item.speed || 0)}/秒 · 剩余 {formatEta(item.eta ?? null)}</small></>}

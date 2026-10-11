@@ -60,7 +60,7 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
             uploadQueue?.refreshImages(id, pn.images || []);
             setData((previous) => previous && ({ ...previous, items: previous.items.map((item) => item.id === id ? pn : item) }));
           }
-        } catch { /* 原图已成功归档，查询暂时失败时继续显示本地预览。 */ }
+        } catch { /* 原图已成功归档，查询暂时失败时等待缩略图，不重新读取原图。 */ }
       }
       if (!controller.signal.aborted) {
         if (rounds < 12) timer = setTimeout(() => void refresh(), 5_000);

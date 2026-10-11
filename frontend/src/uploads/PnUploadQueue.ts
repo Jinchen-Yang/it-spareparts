@@ -295,6 +295,8 @@ export class PnUploadQueue {
       item.image = result.image; item.stage = result.duplicate && !result.restored ? "duplicate" : "done";
       item.restored = result.restored; item.retryable = false; item.bytes = item.totalBytes; item.progress = 100; item.uploaded = true;
       this.files.delete(item.id); this.states.delete(item.id); this.preparations.delete(item.id);
+      // 完成结果只保留元数据；缩略图未就绪也不能继续持有原图 Blob。
+      this.releasePreview(item);
       this.onRegistered(item.pn, result); for (const listener of this.registeredListeners) listener(item.pn, result);
     } catch (error) {
       if (signal.aborted || !this.alive) return;
