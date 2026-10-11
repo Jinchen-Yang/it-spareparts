@@ -217,6 +217,12 @@ def catalog_sources(pn: PN) -> dict:
 
 def research_context(pn: PN) -> dict:
     """用于模型提示的白名单上下文；不包含任何 ImportRow、原始单元格或来源附记。"""
+    sku_fields = {
+        f"{sku.grade}_{key}": getattr(sku, key)
+        for sku in pn.skus
+        if sku.grade in {"good", "bad"}
+        for key in ("title", "description")
+    }
     return {
         "received_pn": pn.pn_display,
         "ordered_pns": list(pn.ordered_pns or []),
@@ -224,12 +230,18 @@ def research_context(pn: PN) -> dict:
             **{key: getattr(pn, key) for key in CATALOG_FIELDS},
             "specs": deepcopy(pn.specs or {}),
         },
+        "sku_fields": sku_fields,
         "missing_fields": [
             key
             for key in CATALOG_FIELDS
             if not _present(getattr(pn, key))
             and key not in (pn.source_conflicts or {})
             and key not in _manual_values(pn)
+        ]
+        + [
+            key
+            for key, value in sku_fields.items()
+            if not _present(value) and not (pn.ai_field_revisions or {}).get(key, 0)
         ],
         "conflicted_fields": sorted((pn.source_conflicts or {}).keys()),
     }

@@ -30,6 +30,8 @@ ANALYSIS_PROMPT = """你为二手 IT 备件整理有来源的商品资料。PN�
 good_title/good_description/
 bad_title/bad_description；specs 为字符串或数值参数字典，其余为文字。每字段最多一次。
 catalog 是已确认商品上下文，仅补 missing_fields 和缺失的 specs 键，不覆盖已有资料，
+sku_fields 是好坏件已有文案；missing_fields 中的 good_title/good_description/
+bad_title/bad_description 也须基于商品资料与证据生成，已有或人工清空的文案不补写。
 conflicted_fields 不得自行裁决。下单 PN 仅作辅助关系，不能替换实收 PN 的身份。
 无法确认的字段不返回，置信度 0 到 1；引用必须从 evidence.url 原样选取。"""
 
