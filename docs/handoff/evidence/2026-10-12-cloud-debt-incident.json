@@ -1,0 +1,122 @@
+{
+  "incident": "2026-10-12-cloud-account-debt",
+  "since": "2026-10-11T21:03:12+00:00",
+  "first_403_seen_utc": "2026-10-11T21:08:46+00:00",
+  "frozen_at": "2026-10-11 21:11:15.505987+00:00",
+  "run_count": 109,
+  "run_statuses": {
+    "failed": 103,
+    "done": 6
+  },
+  "job_statuses": {
+    "queued": 103,
+    "done": 6
+  },
+  "attempt_distribution": {
+    "1": 109
+  },
+  "possible_debt_affected_jobs": 47,
+  "possible_debt_affected_attempt_distribution": {
+    "1": 47
+  },
+  "inventory": {
+    "bad": 1999,
+    "good": 2354
+  },
+  "actual_new_field_count_counting_spec_keys": 402,
+  "existing_field_protection": {
+    "nonempty_or_manual_fields_compared": 401,
+    "manually_locked_fields_compared": 0,
+    "changed": []
+  },
+  "new_gallery_results": 0,
+  "candidate_results": 11,
+  "manual_content_review_of_402_fields": "not performed; frozen for audit, automatic provenance checks are not independent content review",
+  "research_running": 0,
+  "confirmation": "Release owner normal-HMAC read-only inspect returned FC403 AccessDenied: Current user is in debt.",
+  "restore_status": "blocked_on_cloud_account_recovery; AI stopped; no automatic replay or attempts reset",
+  "recovery_scope_caveat": "Possible subset uses time overlap and stored cloud-failure stage; do not claim per-job 403 proof or automatically retry other search/no-source failures.",
+  "schema_version": 1,
+  "current_release": "7834b51",
+  "current_services": {
+    "backend": "running",
+    "frontend": "running",
+    "database": "running",
+    "ai_agent": "stopped_and_drained",
+    "image_worker": "stopped"
+  },
+  "service_status_as_of_utc": "2026-10-11T21:12:00Z",
+  "root_cause": {
+    "status": "confirmed",
+    "service": "Alibaba Cloud Function Compute",
+    "http_status": 403,
+    "code": "AccessDenied",
+    "message": "Current user is in debt",
+    "method": "Release owner performed a normal-HMAC read-only inspect; no account identifiers, balances or credentials published.",
+    "confirmed_response_date_utc": "2026-10-11T21:11:09Z"
+  },
+  "recovery": {
+    "account_action": "Account owner must restore sufficient available credit; no payment or account change performed by this task.",
+    "official_reference": "https://help.aliyun.com/zh/functioncompute/fc/product-overview/overdue-payments-1",
+    "before_workers_resume": [
+      "Verify normal authenticated FC request succeeds after account recovery.",
+      "Review frozen job/run state and successful text/images.",
+      "Resume only after controlled validation; keep all original attempts and audit trail.",
+      "After cloud and controlled checks, set AI_PAUSED=false and recreate the agent with the updated environment; restore image worker deliberately."
+    ],
+    "attempts_reset_required": false,
+    "all_109_original_attempts": 1,
+    "queued_jobs": 103,
+    "remaining_attempts_each_queued_job": 2,
+    "possible_debt_subset": 47,
+    "subset_attribution": "Only temporal overlap from the first observed 403 in a 25-second sampling loop plus cloud-compatible failure; not confirmed per-job attribution, not exhaustive, and may omit earlier affected jobs."
+  },
+  "backup": {
+    "created_after_ai_drained_and_image_worker_stopped": true,
+    "bytes": 2218223,
+    "pg_restore_list_valid": true,
+    "private_archive_timestamp_utc": "20261011T211205Z"
+  },
+  "evidence_boundaries": {
+    "snapshot_before_incident": "The 05:03 final-release snapshot records successful deployment and the earlier resumed state; it is retained as history, not current uptime evidence.",
+    "sustained_operation": "not achieved; cloud debt blocked continued operation",
+    "actual_402_fields": "Only automatic value/provenance checks and frozen data; no claim of individual content correctness review.",
+    "new_gallery": "No new gallery result in this 109-PN window; candidate results do not establish correct product identity.",
+    "production_mutations_for_incident": "None by snapshot/recovery-list preparation; attempts, fields, jobs and images were not changed."
+  },
+  "persistent_pause": {
+    "AI_PAUSED": true,
+    "configuration_change_scope": "Only AI_PAUSED was set true in the private deployment environment; other settings unchanged.",
+    "agent": "stopped",
+    "image_worker": "stopped",
+    "resume_requires": "Successful cloud validation, then explicitly set AI_PAUSED=false and recreate the agent using the updated environment; do not restart an old container with stale settings."
+  },
+  "image_recovery_snapshot": {
+    "captured_at_utc": "2026-10-11T21:13:24Z",
+    "thumbnail_jobs": {
+      "done": 43,
+      "queued": 0,
+      "running": 0,
+      "failed": 0
+    },
+    "unfinished_upload_intents": 0,
+    "unfinished_bundles": 0,
+    "unfinished_merges": 0,
+    "crawl_processing_pending": 3,
+    "processing_scope": {
+      "older_record_before_this_window": 1,
+      "created_during_this_window": 2
+    },
+    "research_state_for_two_current_window_reservations": {
+      "status": "queued",
+      "attempts": 1
+    },
+    "recovery_boundary": "No image-task budget reset required. These are AI image reservations without an UploadIntent; normal image worker restart does not resolve them. Check reserved/copy/visual evidence before deciding recovery; never promote directly to gallery, and do not attribute all three to this debt incident.",
+    "private_exact_manifest": "cloud-debt-image-recovery.json"
+  },
+  "first_403_observation_note": {
+    "sampling_interval_seconds": 25,
+    "meaning": "first_403_seen_utc is the first observed 403 in the 25-second sampling loop, not the exact start of the failure.",
+    "possible_debt_subset_limit": "The 47-job subset is selected relative to this observation point and compatible stored cloud failures; earlier affected jobs may be omitted. It is neither exhaustive nor per-job 403 proof."
+  }
+}
