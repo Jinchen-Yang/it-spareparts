@@ -1,0 +1,1514 @@
+{
+  "schema_version": 1,
+  "report_status": "试运行进行中；未满足全量放开条件",
+  "captured_at": "2026-10-11 19:54:48.794220+00:00",
+  "generated_at": "2026-10-11T19:56:16.131718+00:00",
+  "deployed_pilot_revision": "e782ffa",
+  "scope": {
+    "selected_pn_count": 20,
+    "processed_pn_count": 7,
+    "not_run_pn_count": 13,
+    "read_only": true,
+    "source": "限定20个选定商品的数据库只读回读及首图公开源图像素核验"
+  },
+  "summary": {
+    "products": 20,
+    "with_runs": 7,
+    "automated_checks_complete": 0,
+    "latest_run_statuses": {
+      "not_run": 13,
+      "done": 5,
+      "failed": 2
+    },
+    "attention_flags": {
+      "not_run": 13,
+      "no_evidence": 14,
+      "sku_copy_missing_or_not_chinese": 17,
+      "no_gallery_image": 18,
+      "run_not_done": 2
+    },
+    "current_inventory": {
+      "good": 91,
+      "bad": 28,
+      "total": 119
+    },
+    "baseline_same_scope": true,
+    "baseline_inventory": {
+      "good": 91,
+      "bad": 28,
+      "total": 119
+    },
+    "inventory_conserved": true
+  },
+  "images": {
+    "gallery": 3,
+    "candidate": 8,
+    "gallery_pn_count": 2,
+    "candidate_images_are_not_automatically_published": true,
+    "thumbnail_records_ready": true
+  },
+  "first_two_review": [
+    {
+      "pn": "M393B5273CH0-YH9",
+      "latest_run_status": "done",
+      "database_text_result": {
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "confidence": 0.9
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.8
+          }
+        ],
+        "remaining_fields": [
+          "good_description",
+          "bad_title",
+          "bad_description"
+        ],
+        "excluded_confidences": {
+          "good_description": 0.7,
+          "bad_title": 0.6,
+          "bad_description": 0.6
+        },
+        "strict_threshold": ">0.7",
+        "conclusion": "未通过阈值的三项文案保持空值，不能把任务done视为文案完整"
+      },
+      "manual_image_review": {
+        "image_id": "55962d05-4425-4505-8ac9-0d6103543f1e",
+        "public_source_page": "https://www.ebay.com/p/2284330305?iid=115318485546",
+        "public_image_url": "https://i.ebayimg.com/images/g/MdEAAOSw4TtlJpwx/s-l1600.jpg",
+        "method": "原生浏览器打开公开源图并读取实际截图像素",
+        "visible_label": [
+          "SAMSUNG",
+          "M393B5273CH0-YH9",
+          "4GB 2Rx8 PC3L-10600R"
+        ],
+        "target_pn_label_matches": true,
+        "replacement_brand_visible": false,
+        "conclusion": "可见标签完整匹配目标PN，未发现NEMIX等第三方替代件标识",
+        "limitation": "仅确认图片中的标签与目标PN相符，不能凭照片鉴定实物真伪；其他新图库图片尚未逐张人工像素核验"
+      }
+    },
+    {
+      "pn": "M393A2K40CB2-CTD",
+      "latest_run_status": "failed",
+      "database_text_result": {
+        "applied_fields": [
+          "good_title",
+          "good_description",
+          "bad_title",
+          "bad_description"
+        ],
+        "all_confidences": 0.9,
+        "all_contain_chinese": true,
+        "all_values_match_run_proposals": true,
+        "source_urls": [
+          "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+        ],
+        "conclusion": "四项中文文案已实际入库，后续图片失败没有撤销文字"
+      },
+      "images_result": {
+        "gallery": 0,
+        "candidate": 0,
+        "model_selected_images": 0,
+        "failure": "图片发现或抓取未完成；文字结果已保留，将按任务预算重试",
+        "observations": [
+          "三星官网静态页面未发现可用图片",
+          "部分外站返回StorageUnavailable",
+          "成功取回的其他页面图片主要是标志、社交按钮和通用页面素材，模型未选择"
+        ],
+        "conclusion": "缺少可信商品图时保留缺项；首PN云处理、视觉复核、OSS登记和缩略图已成功，不能据这些外站失败判断整个云函数配置故障"
+      }
+    }
+  ],
+  "relevance_fix": {
+    "status": "已在本地修复并通过回归，当前pilot镜像尚未包含",
+    "files": [
+      "backend/app/agents/relevance.py",
+      "backend/tests/test_research_relevance.py"
+    ],
+    "reason": "标题中的Replacement for/compatible with/替代/兼容目标PN表示兼容对象，不能仅因完整PN命中当作目标原件证据",
+    "new_rejected_source_count": 2,
+    "affected_pn": "M393A2K40CB2-CTD",
+    "applied_fields_referencing_these_sources": 0,
+    "test_result": {
+      "targeted_pytest_passed": 77,
+      "ruff": "passed"
+    },
+    "next_action": "新镜像部署后续跑未尝试PN；此次不自动重跑已经尝试的失败PN"
+  },
+  "other_processed_reviews": [
+    {
+      "pn": "7W83",
+      "finding": "来源标题为7K83、7763或通用页面，不含完整7W83；全部拒绝，未调用补全、未写字段、未写图片"
+    },
+    {
+      "pn": "871865-001",
+      "finding": "四项文案及制造商已入库；两张图片仅候选，无有效图库图"
+    },
+    {
+      "pn": "778180-001",
+      "finding": "四项文案及制造商已入库；两张图片仅候选，无有效图库图"
+    },
+    {
+      "pn": "742516-001",
+      "finding": "没有字段达到自动应用条件；三张图均因水印或匹配问题保留候选，任务done不代表资料完整"
+    },
+    {
+      "pn": "MCX512A-ACAT",
+      "finding": "制造商、好件标题和描述已入库；两张图库图、一张候选，坏件文案仍空；两张图库图尚需人工像素复核"
+    }
+  ],
+  "outstanding": [
+    "其余13个PN尚未运行",
+    "两项failed任务此次不自动重跑，等待本轮20PN结果汇总后决定",
+    "首PN三项文案低于或等于阈值，保持缺项",
+    "部分型号缺少有效图库图；候选图需要人工处理",
+    "新图库图和页面显示尚未完成逐项人工验收",
+    "全量历史队列尚未放开"
+  ],
+  "products": [
+    {
+      "pn": "742516-001",
+      "latest_run": {
+        "id": "bb3937e4-db69-481f-9903-a785d84b8f3e",
+        "status": "done",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:51:57.781834+00:00",
+        "finished_at": "2026-10-11 19:53:32.039694+00:00",
+        "evidence_count": 8,
+        "recorded_evidence_count": 8,
+        "offline_rejected_count": 0,
+        "unique_source_count": 8,
+        "source_urls": [
+          "https://intelligentservers.co.uk/hp-750w-common-slot-platinum-hot-plug-power-supply-kit-739254-b21-742516-001",
+          "https://partsurfer.hpe.com/ShowPhoto.aspx",
+          "https://ru-hpe.com/742516-001/",
+          "https://servershop.kz/hpe/hp-742516-001",
+          "https://www.2nd-source.de/komponenten/netzteile/hpe-750w-hotplug-power-supply-739254-b21-742516-001/739254-b21-ref",
+          "https://www.compsource.com/buy/742516001/",
+          "https://www.newegg.com/global/sa-en/p/2AN-00HK-001P6",
+          "https://www.newegg.com/p/2AN-000V-00S58?Item=9SIBHYDJHG6809"
+        ],
+        "rejected_count": 7,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [
+        {
+          "id": "d6aa4d63-439e-4fdc-b8d0-a28fddbe3d77",
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://ru-hpe.com/742516-001/",
+          "width": 800,
+          "height": 800,
+          "bytes": 84428,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": true,
+            "confidence": 0.99,
+            "matches_product": true,
+            "match_confidence": 0.9,
+            "quality_ok": true,
+            "quality_confidence": 0.75,
+            "recorded": true,
+            "passed": false
+          },
+          "visual_run_id": "bb3937e4-db69-481f-9903-a785d84b8f3e"
+        },
+        {
+          "id": "accc7dcb-037b-49cb-90b7-b219004c6057",
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.2nd-source.de/komponenten/netzteile/hpe-750w-hotplug-power-supply-739254-b21-742516-001/739254-b21-ref",
+          "width": 1500,
+          "height": 1500,
+          "bytes": 327072,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": true,
+            "confidence": 0.98,
+            "matches_product": false,
+            "match_confidence": 0.0,
+            "quality_ok": true,
+            "quality_confidence": 0.9,
+            "recorded": true,
+            "passed": false
+          },
+          "visual_run_id": "bb3937e4-db69-481f-9903-a785d84b8f3e"
+        },
+        {
+          "id": "2822dfe0-7d7d-47d4-a032-dec27faee9e9",
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.2nd-source.de/komponenten/netzteile/hpe-750w-hotplug-power-supply-739254-b21-742516-001/739254-b21-ref",
+          "width": 1500,
+          "height": 1500,
+          "bytes": 251682,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": true,
+            "confidence": 0.95,
+            "matches_product": true,
+            "match_confidence": 0.8,
+            "quality_ok": true,
+            "quality_confidence": 0.9,
+            "recorded": true,
+            "passed": false
+          },
+          "visual_run_id": "bb3937e4-db69-481f-9903-a785d84b8f3e"
+        }
+      ],
+      "image_counts": {
+        "candidate": 3
+      },
+      "inventory": {
+        "current": {
+          "good": 11,
+          "bad": 0,
+          "total": 11,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 11,
+          "bad": 0,
+          "total": 11,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ]
+    },
+    {
+      "pn": "778180-001",
+      "latest_run": {
+        "id": "1bf3d56c-6363-484c-bdc7-30c5122dea91",
+        "status": "done",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:50:41.277840+00:00",
+        "finished_at": "2026-10-11 19:51:39.094823+00:00",
+        "evidence_count": 6,
+        "recorded_evidence_count": 6,
+        "offline_rejected_count": 0,
+        "unique_source_count": 6,
+        "source_urls": [
+          "https://altatechnologies.com/products/hp-778180-001",
+          "https://enterprise-russia.com/hp-778180-001-gestkij-disk-ssd-2-5-192-tb-sas-9/",
+          "https://essentialtechinc.com/used-refurbished-hp-e7y57a-778180-001-hpe-3par-storeserv-m6710-1-92tb-sas-sff-solid-state-drive-ssd-for-7000-series/",
+          "https://interkom-it.ru/servernyye-komplektuyushchiye/zhestkij-disk-hp-sps-drv-192tb-ssd-6g-sas-sff-ss7000-778180-001.html",
+          "https://www.gekko-computer.de/en/p/HP-SAS-SSD-1-92TB-SAS-6G-SFF-3PAR-M6710-778180-001-E7Y57A-DOPE1920S5xnNMRI-en",
+          "https://www.hardwarejet.com/en/product/hp-778180-001"
+        ],
+        "rejected_count": 9,
+        "eligible_field_count": 5,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://altatechnologies.com/products/hp-778180-001",
+              "https://www.hardwarejet.com/en/product/hp-778180-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://altatechnologies.com/products/hp-778180-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://essentialtechinc.com/used-refurbished-hp-e7y57a-778180-001-hpe-3par-storeserv-m6710-1-92tb-sas-sff-solid-state-drive-ssd-for-7000-series/",
+              "https://www.gekko-computer.de/en/p/HP-SAS-SSD-1-92TB-SAS-6G-SFF-3PAR-M6710-778180-001-E7Y57A-DOPE1920S5xnNMRI-en"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://altatechnologies.com/products/hp-778180-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://essentialtechinc.com/used-refurbished-hp-e7y57a-778180-001-hpe-3par-storeserv-m6710-1-92tb-sas-sff-solid-state-drive-ssd-for-7000-series/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 50,
+          "ai_provenance_found": true,
+          "ai_run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91"
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 144,
+          "ai_provenance_found": true,
+          "ai_run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91"
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 54,
+          "ai_provenance_found": true,
+          "ai_run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91"
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 146,
+          "ai_provenance_found": true,
+          "ai_run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91"
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://altatechnologies.com/products/hp-778180-001",
+            "https://www.hardwarejet.com/en/product/hp-778180-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://altatechnologies.com/products/hp-778180-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://essentialtechinc.com/used-refurbished-hp-e7y57a-778180-001-hpe-3par-storeserv-m6710-1-92tb-sas-sff-solid-state-drive-ssd-for-7000-series/",
+            "https://www.gekko-computer.de/en/p/HP-SAS-SSD-1-92TB-SAS-6G-SFF-3PAR-M6710-778180-001-E7Y57A-DOPE1920S5xnNMRI-en"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://altatechnologies.com/products/hp-778180-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://essentialtechinc.com/used-refurbished-hp-e7y57a-778180-001-hpe-3par-storeserv-m6710-1-92tb-sas-sff-solid-state-drive-ssd-for-7000-series/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "id": "a07aa77c-d777-45b2-bcb3-26f928ade024",
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://enterprise-russia.com/hp-778180-001-gestkij-disk-ssd-2-5-192-tb-sas-9/",
+          "width": 1200,
+          "height": 1200,
+          "bytes": 124952,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.95,
+            "matches_product": false,
+            "match_confidence": 0.95,
+            "quality_ok": true,
+            "quality_confidence": 0.9,
+            "recorded": true,
+            "passed": false
+          },
+          "visual_run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91"
+        },
+        {
+          "id": "e3aad93f-ab6b-4d74-9f24-30f213c9f5d3",
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://interkom-it.ru/servernyye-komplektuyushchiye/zhestkij-disk-hp-sps-drv-192tb-ssd-6g-sas-sff-ss7000-778180-001.html",
+          "width": 500,
+          "height": 500,
+          "bytes": 15952,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.9,
+            "matches_product": false,
+            "match_confidence": 0.0,
+            "quality_ok": true,
+            "quality_confidence": 0.9,
+            "recorded": true,
+            "passed": false
+          },
+          "visual_run_id": "1bf3d56c-6363-484c-bdc7-30c5122dea91"
+        }
+      ],
+      "image_counts": {
+        "candidate": 2
+      },
+      "inventory": {
+        "current": {
+          "good": 14,
+          "bad": 0,
+          "total": 14,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 14,
+          "bad": 0,
+          "total": 14,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "no_gallery_image"
+      ]
+    },
+    {
+      "pn": "7W83",
+      "latest_run": {
+        "id": "5aa7150b-9b8a-46f8-8891-fbc9b22e5983",
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:51:43.154373+00:00",
+        "finished_at": "2026-10-11 19:51:53.854333+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 10,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ]
+    },
+    {
+      "pn": "871865-001",
+      "latest_run": {
+        "id": "e86de0d3-3c33-422f-b69f-fefb9757cacc",
+        "status": "done",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:49:09.255432+00:00",
+        "finished_at": "2026-10-11 19:50:37.333105+00:00",
+        "evidence_count": 7,
+        "recorded_evidence_count": 7,
+        "offline_rejected_count": 0,
+        "unique_source_count": 7,
+        "source_urls": [
+          "http://www.computo.com.pe/productos/accesorios-varios/404237/182126251668891-871865-001-hp-3par-8000-6tb-72k-rpm-12gb-sas-lff-drive-k2p96b",
+          "http://www.ubbcentral.com/store/item/871865-001-HP-3PAR-8000-6TB-7-2K-RPM-12Gb-SAS-LFF-Drive-K2P96A-K2P96B-W-O-TRAY_156334935848.html",
+          "https://compstone.ru/product/hp-k2p96a-871865-001-6tb-sas-12g-7-2k-hdd-kod-234505/",
+          "https://it-stock24.ru/zhestkij-disk-hp-6tb-u6007200-6g-sas-35-storeserv-8000871865",
+          "https://techatlantix.com/871865-001.html",
+          "https://www.emcsps.com/product/871865-001/",
+          "https://www.istoragenetworks.com/871865-001/"
+        ],
+        "rejected_count": 5,
+        "eligible_field_count": 5,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://compstone.ru/product/hp-k2p96a-871865-001-6tb-sas-12g-7-2k-hdd-kod-234505/",
+              "https://techatlantix.com/871865-001.html"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://techatlantix.com/871865-001.html",
+              "https://www.istoragenetworks.com/871865-001/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://techatlantix.com/871865-001.html",
+              "https://www.emcsps.com/product/871865-001/",
+              "https://www.istoragenetworks.com/871865-001/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://techatlantix.com/871865-001.html",
+              "https://www.istoragenetworks.com/871865-001/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.istoragenetworks.com/871865-001/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 69,
+          "ai_provenance_found": true,
+          "ai_run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc"
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 117,
+          "ai_provenance_found": true,
+          "ai_run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc"
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 51,
+          "ai_provenance_found": true,
+          "ai_run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc"
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 107,
+          "ai_provenance_found": true,
+          "ai_run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc"
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://compstone.ru/product/hp-k2p96a-871865-001-6tb-sas-12g-7-2k-hdd-kod-234505/",
+            "https://techatlantix.com/871865-001.html"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://techatlantix.com/871865-001.html",
+            "https://www.istoragenetworks.com/871865-001/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://techatlantix.com/871865-001.html",
+            "https://www.emcsps.com/product/871865-001/",
+            "https://www.istoragenetworks.com/871865-001/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://techatlantix.com/871865-001.html",
+            "https://www.istoragenetworks.com/871865-001/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.istoragenetworks.com/871865-001/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "id": "2ad7ea21-25dc-4574-bdd0-aa6cbe7167cf",
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://compstone.ru/product/hp-k2p96a-871865-001-6tb-sas-12g-7-2k-hdd-kod-234505/",
+          "width": 1000,
+          "height": 750,
+          "bytes": 141422,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.9,
+            "matches_product": false,
+            "match_confidence": 0.9,
+            "quality_ok": true,
+            "quality_confidence": 0.9,
+            "recorded": true,
+            "passed": false
+          },
+          "visual_run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc"
+        },
+        {
+          "id": "37490204-1760-4c23-a5e7-6e4218b6fb0d",
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.emcsps.com/product/871865-001/",
+          "width": 800,
+          "height": 752,
+          "bytes": 114144,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.85,
+            "matches_product": false,
+            "match_confidence": 0.8,
+            "quality_ok": false,
+            "quality_confidence": 0.6,
+            "recorded": true,
+            "passed": false
+          },
+          "visual_run_id": "e86de0d3-3c33-422f-b69f-fefb9757cacc"
+        }
+      ],
+      "image_counts": {
+        "candidate": 2
+      },
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "no_gallery_image"
+      ]
+    },
+    {
+      "pn": "M393A2K40CB2-CTD",
+      "latest_run": {
+        "id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c",
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:48:46.171104+00:00",
+        "finished_at": "2026-10-11 19:49:05.373421+00:00",
+        "evidence_count": 7,
+        "recorded_evidence_count": 9,
+        "offline_rejected_count": 2,
+        "unique_source_count": 7,
+        "source_urls": [
+          "https://covenco.com/shop/memory-lp-low-profile-standard/samsung-m393a2k40cb2-ctd/",
+          "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/",
+          "https://uk.avaq.com/chip/m393a2k40cb2-ctd",
+          "https://www.avaq.com/chip/m393a2k40cb2-ctd",
+          "https://www.memorybenchmark.net/ram.php?id=13417",
+          "https://www.ovaga.com/products/detail/m393a2k40cb2-ctd",
+          "https://www.unikeyic.com/products/memory-module/m393a2k40cb2-ctd/11424770.html"
+        ],
+        "rejected_count": 5,
+        "eligible_field_count": 4,
+        "applied_fields": [
+          {
+            "field": "good_title",
+            "run_id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "run_id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "run_id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "run_id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 62,
+          "ai_provenance_found": true,
+          "ai_run_id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c"
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 123,
+          "ai_provenance_found": true,
+          "ai_run_id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c"
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 62,
+          "ai_provenance_found": true,
+          "ai_run_id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c"
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 123,
+          "ai_provenance_found": true,
+          "ai_run_id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c"
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "good_title",
+          "run_id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "run_id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "run_id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "run_id": "3221f4c9-b9ff-43f2-af0d-ddf7f2c2c52c",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "no_gallery_image"
+      ]
+    },
+    {
+      "pn": "M393B5273CH0-YH9",
+      "latest_run": {
+        "id": "f5465843-274e-4ea4-93ab-58f5cc9d5b7e",
+        "status": "done",
+        "attempt": 2,
+        "created_at": "2026-10-11 19:48:06.585414+00:00",
+        "finished_at": "2026-10-11 19:48:42.252325+00:00",
+        "evidence_count": 11,
+        "recorded_evidence_count": 11,
+        "offline_rejected_count": 0,
+        "unique_source_count": 11,
+        "source_urls": [
+          "https://catalog.onliner.by/dram/samsung/m393b5273ch0yh9",
+          "https://eshop.evernex.com/product/4gb-2rx8-pc3l-10600r-memory-3/",
+          "https://ranker.sisoftware.co.uk/show_device.php",
+          "https://ranker.sisoftware.co.uk/show_run.php",
+          "https://www.ebay.com.au/itm/174759559969",
+          "https://www.ebay.com/p/2284330305?iid=115318485546",
+          "https://www.ebay.com/p/2284330305?iid=235399988957",
+          "https://www.netcomponents.com/ch/sitemap/M393B5273CH0-YH9.html"
+        ],
+        "rejected_count": 5,
+        "eligible_field_count": 2,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "run_id": "f5465843-274e-4ea4-93ab-58f5cc9d5b7e",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://catalog.onliner.by/dram/samsung/m393b5273ch0yh9",
+              "https://www.ebay.com/p/2284330305?iid=115318485546"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "run_id": "f5465843-274e-4ea4-93ab-58f5cc9d5b7e",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://eshop.evernex.com/product/4gb-2rx8-pc3l-10600r-memory-3/",
+              "https://www.ebay.com/p/2284330305?iid=115318485546"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 70,
+          "ai_provenance_found": true,
+          "ai_run_id": "f5465843-274e-4ea4-93ab-58f5cc9d5b7e"
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "run_id": "f5465843-274e-4ea4-93ab-58f5cc9d5b7e",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://catalog.onliner.by/dram/samsung/m393b5273ch0yh9",
+            "https://www.ebay.com/p/2284330305?iid=115318485546"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "run_id": "f5465843-274e-4ea4-93ab-58f5cc9d5b7e",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://eshop.evernex.com/product/4gb-2rx8-pc3l-10600r-memory-3/",
+            "https://www.ebay.com/p/2284330305?iid=115318485546"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "id": "55962d05-4425-4505-8ac9-0d6103543f1e",
+          "status": "gallery",
+          "source": "crawl",
+          "source_url": "https://www.ebay.com/p/2284330305?iid=115318485546",
+          "width": 1600,
+          "height": 1066,
+          "bytes": 86586,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.9,
+            "matches_product": true,
+            "match_confidence": 0.88,
+            "quality_ok": true,
+            "quality_confidence": 0.85,
+            "recorded": true,
+            "passed": true
+          },
+          "visual_run_id": "f5465843-274e-4ea4-93ab-58f5cc9d5b7e"
+        }
+      ],
+      "image_counts": {
+        "gallery": 1
+      },
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "sku_copy_missing_or_not_chinese"
+      ]
+    },
+    {
+      "pn": "MCX512A-ACAT",
+      "latest_run": {
+        "id": "2c877895-d2bd-497f-892f-549ef8894803",
+        "status": "done",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:53:36.075064+00:00",
+        "finished_at": "2026-10-11 19:54:47.909019+00:00",
+        "evidence_count": 7,
+        "recorded_evidence_count": 7,
+        "offline_rejected_count": 0,
+        "unique_source_count": 7,
+        "source_urls": [
+          "http://www.mellanoxmall.com/goods/346820",
+          "https://aio.lv/en/product--nvidia-900-9x5az-0053-0t3--10500170/specification",
+          "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438",
+          "https://www.hypertek.nl/product/mellanox-mcx512a-acat-connectx-5-en-network-interface-card-dual-port-sfp28-pcie-3x8/",
+          "https://www.newegg.ca/p/1WK-019D-00BV4",
+          "https://www.pbtech.co.nz/product/NICMLX1046/Mellanox-MCX512A-ACAT-ConnectX-5-EN-network-interf",
+          "https://www.pbtech.com/product/NICMLX1046/my-account"
+        ],
+        "rejected_count": 7,
+        "eligible_field_count": 3,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "run_id": "2c877895-d2bd-497f-892f-549ef8894803",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://aio.lv/en/product--nvidia-900-9x5az-0053-0t3--10500170/specification"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "run_id": "2c877895-d2bd-497f-892f-549ef8894803",
+            "confidence": 0.85,
+            "source_urls": [
+              "http://www.mellanoxmall.com/goods/346820",
+              "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "run_id": "2c877895-d2bd-497f-892f-549ef8894803",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438",
+              "https://www.hypertek.nl/product/mellanox-mcx512a-acat-connectx-5-en-network-interface-card-dual-port-sfp28-pcie-3x8/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 72,
+          "ai_provenance_found": true,
+          "ai_run_id": "2c877895-d2bd-497f-892f-549ef8894803"
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 103,
+          "ai_provenance_found": true,
+          "ai_run_id": "2c877895-d2bd-497f-892f-549ef8894803"
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "run_id": "2c877895-d2bd-497f-892f-549ef8894803",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://aio.lv/en/product--nvidia-900-9x5az-0053-0t3--10500170/specification"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "run_id": "2c877895-d2bd-497f-892f-549ef8894803",
+          "confidence": 0.85,
+          "source_urls": [
+            "http://www.mellanoxmall.com/goods/346820",
+            "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "run_id": "2c877895-d2bd-497f-892f-549ef8894803",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438",
+            "https://www.hypertek.nl/product/mellanox-mcx512a-acat-connectx-5-en-network-interface-card-dual-port-sfp28-pcie-3x8/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "id": "ff99984a-9e61-414e-b8e2-f20c3b8c3be5",
+          "status": "gallery",
+          "source": "crawl",
+          "source_url": "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438",
+          "width": 650,
+          "height": 650,
+          "bytes": 47256,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.9,
+            "matches_product": true,
+            "match_confidence": 0.85,
+            "quality_ok": true,
+            "quality_confidence": 0.9,
+            "recorded": true,
+            "passed": true
+          },
+          "visual_run_id": "2c877895-d2bd-497f-892f-549ef8894803"
+        },
+        {
+          "id": "0ab7d228-59e2-4f0c-a485-8ec66236a309",
+          "status": "gallery",
+          "source": "crawl",
+          "source_url": "https://www.hypertek.nl/product/mellanox-mcx512a-acat-connectx-5-en-network-interface-card-dual-port-sfp28-pcie-3x8/",
+          "width": 1280,
+          "height": 960,
+          "bytes": 59880,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.95,
+            "matches_product": true,
+            "match_confidence": 0.95,
+            "quality_ok": true,
+            "quality_confidence": 0.95,
+            "recorded": true,
+            "passed": true
+          },
+          "visual_run_id": "2c877895-d2bd-497f-892f-549ef8894803"
+        },
+        {
+          "id": "e1242c05-5666-4a60-90ae-c4ba634972f2",
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.hypertek.nl/product/mellanox-mcx512a-acat-connectx-5-en-network-interface-card-dual-port-sfp28-pcie-3x8/",
+          "width": 1000,
+          "height": 1119,
+          "bytes": 91436,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.8,
+            "matches_product": true,
+            "match_confidence": 0.7,
+            "quality_ok": true,
+            "quality_confidence": 0.55,
+            "recorded": true,
+            "passed": false
+          },
+          "visual_run_id": "2c877895-d2bd-497f-892f-549ef8894803"
+        }
+      ],
+      "image_counts": {
+        "gallery": 2,
+        "candidate": 1
+      },
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 4,
+          "total": 4,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 4,
+          "total": 4,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "sku_copy_missing_or_not_chinese"
+      ]
+    }
+  ],
+  "privacy": {
+    "raw_workbook_business_fields_included": false,
+    "original_imported_descriptions_included": false,
+    "credentials_included": false,
+    "signed_urls_included": false,
+    "oss_object_keys_included": false
+  },
+  "verification": {
+    "input_snapshot_sha256": "d3f2b1dedff2ccfd8867653b0c0fb5e8b77d4c7a37c6355cb39a39f885ebc1ca",
+    "baseline_snapshot_sha256": "7e102d50c9b28cd25a603639668cdbbdca0fed6798bf2f556d2085dfbfc18820",
+    "readback_tool": ".tools/received-pn/pilot-readback.py",
+    "offline_report_tool": ".tools/received-pn/pilot-acceptance.py"
+  },
+  "acceptance_interpretation": {
+    "completeness_is_not_safety": "automated_checks_complete=0 是资料完整覆盖指标，不代表运行安全失败，也不要求20个PN全部补齐才能上线。",
+    "allowed_incomplete_outcomes": [
+      "缺少可信完整PN来源时不补全",
+      "置信度<=0.7时保持字段空值",
+      "有水印、低匹配或低质量图片仅进入候选",
+      "图片链路失败仍保留已验证并落库的文字"
+    ],
+    "observed_correct_protection": [
+      "7W83不同料号来源被拒，无字段写入",
+      "首PN低置信文案未应用",
+      "8张未通过视觉复核的图片未进入图库",
+      "已应用字段逐一与运行proposal和真实来源链接对上",
+      "20PN库存前后保持一致"
+    ],
+    "observed_incorrect_publications": [],
+    "not_yet_verified": [
+      "新增网卡图库图片的独立像素核验",
+      "20PN页面实际显示",
+      "本轮真实样本没有触发并发人工改动，不能用本轮读回替代已有人工保护回归测试"
+    ],
+    "gate": "完成代表样本真实性核验、修复已发现替代件来源漏洞后评估放开；允许可靠地保留缺项。"
+  }
+}

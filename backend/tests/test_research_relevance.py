@@ -57,6 +57,35 @@ def test_compatible_product_snippet_cannot_supply_another_models_specs():
         )
 
 
+@pytest.mark.parametrize(
+    "title",
+    [
+        "OTHER RAM 16GB Replacement for Samsung DEMO5273CH0-YH9 DDR4 ECC RDIMM",
+        "16GB memory compatible with Samsung DEMO5273CH0-YH9",
+        "替代三星 DEMO5273CH0-YH9 服务器内存",
+        "兼容 DEMO5273CH0-YH9 内存替代件",
+    ],
+)
+def test_title_replacement_reference_is_not_the_target_product(title):
+    row = evidence(title, "https://vendor.example/parts/DEMO5273CH0-YH9.html")
+    accepted, rejected = partition_evidence([row], "DEMO5273CH0-YH9", {})
+    assert not accepted
+    assert rejected[0]["reason"] == "compatibility_reference"
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Samsung DEMO5273CH0-YH9 memory compatible with server A",
+        "三星 DEMO5273CH0-YH9 内存 适用于服务器 A",
+        "Samsung DEMO5273CH0-YH9 replacement for old server memory",
+    ],
+)
+def test_target_identity_before_compatibility_context_remains_accepted(title):
+    row = evidence(title)
+    assert relevant_evidence([row], "DEMO5273CH0-YH9", {}) == [row]
+
+
 def test_url_html_suffix_is_distinct_from_pn_revision_and_prefix():
     exact = evidence("Product", "https://vendor.example/DEMO5273CH0-YH9.html")
     htm = evidence("Product", "https://vendor.example/DEMO5273CH0-YH9.htm")

@@ -79,6 +79,8 @@ def clean():
         match_confidence=0.95,
         quality_ok=True,
         quality_confidence=0.95,
+        observed_pn="AI-IMAGE-1",
+        identity_conflict=False,
     )
 
 
@@ -91,6 +93,8 @@ def watermarked():
         match_confidence=0.95,
         quality_ok=True,
         quality_confidence=0.95,
+        observed_pn="AI-IMAGE-1",
+        identity_conflict=False,
         regions=(WatermarkRegion(x=0.01, y=0.01, width=0.1, height=0.1, kind="overlay_watermark"),),
     )
 
@@ -135,6 +139,10 @@ def test_two_confirmed_photos_join_empty_gallery_without_application_bytes(
         assert [image.filename for image in images] == ["AI-IMAGE-1_1.png", "AI-IMAGE-1_2.png"]
         run = session.get(AgentRun, claim.run_id)
         assert run.cost_tokens == 10
+        assert all(
+            entry["visual"]["observed_pn"] == "AI-IMAGE-1"
+            for entry in run.result["imported_images"]
+        )
     assert all(url.startswith("https://") and "data:" not in url for url, _ in inspector.calls)
 
 
@@ -148,6 +156,8 @@ def test_two_confirmed_photos_join_empty_gallery_without_application_bytes(
             match_confidence=0.95,
             quality_ok=True,
             quality_confidence=0.95,
+            observed_pn="AI-IMAGE-1",
+            identity_conflict=False,
         ),
         WatermarkResult(
             False,
@@ -156,6 +166,8 @@ def test_two_confirmed_photos_join_empty_gallery_without_application_bytes(
             match_confidence=0.95,
             quality_ok=False,
             quality_confidence=0.95,
+            observed_pn="AI-IMAGE-1",
+            identity_conflict=False,
         ),
         ValueError("model unavailable"),
     ],
@@ -208,6 +220,8 @@ def test_bad_cleanup_remains_candidate_and_never_removes_original(login_client, 
         match_confidence=0.95,
         quality_ok=False,
         quality_confidence=0.95,
+        observed_pn="AI-IMAGE-1",
+        identity_conflict=False,
     )
     _, pn_id, claim, cloud, _, importer = setup(
         login_client, postgres_database, [watermarked(), ruined]
@@ -265,3 +279,24 @@ def test_cleanup_passes_all_product_and_uncertain_regions(login_client, postgres
     _, _, claim, cloud, _, importer = setup(login_client, postgres_database, [visual, clean()])
     asyncio.run(importer.import_image(claim, item(has_foreign_watermark=True, eligible=False)))
     assert cloud.protected_calls == [[label.model_dump(), uncertain.model_dump()]]
+
+
+@pytest.mark.parametrize(
+    "observed_pn,conflict", [(None, False), ("AI-IMAGE-1.2", False), ("AI-IMAGE-1", True)]
+)
+def test_unreadable_or_conflicting_pn_preserves_original_as_candidate(
+    login_client, postgres_database, observed_pn, conflict
+):
+    from dataclasses import replace
+
+    visual = replace(clean(), observed_pn=observed_pn, identity_conflict=conflict)
+    _, pn_id, claim, cloud, _, importer = setup(login_client, postgres_database, [visual])
+    output = asyncio.run(importer.import_image(claim, item()))
+    assert output["status"] == "candidate"
+    assert output["visual"]["observed_pn"] == observed_pn
+    with postgres_database.sessions() as session:
+        pn = session.get(PN, pn_id)
+        image = session.get(Image, UUID(output["image_id"]))
+        assert pn.has_image is False
+        assert image.source_url == SOURCE and image.oss_key in cloud.storage.objects
+    assert not cloud.clean_calls
