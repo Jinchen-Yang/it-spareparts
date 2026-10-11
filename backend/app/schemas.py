@@ -13,6 +13,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.image_schemas import ImageResponse
+from app.schema_base import StrictInput
 from app.services.pn import normalize_pn
 
 Role = Literal["admin", "user"]
@@ -23,10 +25,6 @@ Password = Annotated[str, StringConstraints(min_length=8, max_length=128)]
 DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 ShortText = Annotated[str, StringConstraints(max_length=100)]
 Description = Annotated[str, StringConstraints(max_length=20000)]
-
-
-class StrictInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
 
 class LoginInput(StrictInput):
@@ -158,6 +156,13 @@ class PnResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     skus: list[SkuResponse]
+    gallery_revision: int
+    main_image: ImageResponse | None = None
+
+
+class PnDetail(PnResponse):
+    images: list[ImageResponse]
+    candidates: list[ImageResponse]
 
 
 class PnPage(BaseModel):

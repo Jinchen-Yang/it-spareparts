@@ -10,8 +10,10 @@ from sqlalchemy.orm import selectinload
 
 from app.auth import AuthDep, SessionDep
 from app.models import PN, SKU, now_utc
-from app.schemas import FillStatus, PnCreate, PnPage, PnResponse, PnUpdate
+from app.schemas import FillStatus, PnCreate, PnDetail, PnPage, PnUpdate
+from app.services.gallery import StorageDep
 from app.services.pn import normalize_pn
+from app.services.product_views import serialize_pn
 
 router = APIRouter(prefix="/pn", tags=["商品"])
 
@@ -20,6 +22,7 @@ router = APIRouter(prefix="/pn", tags=["商品"])
 def list_pn(
     database: SessionDep,
     auth: AuthDep,
+    storage: StorageDep,
     q: Annotated[str, Query(max_length=256)] = "",
     category: Annotated[str | None, Query(max_length=100)] = None,
     missing_image: bool | None = None,
@@ -47,38 +50,48 @@ def list_pn(
     items = database.scalars(
         select(PN)
         .where(*conditions)
-        .options(selectinload(PN.skus))
+        .options(selectinload(PN.skus), selectinload(PN.images))
         .order_by(PN.created_at.desc(), PN.id)
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
-    return PnPage(items=items, total=total, page=page, page_size=page_size)
+    return PnPage(
+        items=[serialize_pn(item, storage, detail=False) for item in items],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
 
 
-@router.get("/lookup", response_model=PnResponse)
+@router.get("/lookup", response_model=PnDetail)
 def lookup_pn(
     raw: Annotated[str, Query(min_length=1, max_length=256)],
     database: SessionDep,
     auth: AuthDep,
+    storage: StorageDep,
 ):
     pn = database.scalar(
-        select(PN).where(PN.pn_norm == normalize_pn(raw)).options(selectinload(PN.skus))
+        select(PN)
+        .where(PN.pn_norm == normalize_pn(raw))
+        .options(selectinload(PN.skus), selectinload(PN.images))
     )
     if pn is None:
         raise HTTPException(404, "PN 不存在")
-    return pn
+    return serialize_pn(pn, storage)
 
 
-@router.get("/{pn_id}", response_model=PnResponse)
-def get_pn(pn_id: UUID, database: SessionDep, auth: AuthDep):
-    pn = database.scalar(select(PN).where(PN.id == pn_id).options(selectinload(PN.skus)))
+@router.get("/{pn_id}", response_model=PnDetail)
+def get_pn(pn_id: UUID, database: SessionDep, auth: AuthDep, storage: StorageDep):
+    pn = database.scalar(
+        select(PN).where(PN.id == pn_id).options(selectinload(PN.skus), selectinload(PN.images))
+    )
     if pn is None:
         raise HTTPException(404, "PN 不存在")
-    return pn
+    return serialize_pn(pn, storage)
 
 
-@router.post("", response_model=PnResponse, status_code=201)
-def create_pn(payload: PnCreate, database: SessionDep, auth: AuthDep):
+@router.post("", response_model=PnDetail, status_code=201)
+def create_pn(payload: PnCreate, database: SessionDep, auth: AuthDep, storage: StorageDep):
     pn = PN(
         **payload.model_dump(),
         pn_norm=normalize_pn(payload.pn_display),
@@ -91,13 +104,18 @@ def create_pn(payload: PnCreate, database: SessionDep, auth: AuthDep):
     except IntegrityError:
         database.rollback()
         raise HTTPException(409, "该 PN 已存在，请打开已有商品") from None
-    return pn
+    return serialize_pn(pn, storage)
 
 
-@router.patch("/{pn_id}", response_model=PnResponse)
-def update_pn(pn_id: UUID, payload: PnUpdate, database: SessionDep, auth: AuthDep):
+@router.patch("/{pn_id}", response_model=PnDetail)
+def update_pn(
+    pn_id: UUID, payload: PnUpdate, database: SessionDep, auth: AuthDep, storage: StorageDep
+):
     pn = database.scalar(
-        select(PN).where(PN.id == pn_id).options(selectinload(PN.skus)).with_for_update()
+        select(PN)
+        .where(PN.id == pn_id)
+        .options(selectinload(PN.skus), selectinload(PN.images))
+        .with_for_update()
     )
     if pn is None:
         raise HTTPException(404, "PN 不存在")
@@ -115,4 +133,4 @@ def update_pn(pn_id: UUID, payload: PnUpdate, database: SessionDep, auth: AuthDe
     pn.confidence = None
     pn.updated_at = now_utc()
     database.commit()
-    return pn
+    return serialize_pn(pn, storage)

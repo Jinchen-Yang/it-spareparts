@@ -71,6 +71,7 @@ class PN(Base):
     specs: Mapped[dict] = mapped_column(JSONB, default=dict)
     summary: Mapped[str] = mapped_column(Text, default="")
     has_image: Mapped[bool] = mapped_column(Boolean, default=False)
+    gallery_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(
@@ -78,6 +79,9 @@ class PN(Base):
     )
     skus: Mapped[list["SKU"]] = relationship(
         back_populates="pn", cascade="all, delete-orphan", order_by="SKU.grade.desc()"
+    )
+    images: Mapped[list["Image"]] = relationship(
+        order_by="Image.sort_order, Image.created_at, Image.id"
     )
 
 
@@ -105,3 +109,94 @@ class SKU(Base):
     desc_status: Mapped[str] = mapped_column(String(24), default="pending")
     desc_confidence: Mapped[float | None]
     pn: Mapped[PN] = relationship(back_populates="skus")
+
+
+class Image(Base):
+    __tablename__ = "image"
+    __table_args__ = (
+        UniqueConstraint("pn_id", "sha256"),
+        CheckConstraint("status IN ('gallery','candidate','deleted')", name="status"),
+        CheckConstraint("source IN ('phone','upload','crawl','legacy')", name="source"),
+        CheckConstraint(
+            "thumbnail_status IN ('pending','ready','failed')", name="thumbnail_status"
+        ),
+        CheckConstraint("width > 0 AND height > 0 AND bytes > 0", name="dimensions"),
+        CheckConstraint("sort_order >= 0", name="sort_order"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    pn_id: Mapped[UUID] = mapped_column(ForeignKey("pn.id", ondelete="CASCADE"), index=True)
+    oss_key: Mapped[str] = mapped_column(String(512), unique=True)
+    thumb_key: Mapped[str | None] = mapped_column(String(512))
+    width: Mapped[int] = mapped_column(Integer)
+    height: Mapped[int] = mapped_column(Integer)
+    bytes: Mapped[int] = mapped_column(Integer)
+    content_type: Mapped[str] = mapped_column(String(64))
+    sha256: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(16))
+    source_url: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="gallery")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_defect: Mapped[bool] = mapped_column(Boolean, default=False)
+    thumbnail_status: Mapped[str] = mapped_column(String(16), default="pending")
+    uploaded_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UploadSession(Base):
+    __tablename__ = "upload_session"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    staging_key: Mapped[str] = mapped_column(String(512), unique=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    bytes: Mapped[int] = mapped_column(Integer)
+    content_type: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    consumed_image_id: Mapped[UUID | None] = mapped_column(ForeignKey("image.id"))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AgentJob(Base):
+    __tablename__ = "agent_job"
+    __table_args__ = (
+        UniqueConstraint("kind", "image_id"),
+        CheckConstraint("status IN ('queued','running','done','failed')", name="status"),
+        CheckConstraint("attempts >= 0", name="attempts"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    kind: Mapped[str] = mapped_column(String(32))
+    pn_id: Mapped[UUID | None] = mapped_column(ForeignKey("pn.id", ondelete="CASCADE"))
+    image_id: Mapped[UUID | None] = mapped_column(ForeignKey("image.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc, index=True
+    )
+    lease_token: Mapped[UUID | None]
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc
+    )
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    actor_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
+    action: Mapped[str] = mapped_column(String(64))
+    entity: Mapped[str] = mapped_column(String(32))
+    entity_id: Mapped[UUID]
+    detail: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)

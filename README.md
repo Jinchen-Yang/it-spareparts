@@ -5,7 +5,7 @@
 
 ## 现在在哪一步
 
-**2026-10-11 已授权开工，当前为步骤 1：账号登录、PN 列表与详情。** 后续按 [Issue #3](https://github.com/Jinchen-Yang/spareparts-shop/issues/3) 逐步实现 PN 图库；每一步单独提 PR，测试支持离线运行。云环境不执行生产部署和域名切换。
+**2026-10-11 已授权开工，当前完成步骤 2：OSS 上传、图集管理和缩略图队列。** 后续按 [Issue #3](https://github.com/Jinchen-Yang/spareparts-shop/issues/3) 逐步实现电脑批量上传、手机拍照和智能体；每一步单独提 PR，测试支持离线运行。云环境不执行生产部署和域名切换。
 
 | 文档 | 内容 |
 |---|---|
@@ -19,6 +19,7 @@
 ## 一期做什么
 
 - **PN 图库**：图片挂到 PN 下，存阿里云 OSS，列表只加载缩略图。
+  - 上传票据绑定当前用户，后端校验实际图片并按内容去重。新图追加，删除保留记录；多人修改图集时检查版本，缩略图由可重试的后台任务生成。
 - **员工不用自己搜 PN**：
   - 手机：拍贴码面，系统识别 PN，员工点选确认后再连拍其他面；
   - 电脑：文件名对得上 PN 的自动归档，对不上的输入 PN 后拖进去。
@@ -30,15 +31,15 @@
 ## 代码现状
 
 - **线上旧系统**：`https://shop.ybwznt.com` 运行的是按旧模型做的系统，代码在分支 `release/shop-prod-candidate`（草稿 PR #1，不合并）。业务方决定**推倒重来**；旧系统在新系统切换前继续运行，PN 和照片等数据切换时迁移过来（见 `docs/11` §13）。
-- 旧 mock 原型已保存在标签 `prototype-v0.5`；`frontend/` 是 React 18 + Vite + Ant Design 5 的新应用，已接入账号登录、商品列表/详情、手动建档与编辑，以及管理员账号管理。图片功能从步骤 2 开始增加。
-- `backend/`：FastAPI + SQLAlchemy 2 + Alembic，独立 PostgreSQL 15；Argon2id 密码、可撤销登录会话、PN 与好件/坏件 SKU。新建 PN 同时生成两条库存为 0 的 SKU；列表默认显示零库存商品。LangGraph 在步骤 6 接入，新 PN 当前保持「待填」。
+- 旧 mock 原型已保存在标签 `prototype-v0.5`；`frontend/` 是 React 18 + Vite + Ant Design 5 的新应用，已接入账号登录、商品列表/详情、手动建档与编辑，以及管理员账号管理。PN 图集支持多图上传、拖拽及按钮排序、通用主图、瑕疵标记、候选图移入和软删除；原图按需打开，列表仅加载缩略图。
+- `backend/`：FastAPI + SQLAlchemy 2 + Alembic，独立 PostgreSQL 15；Argon2id 密码、可撤销登录会话、PN 与好件/坏件 SKU、OSS 存储适配、PostgreSQL 任务队列与独立缩略图 worker。新建 PN 同时生成两条库存为 0 的 SKU；列表默认显示零库存商品。LangGraph 在步骤 6 接入，新 PN 当前保持「待填」。
 - 本地开发配置见 [`deploy/README.md`](deploy/README.md)，配置项见 [`deploy/.env.example`](deploy/.env.example)。新系统 compose 项目及容器均使用 `it-shop-next` 前缀。
 
 ## 首次使用
 
 按 [`backend/README.md`](backend/README.md) 启动数据库、执行迁移并用交互式命令创建首个管理员，再按 [`frontend/README.md`](frontend/README.md) 启动前端。系统没有默认账号密码；管理员可创建员工账号和重置密码。登录名忽略大小写；退出、停用、降级或重置密码会撤销相关会话。
 
-商品以 PN 建档，图集后续按 PN 共用，好件和坏件分别维护标题、描述与库存。步骤 1 仅支持商品资料维护，库存调整留到第二批。
+商品以 PN 建档，图集按 PN 共用，好件和坏件分别维护标题、描述与库存；坏件视图额外显示瑕疵图。配置私有 OSS bucket 后可直接上传，默认支持单张不超过 20 MiB 的静态 JPEG、PNG、WebP；存储未配置会明确提示，离线测试使用可替换的假存储。库存调整留到第二批。
 
 ## 给协作者
 

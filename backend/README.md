@@ -1,7 +1,7 @@
 # 后端开发
 
-步骤 1 已提供账号密码登录、管理员账号管理、PN 列表与详情。商品按 PN 建档，
-同一 PN 原子创建好件、坏件两个 SKU，图库仍按 PN 共用；当前尚未实现图片与库存流水。
+步骤 2 已提供账号密码登录、管理员账号管理、PN 列表与详情、OSS 直传和图库管理。
+同一 PN 原子创建好件、坏件两个 SKU，图库按 PN 共用；库存流水尚未实现。
 LangGraph 依赖已经锁定，新 PN 保持「待填」，步骤 6 再接补全任务。
 
 ```bash
@@ -18,7 +18,7 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 28081
 - `GET http://127.0.0.1:28081/api/health` 只检查进程，不连接数据库。
 - `GET http://127.0.0.1:28081/api/ready` 执行 `SELECT 1`；数据库不可用时返回 HTTP 503。
 - 开发环境接口文档位于 `http://127.0.0.1:28081/api/docs`，生产环境关闭。
-- `python -m app.worker` 目前仅待机并响应终止信号，不领取或处理任务。
+- `python -m app.worker` 消费 PostgreSQL 缩略图任务，使用租约和 `SKIP LOCKED` 支持多 worker。
 - 迁移必须通过 `alembic upgrade head` 显式执行，服务启动不改数据库。
 
 ## 首个管理员与登录
@@ -39,6 +39,8 @@ Cookie 为 HttpOnly、SameSite=Lax，生产环境额外启用 Secure，必须通
 登录及 `/api/auth/me` 返回当前账号和 `csrf_token`，登录后所有写操作必须携带 `X-CSRF-Token`。
 退出、重置密码、停用或管理员降级会撤销相应会话；最后一个有效管理员不能被停用或降级。
 接口不会返回密码哈希、会话哈希或验证错误中的输入原文。
+每个后端进程最多同时执行 2 次登录密码校验，超出时返回 429 和 `Retry-After: 1`。
+若配置多个进程，总并发校验上限为进程数的 2 倍。
 
 ## 商品接口
 
@@ -48,6 +50,29 @@ Cookie 为 HttpOnly、SameSite=Lax，生产环境额外启用 Secure，必须通
 新建 PN 默认 `source=self`、`fill_status=pending`、`has_image=false`，两个 SKU 库存均为 0。
 人工修改参数或描述后标为 `confirmed`，库存、来源和创建人不能通过商品接口修改。
 接口契约统一由前端登记并生成到 `docs/api-contract.md`。
+
+## 图片上传与图库
+
+先调用 `/api/uploads/sign` 取得 10 分钟有效的临时目录直传凭证，浏览器直传完成后，
+再以 `upload_id` 调用 `/api/images`。凭证绑定账号、大小和 MIME，只允许 JPEG、PNG、WebP，
+每张不超过 20 MiB、4000 万像素；动画和多帧图片会被拒绝。
+服务端读取真实文件、完整解码并计算 SHA256，再写入 `img/{pn_id}/{sha256}.{ext}`，
+不信任客户端提供的哈希或对象 key，也不让浏览器写最终图库目录。
+
+同一 PN 内按 SHA256 去重。原图不修改；worker 生成长边不超过 600px 的 WebP 缩略图，
+图片访问链接每次签发，有效期 1 小时。任务失败最多尝试 3 次，进程中断后租约到期可重领，
+旧租约不能覆盖新 worker 的结果。删除只修改数据库状态，不删除原图；worker 不会恢复已删除图。
+
+图库排序从 0 开始，写操作持有 PN 行锁并校验 `gallery_revision`。
+PATCH 图片需要 `expected_revision`，DELETE 需要 `If-Match: "版本号"`，过期版本返回 409。
+PN 通用主图选图库中第一张非瑕疵图；瑕疵图只在前端坏件视图显示。
+只有瑕疵图时 `has_image=true`、`main_image=null`；候选图不计入 `has_image`。
+重传图库已有图片不改变元数据、排序和版本；使用新凭证重传已删除图片会恢复原行并追加，
+保留原有来源和瑕疵标记。旧凭证不能恢复删除的图片，避免请求重试撤销人工删除。
+
+没有 OSS 凭据时服务仍可启动，但上传会返回 503；不会使用本地存储作为生产替代。
+离线测试通过注入 `MemoryStorage` 验证完整链路。真实 Bucket 权限、CORS、HTTPS 与生命周期配置
+见 `deploy/README.md`，本次云环境没有访问真实 OSS。
 
 ## 离线验证
 
@@ -69,4 +94,4 @@ TEST_DATABASE_URL=postgresql+psycopg://shop:shop@localhost:5432/shop_test uv run
 包含并发创建 PN、并发停用/降级管理员；结束后仅删除这个测试 schema。
 不要把生产数据库连接串用于测试。
 
-当前步骤不连接 it-spareparts、OSS 或模型，不访问线上旧库；部署和切换由业务方另行执行。
+当前步骤不连接 it-spareparts 或模型，不访问线上旧库；部署和切换由业务方另行执行。

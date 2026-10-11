@@ -60,7 +60,7 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-    # 步骤 0 仅验证独立进程生命周期；步骤 2 接入 PostgreSQL 任务队列。
+    # PostgreSQL 任务队列；无需 Redis，领取任务后在事务外处理图片。
 
   frontend:
     build: ./frontend

@@ -1,25 +1,11 @@
 import { request } from "./client.ts";
+import { endpoint } from "./registry.ts";
 import type { PageResult, Pn, PnQuery, PnUpdate, Session, User } from "./types.ts";
 
 export { ApiError, onUnauthorized, setCsrfToken } from "./client.ts";
 export type * from "./types.ts";
-
-export interface EndpointSpec {
-  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-  path: string;
-  summary: string;
-  pages: string[];
-  request?: string;
-  response?: string;
-  notes?: string;
-}
-
-export const CONTRACT: EndpointSpec[] = [];
-
-function endpoint<Args extends unknown[], Result>(spec: EndpointSpec, implementation: (...args: Args) => Promise<Result>) {
-  CONTRACT.push(spec);
-  return implementation;
-}
+export * from "./images.ts";
+export { CONTRACT, type EndpointSpec } from "./registry.ts";
 
 export const login = endpoint(
   { method: "POST", path: "/api/auth/login", summary: "账号密码登录", pages: ["登录"], request: "{ username, password }", response: "Session { user, csrf_token }", notes: "服务端设置 HttpOnly 会话 cookie；密码和令牌不写入浏览器持久存储。" },
@@ -37,7 +23,7 @@ export const logout = endpoint(
 );
 
 export const listPn = endpoint(
-  { method: "GET", path: "/api/pn", summary: "查询 PN 商品列表", pages: ["商品列表"], request: "query: q, category, missing_image, fill_status, page, page_size", response: "PageResult<Pn>", notes: "category 为大类；默认包含零库存 PN。" },
+  { method: "GET", path: "/api/pn", summary: "查询 PN 商品列表", pages: ["商品列表"], request: "query: q, category, missing_image, fill_status, page, page_size", response: "PageResult<Pn>，含 main_image 和 gallery_revision", notes: "category 为大类；默认包含零库存 PN。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。" },
   (query: PnQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) {
@@ -48,7 +34,7 @@ export const listPn = endpoint(
 );
 
 export const getPn = endpoint(
-  { method: "GET", path: "/api/pn/{id}", summary: "读取 PN 详情与好坏件描述", pages: ["PN 详情"], response: "Pn，含两个 SKU" },
+  { method: "GET", path: "/api/pn/{id}", summary: "读取 PN 详情、图库、候选图与好坏件描述", pages: ["PN 详情"], response: "Pn，含两个 SKU、images、candidates、main_image、gallery_revision", notes: "图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。" },
   (id: string, signal?: AbortSignal) => request<Pn>(`/api/pn/${encodeURIComponent(id)}`, { signal }),
 );
 

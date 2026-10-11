@@ -5,6 +5,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { createPn, listPn, type FillStatus, type PageResult, type Pn, type PnQuery } from "../api";
 import PnStatus, { fillStatusLabels } from "../components/PnStatus";
 import RequestError from "../components/RequestError";
+import ImageThumbnail from "../components/ImageThumbnail";
 
 type Filters = { q?: string; category?: string; fill_status?: FillStatus; missing_image?: boolean };
 
@@ -106,7 +107,7 @@ export default function ProductListPage() {
                   {data.items.map((pn) => (
                     <li key={pn.id}>
                       <Link to={`/pn/${pn.id}`} className="product-row" aria-label={`查看 ${pn.pn_display}`}>
-                        <div className="product-identity"><strong className="pn-text">{pn.pn_display}</strong><span>{pn.brand || "品牌待填"}</span></div>
+                        <div className="product-identity"><div className="product-thumbnail"><ImageThumbnail image={pn.main_image} alt={`${pn.pn_display} 通用主图`} emptyLabel={pn.has_image ? "暂无通用图" : "暂无图片"} /></div><div className="product-identity-text"><strong className="pn-text">{pn.pn_display}</strong><span>{pn.brand || "品牌待填"}</span></div></div>
                         <span className="product-category">{[pn.category_major, pn.category_minor].filter(Boolean).join(" / ") || "品类待填"}</span>
                         <div className="product-tags"><PnStatus status={pn.fill_status} />{!pn.has_image && <Tag>缺图</Tag>}</div>
                         <div className="product-quantity"><span className="mobile-label">好件库存</span><strong>{pn.skus.find((sku) => sku.grade === "good")?.qty_on_hand ?? 0}</strong></div>

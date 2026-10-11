@@ -3,8 +3,11 @@
 import hashlib
 import hmac
 import secrets
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from threading import BoundedSemaphore
 from typing import Annotated
 
 from argon2 import PasswordHasher
@@ -19,8 +22,21 @@ from app.models import AuthSession, User, now_utc
 SESSION_COOKIE = "it_shop_next_session"
 PASSWORD_HASHER = PasswordHasher()
 _DUMMY_HASH = PASSWORD_HASHER.hash(secrets.token_urlsafe(32))
+# Argon2 每次校验使用约 64 MiB；不存在的用户名也走同样的计算。
+# 每个进程最多同时执行两次，满载直接返回 429，不积压等待线程。
+_LOGIN_VERIFICATION_SLOTS = BoundedSemaphore(2)
 ADMIN_LOCK_KEY = 867042810011
 SessionDep = Annotated[Session, Depends(get_session)]
+
+
+@contextmanager
+def login_verification_slot() -> Iterator[None]:
+    if not _LOGIN_VERIFICATION_SLOTS.acquire(blocking=False):
+        raise HTTPException(429, "登录请求较多，请稍后重试", headers={"Retry-After": "1"})
+    try:
+        yield
+    finally:
+        _LOGIN_VERIFICATION_SLOTS.release()
 
 
 def hash_password(password: str) -> str:

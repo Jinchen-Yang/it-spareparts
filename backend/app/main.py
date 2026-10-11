@@ -10,13 +10,27 @@ from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
+from app.api.images import router as images_router
 from app.api.pn import router as pn_router
+from app.api.uploads import router as uploads_router
 from app.api.users import router as users_router
 from app.config import Settings, get_settings
 from app.db import Database
+from app.services.storage import (
+    ObjectConflict,
+    ObjectNotFound,
+    ObjectTooLarge,
+    Storage,
+    StorageError,
+    create_storage,
+)
 
 
-def create_app(settings: Settings | None = None, database: Database | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    database: Database | None = None,
+    storage: Storage | None = None,
+) -> FastAPI:
     settings = settings or get_settings()
 
     @asynccontextmanager
@@ -24,6 +38,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         logging.basicConfig(level=settings.log_level)
         application.state.settings = settings
         application.state.database = database or Database(settings)
+        application.state.storage = storage if storage is not None else create_storage(settings)
         try:
             yield
         finally:
@@ -48,10 +63,27 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         ]
         return JSONResponse(status_code=422, content={"detail": details})
 
+    @application.exception_handler(StorageError)
+    async def storage_failure(_request, error: StorageError):
+        code = (
+            413
+            if isinstance(error, ObjectTooLarge)
+            else 409
+            if isinstance(error, ObjectConflict)
+            else 404
+            if isinstance(error, ObjectNotFound)
+            else 503
+        )
+        return JSONResponse(
+            status_code=code, content={"detail": str(error) or "图片存储暂不可用，请稍后重试"}
+        )
+
     application.include_router(health_router, prefix="/api")
     application.include_router(auth_router, prefix="/api")
     application.include_router(users_router, prefix="/api")
     application.include_router(pn_router, prefix="/api")
+    application.include_router(uploads_router, prefix="/api")
+    application.include_router(images_router, prefix="/api")
     return application
 
 
