@@ -5,7 +5,7 @@
 
 ## 现在在哪一步
 
-**2026-10-11 已授权开工，当前为步骤 0：可启动的工程骨架。** 后续按 [Issue #3](https://github.com/Jinchen-Yang/spareparts-shop/issues/3) 逐步实现 PN 图库；每一步单独提 PR，测试支持离线运行。云环境不执行生产部署和域名切换。
+**2026-10-11 已授权开工，当前为步骤 1：账号登录、PN 列表与详情。** 后续按 [Issue #3](https://github.com/Jinchen-Yang/spareparts-shop/issues/3) 逐步实现 PN 图库；每一步单独提 PR，测试支持离线运行。云环境不执行生产部署和域名切换。
 
 | 文档 | 内容 |
 |---|---|
@@ -30,9 +30,15 @@
 ## 代码现状
 
 - **线上旧系统**：`https://shop.ybwznt.com` 运行的是按旧模型做的系统，代码在分支 `release/shop-prod-candidate`（草稿 PR #1，不合并）。业务方决定**推倒重来**；旧系统在新系统切换前继续运行，PN 和照片等数据切换时迁移过来（见 `docs/11` §13）。
-- 旧 mock 原型已保存在标签 `prototype-v0.5`；`frontend/` 是 React 18 + Vite + Ant Design 5 的新空壳，仅连接真实健康检查。账号、商品和图片功能按后续步骤增加。
-- `backend/`：FastAPI + SQLAlchemy 2 + Alembic 骨架，提供存活与数据库就绪检查；PostgreSQL 15 独立数据库，LangGraph 在步骤 6 接入。
+- 旧 mock 原型已保存在标签 `prototype-v0.5`；`frontend/` 是 React 18 + Vite + Ant Design 5 的新应用，已接入账号登录、商品列表/详情、手动建档与编辑，以及管理员账号管理。图片功能从步骤 2 开始增加。
+- `backend/`：FastAPI + SQLAlchemy 2 + Alembic，独立 PostgreSQL 15；Argon2id 密码、可撤销登录会话、PN 与好件/坏件 SKU。新建 PN 同时生成两条库存为 0 的 SKU；列表默认显示零库存商品。LangGraph 在步骤 6 接入，新 PN 当前保持「待填」。
 - 本地开发配置见 [`deploy/README.md`](deploy/README.md)，配置项见 [`deploy/.env.example`](deploy/.env.example)。新系统 compose 项目及容器均使用 `it-shop-next` 前缀。
+
+## 首次使用
+
+按 [`backend/README.md`](backend/README.md) 启动数据库、执行迁移并用交互式命令创建首个管理员，再按 [`frontend/README.md`](frontend/README.md) 启动前端。系统没有默认账号密码；管理员可创建员工账号和重置密码。登录名忽略大小写；退出、停用、降级或重置密码会撤销相关会话。
+
+商品以 PN 建档，图集后续按 PN 共用，好件和坏件分别维护标题、描述与库存。步骤 1 仅支持商品资料维护，库存调整留到第二批。
 
 ## 给协作者
 

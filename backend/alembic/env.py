@@ -4,6 +4,7 @@ from logging.config import fileConfig
 
 from alembic import context
 
+from app import models  # noqa: F401 -- 注册当前 ORM 元数据供自动生成迁移使用。
 from app.config import get_settings
 from app.db import Base, Database
 

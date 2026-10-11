@@ -8,7 +8,9 @@
 
 普通用户无需 sudo：脚本从 PostgreSQL 官方源下载 15.18，验证固定 SHA256 后，在仓库 `.tools/pg15` 内编译并启动。基础镜像需预装 `gcc`、`make`、`tar`、`bzip2`、`curl`、OpenSSL 和 zlib 开发头文件。首次编译需要几分钟，后续重复运行复用安装和数据目录；也可以单独运行 `bash deploy/setup-postgres.sh`。`.tools/` 已被 Git 忽略。root 环境使用现有 apt 源里的 `postgresql-15` 包；源里没有此版本就明确失败，不自动修改系统源，改用普通用户方式即可。
 
-PostgreSQL 使用本机回环地址的 5432 端口，不占公网端口。若 5432 已被其他进程使用，脚本停止准备；不会停用或改动已有数据库，请选择独立云环境。root 方式要求 `15/main` 使用 5432，创建账号前会在同一连接内核对服务端版本、端口和数据目录，避免误连其他集群。源码方式的进程日志在 `.tools/pg15/postgres.log`；停止自己创建的测试实例可运行 `.tools/pg15/install/bin/pg_ctl -D .tools/pg15/data stop`。
+PostgreSQL 使用本机回环地址的 5432 端口，不占公网端口。若 5432 被不属于本工作区的进程占用，脚本停止准备；不会停用或改动已有数据库，请选择独立云环境。源码方式的进程日志在 `.tools/pg15/postgres.log`；停止自己创建的测试实例可运行 `.tools/pg15/install/bin/pg_ctl -D .tools/pg15/data stop`。
+
+root 首次运行要求 5432 空闲，且 `15/main` 的配置与默认数据目录都不存在，即使已有集群处于停止状态也拒绝复用。脚本只为本次新建的集群记录 `.tools/postgres15-main-owned.json`，内容包含工作区、数据目录和 PostgreSQL `system_identifier`。后续重跑只有标记完整匹配才允许复用；创建账号前还会在同一数据库连接内核对版本、端口、目录与集群标识。标记丢失、集群重建或中途失败后未留下标记时，不会自动接管现存集群，应使用新的独立云环境，不手工补写标记来跳过检查。
 
 运行后可在断网条件下测试：
 

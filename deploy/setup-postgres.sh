@@ -6,6 +6,10 @@ umask 077
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [[ "${EUID}" -eq 0 ]]; then
+  owned_marker="${repo_dir}/.tools/postgres15-main-owned.json"
+  cluster_config_dir=/etc/postgresql/15/main
+  default_data_dir=/var/lib/postgresql/15/main
+
   # 安装包可能自动创建并启动集群；先确认不会抢占已有数据库的端口。
   require_free_test_port() {
     python3 - <<'PY'
@@ -21,14 +25,33 @@ with socket.socket() as listener:
 PY
   }
 
-  if [[ ! -x /usr/lib/postgresql/15/bin/postgres ]]; then
-    require_free_test_port
-    apt-get update
-    if ! apt-cache show postgresql-15 >/dev/null 2>&1; then
-      echo '当前系统源没有 PostgreSQL 15；请用普通用户运行本脚本，在工作区内编译。脚本不会修改 apt 源。' >&2
+  if [[ -e "${owned_marker}" || -L "${owned_marker}" ]]; then
+    created_this_run=false
+    if [[ ! -x /usr/lib/postgresql/15/bin/postgres ]]; then
+      echo '已记录的测试集群缺少 PostgreSQL 15 程序，停止准备；不会重新安装或收编其他集群。' >&2
       exit 1
     fi
-    DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql-15
+  else
+    created_this_run=true
+    # 即使集群已停止，也不能把已有的 15/main 当成本脚本创建的测试库。
+    if [[ -e "${cluster_config_dir}" || -L "${cluster_config_dir}" \
+       || -e "${default_data_dir}" || -L "${default_data_dir}" ]]; then
+      echo '发现已有 PostgreSQL 15/main 配置或数据，但本工作区没有所有权记录；拒绝复用，不启动、不创建账号。' >&2
+      exit 1
+    fi
+    require_free_test_port
+    if [[ ! -x /usr/lib/postgresql/15/bin/postgres ]]; then
+      apt-get update
+      if ! apt-cache show postgresql-15 >/dev/null 2>&1; then
+        echo '当前系统源没有 PostgreSQL 15；请用普通用户运行本脚本，在工作区内编译。脚本不会修改 apt 源。' >&2
+        exit 1
+      fi
+      DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql-15
+    fi
+    # apt 可能自动创建 main；未自动创建时才创建，绝不接管运行前已有的集群。
+    if [[ ! -d "${cluster_config_dir}" ]]; then
+      pg_createcluster 15 main --port 5432
+    fi
   fi
 
   cluster_port="$(pg_conftool --short 15 main show port)"
@@ -44,22 +67,68 @@ PY
     echo '无法确认 PostgreSQL 15/main 的数据目录，停止准备测试库。' >&2
     exit 1
   fi
+  cluster_data_dir="$(readlink -f -- "${cluster_data_dir}")"
+  if [[ "${created_this_run}" == true && "${cluster_data_dir}" != "${default_data_dir}" ]]; then
+    echo '新集群的数据目录与默认目标不符，停止准备；不会记录或复用其他目录。' >&2
+    exit 1
+  fi
+  system_identifier="$(LC_ALL=C /usr/lib/postgresql/15/bin/pg_controldata "${cluster_data_dir}" \
+    | awk -F ': *' '$1 == "Database system identifier" {print $2}')"
+  if [[ ! "${system_identifier}" =~ ^[0-9]+$ ]]; then
+    echo '无法确认测试集群的 system_identifier，停止准备。' >&2
+    exit 1
+  fi
+
+  # 初次只记录本次新建的集群；重跑必须同时匹配工作区、数据目录和集群标识。
+  # 独占创建防止覆盖标记；丢失或不匹配时拒绝收编现有数据库。
+  python3 - "${owned_marker}" "${repo_dir}" "${cluster_data_dir}" \
+    "${system_identifier}" "${created_this_run}" <<'PY'
+import json
+import stat
+import sys
+from pathlib import Path
+
+marker = Path(sys.argv[1])
+expected = {
+    "workspace": str(Path(sys.argv[2]).resolve()),
+    "data_directory": str(Path(sys.argv[3]).resolve()),
+    "system_identifier": sys.argv[4],
+}
+try:
+    if sys.argv[5] == "true":
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        with marker.open("x", encoding="utf-8") as handle:
+            json.dump(expected, handle)
+    else:
+        metadata = marker.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o077:
+            raise ValueError("所有权标记必须是 root 私有的普通文件")
+        if json.loads(marker.read_text(encoding="utf-8")) != expected:
+            raise ValueError("工作区、数据目录或 system_identifier 与所有权标记不匹配")
+except (OSError, ValueError) as error:
+    print(f"拒绝复用测试集群：{error}", file=sys.stderr)
+    sys.exit(1)
+PY
+
   if ! pg_ctlcluster 15 main status >/dev/null; then
     require_free_test_port
     pg_ctlcluster 15 main start
   fi
 
-  # 同一连接先核对版本、端口和数据目录，再补建测试账号与数据库。
+  # 同一连接先核对版本、端口、目录与集群标识，再补建测试账号与数据库。
   # 显式指定 socket、端口和账号，不让 psql 默认配置选中其他集群。
   runuser -u postgres -- /usr/lib/postgresql/15/bin/psql -X \
     -h /var/run/postgresql -p 5432 -U postgres -d postgres \
-    -v ON_ERROR_STOP=1 -v expected_data_directory="${cluster_data_dir}" <<'SQL'
+    -v ON_ERROR_STOP=1 -v expected_data_directory="${cluster_data_dir}" \
+    -v expected_system_identifier="${system_identifier}" <<'SQL'
 SELECT set_config('it_shop_next.expected_data_directory', :'expected_data_directory', false) AS expected_data_directory \gset
+SELECT set_config('it_shop_next.expected_system_identifier', :'expected_system_identifier', false) AS expected_system_identifier \gset
 DO $check$
 BEGIN
   IF current_setting('server_version_num')::integer / 10000 <> 15
      OR current_setting('port')::integer <> 5432
-     OR current_setting('data_directory') <> current_setting('it_shop_next.expected_data_directory') THEN
+     OR current_setting('data_directory') <> current_setting('it_shop_next.expected_data_directory')
+     OR (SELECT system_identifier::text FROM pg_control_system()) <> current_setting('it_shop_next.expected_system_identifier') THEN
     RAISE EXCEPTION '连接目标不是预期的 PostgreSQL 15/main 测试集群，拒绝创建账号或数据库。';
   END IF;
 END;

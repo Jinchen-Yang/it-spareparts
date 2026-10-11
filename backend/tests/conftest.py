@@ -1,0 +1,118 @@
+"""业务测试在本机 PostgreSQL 的随机 schema 中运行，不修改公共表。"""
+
+import os
+from contextlib import ExitStack
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import event, text
+from sqlalchemy.engine import make_url
+
+from app.config import Settings
+from app.db import Database
+from app.main import create_app
+
+ALEMBIC_CONFIG = Path(__file__).resolve().parents[1] / "alembic.ini"
+PASSWORD = "test-password-123"
+
+
+@pytest.fixture
+def postgres_settings():
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("未设置 TEST_DATABASE_URL；仅运行不依赖 PostgreSQL 的离线测试")
+    parsed = make_url(url)
+    if parsed.host not in {"localhost", "127.0.0.1", "::1"}:
+        pytest.fail("TEST_DATABASE_URL 只允许本机测试数据库")
+    return Settings(database_url=url, app_env="test")
+
+
+@pytest.fixture
+def postgres_database(postgres_settings):
+    administration = Database(postgres_settings)
+    database = Database(postgres_settings)
+    schema = f"shop_test_{uuid4().hex}"
+
+    @event.listens_for(database.engine, "do_connect")
+    def use_test_schema(dialect, connection_record, arguments, parameters):
+        parameters["options"] = parameters.get("options", "") + f" -c search_path={schema}"
+
+    with administration.engine.begin() as connection:
+        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+    try:
+        with database.engine.connect() as connection:
+            config = Config(str(ALEMBIC_CONFIG))
+            config.attributes["connection"] = connection
+            command.upgrade(config, "head")
+            connection.commit()
+        database.test_schema = schema
+        yield database
+    finally:
+        database.dispose()
+        with administration.engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        administration.dispose()
+
+
+@pytest.fixture(scope="session")
+def password_hash():
+    from app.auth import hash_password
+
+    return hash_password(PASSWORD)
+
+
+@pytest.fixture
+def users(postgres_database, password_hash):
+    from app.models import User
+
+    with postgres_database.sessions() as session:
+        users = {
+            "admin": User(
+                username="admin",
+                display_name="管理员",
+                role="admin",
+                active=True,
+                password_hash=password_hash,
+            ),
+            "staff": User(
+                username="staff",
+                display_name="员工",
+                role="user",
+                active=True,
+                password_hash=password_hash,
+            ),
+        }
+        session.add_all(users.values())
+        session.commit()
+        return users
+
+
+@pytest.fixture
+def test_app(postgres_settings, postgres_database, users):
+    return create_app(postgres_settings, database=postgres_database)
+
+
+@pytest.fixture
+def client(test_app):
+    with TestClient(test_app) as client:
+        yield client
+
+
+@pytest.fixture
+def login_client(test_app):
+    with ExitStack() as clients:
+
+        def login(username="admin", password=PASSWORD):
+            client = clients.enter_context(TestClient(test_app))
+            response = client.post(
+                "/api/auth/login", json={"username": username, "password": password}
+            )
+            assert response.status_code == 200, response.text
+            client.headers["X-CSRF-Token"] = response.json()["csrf_token"]
+            return client
+
+        yield login

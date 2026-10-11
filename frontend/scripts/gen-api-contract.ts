@@ -14,7 +14,7 @@ for (const e of CONTRACT) {
     byPage.set(p, list);
   }
 }
-const esc = (s?: string) => (s ?? "—").replace(/\|/g, "\\|").replace(/\n/g, " ");
+const esc = (s?: string) => (s ?? "—").replace(/\|/g, "\\|").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, " ");
 
 const lines: string[] = [];
 lines.push("# 前端对后端的接口契约（由 frontend/src/api/index.ts 自动生成）");
@@ -41,7 +41,7 @@ for (const [page, list] of byPage) {
 }
 lines.push("## 响应类型");
 lines.push("");
-lines.push("当前响应类型定义在 `frontend/src/api/index.ts`。后端完整契约可在运行服务的 `/api/docs` 和 `/api/openapi.json` 查看。");
+lines.push("响应类型定义在 `frontend/src/api/types.ts`，HTTP 客户端在 `frontend/src/api/client.ts`。后端完整契约可在运行服务的 `/api/docs` 和 `/api/openapi.json` 查看。所有请求使用同源会话 cookie；登录之外的写请求同时携带 `X-CSRF-Token`。");
 lines.push("");
 
 const out = resolve(import.meta.dirname, "../../docs/api-contract.md");

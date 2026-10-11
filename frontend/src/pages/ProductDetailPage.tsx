@@ -1,0 +1,170 @@
+import { useEffect, useState } from "react";
+import { Alert, Button, Card, Descriptions, Empty, Form, Input, Modal, Space, Spin, Tabs, Tag, Typography } from "antd";
+import { ArrowLeftOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
+import { Link, useParams } from "react-router-dom";
+import { getPn, updatePn, type Pn } from "../api";
+import PnStatus from "../components/PnStatus";
+import RequestError from "../components/RequestError";
+
+interface EditValues {
+  brand: string;
+  category_major: string;
+  category_minor: string;
+  summary: string;
+  parameters: { name: string; value: string; originalKey?: string }[];
+  good_title: string;
+  good_description: string;
+  bad_title: string;
+  bad_description: string;
+}
+
+function displayValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value === null || value === undefined) return "";
+  if (Array.isArray(value)) return value.map(displayValue).join("、");
+  if (typeof value === "object") return Object.entries(value).map(([key, item]) => `${key}：${displayValue(item)}`).join("；");
+  if (typeof value === "boolean") return value ? "是" : "否";
+  return String(value);
+}
+
+function keepOriginalValue(value: unknown): boolean {
+  return value !== null && (typeof value === "object" || typeof value === "boolean");
+}
+
+function editValues(pn: Pn): EditValues {
+  const good = pn.skus.find((sku) => sku.grade === "good");
+  const bad = pn.skus.find((sku) => sku.grade === "bad");
+  return {
+    brand: pn.brand || "", category_major: pn.category_major || "", category_minor: pn.category_minor || "", summary: pn.summary || "",
+    parameters: Object.entries(pn.specs).map(([name, value]) => ({ name, value: displayValue(value), originalKey: name })),
+    good_title: good?.title || "", good_description: good?.description || "",
+    bad_title: bad?.title || "", bad_description: bad?.description || "",
+  };
+}
+
+export default function ProductDetailPage() {
+  const { id = "" } = useParams();
+  const [pn, setPn] = useState<Pn | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [form] = Form.useForm<EditValues>();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    setPn(null);
+    setSaved(false);
+    getPn(id, controller.signal)
+      .then((result) => { if (!controller.signal.aborted) setPn(result); })
+      .catch((reason: unknown) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "商品详情加载失败"); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [id, attempt]);
+
+  async function submit(values: EditValues) {
+    if (!pn) return;
+    const names = (values.parameters || []).map((row) => row.name.trim());
+    if (new Set(names).size !== names.length) { setSaveError("参数名不能重复，请检查后保存。"); return; }
+    for (const row of values.parameters || []) {
+      const original = row.originalKey === undefined ? undefined : pn.specs[row.originalKey];
+      if (typeof original === "number" && (!row.value?.trim() || !Number.isFinite(Number(row.value)))) {
+        setSaveError(`参数「${row.name}」需要填写数字。`);
+        return;
+      }
+    }
+    const specs = Object.fromEntries((values.parameters || []).map((row) => {
+      const original = row.originalKey === undefined ? undefined : pn.specs[row.originalKey];
+      const value = keepOriginalValue(original) || (row.originalKey !== undefined && row.value === displayValue(original)) ? original : typeof original === "number" ? Number(row.value) : row.value ?? "";
+      return [row.name.trim(), value];
+    }));
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const updated = await updatePn(pn.id, {
+        brand: values.brand?.trim() || "", category_major: values.category_major?.trim() || "", category_minor: values.category_minor?.trim() || "", summary: values.summary || "", specs,
+        skus: [
+          { grade: "good", title: values.good_title || "", description: values.good_description || "" },
+          { grade: "bad", title: values.bad_title || "", description: values.bad_description || "" },
+        ],
+      });
+      setPn(updated);
+      setEditing(false);
+      form.resetFields();
+      setSaved(true);
+    } catch (reason) {
+      setSaveError(reason instanceof Error ? reason.message : "保存失败，请重试");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section aria-labelledby="product-detail-heading">
+      <Link to="/pn" className="back-link"><ArrowLeftOutlined aria-hidden="true" /> 商品列表</Link>
+      {loading && <div className="loading-panel" role="status"><Spin /><span>正在加载商品…</span></div>}
+      {error && <RequestError message={error} retry={() => setAttempt((value) => value + 1)} />}
+      {pn && (
+        <>
+          <div className="page-header">
+            <div><h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1><p className="sub">{pn.brand || "品牌待填"}{pn.category_major ? ` · ${pn.category_major}` : ""}{pn.category_minor ? ` / ${pn.category_minor}` : ""}</p></div>
+            <Space wrap><PnStatus status={pn.fill_status} /><Button type="primary" icon={<EditOutlined aria-hidden="true" />} onClick={() => { setSaveError(null); setEditing(true); }}>编辑商品资料</Button></Space>
+          </div>
+          {saved && <Alert type="success" showIcon message="商品资料已保存，状态为已确认。" className="form-alert" closable onClose={() => setSaved(false)} />}
+          <div className="detail-grid">
+            <Card title="商品资料">
+              <Descriptions column={1} size="small" items={[
+                { key: "pn", label: "PN", children: <span className="pn-text">{pn.pn_norm}</span> },
+                { key: "source", label: "主数据来源", children: pn.source === "itsp" ? "it-spareparts" : "本系统自建" },
+                { key: "brand", label: "品牌", children: pn.brand || "待填" },
+                { key: "category", label: "品类", children: [pn.category_major, pn.category_minor].filter(Boolean).join(" / ") || "待填" },
+                { key: "updated", label: "更新时间", children: new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "short", hour12: false }).format(new Date(pn.updated_at)) + "（北京时间）" },
+              ]} />
+              <Typography.Title level={2} className="section-title">简介</Typography.Title>
+              <Typography.Paragraph className="description-text" type={pn.summary ? undefined : "secondary"}>{pn.summary || "暂无简介，可编辑补充。"}</Typography.Paragraph>
+              <Typography.Title level={2} className="section-title">参数</Typography.Title>
+              {Object.keys(pn.specs).length ? <Descriptions column={1} size="small" items={Object.entries(pn.specs).map(([key, value]) => ({ key, label: key, children: <span className="description-text">{displayValue(value)}</span> }))} /> : <Typography.Text type="secondary">暂无参数，可编辑补充。</Typography.Text>}
+            </Card>
+            <Card title="PN 图集" extra={<Tag>尚未开放</Tag>}><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="图片上传与图集管理将在后续开放" /></Card>
+          </div>
+          <div className="grade-grid">
+            {(["good", "bad"] as const).map((grade) => {
+              const sku = pn.skus.find((item) => item.grade === grade);
+              return <Card key={grade} title={grade === "good" ? "好件" : "坏件"} extra={<span>在库 <strong>{sku?.qty_on_hand ?? 0}</strong> 件</span>}>
+                <Typography.Title level={2} className="section-title">{sku?.title || "标题待填"}</Typography.Title>
+                <Typography.Paragraph className="description-text" type={sku?.description ? undefined : "secondary"}>{sku?.description || "暂无描述，可编辑补充。"}</Typography.Paragraph>
+              </Card>;
+            })}
+          </div>
+          <Modal title="编辑商品资料" open={editing} footer={null} width={760} destroyOnHidden closable={!saving} maskClosable={!saving} onCancel={() => { setEditing(false); form.resetFields(); }}>
+            <Typography.Paragraph type="secondary">保存后标记为「已确认」。好件与坏件分别填写标题和描述。</Typography.Paragraph>
+            {saveError && <Alert type="error" showIcon message={saveError} className="form-alert" />}
+            <Form form={form} initialValues={editValues(pn)} preserve={false} layout="vertical" onFinish={submit}>
+              <div className="form-grid"><Form.Item name="brand" label="品牌"><Input maxLength={100} /></Form.Item><Form.Item name="category_major" label="品类大类"><Input maxLength={100} /></Form.Item><Form.Item name="category_minor" label="品类小类"><Input maxLength={100} /></Form.Item></div>
+              <Form.Item name="summary" label="商品简介"><Input.TextArea rows={3} maxLength={20000} /></Form.Item>
+              <Typography.Title level={3} className="section-title">参数</Typography.Title>
+              <Form.List name="parameters">{(fields, { add, remove }) => <>
+                {fields.map((field) => <div className="parameter-row" key={field.key}>
+                  <Form.Item name={[field.name, "originalKey"]} hidden><Input /></Form.Item>
+                  <Form.Item name={[field.name, "name"]} label="参数名" rules={[{ required: true, whitespace: true, message: "请输入参数名" }]}><Input placeholder="如：容量" /></Form.Item>
+                  <Form.Item name={[field.name, "value"]} label="参数值"><Input placeholder="如：32 GB" readOnly={keepOriginalValue(pn.specs[form.getFieldValue(["parameters", field.name, "originalKey"])])} /></Form.Item>
+                  <Button aria-label={`删除第 ${field.name + 1} 个参数`} icon={<DeleteOutlined aria-hidden="true" />} onClick={() => remove(field.name)} />
+                </div>)}
+                <Button type="dashed" icon={<PlusOutlined aria-hidden="true" />} onClick={() => add({ name: "", value: "" })}>添加参数</Button>
+              </>}</Form.List>
+              <Tabs className="description-tabs" items={([
+                { key: "good", label: "好件描述" }, { key: "bad", label: "坏件描述" },
+              ] as const).map(({ key, label }) => ({ key, label, forceRender: true, children: <><Form.Item name={`${key}_title`} label={`${key === "good" ? "好件" : "坏件"}标题`}><Input maxLength={200} /></Form.Item><Form.Item name={`${key}_description`} label={`${key === "good" ? "好件" : "坏件"}描述`}><Input.TextArea rows={5} maxLength={20000} /></Form.Item></> }))} />
+              <div className="modal-actions"><Button disabled={saving} onClick={() => { setEditing(false); form.resetFields(); }}>取消</Button><Button type="primary" htmlType="submit" loading={saving}>保存资料</Button></div>
+            </Form>
+          </Modal>
+        </>
+      )}
+    </section>
+  );
+}
