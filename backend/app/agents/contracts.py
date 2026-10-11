@@ -22,6 +22,7 @@ class SearchResult(BaseModel):
 
 FieldName = Literal[
     "brand",
+    "manufacturer",
     "category_major",
     "category_minor",
     "summary",
@@ -62,7 +63,7 @@ class ImageProposal(BaseModel):
 
 class AnalysisResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    fields: list[FieldProposal] = Field(default_factory=list, max_length=9)
+    fields: list[FieldProposal] = Field(default_factory=list, max_length=10)
     images: list[ImageProposal] = Field(default_factory=list, max_length=20)
     provider: str = Field(default="", max_length=64)
     model: str = Field(default="", max_length=200)
@@ -76,7 +77,11 @@ class AnalysisResult(BaseModel):
         for item in fields:
             if (item.field == "specs") != isinstance(item.value, dict):
                 raise ValueError("参数必须是对象，其他补全字段必须是文字")
-            limit = 100 if item.field in {"brand", "category_major", "category_minor"} else 200
+            limit = (
+                100
+                if item.field in {"brand", "manufacturer", "category_major", "category_minor"}
+                else 200
+            )
             if (item.field.endswith("title") or limit == 100) and len(item.value) > limit:
                 raise ValueError("补全字段超过商品字段长度")
         return fields

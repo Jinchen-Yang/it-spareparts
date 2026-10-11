@@ -11,10 +11,13 @@ from fastapi.responses import Response
 from sqlalchemy import func, select, true
 from sqlalchemy.orm import selectinload
 
-from app.agents.jobs import enqueue_research, record_manual_fields, snapshot
-from app.auth import AuthDep, SessionDep
+from app.agents.jobs import enqueue_research
+from app.auth import AdminDep, AuthDep, SessionDep
+from app.inventory_models import WorkbookArchive, WorkbookArchiveRow
 from app.inventory_schemas import (
     MAX_FILE_BYTES,
+    ArchivePage,
+    ArchiveRowPage,
     ImportBatchResponse,
     ImportConfiguration,
     ImportPage,
@@ -152,8 +155,6 @@ def get_skipped_import_rows(
 @router.post("/imports/{batch_id}/confirm", response_model=ImportBatchResponse)
 def confirm(batch_id: UUID, database: SessionDep, auth: AuthDep):
     def enqueue_new_pn(session, pn):
-        # 适配器将来明确写入的非空人工资料也受保护；源行描述目前仅留后台附记。
-        record_manual_fields(pn, [name for name, value in snapshot(pn)["fields"].items() if value])
         enqueue_research(session, pn)
 
     return confirm_import(
@@ -215,7 +216,7 @@ def export_csv(
 ):
     statement = (
         select(PN)
-        .where(PN.merged_into_id.is_(None))
+        .where(PN.merged_into_id.is_(None), PN.catalog_active.is_(True))
         .options(selectinload(PN.skus))
         .order_by(PN.pn_norm)
     )
@@ -307,3 +308,65 @@ def price_ref(pn_id: UUID, database: SessionDep, auth: AuthDep, provider: PriceD
         return provider.get_prices(pn_norm)
     except PriceReferenceUnavailable:
         raise HTTPException(503, "参考价只读数据源未配置或暂不可用；参考价不等于定价") from None
+
+
+@router.get("/import-archives", response_model=ArchivePage)
+def list_archives(database: SessionDep, auth: AdminDep, page: Page = 1, page_size: PageSize = 20):
+    return ArchivePage(
+        items=database.scalars(
+            select(WorkbookArchive)
+            .order_by(WorkbookArchive.created_at.desc(), WorkbookArchive.id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all(),
+        total=database.scalar(select(func.count()).select_from(WorkbookArchive)),
+        page=page,
+        page_size=page_size,
+    )
+
+
+def _archive_page(database, archive, sheet_name, page, page_size):
+    statement = select(WorkbookArchiveRow).where(WorkbookArchiveRow.archive_id == archive.id)
+    if sheet_name is not None:
+        statement = statement.where(WorkbookArchiveRow.sheet_name == sheet_name)
+    return ArchiveRowPage(
+        archive=archive,
+        items=database.scalars(
+            statement.order_by(WorkbookArchiveRow.sheet_name, WorkbookArchiveRow.row_number)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all(),
+        total=database.scalar(select(func.count()).select_from(statement.subquery())),
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/import-archives/{archive_id}/raw-rows", response_model=ArchiveRowPage)
+def archived_rows(
+    archive_id: UUID,
+    database: SessionDep,
+    auth: AdminDep,
+    sheet_name: str | None = None,
+    page: Page = 1,
+    page_size: PageSize = 20,
+):
+    archive = database.get(WorkbookArchive, archive_id)
+    if archive is None:
+        raise HTTPException(404, "原始工作簿档案不存在")
+    return _archive_page(database, archive, sheet_name, page, page_size)
+
+
+@router.get("/imports/{batch_id}/raw-rows", response_model=ArchiveRowPage)
+def batch_archived_rows(
+    batch_id: UUID,
+    database: SessionDep,
+    auth: AdminDep,
+    sheet_name: str | None = None,
+    page: Page = 1,
+    page_size: PageSize = 20,
+):
+    archive = database.scalar(select(WorkbookArchive).where(WorkbookArchive.batch_id == batch_id))
+    if archive is None:
+        raise HTTPException(404, "原始工作簿尚未留档")
+    return _archive_page(database, archive, sheet_name, page, page_size)

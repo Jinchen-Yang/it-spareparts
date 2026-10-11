@@ -268,10 +268,10 @@ def _header(value) -> str:
 
 
 class ProjectLedgerImportAdapter:
-    version = "project-ledger-v2"
+    version = "project-ledger-v3"
     configured = True
     message = (
-        "已支持回收台账 .xlsx 的“备件明细”工作表；按 PN 列和好件/坏件逐行入库。"
+        "已支持回收台账 .xlsx 的“备件明细”工作表；按实物PN优先、PN列回退及好件/坏件逐行入库。"
         "缺 PN 或好/坏的行会跳过，并在预览中列出行号和原因。"
         "台账汇总不计入，含维保订单号的表暂不支持。"
     )
@@ -332,7 +332,10 @@ class ProjectLedgerImportAdapter:
                     continue
                 if len(rows) + len(skipped_rows) >= MAX_IMPORT_ROWS:
                     _invalid("非空实物明细不能超过 5000 行（含跳过行）")
-                missing_pn, missing_grade = _blank(cells[3]), _blank(cells[5])
+                missing_pn, missing_grade = (
+                    (_blank(cells[3]) and _blank(cells[7])),
+                    _blank(cells[5]),
+                )
                 if missing_pn or missing_grade:
                     reason = (
                         "missing_pn_and_grade"
@@ -344,7 +347,8 @@ class ProjectLedgerImportAdapter:
                     skipped_rows.append(SkippedImportRow(row_number=row_number, reason_code=reason))
                     # 缺失行不入库，其他附记不再消费；全文件 ZIP/XML 和警告保护仍照常执行。
                     continue
-                pn = _text(cells[3], row_number, "PN", identifier=True)
+                ordered_pn = _text(cells[3], row_number, "PN", identifier=True)
+                received_pn = _text(cells[7], row_number, "实物PN", identifier=True)
                 grade = _text(cells[5], row_number, "好/坏")
                 if grade not in ("好件", "坏件"):
                     _field_error(row_number, "好/坏", "只能填写好件或坏件")
@@ -352,10 +356,12 @@ class ProjectLedgerImportAdapter:
                     rows.append(
                         NormalizedImportRow(
                             row_number=row_number,
-                            pn=pn,
+                            pn=received_pn or ordered_pn,
+                            ordered_pn=ordered_pn,
+                            received_pn=received_pn,
                             grade={"好件": "good", "坏件": "bad"}[grade],
                             sn=_text(cells[6], row_number, "SN", identifier=True) or None,
-                            physical_pn=_text(cells[7], row_number, "实物PN", identifier=True),
+                            physical_pn=received_pn,
                             source_batch=_text(cells[1], row_number, "批次名称"),
                             source_category=_text(cells[2], row_number, "类别"),
                             description=_text(cells[4], row_number, "描述", MAX_TEXT_LENGTH),

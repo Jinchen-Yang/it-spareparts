@@ -72,6 +72,16 @@ class PN(Base):
     brand: Mapped[str] = mapped_column(String(100), default="")
     specs: Mapped[dict] = mapped_column(JSONB, default=dict)
     summary: Mapped[str] = mapped_column(Text, default="")
+    manufacturer: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    catalog_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    ordered_pns: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    search_text: Mapped[str] = mapped_column(Text, default="", server_default="")
+    field_sources: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    source_conflicts: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    excel_descriptions: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    itsp_snapshot: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    manual_catalog: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    ai_catalog: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     has_image: Mapped[bool] = mapped_column(Boolean, default=False)
     ai_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     ai_field_revisions: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
@@ -203,7 +213,9 @@ class AgentJob(Base):
     __table_args__ = (
         UniqueConstraint("kind", "image_id"),
         Index("ix_agent_job_pn_kind_created", "pn_id", "kind", "created_at"),
-        CheckConstraint("status IN ('queued','running','done','failed')", name="status"),
+        CheckConstraint(
+            "status IN ('queued','running','done','failed','cancelled')", name="status"
+        ),
         CheckConstraint("attempts >= 0", name="attempts"),
     )
 

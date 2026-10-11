@@ -82,11 +82,12 @@ def test_downgrade_refuses_to_delete_any_skip_report(postgres_database, users, r
         batch_id = batch.id
     with postgres_database.engine.connect() as connection:
         config = migration_config(connection)
+        original_revision = connection.scalar(text("SELECT version_num FROM alembic_version"))
         with pytest.raises(DBAPIError, match="不能降级删除审计报告"):
             command.downgrade(config, "0008_alias_merges")
         connection.rollback()
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-            "0009_import_skipped_rows"
+        assert (
+            connection.scalar(text("SELECT version_num FROM alembic_version")) == original_revision
         )
     with postgres_database.sessions() as database:
         batch = database.get(ImportBatch, batch_id)

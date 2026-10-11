@@ -28,8 +28,6 @@ PRIVATE_VALUES = [
     "PRIVATE-SN-001",
     "PRIVATE-SOURCE-BATCH",
     "PRIVATE-SOURCE-CATEGORY",
-    "PRIVATE-PHYSICAL-PN",
-    "PRIVATE-SOURCE-DESCRIPTION",
     "PRIVATE-INSPECTOR",
 ]
 
@@ -40,10 +38,10 @@ def ledger_row(*, pn="demo-pn", grade="好件", sn=None, occurred_at=None):
         "PRIVATE-SOURCE-BATCH",
         "PRIVATE-SOURCE-CATEGORY",
         pn,
-        "PRIVATE-SOURCE-DESCRIPTION",
+        "测试商品描述",
         grade,
         sn,
-        "PRIVATE-PHYSICAL-PN",
+        "",
         "样例处理方式",
         "PRIVATE-INSPECTOR",
         "样例检测结果",
@@ -89,7 +87,7 @@ def test_real_xlsx_preview_confirm_and_revert_with_default_adapter(login_client,
     configuration = client.get("/api/imports/config")
     assert configuration.status_code == 200
     assert configuration.json()["configured"] is True
-    assert configuration.json()["adapter_version"] == "project-ledger-v2"
+    assert configuration.json()["adapter_version"] == "project-ledger-v3"
     content = workbook_bytes(
         [
             ledger_row(
@@ -116,13 +114,13 @@ def test_real_xlsx_preview_confirm_and_revert_with_default_adapter(login_client,
     assert_private_notes_absent(preview)
     batch = preview.json()
     assert batch["status"] == "previewed"
-    assert batch["adapter_version"] == "project-ledger-v2"
+    assert batch["adapter_version"] == "project-ledger-v3"
     assert batch["file_sha256"] == hashlib.sha256(content).hexdigest()
     assert batch["rows"] == 4
     assert batch["total_rows"] == 7
     assert batch["skipped_count"] == 3
     assert "skipped_rows" not in batch
-    assert batch["summary"] == [
+    assert [{key: row[key] for key in ("pn", "grade", "quantity")} for row in batch["summary"]] == [
         {"pn": "DEMO-PN", "grade": "bad", "quantity": 1},
         {"pn": "DEMO-PN", "grade": "good", "quantity": 3},
     ]
@@ -156,8 +154,8 @@ def test_real_xlsx_preview_confirm_and_revert_with_default_adapter(login_client,
         for row in rows:
             assert row.origin["source_batch"] == "PRIVATE-SOURCE-BATCH"
             assert row.origin["source_category"] == "PRIVATE-SOURCE-CATEGORY"
-            assert row.origin["physical_pn"] == "PRIVATE-PHYSICAL-PN"
-            assert row.description == "PRIVATE-SOURCE-DESCRIPTION"
+            assert row.origin["physical_pn"] == ""
+            assert row.description == "测试商品描述"
 
     for _ in range(2):
         confirmed = client.post(f"/api/imports/{batch['id']}/confirm")
@@ -172,7 +170,7 @@ def test_real_xlsx_preview_confirm_and_revert_with_default_adapter(login_client,
     assert_private_notes_absent(detail)
     pn = detail.json()
     assert {sku["grade"]: sku["qty_on_hand"] for sku in pn["skus"]} == {"good": 3, "bad": 1}
-    assert pn["summary"] == pn["category_major"] == pn["category_minor"] == ""
+    assert pn["summary"] == "测试商品描述"
     assert all(sku["description"] == "" for sku in pn["skus"])
     with postgres_database.sessions() as database:
         assert database.scalar(select(func.count()).select_from(PN)) == 1

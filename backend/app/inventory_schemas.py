@@ -30,6 +30,9 @@ class NormalizedImportRow(StrictInput):
     source_batch: str = Field(default="", max_length=256)
     source_category: str = Field(default="", max_length=256)
     physical_pn: str = Field(default="", max_length=256)
+    ordered_pn: str = Field(default="", max_length=256)
+    received_pn: str = Field(default="", max_length=256)
+    source_sheet: str = Field(default="备件明细", max_length=100)
 
     @field_validator("pn")
     @classmethod
@@ -56,6 +59,10 @@ class ImportSummary(BaseModel):
     pn: str
     grade: Grade
     quantity: int
+    description: str = ""
+    ordered_pns: list[str] = Field(default_factory=list)
+    missing_received_count: int = 0
+    conflicts: list[str] = Field(default_factory=list)
 
 
 class SkippedImportRow(StrictInput):
@@ -87,6 +94,8 @@ class ImportBatchResponse(BaseModel):
     skipped_count: int
     total_rows: int
     summary: list[ImportSummary]
+    original_summary: list[ImportSummary] | None = None
+    receipt_backfilled_at: datetime | None = None
     status: Literal["previewed", "applied", "reverted"]
     created_at: datetime
     applied_at: datetime | None
@@ -122,7 +131,7 @@ class StockLedgerItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     sku_id: UUID
-    kind: Literal["in", "adjust", "revert", "opening", "merge"]
+    kind: Literal["in", "adjust", "revert", "opening", "merge", "reassign_out", "reassign_in"]
     qty: int
     balance_after: int
     reason: str
@@ -133,6 +142,40 @@ class StockLedgerItem(BaseModel):
 
 class StockLedgerPage(BaseModel):
     items: list[StockLedgerItem]
+    total: int
+    page: int
+    page_size: int
+
+
+class ArchiveResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    file_sha256: str
+    file_name: str
+    sheets: list[dict]
+    status: str
+    error: str
+    batch_id: UUID | None
+    created_at: datetime
+
+
+class ArchivePage(BaseModel):
+    items: list[ArchiveResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class ArchiveRowResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    sheet_name: str
+    row_number: int
+    cells: list[dict]
+
+
+class ArchiveRowPage(BaseModel):
+    archive: ArchiveResponse
+    items: list[ArchiveRowResponse]
     total: int
     page: int
     page_size: int

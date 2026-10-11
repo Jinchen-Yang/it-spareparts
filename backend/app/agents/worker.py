@@ -1,10 +1,14 @@
 """独立 AI worker：模型和云处理均在短事务之外；每个节点提交可追查记录。"""
 
+import argparse
 import asyncio
 import logging
 import signal
 from contextlib import suppress
+from pathlib import Path
 from threading import Event
+from time import monotonic
+from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -21,6 +25,8 @@ from app.agents.jobs import (
 from app.config import get_settings
 from app.db import Database
 from app.models import PN, AgentRun
+from app.services.catalog import research_context
+from app.services.itsp_catalog import sync_catalog
 
 logger = logging.getLogger(__name__)
 NODE_ORDER = [
@@ -47,10 +53,14 @@ async def _heartbeat(sessions, claim):
 
 
 async def process_claim(sessions, claim, adapter, image_importer=None):
-    with sessions() as session:
+    with sessions.begin() as session:
         pn = session.get(PN, claim.pn_id)
         run = session.get(AgentRun, claim.run_id)
+        context = research_context(pn)
+        run.snapshot = {**run.snapshot, "catalog": context}
         state = {"pn": pn.pn_display, "threshold": run.threshold}
+        if hasattr(adapter, "with_context"):
+            adapter = adapter.with_context(context)
     heartbeat = asyncio.create_task(_heartbeat(sessions, claim))
     failed_node = "search"
     try:
@@ -155,11 +165,15 @@ async def process_claim(sessions, claim, adapter, image_importer=None):
             await heartbeat
 
 
-def run_once(sessions, adapter, *, threshold=0.7, image_importer=None) -> bool:
+def run_once(
+    sessions, adapter, *, threshold=0.7, image_importer=None, pn_ids=None, settings=None
+) -> bool:
     with sessions.begin() as session:
-        claim = claim_research(session, threshold)
+        claim = claim_research(session, threshold, pn_ids=pn_ids)
     if claim is None:
         return False
+    if settings is not None:
+        sync_catalog(sessions, settings, pn_ids=[claim.pn_id])
     asyncio.run(process_claim(sessions, claim, adapter, image_importer))
     return True
 
@@ -169,6 +183,16 @@ def main():
     from app.services.cloud_images import create_cloud_images
     from app.services.storage import create_storage
 
+    parser = argparse.ArgumentParser(description="单进程串行执行 AI 商品补全")
+    parser.add_argument("--pn-id", type=UUID, action="append", help="仅处理指定 PN，可重复")
+    parser.add_argument("--max-jobs", type=int, help="本次最多执行的任务尝试数")
+    parser.add_argument("--once", action="store_true", help="最多执行一次，然后退出")
+    parser.add_argument(
+        "--pause-file", type=Path, help="文件存在时停止领取新任务；当前任务正常收尾"
+    )
+    args = parser.parse_args()
+    if args.max_jobs is not None and args.max_jobs < 1:
+        parser.error("--max-jobs 必须大于 0")
     settings = get_settings()
     logging.basicConfig(level=settings.log_level)
     stopping = Event()
@@ -181,20 +205,38 @@ def main():
         database.sessions, cloud, storage, HTTPWatermarkInspector(settings)
     )
     adapter = create_research(settings)
-    logger.info("AI 补全 worker 已启动")
+    logger.info("AI 补全 worker 已启动（串行领取）")
+    completed, last_sync = 0, 0.0
+    maximum = 1 if args.once else args.max_jobs
     try:
         while not stopping.is_set():
+            if settings.ai_paused or (args.pause_file and args.pause_file.exists()):
+                if args.once or maximum:
+                    break
+                stopping.wait(1)
+                continue
+            if maximum is not None and completed >= maximum:
+                break
             try:
+                if monotonic() - last_sync > 60:
+                    sync_catalog(database.sessions, settings, pn_ids=args.pn_id)
+                    last_sync = monotonic()
                 worked = run_once(
                     database.sessions,
                     adapter,
                     threshold=settings.ai_confidence_threshold,
                     image_importer=importer,
+                    pn_ids=args.pn_id,
+                    settings=settings,
                 )
             except SQLAlchemyError:
                 logger.warning("AI 队列暂不可用，稍后重试")
                 worked = False
-            if not worked:
+            if worked:
+                completed += 1
+            elif args.once or maximum is not None:
+                break
+            else:
                 stopping.wait(1)
     finally:
         database.dispose()

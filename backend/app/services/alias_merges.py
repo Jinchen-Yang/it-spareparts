@@ -27,6 +27,7 @@ from app.models import (
     now_utc,
 )
 from app.services.alias_guard import assert_pn_writable
+from app.services.catalog import refresh_catalog
 from app.services.cloud_images import CloudImages
 from app.services.gallery import finish_change, gallery_images
 from app.services.image_names import image_filename
@@ -501,6 +502,9 @@ def publish_merge(database: Session, merge_id: UUID, token: UUID) -> bool:
     finish_change(database, source, [])
     finish_change(database, target, gallery)
     source.merged_into_id = target.id
+    # ImportRow 已转向目标 SKU；在现有 PN 锁和同一事务内重建来源与检索投影。
+    refresh_catalog(database, target)
+    refresh_catalog(database, source)
     merge.status = "applied"
     merge.applied_at = now_utc()
     merge.lease_token = None
