@@ -107,6 +107,10 @@ def _parts(pn) -> list[str]:
 
 def display_summary(pn) -> str:
     summary = (pn.summary or "").strip()
+    manual = getattr(pn, "manual_catalog", None) or {}
+    source = (getattr(pn, "field_sources", None) or {}).get("summary", {})
+    if "summary" in manual or source.get("source") == "manual":
+        return summary  # 人工措辞与明确清空同样受保护，不由展示层重新补出。
     if re.search(r"[\u4e00-\u9fff]", summary):
         return summary
     parts = _parts(pn)

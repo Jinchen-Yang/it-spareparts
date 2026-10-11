@@ -78,6 +78,18 @@ def test_existing_chinese_and_unknown_catalog_text_are_not_replaced_or_guessed()
     assert display_summary(unknown) == unknown.summary
 
 
+@pytest.mark.parametrize("summary", ["", "Operator chosen wording"])
+def test_manual_summary_and_explicit_clear_are_preserved_in_display(summary):
+    pn = product(
+        summary=summary,
+        category_major="CPU",
+        specs={"cores": 32},
+        manual_catalog={"summary": summary},
+    )
+    assert display_summary(pn) == summary
+    assert "32核" in catalog_search_text(pn)  # 其他有效参数依旧可以独立检索。
+
+
 def test_chinese_search_includes_unit_objects_and_compact_capacity():
     pn = product(
         summary="中文原始描述",
