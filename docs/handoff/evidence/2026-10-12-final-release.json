@@ -1,0 +1,83 @@
+{
+  "captured_at": "2026-10-11T21:03:22.717279+00:00",
+  "code_release": "7834b511fa997e36cd5a089a87a04547cbeee960",
+  "pull_request": "https://github.com/Jinchen-Yang/spareparts-shop/pull/28",
+  "ci": {
+    "run": "https://github.com/Jinchen-Yang/spareparts-shop/actions/runs/38173940011",
+    "frontend_tests": 202,
+    "backend_tests": 1365,
+    "conclusion": "success"
+  },
+  "services": {
+    "it-shop-next-backend": {
+      "image": "it-shop-next-backend:7834b51",
+      "status": "running",
+      "health": "healthy",
+      "started_at": "2026-10-11T20:57:48.558108345Z",
+      "networks": [
+        "it-shop-next_private"
+      ]
+    },
+    "it-shop-next-worker": {
+      "image": "it-shop-next-backend:7834b51",
+      "status": "running",
+      "health": null,
+      "started_at": "2026-10-11T20:57:54.877288677Z",
+      "networks": [
+        "it-shop-next_private"
+      ]
+    },
+    "it-shop-next-frontend": {
+      "image": "it-shop-next-frontend:7834b51",
+      "status": "running",
+      "health": "healthy",
+      "started_at": "2026-10-11T20:57:54.87693526Z",
+      "networks": [
+        "it-shop-next_private",
+        "it-spareparts-ingress"
+      ]
+    },
+    "it-shop-next-agent": {
+      "image": "it-shop-next-backend:7834b51",
+      "status": "running",
+      "health": null,
+      "started_at": "2026-10-11T21:03:13.430373329Z",
+      "networks": [
+        "it-shop-next_private"
+      ]
+    }
+  },
+  "database": {
+    "schema": "0013_resumable_upload",
+    "ai_worker_concurrency": 10,
+    "ai_paused": false,
+    "stock": {
+      "bad": 1999,
+      "good": 2354
+    },
+    "active_pns": 1429,
+    "images": {
+      "candidate": 29,
+      "gallery": 3,
+      "processing": 1
+    },
+    "research_jobs": {
+      "cancelled": 179,
+      "done": 16,
+      "queued": 1403,
+      "running": 10
+    }
+  },
+  "public_health": {
+    "health": {
+      "status": "ok"
+    },
+    "ready": {
+      "status": "ok",
+      "checks": {
+        "database": "ok"
+      }
+    }
+  },
+  "scope": "Read-only point-in-time release, inventory and queue state; running worker does not imply all PN enrichment completed."
+}

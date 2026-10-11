@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-10-11T20:38:26.670857+00:00",
+  "release": "ed887f3",
+  "measurement": {
+    "route": "authenticated HTTP on production backend loopback",
+    "requests": 260,
+    "serial_clients": 1,
+    "rounds_per_query": 10,
+    "query_variants": 13,
+    "percentile": "nearest rank ceil(n * .95)",
+    "threshold_ms": 150,
+    "limitations": [
+      "Not public network end-to-end latency",
+      "AI worker was running during measurement; sustained cloud-image stability was not established by this benchmark",
+      "Not simultaneous search-client load testing"
+    ]
+  },
+  "results": {
+    "/api/pn/suggest": {
+      "requests": 130,
+      "p50_ms": 79.91,
+      "p95_ms": 89.35,
+      "max_ms": 91.22,
+      "samples": {
+        "内存": {
+          "items": 8,
+          "total": null
+        },
+        "盘": {
+          "items": 8,
+          "total": null
+        },
+        "SAS": {
+          "items": 8,
+          "total": null
+        },
+        "DDR4": {
+          "items": 8,
+          "total": null
+        },
+        "16GB": {
+          "items": 8,
+          "total": null
+        },
+        "硬盘 SAS": {
+          "items": 8,
+          "total": null
+        },
+        "H3C": {
+          "items": 8,
+          "total": null
+        },
+        "020": {
+          "items": 8,
+          "total": null
+        },
+        "03*": {
+          "items": 8,
+          "total": null
+        },
+        "DDR?-*": {
+          "items": 8,
+          "total": null
+        },
+        "%": {
+          "items": 1,
+          "total": null
+        },
+        "_": {
+          "items": 3,
+          "total": null
+        },
+        "NO-SUCH-PN-XYZ": {
+          "items": 0,
+          "total": null
+        }
+      }
+    },
+    "/api/pn": {
+      "requests": 130,
+      "p50_ms": 127.21,
+      "p95_ms": 143.13,
+      "max_ms": 144.44,
+      "samples": {
+        "内存": {
+          "items": 20,
+          "total": 133
+        },
+        "盘": {
+          "items": 20,
+          "total": 251
+        },
+        "SAS": {
+          "items": 20,
+          "total": 261
+        },
+        "DDR4": {
+          "items": 20,
+          "total": 83
+        },
+        "16GB": {
+          "items": 20,
+          "total": 44
+        },
+        "硬盘 SAS": {
+          "items": 20,
+          "total": 150
+        },
+        "H3C": {
+          "items": 20,
+          "total": 267
+        },
+        "020": {
+          "items": 14,
+          "total": 14
+        },
+        "03*": {
+          "items": 20,
+          "total": 177
+        },
+        "DDR?-*": {
+          "items": 20,
+          "total": 77
+        },
+        "%": {
+          "items": 1,
+          "total": 1
+        },
+        "_": {
+          "items": 3,
+          "total": 3
+        },
+        "NO-SUCH-PN-XYZ": {
+          "items": 0,
+          "total": 0
+        }
+      }
+    },
+    "ordered_lookup": {
+      "query": "0231AC4L",
+      "actual_products": 4
+    }
+  },
+  "private_source_sha256": "d5f1e7f590d02a4fa2f2c9bace40f555e35764cc8891ab1acbbc11c0b80283c3"
+}
