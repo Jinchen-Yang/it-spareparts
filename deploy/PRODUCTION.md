@@ -1,0 +1,67 @@
+# 新系统生产交付与切换说明
+
+本目录是交付文件，**云环境没有执行生产部署、旧数据迁移或切换**。新系统项目固定 `it-shop-next`，数据库、卷、容器独立。不要对 `it-shop-prod-*`、it-spareparts 或其他现有服务执行停止、重建、清理。`prod.compose.yml` 不连接既有入口网络，不改 Caddy，也没有自动部署脚本。
+
+## 需要现场补齐的配置
+
+1. 业务方决定验收 HTTPS Origin；`prod.env.example` 故意不提供默认域名。手机拍照和生产 Secure Cookie 需要 HTTPS，高位 HTTP 地址只作无登录健康检查。
+2. 在 `/root/IT-shop/private/` 建立权限 0700 的私有目录，将示例复制成 `next.env`（0600），填审核通过的 Git SHA、空闲高位端口、独立数据库口令与 URL。密码特殊字符需要 URL 编码；环境文件里含 `$`、`#` 或空格的值用单引号包住，不使用 `${VAR}` 引用展开。`SHOP_RUNTIME_ENV_FILE` 是该文件的绝对路径；真实密钥只从环境变量读取，不进仓库、命令行、日志或聊天。
+3. 只给新系统私有 OSS Bucket 的必要前缀授权。应用侧使用公网 Endpoint 和 V4 `OSS_REGION`；完整解码、可信 SHA256、缩略图、识别副本和 ZIP 在**同地域云处理器**运行，不能把该进程放回本服务器。配置、最小 RAM、CORS 和生命周期见 [云图片处理器](cloud-images/README.md)。Bucket 必须从未启用版本控制，否则禁止覆盖标记不可靠；不迁就成可覆盖临时对象。
+4. 云处理器的 HTTPS URL、至少 32 字符的共享密钥与超时填入 `CLOUD_IMAGES_URL/SECRET/TIMEOUT_SECONDS`。仅上传目录和短期派生图/ZIP 配生命周期，原图和缩略图不自动过期；对象软删除不等于物理清理。
+   - 普通图片 `CLOUD_IMAGES_TIMEOUT_SECONDS=60`；ZIP 单包另设 `CLOUD_BUNDLE_TIMEOUT_SECONDS=300`（允许30–900），应用worker与云端一致，**函数计算及HTTP网关超时至少为该预算+15秒**，默认至少315秒。不能沿用普通图片65秒的函数超时来运行ZIP。
+   - `BUNDLE_JOB_TIMEOUT_SECONDS=900`（允许60–1800）是跨重试的整任务预算，worker每30秒续租。ZIP不由浏览器长时间等待同步API；应用创建任务并轮询，worker到云端的独立请求使用ZIP预算，Nginx的普通API超时不代替云网关设置。
+   - 水印文字 `WATERMARK_TEXT` 仅配置在应用端，留空不提供选项；默认中文字体路径 `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc` 及可选 `CLOUD_BUNDLE_FONT_PATH` **只配置在云运行端**。不在应用服务器下载图片加水印。
+5. 配置账号实际可用的视觉、文本和内置搜索模型。通义搜索当前只适配纯文本 Generation 接口（例如 `qwen-plus`，原生前缀 `https://dashscope.aliyuncs.com/api/v1`）；Qwen3.5 及后续多模态模型使用另一流式接口，当前未适配，不能只更换模型名称来启用。真实贴码照、Excel 列映射还没有样例，见 [待补材料](pending-samples.md)，不伪造准确率或私自假定 Excel 列。
+
+## 新系统独立启动（由业务方执行）
+
+从干净、CI 通过的审核提交建独立发布目录，所有文件和产物都在 `/root/IT-shop/` 下。核对现场最新 `/root/IT-shop/AGENTS.md`，不要把开发用 `docker-compose.yml` 用于生产。
+
+```bash
+# 以下均是待执行命令，本交付未运行。
+# 静态预检不打印环境值；端口另用 ss -ltnp 核查。
+cd backend
+uv run python ../deploy/preflight.py --env-file /root/IT-shop/private/next.env
+cd ..
+# 避免把含密钥的完整 compose config 输出到日志，只验证语法。
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml config --quiet
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml build
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml up -d db
+# 数据结构升级必须显式执行，应用启动不偷偷执行迁移。
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml --profile migration run --rm migrate
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml up -d backend worker agent frontend
+# 首个管理员由业务方交互输入密码，没有预置账号密码。
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml exec backend python -m app.cli create-admin --username admin --display-name 管理员
+```
+
+数据库和后端不发布宿主机端口，仅前端绑定 `0.0.0.0:2xxxx`。没有注册公网域名或开放防火墙的命令。高位端口是否允许长期直达由现场入口方案决定；当前不接受通过 HTTP 登录代替 HTTPS 验收。
+
+图片/打包编排由 `worker` 处理，LangGraph 研究由独立 `agent` 进程（`python -m app.agents.worker`）处理，两者共享新库与镜像且不发布端口。`RESEARCH_TIMEOUT_SECONDS` 默认60、最大120秒；模型/搜索请求失败留运行记录，不影响图库上传。
+
+Nginx 单独覆盖配置提供 `/healthz`、75 秒 API 超时、同源代理；访问日志关闭以免签名查询串进入日志。后端与前端相邻更新，避免 Nginx 缓存旧后端地址。不要用 `down -v`、全局 prune 或对已有服务执行 restart。
+
+## 旧数据迁移
+
+[迁移工具说明](migrate_legacy/README.md)列出仅允许读取的旧表、文件根目录和幂等规则。优先在隔离机器恢复旧库备份，文件卷只读挂载；执行端一次性把照片传到 OSS，不让新应用服务器承接图片处理流量。
+
+先 dry-run，核对报告与旧系统显示；旧系统冻结写入并再次备份后，针对同一不可变快照执行显式 `--apply`。工具仅迁移 PN、未删除的 PN 层图片、旧 PN 数量账余额。**旧数量账仅坏件**，不把旧单件档案、待确认候选、SN 条数或历史流水当期初重复增加。任何负余额、缺文件、哈希不符、归一冲突都阻止整批预检通过。
+
+## 验收、切换与回退
+
+- 业务方选定域名并对当次 Caddy 变更授权后，由现场 agent 制作精确入口变更；本目录不生成占位域名的 Caddy 配置，不自动连接旧网络。
+- 真实 Bucket 验证 CORS、V4签名、登录后拖到多个 PN、重复图去重、上传失败重试、直传登记失败后的恢复、手机首图识别/人工确认、连拍、整套下载；从应用服务器网络日志确认不发生图片下载/回传。用用户提供的 10–20 张去敏贴码照记录模型版本与识别结果。
+- 核对迁移报告 PN、图片引用数、唯一图片数、每 PN 坏件期初及总数；确认新系统库存、描述、图片与旧账一致。旧系统冻结后再核对报告快照哈希。
+- **切换前先获得业务方当次明确授权**。备份 Caddyfile，仅更改目标站点转发并 validate/reload，不重启既有 Caddy，不改其他站点。旧系统保留至少两周，数据库和卷不删除。
+- 回退入口可以恢复旧转发，但新系统上线后的新增图库/库存不能凭入口回退自动带回旧库。先暂停新增写入、备份新库并核对差量，由业务方决定回退窗口；不盲目 downgrade 或恢复覆盖有新数据的库。
+
+## 备份
+
+`backup-next.sh` 用目录锁防止并发覆盖，同秒已有产物不覆写；只备份 `it-shop-next` 独立数据库，自检 dump 目录后保留 14 天。业务方将脚本纳入既有调度；不由本交付修改 cron、systemd 或其他系统配置。至少做一次隔离库恢复核验（使用另一个独立卷/库名，不能覆盖在线库）。OSS 原图另按业务备份策略保存；不能把生命周期或对象存储可靠性当成误删恢复方案。
+
+```bash
+bash deploy/backup-next.sh /root/IT-shop/private/next.env /root/IT-shop/backups/next
+```
+
+步骤6远程抓图、网页发现和清理链路需在相应功能合入、离线测试及真实账号验收后才宣称可用；不能把配置入口作为上线完成证据。
+
+云环境仅做 Python、离线 PostgreSQL 和配置结构测试；没有 Docker，未声称容器构建、真实 OSS、TLS 或生产切换已通过。
