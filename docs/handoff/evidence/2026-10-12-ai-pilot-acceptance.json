@@ -1,0 +1,3462 @@
+{
+  "schema_version": 2,
+  "captured_at": "2026-10-11 20:34:17.984649+00:00",
+  "scope": "20 approved PN; no production UUIDs or original workbook values",
+  "manual_review_required": true,
+  "acceptance_interpretation": "严格完整覆盖指标不等于安全验收。缺可信来源、低置信字段留空及图片留候选是允许结果；已发布内容来源、身份及人工保护须独立核对。",
+  "limitations": [
+    "缩略图仅检查数据库记录，未请求OSS对象或页面",
+    "中文检测仅检查汉字存在，不等于文案质量验收",
+    "来源仅核对运行记录，未再次打开外部网站",
+    "图片视觉是已保存的模型结果，仍需人工看图",
+    "库存统计仅覆盖快照中的选定PN，不代表全库"
+  ],
+  "summary": {
+    "products": 20,
+    "with_runs": 20,
+    "automated_checks_complete": 0,
+    "allowed_incomplete_products": 20,
+    "execution_failed_products": 13,
+    "products_needing_publication_review": 0,
+    "publication_checks_no_findings_products": 20,
+    "latest_run_statuses": {
+      "failed": 13,
+      "done": 7
+    },
+    "attention_flags": {
+      "no_evidence": 10,
+      "run_not_done": 13,
+      "sku_copy_missing_or_not_chinese": 15,
+      "no_gallery_image": 19
+    },
+    "current_inventory": {
+      "good": 91,
+      "bad": 28,
+      "total": 119
+    },
+    "baseline_same_scope": true,
+    "baseline_inventory": {
+      "good": 91,
+      "bad": 28,
+      "total": 119
+    },
+    "inventory_conserved": true,
+    "current_ai_field_count": 30,
+    "current_ai_sku_field_count": 23,
+    "current_ai_catalog_field_count": 7,
+    "distinct_pn_with_applied_ai_fields": 7,
+    "latest_failure_stages": {
+      "image_stage": 3,
+      "no_exact_product_source": 9,
+      "search_protocol": 1
+    }
+  },
+  "products": [
+    {
+      "pn": "0231A6TH",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:19:21.750154+00:00",
+        "finished_at": "2026-10-11 20:19:29.172865+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 10,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "0231A7QL",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:54:51.871628+00:00",
+        "finished_at": "2026-10-11 19:54:58.048196+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 4,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "0231A7QX",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:18:36.460759+00:00",
+        "finished_at": "2026-10-11 20:18:44.020326+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 3,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "0621A072",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:17:30.444110+00:00",
+        "finished_at": "2026-10-11 20:17:36.947628+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 1,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 6,
+          "total": 6,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 6,
+          "total": 6,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "0625A02X",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:17:40.927095+00:00",
+        "finished_at": "2026-10-11 20:17:47.021976+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 0,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "742516-001",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "done",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:51:57.781834+00:00",
+        "finished_at": "2026-10-11 19:53:32.039694+00:00",
+        "evidence_count": 8,
+        "recorded_evidence_count": 8,
+        "offline_rejected_count": 0,
+        "unique_source_count": 8,
+        "source_urls": [
+          "https://intelligentservers.co.uk/hp-750w-common-slot-platinum-hot-plug-power-supply-kit-739254-b21-742516-001",
+          "https://partsurfer.hpe.com/ShowPhoto.aspx",
+          "https://ru-hpe.com/742516-001/",
+          "https://servershop.kz/hpe/hp-742516-001",
+          "https://www.2nd-source.de/komponenten/netzteile/hpe-750w-hotplug-power-supply-739254-b21-742516-001/739254-b21-ref",
+          "https://www.compsource.com/buy/742516001/",
+          "https://www.newegg.com/global/sa-en/p/2AN-00HK-001P6",
+          "https://www.newegg.com/p/2AN-000V-00S58?Item=9SIBHYDJHG6809"
+        ],
+        "rejected_count": 7,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://ru-hpe.com/742516-001/",
+          "width": 800,
+          "height": 800,
+          "bytes": 84428,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": true,
+            "confidence": 0.99,
+            "matches_product": true,
+            "match_confidence": 0.9,
+            "quality_ok": true,
+            "quality_confidence": 0.75,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.2nd-source.de/komponenten/netzteile/hpe-750w-hotplug-power-supply-739254-b21-742516-001/739254-b21-ref",
+          "width": 1500,
+          "height": 1500,
+          "bytes": 327072,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": true,
+            "confidence": 0.98,
+            "matches_product": false,
+            "match_confidence": 0.0,
+            "quality_ok": true,
+            "quality_confidence": 0.9,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.2nd-source.de/komponenten/netzteile/hpe-750w-hotplug-power-supply-739254-b21-742516-001/739254-b21-ref",
+          "width": 1500,
+          "height": 1500,
+          "bytes": 251682,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": true,
+            "confidence": 0.95,
+            "matches_product": true,
+            "match_confidence": 0.8,
+            "quality_ok": true,
+            "quality_confidence": 0.9,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        }
+      ],
+      "image_counts": {
+        "candidate": 3
+      },
+      "inventory": {
+        "current": {
+          "good": 11,
+          "bad": 0,
+          "total": 11,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 11,
+          "bad": 0,
+          "total": 11,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": false,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "7443",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:18:23.738003+00:00",
+        "finished_at": "2026-10-11 20:18:32.602630+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 10,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "775415-001",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "done",
+        "attempt": 2,
+        "created_at": "2026-10-11 20:32:58.640838+00:00",
+        "finished_at": "2026-10-11 20:33:43.152376+00:00",
+        "evidence_count": 5,
+        "recorded_evidence_count": 5,
+        "offline_rejected_count": 0,
+        "unique_source_count": 5,
+        "source_urls": [
+          "https://ru-hpe.com/775415-001/",
+          "https://www.hardwarejet.com/en/product/hp-775415-001",
+          "https://www.newegg.ca/p/1DK-013P-07J38",
+          "https://www.newegg.com/global/om-en/p/1WK-00NP-003D9",
+          "https://www.newegg.com/p/1A0-001P-01CE9"
+        ],
+        "rejected_count": 9,
+        "eligible_field_count": 1,
+        "applied_fields": []
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://ru-hpe.com/775415-001/",
+          "width": 800,
+          "height": 800,
+          "bytes": 77788,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": true,
+            "confidence": 0.45,
+            "matches_product": false,
+            "match_confidence": 0.0,
+            "quality_ok": true,
+            "quality_confidence": 0.75,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": true,
+            "identity_contract_recorded": true,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://ru-hpe.com/775415-001/",
+          "width": 400,
+          "height": 400,
+          "bytes": 30304,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": true,
+            "confidence": 0.35,
+            "matches_product": false,
+            "match_confidence": 0.0,
+            "quality_ok": true,
+            "quality_confidence": 0.4,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": true,
+            "identity_contract_recorded": true,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        }
+      ],
+      "image_counts": {
+        "candidate": 2
+      },
+      "inventory": {
+        "current": {
+          "good": 65,
+          "bad": 0,
+          "total": 65,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 65,
+          "bad": 0,
+          "total": 65,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": false,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "778180-001",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "done",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:50:41.277840+00:00",
+        "finished_at": "2026-10-11 19:51:39.094823+00:00",
+        "evidence_count": 6,
+        "recorded_evidence_count": 6,
+        "offline_rejected_count": 0,
+        "unique_source_count": 6,
+        "source_urls": [
+          "https://altatechnologies.com/products/hp-778180-001",
+          "https://enterprise-russia.com/hp-778180-001-gestkij-disk-ssd-2-5-192-tb-sas-9/",
+          "https://essentialtechinc.com/used-refurbished-hp-e7y57a-778180-001-hpe-3par-storeserv-m6710-1-92tb-sas-sff-solid-state-drive-ssd-for-7000-series/",
+          "https://interkom-it.ru/servernyye-komplektuyushchiye/zhestkij-disk-hp-sps-drv-192tb-ssd-6g-sas-sff-ss7000-778180-001.html",
+          "https://www.gekko-computer.de/en/p/HP-SAS-SSD-1-92TB-SAS-6G-SFF-3PAR-M6710-778180-001-E7Y57A-DOPE1920S5xnNMRI-en",
+          "https://www.hardwarejet.com/en/product/hp-778180-001"
+        ],
+        "rejected_count": 9,
+        "eligible_field_count": 5,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://altatechnologies.com/products/hp-778180-001",
+              "https://www.hardwarejet.com/en/product/hp-778180-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://altatechnologies.com/products/hp-778180-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://essentialtechinc.com/used-refurbished-hp-e7y57a-778180-001-hpe-3par-storeserv-m6710-1-92tb-sas-sff-solid-state-drive-ssd-for-7000-series/",
+              "https://www.gekko-computer.de/en/p/HP-SAS-SSD-1-92TB-SAS-6G-SFF-3PAR-M6710-778180-001-E7Y57A-DOPE1920S5xnNMRI-en"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://altatechnologies.com/products/hp-778180-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://essentialtechinc.com/used-refurbished-hp-e7y57a-778180-001-hpe-3par-storeserv-m6710-1-92tb-sas-sff-solid-state-drive-ssd-for-7000-series/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 50,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 144,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 54,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 146,
+          "ai_provenance_found": true
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://altatechnologies.com/products/hp-778180-001",
+            "https://www.hardwarejet.com/en/product/hp-778180-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://altatechnologies.com/products/hp-778180-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://essentialtechinc.com/used-refurbished-hp-e7y57a-778180-001-hpe-3par-storeserv-m6710-1-92tb-sas-sff-solid-state-drive-ssd-for-7000-series/",
+            "https://www.gekko-computer.de/en/p/HP-SAS-SSD-1-92TB-SAS-6G-SFF-3PAR-M6710-778180-001-E7Y57A-DOPE1920S5xnNMRI-en"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://altatechnologies.com/products/hp-778180-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://essentialtechinc.com/used-refurbished-hp-e7y57a-778180-001-hpe-3par-storeserv-m6710-1-92tb-sas-sff-solid-state-drive-ssd-for-7000-series/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://enterprise-russia.com/hp-778180-001-gestkij-disk-ssd-2-5-192-tb-sas-9/",
+          "width": 1200,
+          "height": 1200,
+          "bytes": 124952,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.95,
+            "matches_product": false,
+            "match_confidence": 0.95,
+            "quality_ok": true,
+            "quality_confidence": 0.9,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://interkom-it.ru/servernyye-komplektuyushchiye/zhestkij-disk-hp-sps-drv-192tb-ssd-6g-sas-sff-ss7000-778180-001.html",
+          "width": 500,
+          "height": 500,
+          "bytes": 15952,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.9,
+            "matches_product": false,
+            "match_confidence": 0.0,
+            "quality_ok": true,
+            "quality_confidence": 0.9,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        }
+      ],
+      "image_counts": {
+        "candidate": 2
+      },
+      "inventory": {
+        "current": {
+          "good": 14,
+          "bad": 0,
+          "total": 14,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 14,
+          "bad": 0,
+          "total": 14,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": false,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "7W83",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:51:43.154373+00:00",
+        "finished_at": "2026-10-11 19:51:53.854333+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 10,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "817660-001",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:18:58.675584+00:00",
+        "finished_at": "2026-10-11 20:19:17.867977+00:00",
+        "evidence_count": 3,
+        "recorded_evidence_count": 3,
+        "offline_rejected_count": 0,
+        "unique_source_count": 3,
+        "source_urls": [
+          "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver",
+          "https://www.mosvideopro.ru/products/817660-001",
+          "https://www.sillworks.com/product_info.php?products_id=743724_817660-001"
+        ],
+        "rejected_count": 7,
+        "eligible_field_count": 6,
+        "applied_fields": [
+          {
+            "field": "brand",
+            "confidence": 0.95,
+            "source_urls": [
+              "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver",
+              "https://www.mosvideopro.ru/products/817660-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://www.mosvideopro.ru/products/817660-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver",
+              "https://www.sillworks.com/product_info.php?products_id=743724_817660-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 63,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 116,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 63,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 125,
+          "ai_provenance_found": true
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "brand",
+          "confidence": 0.95,
+          "source_urls": [
+            "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver",
+            "https://www.mosvideopro.ru/products/817660-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://www.mosvideopro.ru/products/817660-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver",
+            "https://www.sillworks.com/product_info.php?products_id=743724_817660-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 1,
+          "bad": 0,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 1,
+          "bad": 0,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "8350C",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:17:50.891281+00:00",
+        "finished_at": "2026-10-11 20:18:19.850386+00:00",
+        "evidence_count": 1,
+        "recorded_evidence_count": 1,
+        "offline_rejected_count": 0,
+        "unique_source_count": 1,
+        "source_urls": [
+          "https://www.ebay.com/itm/388467112365"
+        ],
+        "rejected_count": 5,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "871865-001",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "done",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:49:09.255432+00:00",
+        "finished_at": "2026-10-11 19:50:37.333105+00:00",
+        "evidence_count": 7,
+        "recorded_evidence_count": 7,
+        "offline_rejected_count": 0,
+        "unique_source_count": 7,
+        "source_urls": [
+          "http://www.computo.com.pe/productos/accesorios-varios/404237/182126251668891-871865-001-hp-3par-8000-6tb-72k-rpm-12gb-sas-lff-drive-k2p96b",
+          "http://www.ubbcentral.com/store/item/871865-001-HP-3PAR-8000-6TB-7-2K-RPM-12Gb-SAS-LFF-Drive-K2P96A-K2P96B-W-O-TRAY_156334935848.html",
+          "https://compstone.ru/product/hp-k2p96a-871865-001-6tb-sas-12g-7-2k-hdd-kod-234505/",
+          "https://it-stock24.ru/zhestkij-disk-hp-6tb-u6007200-6g-sas-35-storeserv-8000871865",
+          "https://techatlantix.com/871865-001.html",
+          "https://www.emcsps.com/product/871865-001/",
+          "https://www.istoragenetworks.com/871865-001/"
+        ],
+        "rejected_count": 5,
+        "eligible_field_count": 5,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://compstone.ru/product/hp-k2p96a-871865-001-6tb-sas-12g-7-2k-hdd-kod-234505/",
+              "https://techatlantix.com/871865-001.html"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://techatlantix.com/871865-001.html",
+              "https://www.istoragenetworks.com/871865-001/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://techatlantix.com/871865-001.html",
+              "https://www.emcsps.com/product/871865-001/",
+              "https://www.istoragenetworks.com/871865-001/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://techatlantix.com/871865-001.html",
+              "https://www.istoragenetworks.com/871865-001/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.istoragenetworks.com/871865-001/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 69,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 117,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 51,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 107,
+          "ai_provenance_found": true
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://compstone.ru/product/hp-k2p96a-871865-001-6tb-sas-12g-7-2k-hdd-kod-234505/",
+            "https://techatlantix.com/871865-001.html"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://techatlantix.com/871865-001.html",
+            "https://www.istoragenetworks.com/871865-001/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://techatlantix.com/871865-001.html",
+            "https://www.emcsps.com/product/871865-001/",
+            "https://www.istoragenetworks.com/871865-001/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://techatlantix.com/871865-001.html",
+            "https://www.istoragenetworks.com/871865-001/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.istoragenetworks.com/871865-001/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://compstone.ru/product/hp-k2p96a-871865-001-6tb-sas-12g-7-2k-hdd-kod-234505/",
+          "width": 1000,
+          "height": 750,
+          "bytes": 141422,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.9,
+            "matches_product": false,
+            "match_confidence": 0.9,
+            "quality_ok": true,
+            "quality_confidence": 0.9,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.emcsps.com/product/871865-001/",
+          "width": 800,
+          "height": 752,
+          "bytes": 114144,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.85,
+            "matches_product": false,
+            "match_confidence": 0.8,
+            "quality_ok": false,
+            "quality_confidence": 0.6,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        }
+      ],
+      "image_counts": {
+        "candidate": 2
+      },
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": false,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "M321R8GA0PB0-CW",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:17:03.273063+00:00",
+        "finished_at": "2026-10-11 20:17:11.829191+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 17,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "M393A2K40CB2-CTD",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:48:46.171104+00:00",
+        "finished_at": "2026-10-11 19:49:05.373421+00:00",
+        "evidence_count": 7,
+        "recorded_evidence_count": 9,
+        "offline_rejected_count": 2,
+        "unique_source_count": 7,
+        "source_urls": [
+          "https://covenco.com/shop/memory-lp-low-profile-standard/samsung-m393a2k40cb2-ctd/",
+          "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/",
+          "https://uk.avaq.com/chip/m393a2k40cb2-ctd",
+          "https://www.avaq.com/chip/m393a2k40cb2-ctd",
+          "https://www.memorybenchmark.net/ram.php?id=13417",
+          "https://www.ovaga.com/products/detail/m393a2k40cb2-ctd",
+          "https://www.unikeyic.com/products/memory-module/m393a2k40cb2-ctd/11424770.html"
+        ],
+        "rejected_count": 5,
+        "eligible_field_count": 4,
+        "applied_fields": [
+          {
+            "field": "good_title",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 62,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 123,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 62,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 123,
+          "ai_provenance_found": true
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "good_title",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "M393AAG40M32-CA",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:17:15.725691+00:00",
+        "finished_at": "2026-10-11 20:17:26.473945+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 15,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "M393B5273CH0-YH9",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "done",
+        "attempt": 2,
+        "created_at": "2026-10-11 19:48:06.585414+00:00",
+        "finished_at": "2026-10-11 19:48:42.252325+00:00",
+        "evidence_count": 11,
+        "recorded_evidence_count": 11,
+        "offline_rejected_count": 0,
+        "unique_source_count": 11,
+        "source_urls": [
+          "https://catalog.onliner.by/dram/samsung/m393b5273ch0yh9",
+          "https://eshop.evernex.com/product/4gb-2rx8-pc3l-10600r-memory-3/",
+          "https://ranker.sisoftware.co.uk/show_device.php",
+          "https://ranker.sisoftware.co.uk/show_run.php",
+          "https://www.ebay.com.au/itm/174759559969",
+          "https://www.ebay.com/p/2284330305?iid=115318485546",
+          "https://www.ebay.com/p/2284330305?iid=235399988957",
+          "https://www.netcomponents.com/ch/sitemap/M393B5273CH0-YH9.html"
+        ],
+        "rejected_count": 5,
+        "eligible_field_count": 2,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://catalog.onliner.by/dram/samsung/m393b5273ch0yh9",
+              "https://www.ebay.com/p/2284330305?iid=115318485546"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://eshop.evernex.com/product/4gb-2rx8-pc3l-10600r-memory-3/",
+              "https://www.ebay.com/p/2284330305?iid=115318485546"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 70,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://catalog.onliner.by/dram/samsung/m393b5273ch0yh9",
+            "https://www.ebay.com/p/2284330305?iid=115318485546"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://eshop.evernex.com/product/4gb-2rx8-pc3l-10600r-memory-3/",
+            "https://www.ebay.com/p/2284330305?iid=115318485546"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "status": "gallery",
+          "source": "crawl",
+          "source_url": "https://www.ebay.com/p/2284330305?iid=115318485546",
+          "width": 1600,
+          "height": 1066,
+          "bytes": 86586,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.9,
+            "matches_product": true,
+            "match_confidence": 0.88,
+            "quality_ok": true,
+            "quality_confidence": 0.85,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": true,
+            "identity_verified": true,
+            "passed": true
+          }
+        }
+      ],
+      "image_counts": {
+        "gallery": 1
+      },
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "sku_copy_missing_or_not_chinese"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": false,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "MCX512A-ACAT",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "done",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:53:36.075064+00:00",
+        "finished_at": "2026-10-11 19:54:47.909019+00:00",
+        "evidence_count": 7,
+        "recorded_evidence_count": 7,
+        "offline_rejected_count": 0,
+        "unique_source_count": 7,
+        "source_urls": [
+          "http://www.mellanoxmall.com/goods/346820",
+          "https://aio.lv/en/product--nvidia-900-9x5az-0053-0t3--10500170/specification",
+          "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438",
+          "https://www.hypertek.nl/product/mellanox-mcx512a-acat-connectx-5-en-network-interface-card-dual-port-sfp28-pcie-3x8/",
+          "https://www.newegg.ca/p/1WK-019D-00BV4",
+          "https://www.pbtech.co.nz/product/NICMLX1046/Mellanox-MCX512A-ACAT-ConnectX-5-EN-network-interf",
+          "https://www.pbtech.com/product/NICMLX1046/my-account"
+        ],
+        "rejected_count": 7,
+        "eligible_field_count": 3,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://aio.lv/en/product--nvidia-900-9x5az-0053-0t3--10500170/specification"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.85,
+            "source_urls": [
+              "http://www.mellanoxmall.com/goods/346820",
+              "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438",
+              "https://www.hypertek.nl/product/mellanox-mcx512a-acat-connectx-5-en-network-interface-card-dual-port-sfp28-pcie-3x8/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 72,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 103,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://aio.lv/en/product--nvidia-900-9x5az-0053-0t3--10500170/specification"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.85,
+          "source_urls": [
+            "http://www.mellanoxmall.com/goods/346820",
+            "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438",
+            "https://www.hypertek.nl/product/mellanox-mcx512a-acat-connectx-5-en-network-interface-card-dual-port-sfp28-pcie-3x8/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438",
+          "width": 650,
+          "height": 650,
+          "bytes": 47256,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.9,
+            "matches_product": true,
+            "match_confidence": 0.85,
+            "quality_ok": true,
+            "quality_confidence": 0.9,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.hypertek.nl/product/mellanox-mcx512a-acat-connectx-5-en-network-interface-card-dual-port-sfp28-pcie-3x8/",
+          "width": 1280,
+          "height": 960,
+          "bytes": 59880,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.95,
+            "matches_product": true,
+            "match_confidence": 0.95,
+            "quality_ok": true,
+            "quality_confidence": 0.95,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.hypertek.nl/product/mellanox-mcx512a-acat-connectx-5-en-network-interface-card-dual-port-sfp28-pcie-3x8/",
+          "width": 1000,
+          "height": 1119,
+          "bytes": 91436,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.8,
+            "matches_product": true,
+            "match_confidence": 0.7,
+            "quality_ok": true,
+            "quality_confidence": 0.55,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        }
+      ],
+      "image_counts": {
+        "candidate": 3
+      },
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 4,
+          "total": 4,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 4,
+          "total": 4,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": false,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "P11566-001",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "done",
+        "attempt": 1,
+        "created_at": "2026-10-11 19:55:01.896811+00:00",
+        "finished_at": "2026-10-11 19:55:54.951089+00:00",
+        "evidence_count": 9,
+        "recorded_evidence_count": 9,
+        "offline_rejected_count": 0,
+        "unique_source_count": 9,
+        "source_urls": [
+          "https://comparema.ru/materinskaya-plata-hpe-bl460c-gen10-p11566-001-3452119",
+          "https://eddp.ru/servera-i-skhd/optsii-hpe/materinskaya-plata-hpe-bl460c-g10-system-board-p11566-001-ref/",
+          "https://kemerovo.hpeserver.ru/p11566-001",
+          "https://msk.enterprise-russia.com/p11566-001-materinskaya-plata-hpe-bl460c-g10-system-board-29/",
+          "https://port-it.ru/servernye-komplektuyuschie/materinskie-platy/materinskaya-plata-hpe-875625-001-p11566-001",
+          "https://www.ebay.com/itm/115491903465",
+          "https://www.gekko-computer.de/en/p/HPE-ProLiant-BL460c-Gen10-CTO-Server-NVMe-P11566-001-863442-B21-en",
+          "https://www.gekko-computer.de/en/p/HPE-Server-Mainboard-ProLiant-BL460c-Gen10-BladeSystem-c-Class-P11566-001-en",
+          "https://www.genuinemodules.com/p11566-001_p556240"
+        ],
+        "rejected_count": 7,
+        "eligible_field_count": 5,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://kemerovo.hpeserver.ru/p11566-001",
+              "https://www.gekko-computer.de/en/p/HPE-Server-Mainboard-ProLiant-BL460c-Gen10-BladeSystem-c-Class-P11566-001-en"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://kemerovo.hpeserver.ru/p11566-001",
+              "https://www.gekko-computer.de/en/p/HPE-Server-Mainboard-ProLiant-BL460c-Gen10-BladeSystem-c-Class-P11566-001-en"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://kemerovo.hpeserver.ru/p11566-001",
+              "https://www.gekko-computer.de/en/p/HPE-Server-Mainboard-ProLiant-BL460c-Gen10-BladeSystem-c-Class-P11566-001-en"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://kemerovo.hpeserver.ru/p11566-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://kemerovo.hpeserver.ru/p11566-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 47,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 94,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 50,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 106,
+          "ai_provenance_found": true
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://kemerovo.hpeserver.ru/p11566-001",
+            "https://www.gekko-computer.de/en/p/HPE-Server-Mainboard-ProLiant-BL460c-Gen10-BladeSystem-c-Class-P11566-001-en"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://kemerovo.hpeserver.ru/p11566-001",
+            "https://www.gekko-computer.de/en/p/HPE-Server-Mainboard-ProLiant-BL460c-Gen10-BladeSystem-c-Class-P11566-001-en"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://kemerovo.hpeserver.ru/p11566-001",
+            "https://www.gekko-computer.de/en/p/HPE-Server-Mainboard-ProLiant-BL460c-Gen10-BladeSystem-c-Class-P11566-001-en"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://kemerovo.hpeserver.ru/p11566-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://kemerovo.hpeserver.ru/p11566-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://msk.enterprise-russia.com/p11566-001-materinskaya-plata-hpe-bl460c-g10-system-board-29/",
+          "width": 990,
+          "height": 666,
+          "bytes": 71154,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.9,
+            "matches_product": true,
+            "match_confidence": 0.85,
+            "quality_ok": true,
+            "quality_confidence": 0.85,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://port-it.ru/servernye-komplektuyuschie/materinskie-platy/materinskaya-plata-hpe-875625-001-p11566-001",
+          "width": 509,
+          "height": 587,
+          "bytes": 64995,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.85,
+            "matches_product": true,
+            "match_confidence": 0.6,
+            "quality_ok": true,
+            "quality_confidence": 0.85,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://eddp.ru/servera-i-skhd/optsii-hpe/materinskaya-plata-hpe-bl460c-g10-system-board-p11566-001-ref/",
+          "width": 1200,
+          "height": 1200,
+          "bytes": 133022,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.85,
+            "matches_product": true,
+            "match_confidence": 0.6,
+            "quality_ok": true,
+            "quality_confidence": 0.85,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://comparema.ru/materinskaya-plata-hpe-bl460c-gen10-p11566-001-3452119",
+          "width": 1600,
+          "height": 1600,
+          "bytes": 72384,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.85,
+            "matches_product": true,
+            "match_confidence": 0.6,
+            "quality_ok": true,
+            "quality_confidence": 0.8,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": null,
+            "identity_contract_recorded": false,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        }
+      ],
+      "image_counts": {
+        "candidate": 4
+      },
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": false,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "RS4M2NGT4A",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:18:47.897361+00:00",
+        "finished_at": "2026-10-11 20:18:54.807817+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 10,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    }
+  ],
+  "actual_applied_content": [
+    {
+      "pn": "778180-001",
+      "field": "manufacturer",
+      "confidence": 0.9,
+      "source_urls": [
+        "https://altatechnologies.com/products/hp-778180-001",
+        "https://www.hardwarejet.com/en/product/hp-778180-001"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "惠普（HP/HPE）",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "778180-001",
+      "field": "good_title",
+      "confidence": 0.9,
+      "source_urls": [
+        "https://altatechnologies.com/products/hp-778180-001"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP（HPE）778180-001 1.92TB 2.5英寸 6G SAS SFF SSD 固态硬盘",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "778180-001",
+      "field": "good_description",
+      "confidence": 0.85,
+      "source_urls": [
+        "https://essentialtechinc.com/used-refurbished-hp-e7y57a-778180-001-hpe-3par-storeserv-m6710-1-92tb-sas-sff-solid-state-drive-ssd-for-7000-series/",
+        "https://www.gekko-computer.de/en/p/HP-SAS-SSD-1-92TB-SAS-6G-SFF-3PAR-M6710-778180-001-E7Y57A-DOPE1920S5xnNMRI-en"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "惠普（HPE）SSD 固态硬盘，部件号 778180-001（对应 E7Y57A），容量 1.92TB，2.5 英寸 SFF 规格，SAS 6Gbps 接口，双端口（DP），适用于 HPE 3PAR StoreServ 7000 系列（M6710）。仅描述已知规格，不包含成色及配件信息。",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "778180-001",
+      "field": "bad_title",
+      "confidence": 0.85,
+      "source_urls": [
+        "https://altatechnologies.com/products/hp-778180-001"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP（HPE）778180-001 1.92TB 2.5英寸 6G SAS SFF SSD 固态硬盘（坏件）",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "778180-001",
+      "field": "bad_description",
+      "confidence": 0.85,
+      "source_urls": [
+        "https://essentialtechinc.com/used-refurbished-hp-e7y57a-778180-001-hpe-3par-storeserv-m6710-1-92tb-sas-sff-solid-state-drive-ssd-for-7000-series/"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "惠普（HPE）SSD 固态硬盘，部件号 778180-001（对应 E7Y57A），容量 1.92TB，2.5 英寸 SFF，SAS 6Gbps 接口，适用于 HPE 3PAR StoreServ 7000 系列（M6710）。此为坏件出售，不承诺可正常工作，具体故障情况未知，请知悉后购买。",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "817660-001",
+      "field": "brand",
+      "confidence": 0.95,
+      "source_urls": [
+        "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver",
+        "https://www.mosvideopro.ru/products/817660-001"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "817660-001",
+      "field": "manufacturer",
+      "confidence": 0.9,
+      "source_urls": [
+        "https://www.mosvideopro.ru/products/817660-001"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "817660-001",
+      "field": "good_title",
+      "confidence": 0.8,
+      "source_urls": [
+        "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP 817660-001 BladeSystem c-Class 40G QSFP+ MPO SR4 100m 光模块 好件",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "817660-001",
+      "field": "good_description",
+      "confidence": 0.8,
+      "source_urls": [
+        "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver",
+        "https://www.sillworks.com/product_info.php?products_id=743724_817660-001"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP（惠普）BladeSystem c-Class 用 QSFP+ 光模块，PN 817660-001，40G QSFP+ MPO SR4，传输距离 100m（4x10G），用于网络设备光模块slot。具体成色与配件情况以实收为准。",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "817660-001",
+      "field": "bad_title",
+      "confidence": 0.8,
+      "source_urls": [
+        "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP 817660-001 BladeSystem c-Class 40G QSFP+ MPO SR4 100m 光模块 坏件",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "817660-001",
+      "field": "bad_description",
+      "confidence": 0.8,
+      "source_urls": [
+        "https://www.gotodirect.com/817660-001-hp-blc-40g-qsfp-mpo-sr4-transceiver"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP（惠普）BladeSystem c-Class 用 QSFP+ 光模块，PN 817660-001，40G QSFP+ MPO SR4，传输距离 100m（4x10G）。本商品为坏件出售，具体故障情况未知，不承诺可正常工作，仅适合维修或拆件用途。",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "871865-001",
+      "field": "manufacturer",
+      "confidence": 0.9,
+      "source_urls": [
+        "https://compstone.ru/product/hp-k2p96a-871865-001-6tb-sas-12g-7-2k-hdd-kod-234505/",
+        "https://techatlantix.com/871865-001.html"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "871865-001",
+      "field": "good_title",
+      "confidence": 0.85,
+      "source_urls": [
+        "https://techatlantix.com/871865-001.html",
+        "https://www.istoragenetworks.com/871865-001/"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP 871865-001 6TB SAS 7200RPM 3.5英寸硬盘（3PAR 8000 / HPE StoreServ 8000）",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "871865-001",
+      "field": "good_description",
+      "confidence": 0.8,
+      "source_urls": [
+        "https://techatlantix.com/871865-001.html",
+        "https://www.emcsps.com/product/871865-001/",
+        "https://www.istoragenetworks.com/871865-001/"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "惠普 HP 部件号 871865-001，容量 6TB，SAS 接口，7200RPM，3.5 英寸 LFF 机械硬盘（HDD），适用于 HPE 3PAR / StoreServ 8000 存储。仅描述已知规格，不涉及成色与配件完整性。",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "871865-001",
+      "field": "bad_title",
+      "confidence": 0.8,
+      "source_urls": [
+        "https://techatlantix.com/871865-001.html",
+        "https://www.istoragenetworks.com/871865-001/"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP 871865-001 6TB SAS 7200RPM 3.5英寸硬盘 坏件（3PAR 8000）",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "871865-001",
+      "field": "bad_description",
+      "confidence": 0.8,
+      "source_urls": [
+        "https://www.istoragenetworks.com/871865-001/"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "惠普 HP 部件号 871865-001，6TB SAS 7200RPM 3.5英寸 HDD，用于 3PAR / StoreServ 8000。此为坏件商品，不承诺可正常工作；具体故障与成色未知，配件是否齐全未知。",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "M393A2K40CB2-CTD",
+      "field": "good_title",
+      "confidence": 0.9,
+      "source_urls": [
+        "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "Samsung M393A2K40CB2-CTD 16GB DDR4 2666MHz RDIMM 1Rx4 服务器内存 好件",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "M393A2K40CB2-CTD",
+      "field": "good_description",
+      "confidence": 0.9,
+      "source_urls": [
+        "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "三星 Samsung M393A2K40CB2-CTD 服务器内存，容量 16GB，内存代际 DDR4，频率 2666 MHz，Rank 规格 1Rx4，速度等级 2666P，部件类型 RAM。好件，仅描述已知规格，实际成色与配件情况以实收为准。",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "M393A2K40CB2-CTD",
+      "field": "bad_title",
+      "confidence": 0.9,
+      "source_urls": [
+        "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "Samsung M393A2K40CB2-CTD 16GB DDR4 2666MHz RDIMM 1Rx4 服务器内存 坏件",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "M393A2K40CB2-CTD",
+      "field": "bad_description",
+      "confidence": 0.9,
+      "source_urls": [
+        "https://semiconductor.samsung.cn/dram/module/rdimm/m393a2k40cb2-ctd/"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "三星 Samsung M393A2K40CB2-CTD 服务器内存坏件，容量 16GB，内存代际 DDR4，频率 2666 MHz，Rank 规格 1Rx4，速度等级 2666P。该商品为坏件，不承诺可正常工作，具体故障情况未知，仅描述已知规格。",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "M393B5273CH0-YH9",
+      "field": "manufacturer",
+      "confidence": 0.9,
+      "source_urls": [
+        "https://catalog.onliner.by/dram/samsung/m393b5273ch0yh9",
+        "https://www.ebay.com/p/2284330305?iid=115318485546"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "三星（Samsung）",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "M393B5273CH0-YH9",
+      "field": "good_title",
+      "confidence": 0.8,
+      "source_urls": [
+        "https://eshop.evernex.com/product/4gb-2rx8-pc3l-10600r-memory-3/",
+        "https://www.ebay.com/p/2284330305?iid=115318485546"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "Samsung M393B5273CH0-YH9 4GB DDR3-1333 PC3-10600R RDIMM 2Rx8 ECC 服务器内存",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "MCX512A-ACAT",
+      "field": "manufacturer",
+      "confidence": 0.9,
+      "source_urls": [
+        "https://aio.lv/en/product--nvidia-900-9x5az-0053-0t3--10500170/specification"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "Mellanox Technologies",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "MCX512A-ACAT",
+      "field": "good_title",
+      "confidence": 0.85,
+      "source_urls": [
+        "http://www.mellanoxmall.com/goods/346820",
+        "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "迈络思（Mellanox）ConnectX-5 EN MCX512A-ACAT 双口 SFP28 10/25GbE PCIe 3.0 x8 网卡",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "MCX512A-ACAT",
+      "field": "good_description",
+      "confidence": 0.8,
+      "source_urls": [
+        "https://www.exxactcorp.com/Mellanox-MCX512A-ACAT-E1496438",
+        "https://www.hypertek.nl/product/mellanox-mcx512a-acat-connectx-5-en-network-interface-card-dual-port-sfp28-pcie-3x8/"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "Mellanox ConnectX-5 EN 系列网卡，型号 MCX512A-ACAT，双端口 SFP28，速率 10/25GbE，PCIe 3.0 x8 接口。图片来源于公开商品页，成色及配件以实收为准。",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "P11566-001",
+      "field": "manufacturer",
+      "confidence": 0.9,
+      "source_urls": [
+        "https://kemerovo.hpeserver.ru/p11566-001",
+        "https://www.gekko-computer.de/en/p/HPE-Server-Mainboard-ProLiant-BL460c-Gen10-BladeSystem-c-Class-P11566-001-en"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HPE",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "P11566-001",
+      "field": "good_title",
+      "confidence": 0.85,
+      "source_urls": [
+        "https://kemerovo.hpeserver.ru/p11566-001",
+        "https://www.gekko-computer.de/en/p/HPE-Server-Mainboard-ProLiant-BL460c-Gen10-BladeSystem-c-Class-P11566-001-en"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP P11566-001 系统主板 适用 HPE ProLiant BL460c Gen10",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "P11566-001",
+      "field": "good_description",
+      "confidence": 0.85,
+      "source_urls": [
+        "https://kemerovo.hpeserver.ru/p11566-001",
+        "https://www.gekko-computer.de/en/p/HPE-Server-Mainboard-ProLiant-BL460c-Gen10-BladeSystem-c-Class-P11566-001-en"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HPE（惠普）P11566-001 系统主板，适用于 HPE ProLiant BL460c Gen10（BladeSystem c-Class）刀片服务器。成色与配件情况以实收实物为准。",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "P11566-001",
+      "field": "bad_title",
+      "confidence": 0.8,
+      "source_urls": [
+        "https://kemerovo.hpeserver.ru/p11566-001"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HP P11566-001 系统主板 坏件 适用 HPE ProLiant BL460c Gen10",
+      "citations_in_recorded_evidence": true
+    },
+    {
+      "pn": "P11566-001",
+      "field": "bad_description",
+      "confidence": 0.8,
+      "source_urls": [
+        "https://kemerovo.hpeserver.ru/p11566-001"
+      ],
+      "above_threshold": true,
+      "stored_value_matches_provenance": true,
+      "value": "HPE（惠普）P11566-001 系统主板坏件，适用于 HPE ProLiant BL460c Gen10（BladeSystem c-Class）刀片服务器。作为坏件出售，不保证可正常工作，具体故障情况未知。",
+      "citations_in_recorded_evidence": true
+    }
+  ],
+  "existing_field_protection": {
+    "nonempty_catalog_fields_and_spec_keys_compared": 129,
+    "changed": [],
+    "concurrent_manual_write_observed": false,
+    "limitation": "快照比较验证已有资料未被覆盖；并发人工修改由独立回归验证，本轮没有真实并发修改事件。"
+  },
+  "manual_content_review": {
+    "status": "reviewed_after_controlled_775415_retry",
+    "all_current_copy_values_read": true,
+    "unsupported_test_condition_warranty_or_inventory_claims_found": false,
+    "new_v2_gallery_images": 0,
+    "controlled_retry": {
+      "pn": "775415-001",
+      "attempts": 1,
+      "latest_status": "done",
+      "applied_fields": 0,
+      "new_gallery_images": 0,
+      "new_candidates": 2,
+      "reasons": "制造商与参数0.6，其余缺项文案和小类0.7均未达严格阈值；summary0.9因已有值不覆盖。两图PN不可读、有水印、存在身份冲突，均保留候选。",
+      "unapplied_quality_observation": "候选标题中的原装正品仅为未生效模型候选，本轮0.7被拒绝；已保存文案未出现真实性或检测承诺。"
+    },
+    "retained_gallery_verification": "实际像素可读 SAMSUNG M393B5273CH0-YH9、4GB、2Rx8、PC3L-10600R，原图来源与记录一致。此为图片身份核验，不证明用户手中实物的真伪或状态。",
+    "demotion_policy": "原图和来源保留为 candidate，PN 图库版本与审计原子更新；用户原有上传图未变动。",
+    "rejection_samples": [
+      {
+        "pn": "7W83",
+        "observed_models": [
+          "7K83",
+          "7763"
+        ],
+        "decision": "型号不相同，拒绝自动补全正确"
+      },
+      {
+        "pn": "M321R8GA0PB0-CW",
+        "observed_models": [
+          "M321R8GA0PB0-CWM",
+          "M321R8GA0PB0-CWMXJ"
+        ],
+        "decision": "后缀不同，拒绝自动补全正确"
+      },
+      {
+        "pn": "0231A7QX",
+        "observed_models": [
+          "0231A7XQ"
+        ],
+        "decision": "料号字母顺序不同，拒绝自动补全正确"
+      }
+    ],
+    "text_protocol_probe": {
+      "pn": "775415-001",
+      "writes": false,
+      "valid": true,
+      "finish_reason": "stop",
+      "field_count": 7,
+      "completion_tokens": 834,
+      "conclusion": "同上下文独立只读复现返回合法结构；原失败响应未保存，具体失败字段无法追溯，不认定它由枚举或图片问题触发。"
+    },
+    "limitations": [
+      "部分文案含原行业缩写及 slot，中文可读性仍可改进，不属于虚构事实。",
+      "外部商品网页可能复用其他型号图片，不能用页面标题代替图片中的完整 PN 核验。"
+    ],
+    "retained_gallery_pn": "M393B5273CH0-YH9",
+    "demoted_images": [
+      {
+        "pn": "MCX512A-ACAT",
+        "count": 2
+      },
+      {
+        "pn": "P11566-001",
+        "count": 1
+      }
+    ]
+  },
+  "decision": {
+    "scope": "20 PN串行试运行及775单次受控重试",
+    "result": "可进行单实例10并发且max-jobs10的有界观察；观察内容与保护通过后才去掉上限常驻",
+    "incomplete_is_failure": false,
+    "no_unreviewed_ai_gallery": true,
+    "subsequent_window_note": "Bounded pool was subsequently completed. Later permanent-window copy defects and cloud overload are handled in the separate permanent-window receipt; this historic pilot pass is not a continuous-operation stability pass."
+  },
+  "independent_review": {
+    "status": "completed",
+    "scope": "20 PN latest results after the single controlled 775415-001 retry; before subsequent pool runs",
+    "automated_checker_limitations_preserved": true,
+    "reviewer_role": "independent agent content review plus release-owner image review",
+    "actual_applied_values_read": 30,
+    "sku_copy_values_read": 23,
+    "catalog_values_read": 7,
+    "source_provenance_checked": "Stored values, >0.7 confidence, full-PN accepted evidence and original product context compared per field.",
+    "retained_gallery": [
+      {
+        "pn": "M393B5273CH0-YH9",
+        "source_url": "https://www.ebay.com/p/2284330305?iid=115318485546",
+        "pixel_review": "SAMSUNG and full M393B5273CH0-YH9 label readable, 4GB/2Rx8/PC3L-10600R visible, correct memory-module structure.",
+        "decision": "retained; image identity does not certify the physical stock condition/authenticity"
+      }
+    ],
+    "demotions": [
+      {
+        "pn": "MCX512A-ACAT",
+        "count": 2,
+        "reason": "One card structure conflicts with official x8 model; another lacks readable exact PN."
+      },
+      {
+        "pn": "P11566-001",
+        "count": 1,
+        "reason": "Generic server-board structure; no reliable target-blade identity."
+      }
+    ],
+    "corrective_action": "3 gallery images atomically demoted to candidate with sources/files/audit retained; user uploads untouched.",
+    "remaining_publication_defects_found": 0,
+    "allowed_incompleteness": "Missing reliable source, confidence <=0.7, unreadable-PN images and source-fetch failures remain missing/candidate; not all 20 complete.",
+    "coverage_limitations": [
+      "Not a live concurrent-human-edit exercise; regression coverage remains separate.",
+      "No claim that public photos certify the actual stock authenticity, tests or warranty."
+    ]
+  }
+}

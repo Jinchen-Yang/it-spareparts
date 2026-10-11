@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "scope": "Independent post-upload-cleanup production database aggregates",
+  "recorded_at": "2026-10-11T20:19:56.087655+00:00",
+  "access": {
+    "transaction_read_only": "on",
+    "isolation": "repeatable read",
+    "database_writes": 0,
+    "oss_requests": 0,
+    "raw_business_fields_returned": 0
+  },
+  "database_schema": "0013_resumable_upload",
+  "catalog": {
+    "active": 1429,
+    "inactive": 179,
+    "merged": 0,
+    "new_received_pns_vs_original_in": 175
+  },
+  "stock": {
+    "bad": 1999,
+    "good": 2354
+  },
+  "transactions": {
+    "reassign_in": 537,
+    "reassign_out": 537,
+    "in": 4353
+  },
+  "transaction_deltas": {
+    "reassign_in": 537,
+    "reassign_out": -537,
+    "in": 4353
+  },
+  "batch": {
+    "matched_batches": 1,
+    "applied_and_backfilled": 1,
+    "valid_rows": 4353,
+    "skipped_rows": 1,
+    "original_summary_groups": 1438,
+    "current_summary_groups": 1434
+  },
+  "archive": {
+    "archives": 1,
+    "accepted": 1,
+    "same_batch_fingerprint": 1,
+    "original_bytes_present": 1,
+    "rows": 4359,
+    "sheets": 2,
+    "value_cells": 28988,
+    "unheaded_cells": 21,
+    "formula_cells": 0,
+    "skipped_rows_present": 1
+  },
+  "direction_integrity": {
+    "import_rows": 4353,
+    "received_pn_originally_empty": 3260,
+    "ownership_mismatches": 0,
+    "original_in_and_pair_mismatches": 0,
+    "paired_reassignments_by_grade": {
+      "good": 9,
+      "bad": 528
+    },
+    "sku_quantity_mismatches": 0,
+    "original_summary_mismatches": 0,
+    "current_summary_mismatches": 0
+  },
+  "upstream_statuses": {
+    "not_found": 1011,
+    "ambiguous": 1,
+    "exact": 417
+  },
+  "inactive_research_jobs": {
+    "jobs": 179,
+    "cancelled_pns": 179,
+    "cancelled_jobs": 179,
+    "live_jobs": 0,
+    "jobs_with_any_lease": 0
+  },
+  "active_research_jobs_observed": {
+    "done": 6,
+    "queued": 1423
+  },
+  "observations": [
+    "Active research job counts are a point-in-time observation while pilot-v2 runs; no fixed queue total assertion.",
+    "This pass checks stored archive metadata/counts and source fingerprint agreement; it does not repeat the earlier source-workbook byte/cell comparison.",
+    "All business comparisons run inside SQL and return aggregate counts only."
+  ],
+  "checks": {
+    "read_only": true,
+    "catalog": true,
+    "stock": true,
+    "original_in_and_reassign_counts": true,
+    "transaction_deltas": true,
+    "applied_batch": true,
+    "archive": true,
+    "directions": true,
+    "exact_upstream": true,
+    "retired_queue": true
+  },
+  "status": "passed",
+  "backend_image_observed_before_snapshot": "it-shop-next-backend:b306d5d",
+  "independence": "Separate read-only repeatable-read SQL session after the QA cleanup; not copied from prior migration receipts.",
+  "privacy": {
+    "pn_codes_omitted": true,
+    "row_values_omitted": true,
+    "names_and_contacts_omitted": true,
+    "credentials_omitted": true,
+    "object_keys_omitted": true
+  },
+  "verification_script_sha256": "611a71c199a064d052feb388df725e68a61a4c5ea4f883c24a6db3ed507d5fd2"
+}

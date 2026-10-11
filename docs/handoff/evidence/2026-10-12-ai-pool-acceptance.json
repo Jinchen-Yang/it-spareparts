@@ -1,0 +1,2305 @@
+{
+  "schema_version": 2,
+  "captured_at": "2026-10-11 20:36:16.763228+00:00",
+  "scope": "selected_pn_only",
+  "manual_review_required": true,
+  "acceptance_interpretation": "严格完整覆盖指标不等于安全验收。缺可信来源、低置信字段留空及图片留候选是允许结果；已发布内容来源、身份及人工保护须独立核对。",
+  "limitations": [
+    "缩略图仅检查数据库记录，未请求OSS对象或页面",
+    "中文检测仅检查汉字存在，不等于文案质量验收",
+    "来源仅核对运行记录，未再次打开外部网站",
+    "图片视觉是已保存的模型结果，仍需人工看图",
+    "库存统计仅覆盖快照中的选定PN，不代表全库"
+  ],
+  "summary": {
+    "products": 10,
+    "with_runs": 10,
+    "automated_checks_complete": 0,
+    "allowed_incomplete_products": 10,
+    "execution_failed_products": 8,
+    "products_needing_publication_review": 0,
+    "publication_checks_no_findings_products": 10,
+    "latest_run_statuses": {
+      "failed": 8,
+      "done": 2
+    },
+    "attention_flags": {
+      "no_evidence": 3,
+      "run_not_done": 8,
+      "sku_copy_missing_or_not_chinese": 7,
+      "no_gallery_image": 10
+    },
+    "current_inventory": {
+      "good": 19,
+      "bad": 10,
+      "total": 29
+    },
+    "baseline_same_scope": true,
+    "baseline_inventory": {
+      "good": 19,
+      "bad": 10,
+      "total": 29
+    },
+    "inventory_conserved": true
+  },
+  "products": [
+    {
+      "pn": "0231K0N2",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:35:34.532445+00:00",
+        "finished_at": "2026-10-11 20:35:40.625744+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 1,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "0302A2RR",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:35:33.718905+00:00",
+        "finished_at": "2026-10-11 20:35:39.968498+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 0,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "379428-001",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "done",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:35:34.318533+00:00",
+        "finished_at": "2026-10-11 20:36:12.357193+00:00",
+        "evidence_count": 1,
+        "recorded_evidence_count": 1,
+        "offline_rejected_count": 0,
+        "unique_source_count": 1,
+        "source_urls": [
+          "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+        ],
+        "rejected_count": 15,
+        "eligible_field_count": 4,
+        "applied_fields": [
+          {
+            "field": "brand",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "category_major",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "specs",
+            "confidence": 0.75,
+            "source_urls": [
+              "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "brand",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "specs.PN",
+          "confidence": 0.75,
+          "source_urls": [
+            "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "specs.主频",
+          "confidence": 0.75,
+          "source_urls": [
+            "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "specs.系列",
+          "confidence": 0.75,
+          "source_urls": [
+            "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "category_major",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "specs.二级缓存",
+          "confidence": 0.75,
+          "source_urls": [
+            "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "specs.前端总线",
+          "confidence": 0.75,
+          "source_urls": [
+            "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001",
+          "width": 542,
+          "height": 152,
+          "bytes": 94937,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.9,
+            "matches_product": false,
+            "match_confidence": 0.05,
+            "quality_ok": true,
+            "quality_confidence": 0.85,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": true,
+            "identity_contract_recorded": true,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001",
+          "width": 542,
+          "height": 152,
+          "bytes": 62328,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": true,
+            "confidence": 0.88,
+            "matches_product": false,
+            "match_confidence": 0.0,
+            "quality_ok": true,
+            "quality_confidence": 0.85,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": true,
+            "identity_contract_recorded": true,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001",
+          "width": 640,
+          "height": 480,
+          "bytes": 32742,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.75,
+            "matches_product": false,
+            "match_confidence": 0.05,
+            "quality_ok": true,
+            "quality_confidence": 0.85,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": true,
+            "identity_contract_recorded": true,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        }
+      ],
+      "image_counts": {
+        "candidate": 3
+      },
+      "inventory": {
+        "current": {
+          "good": 2,
+          "bad": 0,
+          "total": 2,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 2,
+          "bad": 0,
+          "total": 2,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [],
+      "attention_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": false,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "4102A0GN",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:35:33.809470+00:00",
+        "finished_at": "2026-10-11 20:35:40.593563+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 0,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "587327-001",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:35:33.542311+00:00",
+        "finished_at": "2026-10-11 20:35:51.107312+00:00",
+        "evidence_count": 2,
+        "recorded_evidence_count": 2,
+        "offline_rejected_count": 0,
+        "unique_source_count": 2,
+        "source_urls": [
+          "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003",
+          "https://www.inewdeals.com/products/hp-dl180g6-12-bay-upgrade-kit-hard-disk-cage-backplane-587327-001-587326-001"
+        ],
+        "rejected_count": 9,
+        "eligible_field_count": 6,
+        "applied_fields": [
+          {
+            "field": "brand",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 37,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 97,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 41,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 95,
+          "ai_provenance_found": true
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "brand",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 1,
+          "bad": 0,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 1,
+          "bad": 0,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "other_failure",
+          "reason": "其他失败；请在私有运行记录中复查"
+        },
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "823798-001",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:35:34.197785+00:00",
+        "finished_at": "2026-10-11 20:35:53.599643+00:00",
+        "evidence_count": 3,
+        "recorded_evidence_count": 3,
+        "offline_rejected_count": 0,
+        "unique_source_count": 3,
+        "source_urls": [
+          "https://store.avantiglobalresources.com/823798-001",
+          "https://www.112it.pl/p/823798-001",
+          "https://www.hardwarejet.com/en/product/hp-823798-001"
+        ],
+        "rejected_count": 6,
+        "eligible_field_count": 8,
+        "applied_fields": [
+          {
+            "field": "brand",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://store.avantiglobalresources.com/823798-001",
+              "https://www.hardwarejet.com/en/product/hp-823798-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "manufacturer",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://www.112it.pl/p/823798-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "category_major",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://store.avantiglobalresources.com/823798-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "category_minor",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://www.112it.pl/p/823798-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://store.avantiglobalresources.com/823798-001",
+              "https://www.112it.pl/p/823798-001",
+              "https://www.hardwarejet.com/en/product/hp-823798-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://store.avantiglobalresources.com/823798-001",
+              "https://www.112it.pl/p/823798-001",
+              "https://www.hardwarejet.com/en/product/hp-823798-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://store.avantiglobalresources.com/823798-001",
+              "https://www.112it.pl/p/823798-001",
+              "https://www.hardwarejet.com/en/product/hp-823798-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://store.avantiglobalresources.com/823798-001",
+              "https://www.112it.pl/p/823798-001",
+              "https://www.hardwarejet.com/en/product/hp-823798-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 63,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 115,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 63,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 117,
+          "ai_provenance_found": true
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "brand",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://store.avantiglobalresources.com/823798-001",
+            "https://www.hardwarejet.com/en/product/hp-823798-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "manufacturer",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.112it.pl/p/823798-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "category_major",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://store.avantiglobalresources.com/823798-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "category_minor",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://www.112it.pl/p/823798-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://store.avantiglobalresources.com/823798-001",
+            "https://www.112it.pl/p/823798-001",
+            "https://www.hardwarejet.com/en/product/hp-823798-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://store.avantiglobalresources.com/823798-001",
+            "https://www.112it.pl/p/823798-001",
+            "https://www.hardwarejet.com/en/product/hp-823798-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://store.avantiglobalresources.com/823798-001",
+            "https://www.112it.pl/p/823798-001",
+            "https://www.hardwarejet.com/en/product/hp-823798-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://store.avantiglobalresources.com/823798-001",
+            "https://www.112it.pl/p/823798-001",
+            "https://www.hardwarejet.com/en/product/hp-823798-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 2,
+          "bad": 0,
+          "total": 2,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 2,
+          "bad": 0,
+          "total": 2,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "other_failure",
+          "reason": "其他失败；请在私有运行记录中复查"
+        },
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "876141-001",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:35:33.573756+00:00",
+        "finished_at": "2026-10-11 20:35:56.148261+00:00",
+        "evidence_count": 7,
+        "recorded_evidence_count": 7,
+        "offline_rejected_count": 0,
+        "unique_source_count": 7,
+        "source_urls": [
+          "https://imall.net/product/MSA-8G-Optical-Module-720998-002-876141-001-8GB-SW-FC-SFP-AFBR-57D9AMZ-2H-Storage-Fiber-Transceiver/Phones-Telecommunications-Communication-Equipment/aliexpress.com/1005008794319858/144-375873692/en",
+          "https://it-market.com/en/components/transceivers/other-transceivers/aruba/876141-001",
+          "https://partsurfer.hpe.com/ShowPhoto.aspx?partnumber=876141-001",
+          "https://ru-hpe.com/876141-001/",
+          "https://st.in.ua/ua/product/transiver-sfp-hp-hpe-sps-msa-8gb-sw-fc-sfp-876141-001/",
+          "https://www.compsource.com/buy/876141001/Hp-195",
+          "https://www.spareit.nl/en/sales/nl/klantenservice/nl/klantenservice/en/networking/en/netwerk/gbics/876141-001-hpe-msa-8gb-short-wave-fibre-channel-small-form-factor-pluggable-transceiver"
+        ],
+        "rejected_count": 7,
+        "eligible_field_count": 3,
+        "applied_fields": [
+          {
+            "field": "brand",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://partsurfer.hpe.com/ShowPhoto.aspx?partnumber=876141-001",
+              "https://www.spareit.nl/en/sales/nl/klantenservice/nl/klantenservice/en/networking/en/netwerk/gbics/876141-001-hpe-msa-8gb-short-wave-fibre-channel-small-form-factor-pluggable-transceiver"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "manufacturer",
+            "confidence": 0.75,
+            "source_urls": [
+              "https://www.spareit.nl/en/sales/nl/klantenservice/nl/klantenservice/en/networking/en/netwerk/gbics/876141-001-hpe-msa-8gb-short-wave-fibre-channel-small-form-factor-pluggable-transceiver"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "brand",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://partsurfer.hpe.com/ShowPhoto.aspx?partnumber=876141-001",
+            "https://www.spareit.nl/en/sales/nl/klantenservice/nl/klantenservice/en/networking/en/netwerk/gbics/876141-001-hpe-msa-8gb-short-wave-fibre-channel-small-form-factor-pluggable-transceiver"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "manufacturer",
+          "confidence": 0.75,
+          "source_urls": [
+            "https://www.spareit.nl/en/sales/nl/klantenservice/nl/klantenservice/en/networking/en/netwerk/gbics/876141-001-hpe-msa-8gb-short-wave-fibre-channel-small-form-factor-pluggable-transceiver"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 14,
+          "bad": 0,
+          "total": 14,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 14,
+          "bad": 0,
+          "total": 14,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "other_failure",
+          "reason": "其他失败；请在私有运行记录中复查"
+        },
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "MTA9ASF1G72PZ-2G6J1",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:35:34.379836+00:00",
+        "finished_at": "2026-10-11 20:35:57.852456+00:00",
+        "evidence_count": 9,
+        "recorded_evidence_count": 9,
+        "offline_rejected_count": 0,
+        "unique_source_count": 9,
+        "source_urls": [
+          "http://m.netcomponents.com/zh/sitemap/MTA9ASF1G72PZ-2G6J1.html",
+          "https://jp.micron.com/products/obsolete/obsolete-rdimm/part-catalog/part-detail/mta9asf1g72pz-2g6j1",
+          "https://kakaku.com/item/K0001339727/spec/",
+          "https://my.micron.com/products/obsolete/obsolete-rdimm/part-catalog/part-detail/mta9asf1g72pz-2g6j1",
+          "https://octopart.com/ko/part/micron/MTA9ASF1G72PZ-2G6J1",
+          "https://www.ameya360.com/product_ie6/7602750",
+          "https://www.chipdip.ru/product/mta9asf1g72pz-2g6j1-8-gb-ddr4-server-ram-micron-technology-8014539958",
+          "https://www.idealo.at/preisvergleich/OffersOfProduct/201541575_-micron-8gb-ddr4-2666-cl19-mta9asf1g72pz-2g6j1-crucial.html",
+          "https://www.prisjakt.nu/produkt.php"
+        ],
+        "rejected_count": 4,
+        "eligible_field_count": 5,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://my.micron.com/products/obsolete/obsolete-rdimm/part-catalog/part-detail/mta9asf1g72pz-2g6j1"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://kakaku.com/item/K0001339727/spec/",
+              "https://www.chipdip.ru/product/mta9asf1g72pz-2g6j1-8-gb-ddr4-server-ram-micron-technology-8014539958"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://kakaku.com/item/K0001339727/spec/",
+              "https://my.micron.com/products/obsolete/obsolete-rdimm/part-catalog/part-detail/mta9asf1g72pz-2g6j1",
+              "https://www.chipdip.ru/product/mta9asf1g72pz-2g6j1-8-gb-ddr4-server-ram-micron-technology-8014539958"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://kakaku.com/item/K0001339727/spec/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://kakaku.com/item/K0001339727/spec/",
+              "https://my.micron.com/products/obsolete/obsolete-rdimm/part-catalog/part-detail/mta9asf1g72pz-2g6j1"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 75,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 138,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 74,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 131,
+          "ai_provenance_found": true
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://my.micron.com/products/obsolete/obsolete-rdimm/part-catalog/part-detail/mta9asf1g72pz-2g6j1"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://kakaku.com/item/K0001339727/spec/",
+            "https://www.chipdip.ru/product/mta9asf1g72pz-2g6j1-8-gb-ddr4-server-ram-micron-technology-8014539958"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://kakaku.com/item/K0001339727/spec/",
+            "https://my.micron.com/products/obsolete/obsolete-rdimm/part-catalog/part-detail/mta9asf1g72pz-2g6j1",
+            "https://www.chipdip.ru/product/mta9asf1g72pz-2g6j1-8-gb-ddr4-server-ram-micron-technology-8014539958"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://kakaku.com/item/K0001339727/spec/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://kakaku.com/item/K0001339727/spec/",
+            "https://my.micron.com/products/obsolete/obsolete-rdimm/part-catalog/part-detail/mta9asf1g72pz-2g6j1"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "other_failure",
+          "reason": "其他失败；请在私有运行记录中复查"
+        },
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "P12950-001",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:35:33.927089+00:00",
+        "finished_at": "2026-10-11 20:35:58.693957+00:00",
+        "evidence_count": 7,
+        "recorded_evidence_count": 7,
+        "offline_rejected_count": 0,
+        "unique_source_count": 7,
+        "source_urls": [
+          "https://bestmicro.pl/kontrolery/hp-kontroler-sas-do-msa2060-p12950-001.html",
+          "https://serversfit.com/p12950-001-hp-msa-2060-sas-controller.html",
+          "https://st.in.ua/product/kontroller-hp-p12950001/",
+          "https://the-server.ru/product/kontroller-hpe-p12950-001-sps-msa-2060-sas/",
+          "https://www.alfanet.gr/networking-parts/hp/controllers/6.045.978-hp-sas-controller-for-msa2060-p12950-001.htm",
+          "https://www.core4solutions.com/hp-p12950-001.html",
+          "https://www.hardwarejet.com/en/product/hp-p12950-001"
+        ],
+        "rejected_count": 8,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 3,
+          "total": 3,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 3,
+          "total": 3,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "protocol_failed",
+          "reason": "模型返回结构无效"
+        },
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "P20077-001",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "done",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:35:34.132971+00:00",
+        "finished_at": "2026-10-11 20:36:04.615316+00:00",
+        "evidence_count": 6,
+        "recorded_evidence_count": 6,
+        "offline_rejected_count": 0,
+        "unique_source_count": 6,
+        "source_urls": [
+          "https://boosthardware.com/hp/hard-drives/p20077-001-hp-1-8tb-sas-12gbs-sff-10000rpm-hdd",
+          "https://enterprise-russia.com/hpe-p20077-001-gestkij-disk-hdd-2-5-18-tb-sas-28/",
+          "https://insidesystems.com/product/p20077-001/",
+          "https://www.core4solutions.com/hp-p20077-001.html",
+          "https://www.hardwarejet.com/en/product/hp-p20077-001",
+          "https://www.serverpartsdirect.com/canada/product_info.php?products_id=744513_P20077-001"
+        ],
+        "rejected_count": 9,
+        "eligible_field_count": 4,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://boosthardware.com/hp/hard-drives/p20077-001-hp-1-8tb-sas-12gbs-sff-10000rpm-hdd",
+              "https://www.hardwarejet.com/en/product/hp-p20077-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://insidesystems.com/product/p20077-001/",
+              "https://www.serverpartsdirect.com/canada/product_info.php?products_id=744513_P20077-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://insidesystems.com/product/p20077-001/",
+              "https://www.hardwarejet.com/en/product/hp-p20077-001",
+              "https://www.serverpartsdirect.com/canada/product_info.php?products_id=744513_P20077-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://insidesystems.com/product/p20077-001/"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 68,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 100,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 52,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://boosthardware.com/hp/hard-drives/p20077-001-hp-1-8tb-sas-12gbs-sff-10000rpm-hdd",
+            "https://www.hardwarejet.com/en/product/hp-p20077-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://insidesystems.com/product/p20077-001/",
+            "https://www.serverpartsdirect.com/canada/product_info.php?products_id=744513_P20077-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://insidesystems.com/product/p20077-001/",
+            "https://www.hardwarejet.com/en/product/hp-p20077-001",
+            "https://www.serverpartsdirect.com/canada/product_info.php?products_id=744513_P20077-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://insidesystems.com/product/p20077-001/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://enterprise-russia.com/hpe-p20077-001-gestkij-disk-hdd-2-5-18-tb-sas-28/",
+          "width": 711,
+          "height": 518,
+          "bytes": 19416,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.6,
+            "matches_product": false,
+            "match_confidence": 0.0,
+            "quality_ok": true,
+            "quality_confidence": 0.85,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": true,
+            "identity_contract_recorded": true,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        }
+      ],
+      "image_counts": {
+        "candidate": 1
+      },
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 2,
+          "total": 2,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": false,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    }
+  ],
+  "pool_name": "it-shop-next-ai-pool-smoke",
+  "window": {
+    "since": "2026-10-11T20:34:43.537437+00:00",
+    "until": null,
+    "maximum": 10,
+    "watch_seconds": 900,
+    "interval": 5.0
+  },
+  "sampling": {
+    "sample_count": 2,
+    "peaks": {
+      "window_running_jobs": 1,
+      "window_running_runs": 1,
+      "global_running_jobs": 1
+    },
+    "measurement": "Sampled PostgreSQL research state; not model HTTP concurrency",
+    "assumption": "Only the authorized pool creates research runs during this window",
+    "run_lifetime_overlap_peak": 10,
+    "overlap_method": "AgentRun created_at/finished_at区间重叠，非实时采样峰值，也非模型HTTP并发",
+    "sampled_peak_is_lower_bound": true
+  },
+  "window_results": {
+    "attempts": 10,
+    "distinct_pn": 10,
+    "statuses": {
+      "failed": 8,
+      "done": 2
+    },
+    "new_applied_fields": [
+      {
+        "pn": "379428-001",
+        "field": "brand",
+        "confidence": 0.85,
+        "source_urls": [
+          "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "379428-001",
+        "field": "specs.PN",
+        "confidence": 0.75,
+        "source_urls": [
+          "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "379428-001",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "379428-001",
+        "field": "specs.主频",
+        "confidence": 0.75,
+        "source_urls": [
+          "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "3.2GHz",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "379428-001",
+        "field": "specs.系列",
+        "confidence": 0.75,
+        "source_urls": [
+          "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "Intel Xeon",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "379428-001",
+        "field": "category_major",
+        "confidence": 0.85,
+        "source_urls": [
+          "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "处理器",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "379428-001",
+        "field": "specs.二级缓存",
+        "confidence": 0.75,
+        "source_urls": [
+          "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "2MB",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "379428-001",
+        "field": "specs.前端总线",
+        "confidence": 0.75,
+        "source_urls": [
+          "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "800MHz",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "587327-001",
+        "field": "brand",
+        "confidence": 0.9,
+        "source_urls": [
+          "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "587327-001",
+        "field": "manufacturer",
+        "confidence": 0.9,
+        "source_urls": [
+          "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "587327-001",
+        "field": "good_title",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP DL180G6 12盘位 3.5英寸 硬盘背板 587327-001",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "587327-001",
+        "field": "good_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP ProLiant DL180G6 服务器用 12 盘位 3.5 英寸硬盘背板，PN 587327-001（板号 500188-003）。仅基于来源资料描述，实物成色与配件情况请以实收为准。",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "587327-001",
+        "field": "bad_title",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP DL180G6 12盘位 3.5英寸 硬盘背板 587327-001（坏件）",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "587327-001",
+        "field": "bad_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://www.inewdeals.com/products/hp-dl180g6-12-bay-3-5-inch-hard-disk-backplane-587327-001-500188-003"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP ProLiant DL180G6 服务器用 12 盘位 3.5 英寸硬盘背板，PN 587327-001（板号 500188-003），按坏件处理，具体故障情况未知，不保证可正常使用。",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "823798-001",
+        "field": "brand",
+        "confidence": 0.85,
+        "source_urls": [
+          "https://store.avantiglobalresources.com/823798-001",
+          "https://www.hardwarejet.com/en/product/hp-823798-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "823798-001",
+        "field": "manufacturer",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://www.112it.pl/p/823798-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HPE",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "823798-001",
+        "field": "category_major",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://store.avantiglobalresources.com/823798-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "服务器配件",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "823798-001",
+        "field": "category_minor",
+        "confidence": 0.85,
+        "source_urls": [
+          "https://www.112it.pl/p/823798-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "PCIe扩展riser卡",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "823798-001",
+        "field": "good_title",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://store.avantiglobalresources.com/823798-001",
+          "https://www.112it.pl/p/823798-001",
+          "https://www.hardwarejet.com/en/product/hp-823798-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP 823798-001 HPE ProLiant DL20 Gen9 两槽 PCIe x8 低剖面 Riser 卡（好件）",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "823798-001",
+        "field": "good_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://store.avantiglobalresources.com/823798-001",
+          "https://www.112it.pl/p/823798-001",
+          "https://www.hardwarejet.com/en/product/hp-823798-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP/HPE 823798-001，适用于 HPE ProLiant DL20 Gen9 的 PCIe 低剖面（Low Profile）riser 扩展卡，提供 2 个 PCIe x8 插槽。仅描述已知规格，不构成成色或功能承诺。",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "823798-001",
+        "field": "bad_title",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://store.avantiglobalresources.com/823798-001",
+          "https://www.112it.pl/p/823798-001",
+          "https://www.hardwarejet.com/en/product/hp-823798-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP 823798-001 HPE ProLiant DL20 Gen9 两槽 PCIe x8 低剖面 Riser 卡（坏件）",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "823798-001",
+        "field": "bad_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://store.avantiglobalresources.com/823798-001",
+          "https://www.112it.pl/p/823798-001",
+          "https://www.hardwarejet.com/en/product/hp-823798-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP/HPE 823798-001，适用于 HPE ProLiant DL20 Gen9 的 PCIe 低剖面（Low Profile）riser 卡，2 个 PCIe x8 插槽。此件为坏件出售，不保证可正常工作，具体故障情况未知。",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "876141-001",
+        "field": "brand",
+        "confidence": 0.85,
+        "source_urls": [
+          "https://partsurfer.hpe.com/ShowPhoto.aspx?partnumber=876141-001",
+          "https://www.spareit.nl/en/sales/nl/klantenservice/nl/klantenservice/en/networking/en/netwerk/gbics/876141-001-hpe-msa-8gb-short-wave-fibre-channel-small-form-factor-pluggable-transceiver"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HPE",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "876141-001",
+        "field": "manufacturer",
+        "confidence": 0.75,
+        "source_urls": [
+          "https://www.spareit.nl/en/sales/nl/klantenservice/nl/klantenservice/en/networking/en/netwerk/gbics/876141-001-hpe-msa-8gb-short-wave-fibre-channel-small-form-factor-pluggable-transceiver"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HPE",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "MTA9ASF1G72PZ-2G6J1",
+        "field": "manufacturer",
+        "confidence": 0.9,
+        "source_urls": [
+          "https://my.micron.com/products/obsolete/obsolete-rdimm/part-catalog/part-detail/mta9asf1g72pz-2g6j1"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "Micron Technology",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "MTA9ASF1G72PZ-2G6J1",
+        "field": "good_title",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://kakaku.com/item/K0001339727/spec/",
+          "https://www.chipdip.ru/product/mta9asf1g72pz-2g6j1-8-gb-ddr4-server-ram-micron-technology-8014539958"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "Micron MTA9ASF1G72PZ-2G6J1 8GB DDR4 2666MHz ECC Registered RDIMM 服务器内存 1Rx8",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "MTA9ASF1G72PZ-2G6J1",
+        "field": "good_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://kakaku.com/item/K0001339727/spec/",
+          "https://my.micron.com/products/obsolete/obsolete-rdimm/part-catalog/part-detail/mta9asf1g72pz-2g6j1",
+          "https://www.chipdip.ru/product/mta9asf1g72pz-2g6j1-8-gb-ddr4-server-ram-micron-technology-8014539958"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "Micron MTA9ASF1G72PZ-2G6J1 服务器内存条，DDR4 RDIMM，容量8GB，频率2666 MHz，ECC Registered，Rank 1Rx8，工作电压1.2V。该型号在Micron官网列为停产（Obsolete）RDIMM。规格以实收实物为准。",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "MTA9ASF1G72PZ-2G6J1",
+        "field": "bad_title",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://kakaku.com/item/K0001339727/spec/"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "Micron MTA9ASF1G72PZ-2G6J1 8GB DDR4 2666MHz ECC Registered RDIMM 服务器内存（坏件）",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "MTA9ASF1G72PZ-2G6J1",
+        "field": "bad_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://kakaku.com/item/K0001339727/spec/",
+          "https://my.micron.com/products/obsolete/obsolete-rdimm/part-catalog/part-detail/mta9asf1g72pz-2g6j1"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "Micron MTA9ASF1G72PZ-2G6J1 服务器内存条，DDR4 RDIMM，容量8GB，频率2666 MHz，ECC Registered，Rank 1Rx8，工作电压1.2V。此为坏件出售，具体故障情况未知，不承诺可正常工作，请自行评估修复可能。",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "P20077-001",
+        "field": "manufacturer",
+        "confidence": 0.9,
+        "source_urls": [
+          "https://boosthardware.com/hp/hard-drives/p20077-001-hp-1-8tb-sas-12gbs-sff-10000rpm-hdd",
+          "https://www.hardwarejet.com/en/product/hp-p20077-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "惠普（HP）",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "P20077-001",
+        "field": "good_title",
+        "confidence": 0.85,
+        "source_urls": [
+          "https://insidesystems.com/product/p20077-001/",
+          "https://www.serverpartsdirect.com/canada/product_info.php?products_id=744513_P20077-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "惠普（HPE）P20077-001 1.8TB 12Gb/s 10K 2.5英寸 SAS HDD 3PAR StoreServ 8000",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "P20077-001",
+        "field": "good_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://insidesystems.com/product/p20077-001/",
+          "https://www.hardwarejet.com/en/product/hp-p20077-001",
+          "https://www.serverpartsdirect.com/canada/product_info.php?products_id=744513_P20077-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "适用于 HPE 3PAR StoreServ 8000 存储阵列的 1.8TB 10K RPM 2.5 英寸 SFF SAS 机械硬盘（HDD），接口速率 12Gb/s，部件号 P20077-001。",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "P20077-001",
+        "field": "bad_title",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://insidesystems.com/product/p20077-001/"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "惠普（HPE）P20077-001 1.8TB 12Gb/s 10K 2.5英寸 SAS HDD（坏件）",
+        "citations_in_exact_product_evidence": true
+      }
+    ],
+    "new_images": [
+      {
+        "pn": "379428-001",
+        "status": "candidate",
+        "source": "crawl",
+        "source_url": "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001",
+        "width": 542,
+        "height": 152,
+        "bytes": 94937,
+        "thumbnail_status": "ready",
+        "thumbnail_record_ready": true,
+        "visual": {
+          "has_foreign_watermark": false,
+          "confidence": 0.9,
+          "matches_product": false,
+          "match_confidence": 0.05,
+          "quality_ok": true,
+          "quality_confidence": 0.85,
+          "recorded": true,
+          "observed_pn": null,
+          "identity_conflict": true,
+          "identity_contract_recorded": true,
+          "visible_pn_exact_match": false,
+          "manual_image_review_verified": false,
+          "identity_verified": false,
+          "passed": false
+        }
+      },
+      {
+        "pn": "379428-001",
+        "status": "candidate",
+        "source": "crawl",
+        "source_url": "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001",
+        "width": 542,
+        "height": 152,
+        "bytes": 62328,
+        "thumbnail_status": "ready",
+        "thumbnail_record_ready": true,
+        "visual": {
+          "has_foreign_watermark": true,
+          "confidence": 0.88,
+          "matches_product": false,
+          "match_confidence": 0.0,
+          "quality_ok": true,
+          "quality_confidence": 0.85,
+          "recorded": true,
+          "observed_pn": null,
+          "identity_conflict": true,
+          "identity_contract_recorded": true,
+          "visible_pn_exact_match": false,
+          "manual_image_review_verified": false,
+          "identity_verified": false,
+          "passed": false
+        }
+      },
+      {
+        "pn": "379428-001",
+        "status": "candidate",
+        "source": "crawl",
+        "source_url": "https://www.hparts.ru/catalog-hp/protsessory-hp-intel-xeon/379428-001",
+        "width": 640,
+        "height": 480,
+        "bytes": 32742,
+        "thumbnail_status": "ready",
+        "thumbnail_record_ready": true,
+        "visual": {
+          "has_foreign_watermark": false,
+          "confidence": 0.75,
+          "matches_product": false,
+          "match_confidence": 0.05,
+          "quality_ok": true,
+          "quality_confidence": 0.85,
+          "recorded": true,
+          "observed_pn": null,
+          "identity_conflict": true,
+          "identity_contract_recorded": true,
+          "visible_pn_exact_match": false,
+          "manual_image_review_verified": false,
+          "identity_verified": false,
+          "passed": false
+        }
+      },
+      {
+        "pn": "P20077-001",
+        "status": "candidate",
+        "source": "crawl",
+        "source_url": "https://enterprise-russia.com/hpe-p20077-001-gestkij-disk-hdd-2-5-18-tb-sas-28/",
+        "width": 711,
+        "height": 518,
+        "bytes": 19416,
+        "thumbnail_status": "ready",
+        "thumbnail_record_ready": true,
+        "visual": {
+          "has_foreign_watermark": false,
+          "confidence": 0.6,
+          "matches_product": false,
+          "match_confidence": 0.0,
+          "quality_ok": true,
+          "quality_confidence": 0.85,
+          "recorded": true,
+          "observed_pn": null,
+          "identity_conflict": true,
+          "identity_contract_recorded": true,
+          "visible_pn_exact_match": false,
+          "manual_image_review_verified": false,
+          "identity_verified": false,
+          "passed": false
+        }
+      }
+    ]
+  },
+  "existing_field_protection": {
+    "nonempty_or_manual_fields_compared": 36,
+    "manually_locked_fields_compared": 0,
+    "changed": []
+  },
+  "publication_review_flags": [],
+  "manual_content_review": {
+    "status": "reviewed",
+    "new_fields_read": 32,
+    "new_sku_fields": 15,
+    "new_catalog_fields_counting_spec_keys": 17,
+    "unsupported_originality_test_condition_or_warranty_claims_found": false,
+    "source_check": "新增值与每条提案、完整PN证据和现有商品资料交叉核对；379428参数是原有效描述中CPU参数的结构化，823798两槽x8/低剖面信息与对应三个来源标题一致。",
+    "new_gallery_images": 0,
+    "new_candidate_images": 4,
+    "candidate_behavior": "四张新图均无可读完整PN且有身份冲突，全部留候选；未新增需要发布确认的正式图。",
+    "existing_value_changes": 0,
+    "limitation": "这10个PN没有人工锁字段及真实并发人工改动，保护并发由独立数据库回归测试验证。"
+  },
+  "global_inventory": {
+    "bad": 1999,
+    "good": 2354
+  },
+  "decision": {
+    "result": "本次有界10任务的内容与既有字段保护检查通过。随后常驻窗口发生云图429/503及4段文案内容错误，已停止并纠错；本回执不授权无限常驻，修复版须先另跑限定10PN验收。",
+    "missing_fields_are_allowed": true,
+    "all_10_successful": false,
+    "failure_stages": {
+      "image_stage": 4,
+      "search_protocol": 2,
+      "text_protocol_missing": 1,
+      "no_exact_source": 1
+    }
+  },
+  "independent_review": {
+    "status": "completed",
+    "actual_applied_values_read": 32,
+    "sku_copy_values_read": 15,
+    "catalog_values_counting_spec_keys": 17,
+    "source_context_and_provenance_reviewed": true,
+    "unsupported_authenticity_test_condition_warranty_claims_found": 0,
+    "images": {
+      "new_gallery": 0,
+      "new_candidates": 4,
+      "decision": "Unreadable exact PN / identity conflict retained as candidates."
+    },
+    "existing_nonempty_fields_compared": 36,
+    "changes": 0,
+    "manual_locked_fields_in_sample": 0,
+    "sampled_running_peak": 1,
+    "run_lifetime_overlap_peak": 10,
+    "not_http_request_concurrency_measurement": true,
+    "automated_checker_limitations_preserved": true
+  }
+}
