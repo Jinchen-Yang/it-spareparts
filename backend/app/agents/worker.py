@@ -329,6 +329,9 @@ def run_worker(
                         future.result()
                     except Exception:
                         logger.warning("AI 任务处理异常，未完成任务按租约与重试预算恢复")
+                drain = getattr(image_importer, "drain", None)
+                if drain is not None:
+                    drain()
     return attempted
 
 
@@ -375,6 +378,7 @@ def main():
         logger.error("%s", error)
         raise SystemExit(1) from None
     finally:
+        importer.close()
         database.dispose()
 
 

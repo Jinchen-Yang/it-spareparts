@@ -194,10 +194,21 @@ def test_human_gallery_change_is_sticky_for_remaining_run(login_client, postgres
     assert asyncio.run(importer.import_image(claim, item()))["status"] == "candidate"
 
 
-def test_cleanup_preserves_original_and_rechecks_two_images(login_client, postgres_database):
+def test_cleanup_preserves_original_and_rechecks_two_images(
+    login_client, postgres_database, monkeypatch
+):
     _, pn_id, claim, cloud, inspector, importer = setup(
         login_client, postgres_database, [watermarked(), clean()]
     )
+    cloud_operations = []
+    cloud_call = importer._cloud_call
+
+    async def record_cloud_call(operation, *args, **kwargs):
+        cloud_operations.append(operation.__name__)
+        return await cloud_call(operation, *args, **kwargs)
+
+    monkeypatch.setattr(importer, "_cloud_call", record_cloud_call)
+    assert asyncio.run(importer.discover_images(SOURCE)) == [PHOTO]
     result = asyncio.run(
         importer.import_image(claim, item(has_foreign_watermark=True, eligible=False))
     )
@@ -210,6 +221,15 @@ def test_cleanup_preserves_original_and_rechecks_two_images(login_client, postgr
         assert derived.sha256 != original.sha256 and derived.status == "gallery"
     assert cloud.clean_calls
     assert inspector.calls[1][1]["original_url"] == inspector.calls[0][0]
+    assert cloud_operations == [
+        "discover_remote_images",
+        "import_remote_image",
+        "recognition",
+        "copy",
+        "clean_remote_image",
+        "recognition",
+        "copy",
+    ]
 
 
 def test_bad_cleanup_remains_candidate_and_never_removes_original(login_client, postgres_database):

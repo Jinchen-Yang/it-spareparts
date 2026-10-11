@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import math
 import re
 import time
@@ -33,7 +34,36 @@ MAX_BUNDLE_ARCHIVE_BYTES = MAX_BUNDLE_CONTENT_BYTES + 1024 * 1024
 MAX_RESPONSE_BYTES = 64 * 1024
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
+BUSY_RETRY_DELAYS = (0.5, 1.0, 2.0)
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
+_OPERATIONS = {
+    "inspect",
+    "copy",
+    "thumbnail",
+    "recognition",
+    "bundle",
+    "import_remote_image",
+    "discover_remote_images",
+    "clean_remote_image",
+}
+_ERROR_CODES = {
+    "not_found",
+    "too_large",
+    "watermark_unavailable",
+    "invalid_image",
+    "conflict",
+    "storage_unavailable",
+    "processing_failed",
+    "not_configured",
+    "invalid_request",
+    "request_too_large",
+    "unauthorized",
+    "request_id_conflict",
+    "in_progress",
+    "busy",
+    "processing_timeout",
+}
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -234,38 +264,63 @@ class HTTPCloudImages:
         limit = MAX_BUNDLE_REQUEST_BYTES if operation == "bundle" else MAX_REQUEST_BYTES
         if len(body) > limit:
             raise ImageValidationError("图片处理请求过大")
-        timestamp, request_id = str(int(time.time())), uuid.uuid4().hex
-        headers = {
-            "Content-Type": "application/json",
-            "Accept-Encoding": "identity",
-            "X-Cloud-Timestamp": timestamp,
-            "X-Cloud-Request-Id": request_id,
-            "X-Cloud-Signature": request_signature(secret, timestamp, request_id, body, path=path),
-        }
+        request_id = uuid.uuid4().hex
         try:
             async with asyncio.timeout(timeout):
                 async with httpx.AsyncClient(transport=self._transport) as client:
-                    async with client.stream(
-                        "POST",
-                        url,
-                        content=body,
-                        headers=headers,
-                        follow_redirects=False,
-                        timeout=httpx.Timeout(timeout),
-                    ) as response:
-                        if response.headers.get("content-encoding", "identity") != "identity":
-                            raise StorageUnavailable("云端图片处理返回格式无效")
-                        data = bytearray()
-                        async for chunk in response.aiter_raw():
-                            data.extend(chunk)
-                            if len(data) > MAX_RESPONSE_BYTES:
-                                raise StorageUnavailable("云端图片处理返回过大")
-                        try:
-                            result = json.loads(data)
-                            if not isinstance(result, dict):
-                                raise ValueError
-                        except (ValueError, RecursionError):
-                            raise StorageUnavailable("云端图片处理返回格式无效") from None
+                    for attempt in range(len(BUSY_RETRY_DELAYS) + 1):
+                        timestamp = str(int(time.time()))
+                        headers = {
+                            "Content-Type": "application/json",
+                            "Accept-Encoding": "identity",
+                            "X-Cloud-Timestamp": timestamp,
+                            "X-Cloud-Request-Id": request_id,
+                            "X-Cloud-Signature": request_signature(
+                                secret, timestamp, request_id, body, path=path
+                            ),
+                        }
+                        async with client.stream(
+                            "POST",
+                            url,
+                            content=body,
+                            headers=headers,
+                            follow_redirects=False,
+                            timeout=httpx.Timeout(timeout),
+                        ) as response:
+                            if response.headers.get("content-encoding", "identity") != "identity":
+                                raise StorageUnavailable("云端图片处理返回格式无效")
+                            data = bytearray()
+                            async for chunk in response.aiter_raw():
+                                data.extend(chunk)
+                                if len(data) > MAX_RESPONSE_BYTES:
+                                    raise StorageUnavailable("云端图片处理返回过大")
+                            try:
+                                result = json.loads(data)
+                                if not isinstance(result, dict):
+                                    raise ValueError
+                            except (ValueError, RecursionError):
+                                raise StorageUnavailable("云端图片处理返回格式无效") from None
+                        if response.status_code != 200:
+                            error = result.get("error")
+                            logger.warning(
+                                "云端图片处理失败 operation=%s status=%s error=%s attempt=%s",
+                                operation
+                                if isinstance(operation, str) and operation in _OPERATIONS
+                                else "unknown",
+                                response.status_code,
+                                error
+                                if isinstance(error, str) and error in _ERROR_CODES
+                                else "unknown",
+                                attempt + 1,
+                            )
+                        # 仅重试云端明确尚未接纳的 busy；超时或其他错误可能已执行。
+                        if (
+                            response.status_code == 429
+                            and result.get("error") == "busy"
+                            and attempt < len(BUSY_RETRY_DELAYS)
+                        ):
+                            await asyncio.sleep(BUSY_RETRY_DELAYS[attempt])
+                            continue
                         if response.status_code != 200:
                             error = result.get("error")
                             # 云端仅发送枚举码；不反射上游响应正文、URL 或异常。
