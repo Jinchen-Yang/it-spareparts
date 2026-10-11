@@ -52,6 +52,7 @@ class UploadMatchResponse(BaseModel):
 
 
 class UploadSignInput(StrictInput):
+    pn_id: UUID | None = None
     filename: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
     bytes: Annotated[int, Field(gt=0, le=MAX_UPLOAD_BYTES, strict=True)]
     content_type: ImageMime
@@ -89,6 +90,8 @@ class ImageUpdate(StrictInput):
 
 
 class ImageResponse(BaseModel):
+    file_no: int
+    filename: str
     id: UUID
     pn_id: UUID
     url: str

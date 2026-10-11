@@ -41,13 +41,17 @@ compose 项目为 `it-shop-next`，四个容器均为 `it-shop-next-*`。数据�
 
 ## OSS 配置说明（由业务方环境执行）
 
-使用新系统自己的私有 bucket，`OSS_ENDPOINT` 填完整公网 HTTPS Endpoint，例如 `https://oss-cn-hangzhou.aliyuncs.com`；`OSS_BUCKET` 只填 bucket 名。RAM 子账号仅授权该 bucket 内 `uploads/`、`img/`、`thumb/`、`bundle/` 对象的读写和临时对象清理，不提供管理其他 bucket 的权限。AccessKey 只写服务器环境变量，浏览器仅收到有效期 10 分钟的受限上传表单。
+使用新系统自己的私有 bucket，`OSS_ENDPOINT` 填完整公网 HTTPS Endpoint，例如 `https://oss-cn-hangzhou.aliyuncs.com`；`OSS_BUCKET` 只填 bucket 名，`OSS_REGION` 填 `cn-hangzhou` 等地域。签名已升级 V4。RAM 仅授权该 bucket 所需对象和操作，区分应用签发端与云处理端，权限模板见 [`cloud-images/`](cloud-images/)。AccessKeySecret 只在服务环境变量，浏览器仅收到有效期 10 分钟的受限上传表单。
 
-上传使用 OSS PostObject：表单绑定唯一临时 key、类型、最大大小和禁止覆盖。正式图片由后端对真实内容计算 SHA256 后保存到 PN 目录，前端不能直写正式图片。建议这个独立 bucket 不开启版本控制；OSS 的 `x-oss-forbid-overwrite` 在启用或暂停版本控制时会被忽略（见 [OSS 官方 PostObject 文档](https://www.alibabacloud.com/help/en/oss/developer-reference/postobject)）。正式 key 仍由已校验内容的哈希决定，但临时对象可能产生额外历史版本。
+上传使用 OSS PostObject：表单绑定唯一临时 key、类型、最大大小和禁止覆盖。独立云处理端完整解码并计算 SHA256；应用端先记录处理意图和 PN 序号，再调用云端按固定源 ETag 复制到正式目录，前端不能直写正式图片。**这个独立 bucket 不启用或暂停版本控制**；OSS 的 `x-oss-forbid-overwrite` 在这些状态下会被忽略（见 [OSS 官方 PostObject 文档](https://www.alibabacloud.com/help/en/oss/developer-reference/postobject)）。本实现以唯一不可覆盖 key + 固定 ETag 为前提；已有版本控制 bucket 应另建专用 bucket，不能直接套用配置。
+
+云运行端部署在 **OSS 同地域的独立函数计算服务**，设置 `CLOUD_IMAGES_URL` 和至少 32 字符的 `CLOUD_IMAGES_SECRET`（两端一致）。调用请求带时间戳、请求 ID 和 HMAC，限制大小与并发；两端错误不会回显密钥或签名 URL。云运行端可用同地域 OSS 内网 Endpoint，浏览器签名端仍用公网 Endpoint。应用服务器与本机 worker 不运行图片执行器；不要把云运行端作为同机 compose 服务，否则仍占用应用服务器带宽。
+
+登记通过用户自己的上传票据主动确认并在云端验证实际对象，不依赖浏览器声称“上传成功”，也不需要为了登记额外暴露 OSS 回调路由。处理意图持久化后，前端重试和 worker 恢复共用同一编号与目标。完整解码与 SHA256 保证继续保留，没有采用调研中的 MD5 简化方案。
 
 bucket CORS 允许实际使用的前端 Origin 执行 `POST`、`GET`、`HEAD`，允许 `Content-Type` 请求头；不要启用跨域 Cookie。开发时可单独添加 `http://localhost:28080`。生产和验收 Origin 需采用业务方最终确认的 HTTPS 地址，此处不预选域名。
 
-为 `uploads/` 和 `bundle/` 分别配置 1 天过期清理；不要对 `img/`、`thumb/` 配置相同规则。图片软删除只改数据库状态，原图继续保留。当前支持静态 JPEG、PNG、WebP，默认单张最大 20 MiB；HEIC、SVG 和动画图片会明确拒绝，需先转换格式。
+为 `uploads/`、`vision/` 和后续 `bundle/` 分别配置 1 天过期清理；不要对 `img/`、`thumb/` 配置相同规则。图片软删除只改数据库状态，原图继续保留。当前支持静态 JPEG、PNG、WebP，默认单张最大 20 MiB；HEIC、SVG 和动画图片会明确拒绝，需先转换格式。
 
 云环境验证使用显式注入的内存存储替身，运行实际图片解码和缩略图处理，不请求真实 OSS。真实 bucket 的权限、CORS、生命周期与直传连通性需在业务方环境配置后验收。
 
@@ -59,11 +63,11 @@ bucket CORS 允许实际使用的前端 Origin 执行 `POST`、`GET`、`HEAD`，
 
 | PROVIDER | 示例 NAME | BASE_URL 示例 | 视觉请求区别与官方文档 |
 |---|---|---|---|
-| `glm` | `glm-4.6v` | `https://open.bigmodel.cn/api/paas/v4` | [GLM-4.6V](https://docs.bigmodel.cn/cn/guide/models/vlm/glm-4.6v.md) 使用裸 Base64 `image_url.url`；关闭思考，视觉 schema 不传 `response_format`，使用 JSON 提示并严格校验结果 |
-| `deepseek` | `deepseek-flash` | `https://api.deepseek.com` | [视觉输入](https://api-docs.deepseek.com/guides/vision/) 使用完整 `data:image/jpeg;base64,...`；[JSON 模式](https://api-docs.deepseek.com/guides/json_mode/)需要 `response_format=json_object` 和 JSON 提示 |
-| `qwen` | `qwen3-vl-plus` 或 `qwen3-vl-flash` | `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` | [视觉接口](https://help.aliyun.com/zh/model-studio/qwen-vl-compatible-with-openai) 使用完整 data URL；[结构化输出](https://help.aliyun.com/zh/model-studio/qwen-structured-output)采用非思考模式的 JSON Object，仍须本地校验字段 |
+| `glm` | `glm-4.6v` | `https://open.bigmodel.cn/api/paas/v4` | [GLM-4.6V](https://docs.bigmodel.cn/cn/guide/models/vlm/glm-4.6v.md) 的 `image_url.url` 使用短时 OSS HTTPS URL；关闭思考，视觉 schema 不传 `response_format`，使用 JSON 提示并严格校验结果 |
+| `deepseek` | `deepseek-flash` | `https://api.deepseek.com` | [视觉输入](https://api-docs.deepseek.com/guides/vision/) 使用 OSS HTTPS URL；[JSON 模式](https://api-docs.deepseek.com/guides/json_mode/)需要 `response_format=json_object` 和 JSON 提示 |
+| `qwen` | `qwen3-vl-plus` 或 `qwen3-vl-flash` | `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` | [视觉接口](https://help.aliyun.com/zh/model-studio/qwen-vl-compatible-with-openai) 使用 OSS HTTPS URL；[结构化输出](https://help.aliyun.com/zh/model-studio/qwen-structured-output)采用非思考模式的 JSON Object，仍须本地校验字段 |
 
-识别时在内存生成长边不超过 2560、不放大、透明图叠白底、无 EXIF/GPS 的 JPEG 副本，最大 4 MiB；不改图库原图，不用 600px 缩略图识别贴码。每次最多返回 10 个候选，后端按 PN 归一结果查主数据，已有 PN 优先；最终由员工选择或确认新建。`AI_CONFIDENCE_THRESHOLD` 不用于自动确认贴码识别。
+识别副本在云端生成并写 OSS：长边不超过 2560、不放大、透明图叠白底、无 EXIF/GPS，最大 4 MiB JPEG；不改图库原图，不用 600px 缩略图识别贴码。模型直接通过短时 OSS URL 拉取副本。每次最多返回 10 个候选，后端按 PN 归一结果查主数据，已有 PN 优先；最终由员工选择或确认新建。`AI_CONFIDENCE_THRESHOLD` 不用于自动确认贴码识别。
 
 `VISION_MODEL_TIMEOUT_SECONDS` 默认 45，允许 1–45 秒，限制单次模型 HTTP 请求完整接收；不自动重试。API 在读取图片前限制每进程同时识别 2 张，适配层也限制直接调用的并发；繁忙返回 429，模型超时返回 504，格式错误返回 502。响应限制为 256 KiB，不回显上游原文、URL 或密钥。测试使用显式 stub 和 `httpx.MockTransport`，没有生产假识别回退。
 

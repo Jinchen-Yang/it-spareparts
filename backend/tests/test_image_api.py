@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 
 from app.main import create_app
 from app.models import PN, AgentJob, AuditLog, Image, UploadSession
+from app.services.cloud_images import FakeCloudImages
 from app.services.storage import MemoryStorage
 
 pytestmark = pytest.mark.postgres
@@ -26,7 +27,12 @@ def storage():
 
 @pytest.fixture
 def test_app(postgres_settings, postgres_database, users, storage):
-    return create_app(postgres_settings, database=postgres_database, storage=storage)
+    return create_app(
+        postgres_settings,
+        database=postgres_database,
+        storage=storage,
+        cloud_images=FakeCloudImages(storage),
+    )
 
 
 def picture(color="red", image_format="PNG"):
@@ -543,11 +549,12 @@ def test_registration_rolls_back_when_thumbnail_enqueue_fails(
         raise RuntimeError("模拟缩略图任务入库失败")
 
     with monkeypatch.context() as patch:
-        patch.setattr("app.api.images.enqueue_thumbnail", unavailable_queue)
+        patch.setattr("app.services.registration.enqueue_thumbnail", unavailable_queue)
         with pytest.raises(RuntimeError, match="模拟缩略图任务入库失败"):
             register(client, signed, pn["id"])
     with postgres_database.sessions() as session:
-        assert session.scalar(select(func.count()).select_from(Image)) == 0
+        assert session.scalar(select(func.count()).select_from(Image)) == 1
+        assert session.scalar(select(Image)).status == "processing"
         assert session.scalar(select(func.count()).select_from(AgentJob)) == 0
         assert session.scalar(select(func.count()).select_from(AuditLog)) == 0
         assert session.get(UploadSession, UUID(signed["upload_id"])).consumed_image_id is None
@@ -613,7 +620,7 @@ def pause_first_storage_call(monkeypatch, storage, operation):
     return entered, release
 
 
-@pytest.mark.parametrize("operation", ["read_limited", "put_if_absent"])
+@pytest.mark.parametrize("operation", ["read_limited", "copy_if_absent"])
 def test_slow_registration_storage_does_not_block_existing_gallery_edits(
     login_client, storage, monkeypatch, operation
 ):
@@ -647,8 +654,16 @@ def test_slow_registration_storage_does_not_block_existing_gallery_edits(
     assert detail["images"][0]["is_defect"] is True
 
 
-@pytest.mark.parametrize("operation", ["read_limited", "put_if_absent"])
-@pytest.mark.parametrize("completed_state", ["active", "deleted", "other_pn"])
+@pytest.mark.parametrize(
+    ("operation", "completed_state"),
+    [
+        ("read_limited", "active"),
+        ("read_limited", "deleted"),
+        ("read_limited", "other_pn"),
+        ("copy_if_absent", "active"),
+        ("copy_if_absent", "deleted"),
+    ],
+)
 def test_slow_storage_does_not_lock_ticket_or_break_concurrent_replay(
     login_client, storage, postgres_database, monkeypatch, operation, completed_state
 ):
@@ -693,3 +708,113 @@ def test_slow_storage_does_not_lock_ticket_or_break_concurrent_replay(
         assert session.get(UploadSession, UUID(signed["upload_id"])).consumed_image_id == (
             UUID(completed.json()["image"]["id"])
         )
+
+
+def test_direct_upload_ticket_binds_pn_and_number_does_not_follow_sorting(login_client, storage):
+    client = login_client()
+    pn = product(client, "PART/型号:1")
+    other = product(client, "OTHER")
+    data = picture()
+    signed = client.post(
+        "/api/uploads/sign",
+        json={
+            "pn_id": pn["id"],
+            "filename": "原稿.png",
+            "bytes": len(data),
+            "content_type": "image/png",
+        },
+    ).json()
+    storage.accept_upload(signed["fields"], data, "image/png")
+    assert register(client, signed, other["id"]).status_code == 409
+    first = register(client, signed, pn["id"]).json()["image"]
+    second = upload(client, storage, pn["id"], "blue")["image"]
+    assert first["filename"] == "PART_型号_1_1.png"
+    assert (first["file_no"], second["file_no"]) == (1, 2)
+    assert (
+        client.patch(
+            f"/api/images/{second['id']}",
+            json={
+                "expected_revision": 2,
+                "sort_order": 0,
+            },
+        ).status_code
+        == 200
+    )
+    assert [item["file_no"] for item in gallery(client, pn["id"])["images"]] == [2, 1]
+    assert (
+        client.delete(f"/api/images/{first['id']}", headers={"If-Match": '"3"'}).status_code == 204
+    )
+    third = upload(client, storage, pn["id"], "green")["image"]
+    assert third["file_no"] == 3
+    restored = register(client, stage(client, storage, picture()), pn["id"]).json()["image"]
+    assert restored["file_no"] == 1 and restored["filename"] == first["filename"]
+
+
+def test_concurrent_distinct_images_reserve_unique_pn_numbers(
+    login_client, storage, postgres_database
+):
+    clients = [login_client(), login_client("staff")]
+    pn = product(clients[0])
+    tickets = [
+        stage(client, storage, picture(color)) for client, color in zip(clients, ["red", "blue"])
+    ]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(register, client, signed, pn["id"])
+            for client, signed in zip(clients, tickets)
+        ]
+        results = [future.result(timeout=10) for future in futures]
+    assert [result.status_code for result in results] == [201, 201]
+    assert {result.json()["image"]["file_no"] for result in results} == {1, 2}
+    with postgres_database.sessions() as session:
+        assert session.get(PN, UUID(pn["id"])).next_image_no == 3
+
+
+def test_copy_succeeded_before_timeout_recovers_without_application_image_bytes(
+    login_client,
+    storage,
+    test_app,
+    postgres_database,
+    monkeypatch,
+):
+    from app.models import UploadIntent
+    from app.services.storage import StorageUnavailable
+    from app.worker import run_once
+
+    class MetadataOnlyStorage:
+        def __getattr__(self, name):
+            if name in {"read_limited", "put_if_absent", "copy_if_absent"}:
+                raise AssertionError("应用服务器不得读写图片字节或自行复制图片")
+            return getattr(storage, name)
+
+    client = login_client()
+    pn = product(client)
+    signed = stage(client, storage, picture())
+    test_app.state.storage = control = MetadataOnlyStorage()
+    cloud = test_app.state.cloud_images
+    original = cloud.copy
+
+    def copied_then_timeout(*args, **kwargs):
+        original(*args, **kwargs)
+        raise StorageUnavailable("模拟云端成功后响应中断")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud, "copy", copied_then_timeout)
+        assert register(client, signed, pn["id"]).status_code == 503
+    with postgres_database.sessions.begin() as session:
+        ticket_row = session.get(UploadSession, UUID(signed["upload_id"]))
+        ticket_row.expires_at = datetime.now(UTC) - timedelta(hours=1)
+        intent = session.get(UploadIntent, ticket_row.id)
+        pending = session.get(Image, intent.image_id)
+        assert pending.status == "processing" and pending.file_no == 1
+        key = pending.oss_key
+        assert key in storage.objects
+    assert gallery(client, pn["id"])["images"] == []
+    assert run_once(postgres_database.sessions, control, cloud)
+    replay = register(client, signed, pn["id"])
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["image"]["file_no"] == 1
+    assert replay.json()["duplicate"] is True
+    assert run_once(postgres_database.sessions, control, cloud)
+    assert gallery(client, pn["id"])["images"][0]["thumbnail_status"] == "ready"
+    assert len([item for item in storage.objects if item.startswith("img/")]) == 1

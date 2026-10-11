@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 
 from app.main import create_app
 from app.models import PN, SKU, AgentJob, AuditLog, Image, UploadSession
+from app.services.cloud_images import FakeCloudImages
 from app.services.storage import MemoryStorage
 from app.services.vision import (
     VisionBusy,
@@ -69,7 +70,13 @@ def storage():
 
 @pytest.fixture
 def test_app(postgres_settings, postgres_database, users, storage, vision):
-    return create_app(postgres_settings, database=postgres_database, storage=storage, vision=vision)
+    return create_app(
+        postgres_settings,
+        database=postgres_database,
+        storage=storage,
+        vision=vision,
+        cloud_images=FakeCloudImages(storage),
+    )
 
 
 def picture(image_format="PNG"):
@@ -124,7 +131,7 @@ def counts(database):
     ("image_format", "content_type"),
     [("JPEG", "image/jpeg"), ("PNG", "image/png"), ("WEBP", "image/webp")],
 )
-def test_real_image_bytes_reach_vision_and_ticket_remains_available_for_phone_registration(
+def test_remote_image_url_reaches_vision_and_ticket_remains_available_for_phone_registration(
     login_client, storage, vision, postgres_database, image_format, content_type
 ):
     client = login_client("staff")
@@ -135,7 +142,11 @@ def test_real_image_bytes_reach_vision_and_ticket_remains_available_for_phone_re
     before = counts(postgres_database)
     response = recognize(client, signed)
     assert response.status_code == 200, response.text
-    assert vision.calls == [(data, content_type)]
+    assert len(vision.calls) == 1
+    assert isinstance(vision.calls[0][0], str)
+    assert vision.calls[0][0].startswith("http://testserver/fake-storage/file?")
+    assert "vision%2F" in vision.calls[0][0]
+    assert vision.calls[0][1] == "image/jpeg"
     assert response.json() == {
         "candidates": [
             {
@@ -451,7 +462,7 @@ def test_recognition_limit_also_covers_storage_before_model_without_holding_db_c
     calls = 0
     original_read = storage.read_limited
 
-    def slow_read(key, max_bytes):
+    def slow_read(key, max_bytes, **kwargs):
         nonlocal calls
         with lock:
             calls += 1
@@ -459,7 +470,7 @@ def test_recognition_limit_also_covers_storage_before_model_without_holding_db_c
                 entered.set()
         if not release.wait(timeout=5):
             raise AssertionError("测试未及时释放图片读取")
-        return original_read(key, max_bytes)
+        return original_read(key, max_bytes, **kwargs)
 
     monkeypatch.setattr(storage, "read_limited", slow_read)
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -476,4 +487,23 @@ def test_recognition_limit_also_covers_storage_before_model_without_holding_db_c
             release.set()
         assert [future.result(timeout=3).status_code for future in pending] == [200, 200]
     assert recognize(client, signed[2]).status_code == 200
-    assert calls == 3
+    # 原图校验和识别副本都在云替身读取，应用端只收元数据与 URL。
+    assert calls == 6
+
+
+def test_recognition_application_never_reads_or_uploads_image_bytes(
+    login_client, storage, vision, test_app
+):
+    class ControlOnlyStorage:
+        def __getattr__(self, name):
+            if name in {"read_limited", "put_if_absent", "copy_if_absent"}:
+                raise AssertionError("应用识别路径不得接触图片字节")
+            return getattr(storage, name)
+
+    client = login_client()
+    signed = stage(client, storage)
+    test_app.state.storage = ControlOnlyStorage()
+    assert recognize(client, signed).status_code == 200
+    assert len(vision.calls) == 1
+    assert isinstance(vision.calls[0][0], str)
+    assert "expires_in=120" in vision.calls[0][0]

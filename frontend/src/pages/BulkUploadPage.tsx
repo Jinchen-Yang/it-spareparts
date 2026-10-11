@@ -117,13 +117,13 @@ export default function BulkUploadPage() {
     }
   }
 
-  function assign(ids: number[]) {
-    if (!target) return;
+  function assign(ids: number[], destination = target) {
+    if (!destination) return;
     const ready = ids.filter((id) => unclassifiedIds.includes(id));
     if (!ready.length) return;
-    queue.current?.assign(ready, target);
+    queue.current?.assign(ready, destination);
     setSelected((values) => values.filter((id) => !ready.includes(id)));
-    setNotice(`已将 ${ready.length} 张图片加入 ${target.pn_display} 的上传队列。`);
+    setNotice(`已将 ${ready.length} 张图片加入 ${destination.pn_display} 的上传队列。`);
   }
 
   function startDrag(event: DragEvent<HTMLElement>, item: BulkUploadItem) {
@@ -132,18 +132,18 @@ export default function BulkUploadPage() {
     event.dataTransfer.effectAllowed = "move";
   }
 
-  function dropOnTarget(event: DragEvent<HTMLDivElement>) {
+  function dropOnTarget(event: DragEvent<HTMLElement>, destination = target) {
     event.preventDefault();
     setTargetActive(false);
-    if (!target) return;
+    if (!destination) return;
     try {
       const ids: unknown = JSON.parse(event.dataTransfer.getData(DRAG_TYPE));
-      if (Array.isArray(ids)) assign(ids.filter((id): id is number => Number.isSafeInteger(id)));
+      if (Array.isArray(ids)) assign(ids.filter((id): id is number => Number.isSafeInteger(id)), destination);
     } catch { /* 只接受当前页面待归类卡片产生的拖放数据。 */ }
   }
 
   return <>
-    <div className="page-header"><div><h1>批量上传图片</h1><div className="sub">文件名精确对应已有 PN 时自动归档，其余图片由你选择 PN。</div></div></div>
+    <div className="page-header"><div><h1>批量上传图片</h1><div className="sub">混合文件按名称精确匹配 PN；已整理好的照片可直接在<Link to="/pn">商品列表</Link>拖到对应 PN。</div></div></div>
     <Card>
       <div className={`bulk-dropzone${dropActive ? " is-active" : ""}`} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; setDropActive(true); } }} onDragLeave={() => setDropActive(false)} onDrop={dropped} aria-label="拖入照片或文件夹">
         <InboxOutlined aria-hidden="true" />
@@ -161,7 +161,7 @@ export default function BulkUploadPage() {
     <div className="bulk-summary" aria-live="polite"><Tag>共 {items.length} 张</Tag><Tag color="processing">处理中 {processing}</Tag><Tag color="orange">待归类 {unclassified.length}</Tag><Tag color="green">完成 {completed}</Tag><Tag color={failed ? "red" : "default"}>失败 {failed}</Tag></div>
     <div className="bulk-classification">
       <Card title={`待归类（${unclassified.length}）`} extra={<Checkbox disabled={!unclassified.length} checked={!!unclassified.length && checkedIds.length === unclassified.length} indeterminate={!!checkedIds.length && checkedIds.length < unclassified.length} onChange={(event) => setSelected(event.target.checked ? unclassifiedIds : [])}>全选</Checkbox>}>
-        <Typography.Paragraph type="secondary">勾选图片后归档，或把图片拖到右侧选定的 PN。没有匹配到的文件不会自动新建 PN。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">把图片直接拖到右侧任一搜索结果 PN，或勾选后归档。没有匹配到的文件不会自动新建 PN。</Typography.Paragraph>
         {unclassified.length ? <ul className="unclassified-grid" aria-label="待归类图片">{unclassified.map((item) => <li key={item.id} className="unclassified-card" draggable onDragStart={(event) => startDrag(event, item)}>
           <Checkbox checked={checkedIds.includes(item.id)} onChange={(event) => setSelected((values) => event.target.checked ? [...values, item.id] : values.filter((id) => id !== item.id))} aria-label={`选择 ${item.relativePath}`}><span className="bulk-filename">{item.relativePath}</span></Checkbox>
           {item.previewUrl && <img src={item.previewUrl} alt={`待归类：${item.name}`} loading="lazy" draggable={false} />}
@@ -173,8 +173,8 @@ export default function BulkUploadPage() {
         <Input.Search placeholder="输入 PN 或品牌后搜索" aria-label="搜索归档 PN" value={search} onChange={(event) => setSearch(event.target.value)} onSearch={() => void searchPn()} enterButton="搜索" loading={searching} />
         {searchError && <Alert className="bulk-notice" type="error" message={searchError} />}
         {searched && !results.length && <Typography.Paragraph className="bulk-search-note">未找到已有 PN，请检查输入；如需新建，可到商品页确认建档后再搜索。</Typography.Paragraph>}
-        {!!results.length && <><ul className="bulk-pn-results" aria-label="PN 搜索结果">{results.map((pn) => <li key={pn.id}><Button block type={target?.id === pn.id ? "primary" : "default"} onClick={() => setTarget(pn)}><span className="pn-text">{pn.pn_display}</span>{pn.brand && <span> · {pn.brand}</span>}</Button></li>)}</ul>{resultTotal > results.length && <Typography.Paragraph type="secondary">已显示前 20 项，请输入更完整的 PN 缩小范围。</Typography.Paragraph>}</>}
-        <div className={`bulk-pn-target${targetActive ? " is-active" : ""}`} onDragOver={(event) => { if (target && event.dataTransfer.types.includes(DRAG_TYPE)) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setTargetActive(true); } }} onDragLeave={() => setTargetActive(false)} onDrop={dropOnTarget} aria-label="PN 归档区域">
+        {!!results.length && <><ul className="bulk-pn-results" aria-label="PN 搜索结果">{results.map((pn) => <li key={pn.id} aria-label={`归档到 ${pn.pn_display}`} onDragOver={(event) => { if (event.dataTransfer.types.includes(DRAG_TYPE)) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } }} onDrop={(event) => dropOnTarget(event, pn)}><Button block type={target?.id === pn.id ? "primary" : "default"} onClick={() => setTarget(pn)}><span className="pn-text">{pn.pn_display}</span>{pn.brand && <span> · {pn.brand}</span>}</Button></li>)}</ul>{resultTotal > results.length && <Typography.Paragraph type="secondary">已显示前 20 项，请输入更完整的 PN 缩小范围。</Typography.Paragraph>}</>}
+        <div className={`bulk-pn-target${targetActive ? " is-active" : ""}`} onDragOver={(event) => { if (target && event.dataTransfer.types.includes(DRAG_TYPE)) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setTargetActive(true); } }} onDragLeave={() => setTargetActive(false)} onDrop={(event) => dropOnTarget(event)} aria-label="PN 归档区域">
           {target ? <><Typography.Text type="secondary">归档到</Typography.Text><Typography.Title level={3} className="pn-text">{target.pn_display}</Typography.Title><Typography.Paragraph type="secondary">把待归类照片拖到这里，或使用下方按钮。</Typography.Paragraph><Button type="primary" disabled={!checkedIds.length} onClick={() => assign(checkedIds)}>归档已选 {checkedIds.length} 张</Button></> : <Typography.Paragraph type="secondary">先搜索并选择一个已有 PN，再拖入照片或归档勾选项。</Typography.Paragraph>}
         </div>
       </Card>

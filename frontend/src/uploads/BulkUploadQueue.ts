@@ -165,7 +165,7 @@ export class BulkUploadQueue {
           if (!ticket) {
             if (!file) throw new Error("本地文件已释放，请重新选择。");
             item.stage = "signing"; this.publish();
-            ticket = await signUpload({ filename: file.name, bytes: file.size, content_type: file.type }, this.controller.signal);
+            ticket = await signUpload({ filename: file.name, bytes: file.size, content_type: file.type, pn_id: item.pn.id }, this.controller.signal);
             if (!this.alive) return;
             item.stage = "uploading"; this.publish();
             await uploadToOss(file, ticket, this.controller.signal);

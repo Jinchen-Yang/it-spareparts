@@ -1,4 +1,4 @@
-"""读取本人临时贴码图，识别后列出候选；不会消费票据或自动建档。"""
+"""授权云端处理本人贴码图，把短时图片 URL 交给模型；不消费票据或自动建档。"""
 
 import math
 from dataclasses import dataclass
@@ -12,13 +12,14 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.auth import AuthDep, SessionDep
-from app.image_schemas import MAX_UPLOAD_BYTES, MatchedPn
+from app.image_schemas import MatchedPn
 from app.models import PN, UploadSession, now_utc
 from app.recognize_schemas import RecognizedCandidate, RecognizeInput, RecognizeResponse
+from app.services.cloud_images import CloudImages, get_cloud_images
 from app.services.gallery import StorageDep
-from app.services.image_processing import ImageValidationError, inspect_image
+from app.services.image_processing import ImageValidationError
 from app.services.pn import normalize_pn
-from app.services.storage import ObjectNotFound, ObjectTooLarge, Storage
+from app.services.storage import ObjectNotFound, Storage
 from app.services.vision import (
     VisionAdapter,
     VisionBusy,
@@ -28,7 +29,7 @@ from app.services.vision import (
 )
 
 router = APIRouter(prefix="/recognize", tags=["拍照识别"])
-# 限制从读原图开始的整个流程，避免大量请求在模型限流之前同时解码大图。
+# 限制云端校验、副本生成和模型调用整个流程，避免无界提交远程处理。
 RECOGNITION_SLOTS = BoundedSemaphore(2)
 
 
@@ -71,17 +72,15 @@ def _ticket_snapshot(database: Session, upload_id: UUID, actor_id: UUID) -> Tick
     return snapshot
 
 
-def _read_image(storage: Storage, ticket: TicketSnapshot) -> bytes:
-    data = storage.read_limited(ticket.staging_key, MAX_UPLOAD_BYTES)
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise ObjectTooLarge()
-    if len(data) != ticket.bytes:
-        raise HTTPException(422, "图片实际大小与申请上传时不一致")
+def _recognition_url(cloud: CloudImages, storage: Storage, ticket: TicketSnapshot) -> str:
     try:
-        inspect_image(data, ticket.content_type)
+        info = cloud.inspect(ticket.staging_key, ticket.content_type)
+        if info.bytes != ticket.bytes:
+            raise HTTPException(422, "图片实际大小与申请上传时不一致")
+        remote = cloud.recognition(ticket.staging_key, ticket.content_type)
     except ImageValidationError as error:
         raise HTTPException(422, str(error)) from None
-    return data
+    return storage.signed_get(remote.key, expires_in=120)
 
 
 def _normalized_candidates(result: VisionResult) -> list[RecognizedCandidate]:
@@ -145,6 +144,7 @@ async def recognize(
     auth: AuthDep,
     storage: StorageDep,
     vision: VisionDep,
+    cloud: Annotated[CloudImages, Depends(get_cloud_images)],
 ):
     if not RECOGNITION_SLOTS.acquire(blocking=False):
         raise VisionBusy()
@@ -152,14 +152,14 @@ async def recognize(
         actor_id = auth.user.id
         ticket = await run_in_threadpool(_ticket_snapshot, database, payload.upload_id, actor_id)
         try:
-            data = await run_in_threadpool(_read_image, storage, ticket)
+            image_url = await run_in_threadpool(_recognition_url, cloud, storage, ticket)
         except ObjectNotFound:
             # 登记可能已清理临时图：重查可区分已消费、过期和尚未完成上传。
             await run_in_threadpool(_ticket_snapshot, database, payload.upload_id, actor_id)
             raise HTTPException(409, "图片尚未上传，请先完成文件上传") from None
-        # 从读取原图到等待模型期间不持有数据库事务、行锁或连接池连接。
+        # 从云端校验到等待模型期间不持有数据库事务、行锁或连接池连接。
         try:
-            result = await vision.recognize_pn(data, ticket.content_type)
+            result = await vision.recognize_pn(image_url, "image/jpeg")
         except ImageValidationError as error:
             raise HTTPException(422, str(error)) from None
         candidates = _normalized_candidates(result)

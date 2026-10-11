@@ -3,6 +3,8 @@ export type ThumbnailStatus = "pending" | "ready" | "failed";
 export interface PnImage {
   id: string;
   pn_id: string;
+  file_no?: number;
+  filename?: string;
   url: string;
   thumb_url: string | null;
   width: number;

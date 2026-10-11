@@ -18,6 +18,7 @@ from app.api.uploads import router as uploads_router
 from app.api.users import router as users_router
 from app.config import Settings, get_settings
 from app.db import Database
+from app.services.cloud_images import CloudImages, create_cloud_images
 from app.services.storage import (
     ObjectConflict,
     ObjectNotFound,
@@ -42,6 +43,7 @@ def create_app(
     database: Database | None = None,
     storage: Storage | None = None,
     vision: VisionAdapter | None = None,
+    cloud_images: CloudImages | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
 
@@ -51,6 +53,11 @@ def create_app(
         application.state.settings = settings
         application.state.database = database or Database(settings)
         application.state.storage = storage if storage is not None else create_storage(settings)
+        application.state.cloud_images = (
+            cloud_images
+            if cloud_images is not None
+            else create_cloud_images(settings, application.state.storage)
+        )
         application.state.vision = vision if vision is not None else create_vision(settings)
         try:
             yield

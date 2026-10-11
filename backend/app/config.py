@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     # 凭据在对应能力使用时才要求提供，启动和健康检查不访问外部服务。
     oss_endpoint: str = ""
     oss_bucket: str = ""
+    oss_region: str = ""
+    cloud_images_url: str = ""
+    cloud_images_secret: SecretStr = SecretStr("")
+    cloud_images_timeout_seconds: float = Field(default=60, ge=1, le=90)
     oss_access_key_id: SecretStr = SecretStr("")
     oss_access_key_secret: SecretStr = SecretStr("")
 

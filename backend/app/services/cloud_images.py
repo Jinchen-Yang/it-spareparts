@@ -1,0 +1,370 @@
+"""应用端只交换处理指令和元数据；照片字节只在独立云运行端或显式测试替身读取。"""
+
+import asyncio
+import hashlib
+import hmac
+import json
+import re
+import time
+import uuid
+from dataclasses import asdict, dataclass
+from typing import Protocol
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import Request
+
+from app.config import Settings
+from app.services.image_processing import ImageValidationError
+from app.services.storage import (
+    ObjectConflict,
+    ObjectNotFound,
+    ObjectTooLarge,
+    Storage,
+    StorageNotConfigured,
+    StorageUnavailable,
+)
+
+MAX_REQUEST_BYTES = 16 * 1024
+MAX_RESPONSE_BYTES = 64 * 1024
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_PIXELS = 40_000_000
+_HASH = re.compile(r"[0-9a-f]{64}\Z")
+
+
+@dataclass(frozen=True)
+class RemoteImage:
+    sha256: str
+    width: int
+    height: int
+    bytes: int
+    content_type: str
+    extension: str
+    source_etag: str
+
+
+@dataclass(frozen=True)
+class RemoteRecognitionImage:
+    key: str
+    content_type: str
+    size_bytes: int
+
+
+class CloudImages(Protocol):
+    def inspect(
+        self,
+        key: str,
+        content_type: str,
+        *,
+        max_bytes: int = MAX_IMAGE_BYTES,
+        max_pixels: int = MAX_IMAGE_PIXELS,
+    ) -> RemoteImage: ...
+
+    def copy(
+        self,
+        source_key: str,
+        target_key: str,
+        source_etag: str,
+        *,
+        sha256: str,
+        content_type: str,
+        expected_bytes: int | None = None,
+    ) -> None: ...
+
+    def thumbnail(
+        self,
+        source_key: str,
+        target_key: str,
+        *,
+        expected_sha256: str | None = None,
+        expected_bytes: int | None = None,
+    ) -> None: ...
+
+    def recognition(
+        self,
+        source_key: str,
+        content_type: str,
+        *,
+        max_bytes: int = MAX_IMAGE_BYTES,
+        max_pixels: int = MAX_IMAGE_PIXELS,
+    ) -> RemoteRecognitionImage: ...
+
+
+def object_key(value: object, prefixes: tuple[str, ...]) -> str:
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= 1024
+        or not value.startswith(prefixes)
+        or any(part in {"", ".", ".."} for part in value.split("/"))
+        or any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in value)
+    ):
+        raise ImageValidationError("图片对象位置无效")
+    return value
+
+
+def _limits(max_bytes: int, max_pixels: int) -> None:
+    if (
+        type(max_bytes) is not int
+        or not 1 <= max_bytes <= MAX_IMAGE_BYTES
+        or type(max_pixels) is not int
+        or not 1 <= max_pixels <= MAX_IMAGE_PIXELS
+    ):
+        raise ImageValidationError("图片处理限额无效")
+
+
+def canonical_body(operation: str, arguments: dict) -> bytes:
+    return json.dumps(
+        {"operation": operation, "arguments": arguments},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def request_signature(secret: str, timestamp: str, request_id: str, body: bytes) -> str:
+    digest = hashlib.sha256(body).hexdigest()
+    message = f"POST\n/v1/process\n{timestamp}\n{request_id}\n{digest}".encode()
+    return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+
+
+class HTTPCloudImages:
+    """仅向运维配置的 HTTPS 云处理端发送小 JSON；不接受任意目标 URL。"""
+
+    def __init__(self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None):
+        self._settings = settings
+        self._transport = transport
+
+    def _configuration(self) -> tuple[str, str, float]:
+        url = self._settings.cloud_images_url.rstrip("/")
+        secret = self._settings.cloud_images_secret.get_secret_value()
+        try:
+            parsed = urlsplit(url)
+            valid = (
+                parsed.scheme == "https"
+                and bool(parsed.hostname)
+                and not parsed.username
+                and not parsed.password
+                and parsed.path in {"", "/"}
+                and not parsed.query
+                and not parsed.fragment
+                and parsed.port != 0
+                and not any(ord(c) <= 32 or ord(c) == 127 or c == "\\" for c in url)
+            )
+        except ValueError:
+            valid = False
+        if not valid or len(secret) < 32:
+            raise StorageNotConfigured("云端图片处理尚未配置，请联系管理员")
+        return url + "/v1/process", secret, self._settings.cloud_images_timeout_seconds
+
+    async def _request(self, operation: str, arguments: dict) -> dict:
+        url, secret, timeout = self._configuration()
+        body = canonical_body(operation, arguments)
+        if len(body) > MAX_REQUEST_BYTES:
+            raise ImageValidationError("图片处理请求过大")
+        timestamp, request_id = str(int(time.time())), uuid.uuid4().hex
+        headers = {
+            "Content-Type": "application/json",
+            "Accept-Encoding": "identity",
+            "X-Cloud-Timestamp": timestamp,
+            "X-Cloud-Request-Id": request_id,
+            "X-Cloud-Signature": request_signature(secret, timestamp, request_id, body),
+        }
+        try:
+            async with asyncio.timeout(timeout):
+                async with httpx.AsyncClient(transport=self._transport) as client:
+                    async with client.stream(
+                        "POST",
+                        url,
+                        content=body,
+                        headers=headers,
+                        follow_redirects=False,
+                        timeout=httpx.Timeout(timeout),
+                    ) as response:
+                        if response.headers.get("content-encoding", "identity") != "identity":
+                            raise StorageUnavailable("云端图片处理返回格式无效")
+                        data = bytearray()
+                        async for chunk in response.aiter_raw():
+                            data.extend(chunk)
+                            if len(data) > MAX_RESPONSE_BYTES:
+                                raise StorageUnavailable("云端图片处理返回过大")
+                        try:
+                            result = json.loads(data)
+                            if not isinstance(result, dict):
+                                raise ValueError
+                        except (ValueError, RecursionError):
+                            raise StorageUnavailable("云端图片处理返回格式无效") from None
+                        if response.status_code != 200:
+                            error = result.get("error")
+                            # 云端仅发送枚举码；不反射上游响应正文、URL 或异常。
+                            if error == "not_found":
+                                raise ObjectNotFound("上传文件尚不存在，请完成上传后再试")
+                            if error == "too_large":
+                                raise ObjectTooLarge("图片文件超过允许大小")
+                            if error == "invalid_image":
+                                raise ImageValidationError("图片格式、尺寸或内容不符合要求")
+                            if error == "conflict":
+                                raise ObjectConflict("图片对象已变化，请重新上传")
+                            raise StorageUnavailable("云端图片处理暂时不可用，请稍后重试")
+                        return result
+        except (httpx.HTTPError, TimeoutError, OSError):
+            raise StorageUnavailable("云端图片处理超时或暂时不可用，请稍后重试") from None
+
+    def _call(self, operation: str, arguments: dict) -> dict:
+        # API 在线程池调用本同步协议；用独立事件循环保证 HTTP 整体超时而非单次读取超时。
+        return asyncio.run(self._request(operation, arguments))
+
+    def inspect(
+        self,
+        key: str,
+        content_type: str,
+        *,
+        max_bytes: int = MAX_IMAGE_BYTES,
+        max_pixels: int = MAX_IMAGE_PIXELS,
+    ) -> RemoteImage:
+        object_key(key, ("uploads/", "img/"))
+        _limits(max_bytes, max_pixels)
+        result = self._call(
+            "inspect",
+            {
+                "key": key,
+                "content_type": content_type,
+                "max_bytes": max_bytes,
+                "max_pixels": max_pixels,
+            },
+        )
+        try:
+            image = RemoteImage(**result)
+            if (
+                not isinstance(image.sha256, str)
+                or not _HASH.fullmatch(image.sha256)
+                or type(image.width) is not int
+                or type(image.height) is not int
+                or min(image.width, image.height) < 1
+                or image.width * image.height > max_pixels
+                or type(image.bytes) is not int
+                or not 1 <= image.bytes <= max_bytes
+                or (image.content_type, image.extension)
+                not in {
+                    ("image/jpeg", "jpg"),
+                    ("image/png", "png"),
+                    ("image/webp", "webp"),
+                }
+                or image.content_type != content_type
+                or not isinstance(image.source_etag, str)
+                or not 1 <= len(image.source_etag) <= 256
+                or any(ord(c) < 32 or ord(c) == 127 for c in image.source_etag)
+            ):
+                raise ValueError
+            return image
+        except (TypeError, ValueError):
+            raise StorageUnavailable("云端图片校验结果无效") from None
+
+    def copy(
+        self,
+        source_key: str,
+        target_key: str,
+        source_etag: str,
+        *,
+        sha256: str,
+        content_type: str,
+        expected_bytes: int | None = None,
+    ) -> None:
+        result = self._call(
+            "copy",
+            {
+                "source_key": source_key,
+                "target_key": target_key,
+                "source_etag": source_etag,
+                "sha256": sha256,
+                "content_type": content_type,
+                "expected_bytes": expected_bytes,
+            },
+        )
+        if result != {"ok": True}:
+            raise StorageUnavailable("云端图片复制结果无效")
+
+    def thumbnail(
+        self,
+        source_key: str,
+        target_key: str,
+        *,
+        expected_sha256: str | None = None,
+        expected_bytes: int | None = None,
+    ) -> None:
+        result = self._call(
+            "thumbnail",
+            {
+                "source_key": source_key,
+                "target_key": target_key,
+                "expected_sha256": expected_sha256,
+                "expected_bytes": expected_bytes,
+            },
+        )
+        if result != {"ok": True}:
+            raise StorageUnavailable("云端缩略图处理结果无效")
+
+    def recognition(
+        self,
+        source_key: str,
+        content_type: str,
+        *,
+        max_bytes: int = MAX_IMAGE_BYTES,
+        max_pixels: int = MAX_IMAGE_PIXELS,
+    ) -> RemoteRecognitionImage:
+        _limits(max_bytes, max_pixels)
+        result = self._call(
+            "recognition",
+            {
+                "source_key": source_key,
+                "content_type": content_type,
+                "max_bytes": max_bytes,
+                "max_pixels": max_pixels,
+            },
+        )
+        try:
+            image = RemoteRecognitionImage(**result)
+            object_key(image.key, ("vision/",))
+            if (
+                image.content_type != "image/jpeg"
+                or type(image.size_bytes) is not int
+                or not 1 <= image.size_bytes <= 4 * 1024 * 1024
+            ):
+                raise ValueError
+            return image
+        except (TypeError, ValueError):
+            raise StorageUnavailable("云端识别副本结果无效") from None
+
+
+def create_cloud_images(settings: Settings, storage: Storage | None = None) -> CloudImages:
+    # storage 参数便于工厂注入，绝不据其类型自动启用本地执行。
+    return HTTPCloudImages(settings)
+
+
+def get_cloud_images(request: Request) -> CloudImages:
+    return request.app.state.cloud_images
+
+
+class FakeCloudImages:
+    """显式测试替身；延迟导入，应用生产路径不加载图像解码运行端。"""
+
+    def __init__(self, storage: Storage):
+        from app.cloud_worker import LocalCloudImages
+
+        self._runtime = LocalCloudImages(storage)
+
+    def inspect(self, *args, **kwargs) -> RemoteImage:
+        return self._runtime.inspect(*args, **kwargs)
+
+    def copy(self, *args, **kwargs) -> None:
+        return self._runtime.copy(*args, **kwargs)
+
+    def thumbnail(self, *args, **kwargs) -> None:
+        return self._runtime.thumbnail(*args, **kwargs)
+
+    def recognition(self, *args, **kwargs) -> RemoteRecognitionImage:
+        return self._runtime.recognition(*args, **kwargs)
+
+    def dispatch(self, operation: str, arguments: dict) -> dict:
+        result = getattr(self, operation)(**arguments)
+        return {"ok": True} if result is None else asdict(result)
