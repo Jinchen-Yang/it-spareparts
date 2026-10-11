@@ -253,6 +253,7 @@ def test_ai_rechecks_current_upstream_and_only_fills_missing_spec_keys(postgres_
             "received_pn",
             "ordered_pns",
             "fields",
+            "sku_fields",
             "missing_fields",
             "conflicted_fields",
         }

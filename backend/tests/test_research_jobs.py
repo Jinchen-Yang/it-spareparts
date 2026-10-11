@@ -20,6 +20,7 @@ from app.agents.jobs import (
 )
 from app.agents.worker import run_once as execute_once
 from app.models import PN, SKU, AgentJob, AgentRun, now_utc
+from app.services.catalog import research_context
 
 SOURCE = "https://example.com/product"
 
@@ -63,6 +64,57 @@ def create(client, **extra):
     result = client.post("/api/pn", json={"pn_display": "AI-PN-123", **extra})
     assert result.status_code == 201, result.text
     return UUID(result.json()["id"])
+
+
+def test_missing_fields_contract_includes_copy_and_excludes_existing_or_manual_clear(
+    login_client, postgres_database
+):
+    pn_id = create(login_client())
+    with postgres_database.sessions.begin() as session:
+        pn = session.get(PN, pn_id)
+        skus = {sku.grade: sku for sku in pn.skus}
+        context = research_context(pn)
+        assert set(context["sku_fields"]) == {
+            "good_title",
+            "good_description",
+            "bad_title",
+            "bad_description",
+        }
+        assert set(context["sku_fields"]) <= set(context["missing_fields"])
+        skus["good"].title = "人工标题"
+        skus["bad"].description = ""
+        pn.ai_field_revisions = {"bad_description": 1}
+
+    class MissingOnlyResearch(RecordedResearch):
+        def with_context(self, context):
+            self.context = context
+            return self
+
+        async def analyze(self, pn, evidence):
+            assert self.context["sku_fields"]["good_title"] == "人工标题"
+            assert "good_title" not in self.context["missing_fields"]
+            assert "bad_description" not in self.context["missing_fields"]
+            return AnalysisResult(
+                fields=[
+                    FieldProposal(
+                        field=key, value="有来源的商品文案", confidence=0.9, source_urls=[SOURCE]
+                    )
+                    for key in self.context["sku_fields"]
+                    if key in self.context["missing_fields"]
+                ]
+            )
+
+    assert run_once(postgres_database.sessions, MissingOnlyResearch())
+    with postgres_database.sessions() as session:
+        pn = session.get(PN, pn_id)
+        skus = {sku.grade: sku for sku in pn.skus}
+        assert skus["good"].title == "人工标题"
+        assert skus["bad"].description == ""
+        assert skus["good"].description == "有来源的商品文案"
+        assert skus["bad"].title == "有来源的商品文案"
+        run = session.scalar(select(AgentRun).where(AgentRun.pn_id == pn_id))
+        assert set(run.result["applied_fields"]) == {"good_description", "bad_title"}
+        assert "qty_on_hand" not in str(run.snapshot["catalog"])
 
 
 def test_creation_atomically_queues_once_and_refill_reuses_24h(login_client, postgres_database):
