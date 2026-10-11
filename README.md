@@ -35,7 +35,7 @@
 - 「批量上传」页支持整批图片和嵌套文件夹，匹配已有 PN 的照片自动归档；待归类照片可拖到选定 PN，也可勾选后归档。每个文件单独展示匹配、直传、登记和失败状态；同名文件不合并，服务器按内容去重。尚未完成的文件只保留在当前页。
 - 商品列表的每个 PN 行可直接接收多图，立即显示本地预览并自动上传，支持进度、取消和单图重试；筛选与翻页不打断队列。缩略图就绪前不自动下载原图。普通图片按文件重试，尚未启用分片续传。
 - 手机「拍照建档」先拍贴码面，候选中已有 PN 优先；员工查看已有图片后确认，或明确新建 PN。首张贴码照也会归档，之后可继续逐张拍摄；照片上传前压缩到长边 2560px。识别失败可手动输入，登记失败保持原 PN 和票据重试。
-- `backend/`：FastAPI + SQLAlchemy 2 + Alembic，独立 PostgreSQL 15；Argon2id 密码、可撤销登录会话、PN 与好件/坏件 SKU、OSS 存储适配、PostgreSQL 任务队列与独立缩略图 worker。新建 PN 同时生成两条库存为 0 的 SKU；列表默认显示零库存商品。LangGraph 在步骤 6 接入，新 PN 当前保持「待填」。
+- `backend/`：FastAPI + SQLAlchemy 2 + Alembic，独立 PostgreSQL 15；Argon2id 密码、可撤销登录会话、PN 与好件/坏件 SKU、OSS 存储适配、PostgreSQL 任务队列与独立缩略图 worker。新建 PN 同时生成两条库存为 0 的 SKU；列表默认显示零库存商品。LangGraph 由独立 AI worker 编排，新 PN 原子排队补全；逐字段应用高置信结果，人工资料优先，保存来源与运行过程。真实模型和云端抓图仍需配置后验收。
 - 本地开发配置见 [`deploy/README.md`](deploy/README.md)，配置项见 [`deploy/.env.example`](deploy/.env.example)。新系统 compose 项目及容器均使用 `it-shop-next` 前缀。
 
 ## 首次使用

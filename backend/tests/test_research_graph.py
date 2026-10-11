@@ -157,3 +157,34 @@ def test_discovery_failure_does_not_abort_text_fields():
     assert result["fields"][0]["eligible"] is True
     assert "private-url-not-for-log" not in str(result["discovery"])
     assert result["images"] == []
+
+
+def test_marketplace_deduction_does_not_round_above_exact_threshold():
+    source = "https://www.goofish.com/item?id=123"
+    result = ResearchNodes(RecordedResearch()).score(
+        {
+            "threshold": 0.7,
+            "search": {"evidence": [{"url": source}]},
+            "fields": [
+                {"field": "brand", "value": "品牌", "confidence": 0.8, "source_urls": [source]}
+            ],
+            "images": [],
+        }
+    )
+    assert result["fields"][0]["confidence"] == 0.7
+    assert result["fields"][0]["eligible"] is False
+
+
+def test_empty_high_confidence_values_cannot_erase_product_information():
+    result = ResearchNodes(RecordedResearch()).score(
+        {
+            "threshold": 0.7,
+            "search": {"evidence": [{"url": SOURCE}]},
+            "fields": [
+                {"field": "summary", "value": "", "confidence": 0.99, "source_urls": [SOURCE]},
+                {"field": "specs", "value": {}, "confidence": 0.99, "source_urls": [SOURCE]},
+            ],
+            "images": [],
+        }
+    )
+    assert all(not field["eligible"] for field in result["fields"])

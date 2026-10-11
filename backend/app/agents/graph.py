@@ -157,14 +157,14 @@ class ResearchNodes:
         fields = []
         for item in state["fields"]:
             cited = bool(item["source_urls"]) and set(item["source_urls"]) <= evidence_urls
-            confidence = max(0, item["confidence"] - (0.1 if marketplace_only else 0))
+            confidence = round(max(0, item["confidence"] - (0.1 if marketplace_only else 0)), 10)
             fields.append(
                 {
                     **item,
                     "model_confidence": item["confidence"],
                     "confidence": confidence,
                     "adjustments": ["仅闲鱼来源减 0.1"] if marketplace_only else [],
-                    "eligible": cited and confidence > state["threshold"],
+                    "eligible": cited and bool(item["value"]) and confidence > state["threshold"],
                 }
             )
         images = [

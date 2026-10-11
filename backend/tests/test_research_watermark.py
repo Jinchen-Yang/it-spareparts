@@ -7,7 +7,13 @@ import httpx
 import pytest
 
 from app.agents.contracts import ResearchError
-from app.agents.images import HTTPWatermarkInspector, WatermarkResult, can_auto_publish
+from app.agents.images import (
+    HTTPWatermarkInspector,
+    WatermarkRegion,
+    WatermarkResult,
+    can_auto_publish,
+    safe_cleanup_regions,
+)
 from app.config import Settings
 
 URL = "https://private-bucket.example/vision/hash.jpg?signature=temporary-secret"
@@ -36,7 +42,7 @@ def test_watermark_inspector_sends_url_without_base64_and_provider_specific_json
                                     "role": "assistant",
                                     "content": (
                                         '{"has_foreign_watermark":false,"confidence":0.95,'
-                                        '"matches_product":true,"match_confidence":0.95}'
+                                        '"matches_product":true,"match_confidence":0.95,"quality_ok":true,"quality_confidence":0.95}'
                                     ),
                                 },
                             }
@@ -101,16 +107,79 @@ def test_invalid_visual_result_cannot_be_treated_as_clean(content):
 @pytest.mark.parametrize(
     "visual,expected",
     [
-        (WatermarkResult(False, 0.9, matches_product=True, match_confidence=0.9), True),
-        (WatermarkResult(False, 0.7, matches_product=True, match_confidence=0.9), False),
+        (
+            WatermarkResult(
+                False,
+                0.9,
+                matches_product=True,
+                match_confidence=0.9,
+                quality_ok=True,
+                quality_confidence=0.9,
+            ),
+            True,
+        ),
+        (
+            WatermarkResult(
+                False,
+                0.7,
+                matches_product=True,
+                match_confidence=0.9,
+                quality_ok=True,
+                quality_confidence=0.9,
+            ),
+            False,
+        ),
         (WatermarkResult(False, 0.9, matches_product=True, match_confidence=0.7), False),
-        (WatermarkResult(True, 0.9, matches_product=True, match_confidence=0.9), False),
+        (
+            WatermarkResult(
+                True,
+                0.9,
+                matches_product=True,
+                match_confidence=0.9,
+                quality_ok=True,
+                quality_confidence=0.9,
+            ),
+            False,
+        ),
         (WatermarkResult(False, 0.9, matches_product=False, match_confidence=0.9), False),
         (WatermarkResult(False, 0.9, matches_product=None, match_confidence=0.9), False),
-        (WatermarkResult(None, 0.9, matches_product=True, match_confidence=0.9), False),
+        (
+            WatermarkResult(
+                None,
+                0.9,
+                matches_product=True,
+                match_confidence=0.9,
+                quality_ok=True,
+                quality_confidence=0.9,
+            ),
+            False,
+        ),
     ],
 )
 def test_gallery_requires_product_match_and_clean_watermark_above_threshold(visual, expected):
     assert can_auto_publish({"eligible": True}, visual, 0.7) is expected
     assert can_auto_publish({"eligible": False}, visual, 0.7) is False
     assert can_auto_publish({"eligible": True, "has_foreign_watermark": True}, visual, 0.7) is False
+
+
+def test_cleanup_only_small_edge_overlays_and_never_product_labels():
+    def region(x=0.01, y=0.01, width=0.1, height=0.1, kind="overlay_watermark"):
+        return WatermarkRegion(x=x, y=y, width=width, height=height, kind=kind)
+
+    def result(*regions):
+        return WatermarkResult(
+            True,
+            0.9,
+            matches_product=True,
+            match_confidence=0.9,
+            quality_ok=True,
+            quality_confidence=0.9,
+            regions=regions,
+        )
+
+    assert len(safe_cleanup_regions(result(region()), 0.7)) == 1
+    assert safe_cleanup_regions(result(region(kind="product_label")), 0.7) == []
+    assert safe_cleanup_regions(result(region(), region(kind="product_label")), 0.7) == []
+    assert safe_cleanup_regions(result(region(x=0.4, y=0.4)), 0.7) == []
+    assert safe_cleanup_regions(result(region(width=0.3, height=0.2)), 0.7) == []
+    assert safe_cleanup_regions(result(region(), region(x=0.7, y=0.7, kind="product_label")), 0.7)

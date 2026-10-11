@@ -47,7 +47,11 @@ def _json(value):
 
 def _tokens(data):
     usage = data.get("usage", {})
-    total = usage.get("total_tokens", 0) if isinstance(usage, dict) else 0
+    total = usage.get("total_tokens") if isinstance(usage, dict) else None
+    if total is None and isinstance(usage, dict):
+        parts = [usage.get("input_tokens"), usage.get("output_tokens")]
+        if all(type(value) is int and value >= 0 for value in parts):
+            total = sum(parts)
     return total if type(total) is int and 0 <= total <= 1_000_000_000 else 0
 
 
@@ -84,20 +88,38 @@ class HTTPResearch:
         else:
             base = base or DEFAULTS[provider]
             path = "/chat/completions"
-        parsed = urlsplit(base)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.query:
+        try:
+            parsed = urlsplit(base)
+            valid = (
+                parsed.scheme == "https"
+                and bool(parsed.hostname)
+                and parsed.username is None
+                and parsed.password is None
+                and not parsed.query
+                and not parsed.fragment
+                and parsed.port != 0
+                and not any(ord(char) <= 32 or ord(char) == 127 or char == "\\" for char in base)
+            )
+        except ValueError:
+            valid = False
+        if not valid:
             raise ResearchError("模型地址必须是无凭据的 HTTPS 服务地址")
         return provider, name, key, base + path
 
     async def _request(self, role, payload):
         provider, name, key, url = self._configuration(role)
         payload["model"] = name
+        timeout = (
+            self.settings.vision_model_timeout_seconds
+            if role == "vision"
+            else self.settings.research_timeout_seconds
+        )
         try:
-            async with asyncio.timeout(self.settings.research_timeout_seconds):
+            async with asyncio.timeout(timeout):
                 async with httpx.AsyncClient(
                     transport=self.transport,
                     follow_redirects=False,
-                    timeout=self.settings.research_timeout_seconds,
+                    timeout=timeout,
                 ) as client:
                     async with client.stream(
                         "POST",

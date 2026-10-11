@@ -126,8 +126,16 @@ async def process_claim(sessions, claim, adapter, image_importer=None):
                 "images": state.get("images", []),
                 "image_results": image_results,
             }
+            retry_images = any(item.get("status") == "failed" for item in image_results) or (
+                not state.get("images")
+                and any(item.get("error") for item in state.get("discovery", []))
+            )
             with sessions.begin() as session:
-                apply_fields(session, claim, result)
+                applied = apply_fields(session, claim, result, complete=not retry_images)
+                if applied and retry_images:
+                    fail_research(
+                        session, claim, "图片发现或抓取未完成；文字结果已保留，将按任务预算重试"
+                    )
     except Exception as error:
         message = (
             str(error)

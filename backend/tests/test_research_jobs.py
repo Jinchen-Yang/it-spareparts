@@ -18,10 +18,20 @@ from app.agents.jobs import (
     enqueue_research,
     renew_research,
 )
-from app.agents.worker import run_once
+from app.agents.worker import run_once as execute_once
 from app.models import PN, SKU, AgentJob, AgentRun, now_utc
 
 SOURCE = "https://example.com/product"
+
+
+class NoImages:
+    async def discover_images(self, url):
+        return []
+
+
+def run_once(*args, **kwargs):
+    kwargs.setdefault("image_importer", NoImages())
+    return execute_once(*args, **kwargs)
 
 
 class RecordedResearch:
@@ -163,3 +173,38 @@ def test_auth_csrf_and_missing_pn(client, login_client):
     pn_id = create(user)
     user.headers.pop("X-CSRF-Token")
     assert user.post(f"/api/pn/{pn_id}/refill").status_code == 403
+
+
+def test_valid_text_is_committed_before_cloud_image_failure(login_client, postgres_database):
+    from app.agents.contracts import ImageProposal
+
+    client = login_client()
+    pn_id = create(client)
+
+    class WithImage(RecordedResearch):
+        async def analyze(self, pn, evidence):
+            output = await super().analyze(pn, evidence)
+            output.images = [
+                ImageProposal(
+                    url="https://example.com/photo.jpg", source_url=SOURCE, confidence=0.95
+                )
+            ]
+            return output
+
+    class BrokenCloud:
+        async def discover_images(self, url):
+            return ["https://example.com/photo.jpg"]
+
+        async def import_image(self, claim, item):
+            with postgres_database.sessions() as session:
+                assert session.get(PN, pn_id).brand == "模型品牌"
+            raise RuntimeError("upstream-key-must-not-leak")
+
+    assert run_once(postgres_database.sessions, WithImage(), image_importer=BrokenCloud())
+    history = client.get(f"/api/pn/{pn_id}/runs").json()
+    run = history["runs"][0]
+    assert run["status"] == "failed"
+    assert history["latest_job"]["status"] == "queued"
+    assert run["result"]["image_results"][0]["status"] == "failed"
+    assert "upstream-key-must-not-leak" not in str(run)
+    assert client.get(f"/api/pn/{pn_id}").json()["brand"] == "模型品牌"

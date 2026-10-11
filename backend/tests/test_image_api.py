@@ -575,7 +575,12 @@ def test_registration_rolls_back_when_thumbnail_enqueue_fails(
     with postgres_database.sessions() as session:
         assert session.scalar(select(func.count()).select_from(Image)) == 1
         assert session.scalar(select(Image)).status == "processing"
-        assert session.scalar(select(func.count()).select_from(AgentJob).where(AgentJob.kind == "thumbnail")) == 0
+        assert (
+            session.scalar(
+                select(func.count()).select_from(AgentJob).where(AgentJob.kind == "thumbnail")
+            )
+            == 0
+        )
 
         assert session.scalar(select(func.count()).select_from(AuditLog)) == 0
         assert session.get(UploadSession, UUID(signed["upload_id"])).consumed_image_id is None

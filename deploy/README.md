@@ -71,4 +71,14 @@ bucket CORS 允许实际使用的前端 Origin 执行 `POST`、`GET`、`HEAD`，
 
 `VISION_MODEL_TIMEOUT_SECONDS` 默认 45，允许 1–45 秒，限制单次模型 HTTP 请求完整接收；不自动重试。API 在读取图片前限制每进程同时识别 2 张，适配层也限制直接调用的并发；繁忙返回 429，模型超时返回 504，格式错误返回 502。响应限制为 256 KiB，不回显上游原文、URL 或密钥。测试使用显式 stub 和 `httpx.MockTransport`，没有生产假识别回退。
 
-`TEXT_MODEL_*`、`SEARCH_MODEL_*` 留到步骤 6。联网搜索将使用模型内置工具，不能仅更换普通 Chat 的 `BASE_URL` 就认为具有搜索能力。尤其 DeepSeek 虽已支持视觉，其 [Responses 文档](https://api-docs.deepseek.com/guides/responses_api/)明确说明 `web_search` 等内置工具被忽略，不能用作当前搜索角色；GLM 和通义需分别按官方内置搜索接口适配。
+## AI 补全配置与运行
+
+`TEXT_MODEL_*` 和 `SEARCH_MODEL_*` 独立配置。文本角色支持 GLM、DeepSeek、通义；搜索角色只支持 GLM 和通义。DeepSeek 的 [Responses 文档](https://api-docs.deepseek.com/guides/responses_api/)说明 `web_search` 等内置工具被忽略，本系统明确拒绝把它当作搜索服务，不降级成无来源回答。
+
+- GLM 按 [对话内置搜索协议](https://docs.bigmodel.cn/cn/guide/tools/web-search)发送 `tools.web_search`，要求返回结构化来源，解析顶层 `web_search`。
+- 通义按 [原生 DashScope 联网搜索协议](https://help.aliyun.com/zh/model-studio/web-search/)发送 `enable_search`、`forced_search`、`enable_source`，解析 `output.search_info.search_results`。搜索 `BASE_URL` 应为控制台的 `/api/v1` 前缀；普通 OpenAI 兼容地址不能返回本系统需要的完整来源，配置时直接拒绝。
+- `RESEARCH_TIMEOUT_SECONDS` 默认 60，范围 1–120，限制完整单次 HTTP 调用；响应最多 512 KiB，不跟随重定向，不回显模型原文错误。`AI_CONFIDENCE_THRESHOLD` 默认 0.7，必须严格大于阈值且引用来自真实检索结果，才自动应用字段。
+
+启动 `uv run python -m app.agents.worker`；compose 的 `it-shop-next-agent` 独立运行该命令，不对外开放端口。新 PN 与任务在同一事务创建；同 PN 24 小时复用已有任务，最多尝试 3 次。180 秒租约每 30 秒续约，失效进程不能提交。后台整次执行预算 600 秒；文字结果先独立提交，抓图失败仍保留文字与错误记录。
+
+应用不抓取网页图片字节。云运行端从搜索来源页提取真实图片 URL，模型只能在这些地址中选择；云端下载、解码和去重后，视觉模型通过短时 OSS URL 检查 PN/外观、质量与他人水印。水印只尝试小面积边缘叠加区域；型号铭牌、产品标签、中央或不确定区域不修补。原图先保留为候选，修补另存派生图，与原图复核通过才自动进图库。所有网络调用在离线测试中由录制 HTTP/显式云替身代替，真实模型、来源网页和云运行端仍须在部署环境验收。

@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from app.agents.adapters import HTTPResearch
+from app.agents.adapters import HTTPResearch, _tokens
 from app.agents.contracts import Evidence, ResearchError
 from app.config import Settings
 
@@ -200,3 +200,8 @@ def test_large_slow_or_truncated_response_rejected():
                 settings(), transport=httpx.MockTransport(lambda r: reply(truncated))
             ).search("PN-1")
         )
+
+
+def test_native_usage_without_total_preserves_reported_input_and_output():
+    assert _tokens({"usage": {"input_tokens": 10, "output_tokens": 5}}) == 15
+    assert _tokens({"usage": {"input_tokens": True, "output_tokens": 5}}) == 0
