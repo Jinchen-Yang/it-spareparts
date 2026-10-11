@@ -1,0 +1,190 @@
+"""纯节点与完整 LangGraph 在离线录制响应下保持相同判定。"""
+
+import asyncio
+
+import pytest
+from pydantic import ValidationError
+
+from app.agents.contracts import (
+    AnalysisResult,
+    Evidence,
+    FieldProposal,
+    ImageProposal,
+    SearchResult,
+)
+from app.agents.graph import ResearchNodes, build_graph
+
+SOURCE = "https://example.com/products/PN-123"
+
+
+class RecordedResearch:
+    async def search(self, pn):
+        return SearchResult(evidence=[Evidence(title=pn, url=SOURCE)], tokens=5)
+
+    async def analyze(self, pn, evidence):
+        return AnalysisResult(
+            fields=[
+                FieldProposal(
+                    field="brand", value="样例品牌", confidence=0.71, source_urls=[SOURCE]
+                ),
+                FieldProposal(
+                    field="summary", value="临界值待确认", confidence=0.7, source_urls=[SOURCE]
+                ),
+                FieldProposal(field="good_title", value="无来源不能生效", confidence=0.99),
+            ],
+            images=[
+                ImageProposal(
+                    url="https://example.com/photo.jpg", source_url=SOURCE, confidence=0.9
+                )
+            ],
+            tokens=8,
+        )
+
+
+class RecordedDiscovery:
+    async def discover_images(self, source_url):
+        return ["https://example.com/photo.jpg"]
+
+
+def test_compiled_graph_records_nodes_and_strict_threshold():
+    result = asyncio.run(
+        build_graph(RecordedResearch(), RecordedDiscovery()).ainvoke(
+            {"pn": "PN-123", "threshold": 0.7}
+        )
+    )
+    assert [field["eligible"] for field in result["fields"]] == [True, False, False]
+    assert result["images"][0]["eligible"] is True
+    assert result["tokens"] == 13
+    assert [step["node"] for step in result["steps"]] == [
+        "search",
+        "discover_images",
+        "classify",
+        "reference",
+        "summarize",
+        "find_images",
+        "score",
+    ]
+
+
+def test_no_search_evidence_does_not_trigger_hallucinated_analysis():
+    class Empty(RecordedResearch):
+        async def search(self, pn):
+            return SearchResult()
+
+        async def analyze(self, pn, evidence):
+            raise AssertionError("空证据不能触发资料生成")
+
+    result = asyncio.run(build_graph(Empty()).ainvoke({"pn": "PN-123", "threshold": 0.7}))
+    assert result["fields"] == result["images"] == []
+
+
+def test_fabricated_citation_and_foreign_watermark_cannot_auto_apply():
+    nodes = ResearchNodes(RecordedResearch())
+    result = nodes.score(
+        {
+            "threshold": 0.7,
+            "search": {"evidence": [{"url": SOURCE}]},
+            "fields": [
+                {
+                    "field": "brand",
+                    "value": "品牌",
+                    "confidence": 0.99,
+                    "source_urls": ["https://invented.example/"],
+                }
+            ],
+            "images": [
+                {
+                    "url": "https://example.com/a.jpg",
+                    "source_url": SOURCE,
+                    "confidence": 0.99,
+                    "has_foreign_watermark": True,
+                }
+            ],
+        }
+    )
+    assert result["fields"][0]["eligible"] is False
+    assert result["images"][0]["eligible"] is False
+
+
+@pytest.mark.parametrize("confidence", [float("nan"), float("inf"), -0.1, 1.1])
+def test_unbounded_confidence_rejected(confidence):
+    with pytest.raises(ValidationError):
+        FieldProposal(field="brand", value="品牌", confidence=confidence)
+
+
+def test_model_cannot_emit_database_columns_or_duplicate_fields():
+    with pytest.raises(ValidationError):
+        FieldProposal(field="qty_on_hand", value="999", confidence=0.9)
+    entry = FieldProposal(field="brand", value="品牌", confidence=0.9)
+    with pytest.raises(ValidationError):
+        AnalysisResult(fields=[entry, entry])
+
+
+def test_reference_hostname_is_exact_not_substring():
+    result = ResearchNodes(RecordedResearch()).reference(
+        {
+            "search": {
+                "evidence": [
+                    {"url": "https://goofish.com.evil.example/", "title": "不是真正来源"},
+                    {"url": "https://www.goofish.com/item?id=1", "title": "可选参考"},
+                ]
+            }
+        }
+    )
+    assert len(result["references"]) == 1
+    assert result["references"][0]["title"] == "可选参考"
+
+
+def test_model_invented_image_url_is_not_requested_without_html_evidence():
+    result = asyncio.run(
+        build_graph(RecordedResearch()).ainvoke({"pn": "PN-123", "threshold": 0.7})
+    )
+    assert result["images"] == []
+    assert result["discovery"][0]["error"]
+    assert result["fields"][0]["eligible"] is True
+
+
+def test_discovery_failure_does_not_abort_text_fields():
+    class FailedDiscovery:
+        async def discover_images(self, url):
+            raise ValueError("private-url-not-for-log")
+
+    result = asyncio.run(
+        build_graph(RecordedResearch(), FailedDiscovery()).ainvoke(
+            {"pn": "PN-123", "threshold": 0.7}
+        )
+    )
+    assert result["fields"][0]["eligible"] is True
+    assert "private-url-not-for-log" not in str(result["discovery"])
+    assert result["images"] == []
+
+
+def test_marketplace_deduction_does_not_round_above_exact_threshold():
+    source = "https://www.goofish.com/item?id=123"
+    result = ResearchNodes(RecordedResearch()).score(
+        {
+            "threshold": 0.7,
+            "search": {"evidence": [{"url": source}]},
+            "fields": [
+                {"field": "brand", "value": "品牌", "confidence": 0.8, "source_urls": [source]}
+            ],
+            "images": [],
+        }
+    )
+    assert result["fields"][0]["confidence"] == 0.7
+    assert result["fields"][0]["eligible"] is False
+
+
+def test_empty_high_confidence_values_cannot_erase_product_information():
+    result = ResearchNodes(RecordedResearch()).score(
+        {
+            "threshold": 0.7,
+            "search": {"evidence": [{"url": SOURCE}]},
+            "fields": [
+                {"field": "summary", "value": "", "confidence": 0.99, "source_urls": [SOURCE]},
+                {"field": "specs", "value": {}, "confidence": 0.99, "source_urls": [SOURCE]},
+            ],
+            "images": [],
+        }
+    )
+    assert all(not field["eligible"] for field in result["fields"])

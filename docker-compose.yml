@@ -62,6 +62,15 @@ services:
         condition: service_healthy
     # PostgreSQL 任务队列；无需 Redis，领取任务后只调用独立云端服务，不在本机读图。
 
+  agent:
+    <<: *backend
+    container_name: it-shop-next-agent
+    command: ["python", "-m", "app.agents.worker"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    # 独立 AI 队列，不占用缩略图 worker；图片处理仍在同地域云运行端。
+
   frontend:
     build: ./frontend
     container_name: it-shop-next-frontend

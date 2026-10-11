@@ -1,0 +1,210 @@
+"""真实 PostgreSQL 队列、租约、人工保护与接口，不访问模型服务。"""
+
+from datetime import timedelta
+from uuid import UUID
+
+from sqlalchemy import func, select
+
+from app.agents.contracts import (
+    AnalysisResult,
+    Evidence,
+    FieldProposal,
+    ResearchError,
+    SearchResult,
+)
+from app.agents.jobs import (
+    apply_fields,
+    claim_research,
+    enqueue_research,
+    renew_research,
+)
+from app.agents.worker import run_once as execute_once
+from app.models import PN, SKU, AgentJob, AgentRun, now_utc
+
+SOURCE = "https://example.com/product"
+
+
+class NoImages:
+    async def discover_images(self, url):
+        return []
+
+
+def run_once(*args, **kwargs):
+    kwargs.setdefault("image_importer", NoImages())
+    return execute_once(*args, **kwargs)
+
+
+class RecordedResearch:
+    async def search(self, pn):
+        return SearchResult(
+            evidence=[Evidence(title=pn, url=SOURCE)], provider="recorded", model="search", tokens=7
+        )
+
+    async def analyze(self, pn, evidence):
+        return AnalysisResult(
+            fields=[
+                FieldProposal(
+                    field="brand", value="模型品牌", confidence=0.9, source_urls=[SOURCE]
+                ),
+                FieldProposal(
+                    field="summary", value="模型描述", confidence=0.7, source_urls=[SOURCE]
+                ),
+                FieldProposal(
+                    field="good_title", value="好件标题", confidence=0.95, source_urls=[SOURCE]
+                ),
+            ],
+            provider="recorded",
+            model="text",
+            tokens=11,
+        )
+
+
+def create(client, **extra):
+    result = client.post("/api/pn", json={"pn_display": "AI-PN-123", **extra})
+    assert result.status_code == 201, result.text
+    return UUID(result.json()["id"])
+
+
+def test_creation_atomically_queues_once_and_refill_reuses_24h(login_client, postgres_database):
+    client = login_client()
+    pn_id = create(client)
+    first = client.post(f"/api/pn/{pn_id}/refill")
+    second = client.post(f"/api/pn/{pn_id}/refill")
+    assert first.status_code == second.status_code == 202
+    assert not first.json()["created"] and first.json()["job"]["id"] == second.json()["job"]["id"]
+    with postgres_database.sessions() as session:
+        assert (
+            session.scalar(
+                select(func.count()).select_from(AgentJob).where(AgentJob.kind == "research")
+            )
+            == 1
+        )
+        assert session.scalar(select(func.count()).select_from(SKU).where(SKU.pn_id == pn_id)) == 2
+
+
+def test_worker_applies_each_field_and_keeps_initial_human_brand(login_client, postgres_database):
+    client = login_client()
+    pn_id = create(client, brand="人工品牌")
+    assert run_once(postgres_database.sessions, RecordedResearch())
+    assert not run_once(postgres_database.sessions, RecordedResearch())
+    detail = client.get(f"/api/pn/{pn_id}").json()
+    assert detail["brand"] == "人工品牌"
+    assert detail["summary"] == ""
+    good = next(item for item in detail["skus"] if item["grade"] == "good")
+    assert good["title"] == "好件标题" and good["qty_on_hand"] == 0
+    history = client.get(f"/api/pn/{pn_id}/runs").json()
+    run = history["runs"][0]
+    assert history["latest_job"]["status"] == "done"
+    assert run["cost_tokens"] == 18 and len(run["steps"]) == 7
+    assert run["result"]["missing_image"] is True
+    assert run["result"]["applied_fields"] == ["good_title"]
+    assert client.get(f"/api/agent-runs/{run['id']}").status_code == 200
+
+
+def test_human_edit_during_model_call_wins_without_blocking_other_fields(
+    login_client, postgres_database
+):
+    client = login_client()
+    pn_id = create(client)
+
+    class Editing(RecordedResearch):
+        async def analyze(self, pn, evidence):
+            assert client.patch(f"/api/pn/{pn_id}", json={"summary": "人工描述"}).status_code == 200
+            return await super().analyze(pn, evidence)
+
+    assert run_once(postgres_database.sessions, Editing())
+    detail = client.get(f"/api/pn/{pn_id}").json()
+    assert detail["summary"] == "人工描述" and detail["brand"] == "模型品牌"
+    assert detail["fill_status"] == "confirmed"
+
+
+def test_expired_worker_cannot_apply_and_attempts_stop_at_three(login_client, postgres_database):
+    pn_id = create(login_client())
+    initial = now_utc()
+    with postgres_database.sessions.begin() as session:
+        first = claim_research(session, 0.7, now=initial)
+    with postgres_database.sessions.begin() as session:
+        second = claim_research(session, 0.7, now=initial + timedelta(seconds=181))
+        assert second.attempt == 2
+        assert not renew_research(session, first)
+        assert not apply_fields(session, first, {"fields": []})
+    with postgres_database.sessions.begin() as session:
+        third = claim_research(session, 0.7, now=initial + timedelta(seconds=362))
+        assert third.attempt == 3
+    with postgres_database.sessions.begin() as session:
+        assert claim_research(session, 0.7, now=initial + timedelta(seconds=543)) is None
+    with postgres_database.sessions() as session:
+        job = session.get(AgentJob, first.id)
+        assert job.status == "failed" and job.attempts == 3
+        assert session.get(PN, pn_id).fill_status == "needs_review"
+        assert all(run.status == "expired" for run in session.scalars(select(AgentRun)))
+
+
+def test_failure_records_node_and_partial_tokens_then_retries(login_client, postgres_database):
+    pn_id = create(login_client())
+
+    class Fails(RecordedResearch):
+        async def analyze(self, pn, evidence):
+            raise ResearchError("文本模型暂不可用")
+
+    run_once(postgres_database.sessions, Fails())
+    with postgres_database.sessions() as session:
+        run = session.scalar(select(AgentRun).where(AgentRun.pn_id == pn_id))
+        assert run.status == "failed" and run.cost_tokens == 7
+        assert run.steps[-1]["node"] == "classify" and run.steps[-1]["error"] == "文本模型暂不可用"
+        assert session.get(AgentJob, run.job_id).status == "queued"
+
+
+def test_finished_job_can_requeue_after_24h_only(login_client, postgres_database):
+    pn_id = create(login_client())
+    run_once(postgres_database.sessions, RecordedResearch())
+    with postgres_database.sessions.begin() as session:
+        pn = session.scalar(select(PN).where(PN.id == pn_id).with_for_update())
+        old, created = enqueue_research(session, pn)
+        assert not created
+        new, created = enqueue_research(session, pn, now=now_utc() + timedelta(hours=24, seconds=1))
+        assert created and new.id != old.id
+
+
+def test_auth_csrf_and_missing_pn(client, login_client):
+    assert client.get("/api/pn/00000000-0000-0000-0000-000000000001/runs").status_code == 401
+    user = login_client()
+    assert user.post("/api/pn/00000000-0000-0000-0000-000000000001/refill").status_code == 404
+    pn_id = create(user)
+    user.headers.pop("X-CSRF-Token")
+    assert user.post(f"/api/pn/{pn_id}/refill").status_code == 403
+
+
+def test_valid_text_is_committed_before_cloud_image_failure(login_client, postgres_database):
+    from app.agents.contracts import ImageProposal
+
+    client = login_client()
+    pn_id = create(client)
+
+    class WithImage(RecordedResearch):
+        async def analyze(self, pn, evidence):
+            output = await super().analyze(pn, evidence)
+            output.images = [
+                ImageProposal(
+                    url="https://example.com/photo.jpg", source_url=SOURCE, confidence=0.95
+                )
+            ]
+            return output
+
+    class BrokenCloud:
+        async def discover_images(self, url):
+            return ["https://example.com/photo.jpg"]
+
+        async def import_image(self, claim, item):
+            with postgres_database.sessions() as session:
+                assert session.get(PN, pn_id).brand == "模型品牌"
+            raise RuntimeError("upstream-key-must-not-leak")
+
+    assert run_once(postgres_database.sessions, WithImage(), image_importer=BrokenCloud())
+    history = client.get(f"/api/pn/{pn_id}/runs").json()
+    run = history["runs"][0]
+    assert run["status"] == "failed"
+    assert history["latest_job"]["status"] == "queued"
+    assert run["result"]["image_results"][0]["status"] == "failed"
+    assert "upstream-key-must-not-leak" not in str(run)
+    assert client.get(f"/api/pn/{pn_id}").json()["brand"] == "模型品牌"
