@@ -63,6 +63,23 @@ def test_glm_search_uses_provider_sources_not_urls_written_by_model():
     assert result.tokens == 17
 
 
+def test_text_request_separates_model_specs_from_item_promises_and_pcie_ports():
+    def handler(request):
+        body = json.loads(request.content)
+        prompt = body["messages"][0]["content"]
+        assert "不能证明本件实物的真伪、成色或检测结果" in prompt
+        assert "不能写入四个好坏件文案字段" in prompt
+        assert "不把“好件”扩写成检测通过或功能正常" in prompt
+        assert "PCIe x4 中的 x4 表示通道数" in prompt
+        assert "4x PCI-Express 之类原文不得直接推断 4 端口，需核实原文含义" in prompt
+        assert "没有明确端口数量依据就不写" in prompt
+        return reply(completion('{"fields":[],"images":[]}'))
+
+    adapter = HTTPResearch(settings(), transport=httpx.MockTransport(handler))
+    result = asyncio.run(adapter.analyze("436010", [Evidence(title="436010", url=SOURCE)]))
+    assert result.fields == []
+
+
 def test_qwen_uses_native_dashscope_and_structured_search_results():
     def handler(request):
         body = json.loads(request.content)

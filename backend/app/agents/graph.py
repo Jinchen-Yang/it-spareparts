@@ -11,6 +11,33 @@ from app.agents.contracts import ResearchAdapter, ResearchError, SearchResult
 from app.agents.relevance import product_image_url, product_page
 
 DISCOVERY_BUDGET_SECONDS = 60
+SKU_COPY_FIELDS = {"good_title", "good_description", "bad_title", "bad_description"}
+_PHYSICAL_CLAIM = re.compile(
+    r"原装|原厂(?:件|备件|部件|配件|正品)|正品|全新|"
+    r"[几一二三四五六七八九十百\d]+(?:[.点][五\d]+)?成新|"
+    r"(?<![\dA-Za-z])\d{1,2}(?:\.\d)?新|通过(?:了)?(?:检测|测试)|"
+    r"(?:检测|测试)(?:结果|结论)?(?:均已|均为|全部|均|已|为)?(?:通过|合格|正常)|"
+    r"(?:功能|运行|工作|性能)(?:均|完全|一切)?正常|"
+    r"功能完好|完好无损|无故障|\b(?:genuine|authentic|brand[ -]new|like[ -]new)\b|"
+    r"\boriginal[ -](?:part|component|spare)s?\b|"
+    r"\b(?:fully[ -]functional|tested[ -](?:working|passed))\b",
+    re.I,
+)
+_CLAIM_NEGATION = re.compile(r"(?:是否|不保证|不承诺|无法确认|无法保证|不能保证|不能确认)\s*$")
+_CLAIM_UNCONFIRMED = re.compile(r"\s*(?:与否)?(?:待确认|待核实|需确认|需核实|尚未确认|无法确认)")
+
+
+def physical_item_claim(value: str) -> bool:
+    # 型号网页只能证明规格，不能证明库存中这一件的真伪、成色或检测结果。
+    # 只放行紧邻该措辞的明确未知/不承诺，确定否定同样是未经核实的实物结论。
+    # 不能用前一句的免责声明掩盖后一句承诺。
+    for match in _PHYSICAL_CLAIM.finditer(value):
+        if _CLAIM_NEGATION.search(value[: match.start()]):
+            continue
+        if _CLAIM_UNCONFIRMED.match(value[match.end() :]):
+            continue
+        return True
+    return False
 
 
 class ResearchState(TypedDict, total=False):
@@ -189,28 +216,27 @@ class ResearchNodes:
                 and all(product_page(url) for url in item["source_urls"])
             )
             confidence = round(max(0, item["confidence"] - (0.1 if marketplace_only else 0)), 10)
-            sales_policy = item["field"] in {
-                "good_title",
-                "good_description",
-                "bad_title",
-                "bad_description",
-            } and bool(
+            sku_copy = item["field"] in SKU_COPY_FIELDS
+            sales_policy = sku_copy and bool(
                 re.search(
                     r"保修|质保|退换|退款|退货|\bwarrant(?:y|ies)\b|\brefunds?\b|\breturns?\b",
                     str(item["value"]),
                     re.I,
                 )
             )
+            physical_claim = sku_copy and physical_item_claim(str(item["value"]))
             fields.append(
                 {
                     **item,
                     "model_confidence": item["confidence"],
                     "confidence": confidence,
                     "adjustments": (["仅闲鱼来源减 0.1"] if marketplace_only else [])
-                    + (["包含未授权售后政策"] if sales_policy else []),
+                    + (["包含未授权售后政策"] if sales_policy else [])
+                    + (["包含未经实物核验的真伪、成色或检测承诺"] if physical_claim else []),
                     "eligible": cited
                     and bool(item["value"])
                     and not sales_policy
+                    and not physical_claim
                     and confidence > state["threshold"],
                 }
             )
