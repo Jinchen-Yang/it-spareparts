@@ -29,8 +29,9 @@
 
 ## 代码现状
 
-- `frontend/`：**旧原型**（React + AntD，内存 mock 数据，按「一 SN 一档案」设计）。开工后整体替换，替换前打标签 `prototype-v0.5`。
-- `backend/`：还没有，开工后按 `docs/11` 新建（FastAPI + PostgreSQL + LangGraph）。
+- **线上旧系统**：`https://shop.ybwznt.com` 运行的是按旧模型做的系统，代码在分支 `release/shop-prod-candidate`（草稿 PR #1，不合并）。业务方决定**推倒重来**；旧系统在新系统切换前继续运行，PN 和照片等数据切换时迁移过来（见 `docs/11` §13）。
+- `main` 上的 `frontend/` 是更早的 mock 原型，开工后整体替换，替换前打标签 `prototype-v0.5`。
+- `backend/`：开工后按 `docs/11` 新建（FastAPI + PostgreSQL + LangGraph）。
 
 ## 给协作者
 

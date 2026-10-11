@@ -41,7 +41,11 @@
 
 - **当前阶段：方案敲定中。** 业务方已明确：**先把方案问完、敲定后再写代码**。在业务方说「开工」之前，不写后端代码，也不改数据库结构。
 - **近期第一个交付**：PN + 图库，包括图片挂到 PN、OSS 加速、图片抓取、手机和电脑两种上传方式；库存导入紧接其后。
-- `frontend/` 现在的原型还是**旧模型**（一 SN 一档案，11 页、42 个接口），`backend/` 还不存在。开工后按 `docs/11` **前后端都重做**：先打标签 `prototype-v0.5`，再整体替换前端，新建 `backend/`（FastAPI + PostgreSQL + LangGraph）。
+- **线上有一套旧系统**：`https://shop.ybwznt.com`，compose 项目 `it-shop-prod`，代码在分支 `release/shop-prod-candidate`（草稿 PR #1，**不合并**）。它按旧模型「一 SN 一档案」设计，业务方决定**推倒重来**。
+  - **不要读、也不要复制旧系统的业务代码和数据模型**；只能参考它的部署和上线记录，以及迁移数据时需要的表结构（`docs/11` §13）。
+  - 新系统用 compose 项目 `it-shop-next`、容器名 `it-shop-next-*`，和旧系统并行运行；切换前不要停用或修改 `it-shop-prod-*` 容器。
+  - 切换 `shop.ybwznt.com`、修改 it-spareparts 的 Caddyfile，都需要业务方当次明确授权。
+- `main` 上的 `frontend/` 是更早的 mock 原型，`backend/` 在 `main` 上不存在。开工后按 `docs/11` 重写：先打标签 `prototype-v0.5`，再整体替换前端，新建 `backend/`（FastAPI + PostgreSQL + LangGraph）。
 - `docs/api-contract.md` 由 `frontend/src/api/index.ts` 自动生成（`cd frontend && npm run api-contract`）。重写后仍然保持「前端登记契约、自动生成契约文档」这个做法。
 - 不接氚云 API，**氚云导出暂不作为输入**；不向 it-spareparts 写任何数据。
 - 样本数据中的客户名称、人员姓名、联系方式，进入仓库或演示材料之前必须先去敏。
