@@ -8,12 +8,12 @@
 
 | 方法 | 路径 | 用途 | 请求 | 响应 | 备注 | 使用页面 |
 | --- | --- | --- | --- | --- | --- | --- |
-| POST | `/api/uploads/sign` | 获取单张图片的 OSS 直传签名 | { filename, bytes, content_type } | UploadTicket { upload_id, method, url, fields, headers, expires_at, max_bytes } | JPEG / PNG / WebP，单张最多 20 MiB；浏览器直传，不向 OSS 附带系统 cookie 或 CSRF 令牌。 | PN 详情、批量上传、手机拍照建档 |
-| POST | `/api/images` | OSS 上传完成后登记到 PN 图集 | { upload_id, pn_id, source: phone\|upload, is_defect? } | ImageRegistration { image, duplicate, restored, gallery_revision } | 新建 201；去重或恢复 200。同 PN 内按文件内容去重，上传成功后才能登记；登记失败可使用原 upload_id 重试。 | PN 详情、批量上传、手机拍照建档 |
+| POST | `/api/uploads/sign` | 获取单张图片的 OSS 直传签名 | { filename, bytes, content_type, pn_id? } | UploadTicket { upload_id, method, url, fields, headers, expires_at, max_bytes } | 已知归属时绑定 pn_id；手机首张可暂不绑定。JPEG / PNG / WebP，单张最多 20 MiB；浏览器直传，不向 OSS 附带系统 cookie 或 CSRF 令牌。 | 商品列表、PN 详情、批量上传、手机拍照建档 |
+| POST | `/api/images` | OSS 上传完成后登记到 PN 图集 | { upload_id, pn_id, source: phone\|upload, is_defect? } | ImageRegistration { image, duplicate, restored, gallery_revision } | 新建 201；去重或恢复 200。同 PN 内按文件内容去重，上传成功后才能登记；登记失败可使用原 upload_id 重试。 | 商品列表、PN 详情、批量上传、手机拍照建档 |
 | PATCH | `/api/images/{id}` | 排序、选择通用主图、标记瑕疵或移入图集 | { expected_revision, sort_order?, is_defect?, status?: gallery } | ImageUpdateResult { image, gallery_revision } | sort_order 是含瑕疵图的完整图库的零起始位置；非瑕疵图移到 0 即通用主图。候选图转入时只传 status。409 后重新读取 PN 详情，不自动重放修改。 | PN 详情 |
 | DELETE | `/api/images/{id}` | 软删除 PN 图片或候选图 | header If-Match: "&lt;gallery_revision&gt;" | 204，无响应体；ETag 为新版本 | 缺失版本为 428，版本冲突为 409；前端成功或冲突后刷新 PN 详情。 | PN 详情 |
 | POST | `/api/uploads/match` | 批量按图片文件名精确匹配已有 PN | { filenames: string[] }，1–200 个不含目录的文件名 | { items: [{ filename, raw_pn, pn_norm, pn: { id, pn_display, pn_norm, brand, category_major } \| null }] } | 保留输入顺序与重复文件名；仅去最后一个图片扩展名，再按 PN 规则归一并整值匹配。不拆编号或固件后缀，不按目录归类，不自动新建 PN。 | 批量上传 |
-| POST | `/api/recognize` | 识别已临时上传的贴码照片中的 PN 候选 | { upload_id } | { candidates: [{ raw_pn, pn_norm, confidence, pn: MatchedPn \| null }] } | 最多 10 条，归一去重、已有 PN 优先；不消费票据、不自动新建或登记。识别失败可手动输入 PN，过期需重新上传。前端最长等待 90 秒，离开页面中断。 | 手机拍照建档 |
+| POST | `/api/recognize` | 识别已临时上传的贴码照片中的 PN 候选 | { upload_id } | { candidates: [{ raw_pn, pn_norm, confidence, pn: MatchedPn \| null }] } | 最多 10 条，归一去重、已有 PN 优先；不消费票据、不自动新建或登记。识别失败可手动输入 PN，过期需重新上传。含云端图片校验，前端最长等待 240 秒，离开页面中断。 | 手机拍照建档 |
 | POST | `/api/auth/login` | 账号密码登录 | { username, password } | Session { user, csrf_token } | 服务端设置 HttpOnly 会话 cookie；密码和令牌不写入浏览器持久存储。 | 登录 |
 | GET | `/api/auth/me` | 恢复当前登录状态 | — | Session { user, csrf_token } | 401 时清除前端用户数据和 CSRF 令牌，返回登录页。 | 登录、商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | POST | `/api/auth/logout` | 注销当前会话 | — | 204，无响应体 | 写请求携带 X-CSRF-Token；服务端清除会话 cookie。 | 商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
@@ -28,6 +28,15 @@
 | POST | `/api/users/{id}/reset-password` | 管理员重置账号密码 | { password } | 204，无响应体 | 重置后撤销该账号已有会话，需要重新登录。 | 账号管理 |
 
 ## 按页面
+
+### 商品列表
+
+- `POST /api/uploads/sign` — 获取单张图片的 OSS 直传签名
+- `POST /api/images` — OSS 上传完成后登记到 PN 图集
+- `GET /api/auth/me` — 恢复当前登录状态
+- `POST /api/auth/logout` — 注销当前会话
+- `GET /api/pn` — 查询 PN 商品列表
+- `POST /api/pn` — 确认新建 PN
 
 ### PN 详情
 
@@ -64,13 +73,6 @@
 
 - `POST /api/auth/login` — 账号密码登录
 - `GET /api/auth/me` — 恢复当前登录状态
-
-### 商品列表
-
-- `GET /api/auth/me` — 恢复当前登录状态
-- `POST /api/auth/logout` — 注销当前会话
-- `GET /api/pn` — 查询 PN 商品列表
-- `POST /api/pn` — 确认新建 PN
 
 ### 账号管理
 

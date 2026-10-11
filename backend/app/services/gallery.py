@@ -20,6 +20,8 @@ StorageDep = Annotated[Storage, Depends(get_storage)]
 
 def serialize_image(image: Image, storage: Storage) -> ImageResponse:
     return ImageResponse(
+        file_no=image.file_no,
+        filename=image.filename,
         id=image.id,
         pn_id=image.pn_id,
         url=storage.signed_get(image.oss_key),

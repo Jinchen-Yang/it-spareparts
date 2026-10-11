@@ -12,6 +12,7 @@ from PIL import Image as PillowImage
 from sqlalchemy import func, select
 
 from app.models import PN, AgentJob, Image, now_utc
+from app.services.cloud_images import FakeCloudImages
 from app.services.queue import (
     claim_job,
     complete_job,
@@ -20,7 +21,12 @@ from app.services.queue import (
     renew_lease,
 )
 from app.services.storage import MemoryStorage, StorageUnavailable
-from app.worker import run_once
+from app.worker import run_once as cloud_run_once
+
+
+def run_once(sessions, storage):
+    return cloud_run_once(sessions, storage, FakeCloudImages(storage))
+
 
 pytestmark = pytest.mark.postgres
 
@@ -38,7 +44,12 @@ def make_job(postgres_database, users):
                 session.add(pn)
                 session.flush()
                 pn_id = pn.id
+            pn = session.get(PN, pn_id)
+            file_no = pn.next_image_no
+            pn.next_image_no += 1
             image = Image(
+                file_no=file_no,
+                filename=f"PN_{file_no}.png",
                 pn_id=pn_id,
                 oss_key=f"img/{pn_id}/{sha256}.png",
                 width=1000,
@@ -253,7 +264,7 @@ def test_restore_between_deleted_read_and_completion_requeues_without_losing_att
         @contextmanager
         def begin(self):
             self.transactions += 1
-            if self.transactions == 2:
+            if self.transactions == 3:
                 # worker 已经无锁读到 deleted；完成事务尚未取得 PN 锁时恢复。
                 with sessions.begin() as restore:
                     restore.scalar(select(PN).where(PN.id == sample.pn_id).with_for_update())
@@ -263,7 +274,7 @@ def test_restore_between_deleted_read_and_completion_requeues_without_losing_att
                     assert restore.get(AgentJob, sample.job_id).status == "running"
             with sessions.begin() as session:
                 yield session
-            if self.transactions == 1:
+            if self.transactions == 2:
                 # 在领取事务结束、worker 普通读取开始前删除。
                 with sessions.begin() as deletion:
                     deletion.get(Image, sample.image_id).status = "deleted"
@@ -310,7 +321,7 @@ def test_worker_rejects_changed_canonical_bytes(postgres_database, make_job):
     with postgres_database.sessions() as session:
         job = session.get(AgentJob, sample.job_id)
         assert job.status == "queued"
-        assert "原图与登记内容不一致" in job.error
+        assert "登记" in job.error and "不一致" in job.error
         assert session.get(Image, sample.image_id).thumb_key is None
 
 
@@ -333,7 +344,7 @@ def test_worker_storage_failure_is_retryable(postgres_database, make_job):
     sample = make_job()
 
     class BrokenStorage(MemoryStorage):
-        def read_limited(self, key, max_bytes):
+        def read_limited(self, key, max_bytes, **kwargs):
             raise StorageUnavailable("暂时无法读取图片存储，请稍后重试")
 
     assert run_once(postgres_database.sessions, BrokenStorage())
@@ -347,14 +358,14 @@ def test_gallery_edit_does_not_wait_for_worker_network(postgres_database, make_j
     sample = make_job()
 
     class EditingStorage(MemoryStorage):
-        def read_limited(self, key, max_bytes):
+        def read_limited(self, key, max_bytes, **kwargs):
             with postgres_database.sessions.begin() as editor:
                 # NOWAIT 会在 worker 错误地持有 PN 事务时直接失败。
                 pn = editor.scalar(
                     select(PN).where(PN.id == sample.pn_id).with_for_update(nowait=True)
                 )
                 pn.gallery_revision += 1
-            return super().read_limited(key, max_bytes)
+            return super().read_limited(key, max_bytes, **kwargs)
 
     storage = EditingStorage()
     storage.put_if_absent(sample.key, sample.data, "image/png")

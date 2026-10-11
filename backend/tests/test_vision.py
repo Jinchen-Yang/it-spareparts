@@ -1,20 +1,16 @@
 """视觉适配层契约测试：仅使用 MockTransport，不访问真实模型。"""
 
 import asyncio
-import base64
 import json
 import threading
-from io import BytesIO
 from time import monotonic
 
 import httpx
 import pytest
-from PIL import Image
 from pydantic import ValidationError
 
 from app.config import Settings
 from app.services import vision as vision_module
-from app.services.image_processing import ImageValidationError
 from app.services.vision import (
     VisionBusy,
     VisionCandidate,
@@ -41,10 +37,7 @@ def settings():
 
 @pytest.fixture
 def png():
-    output = BytesIO()
-    with Image.new("RGBA", (36, 18), (0, 0, 0, 0)) as image:
-        image.save(output, format="PNG")
-    return output.getvalue()
+    return "https://private-bucket.oss.invalid/recognition/label.jpg?x-oss-signature=short-lived"
 
 
 @pytest.fixture(autouse=True)
@@ -100,21 +93,15 @@ def test_provider_payload_and_decoded_candidate_contract(settings, png, provider
         assert payload["messages"][0]["role"] == "user"
         assert "JSON" in content[0]["text"]
         image_url = content[1]["image_url"]["url"]
+        assert image_url == png
+        assert not image_url.startswith("data:")
         if provider == "glm":
-            assert not image_url.startswith("data:")
             assert "response_format" not in payload
             assert payload["thinking"] == {"type": "disabled"}
-            encoded = image_url
         else:
             assert payload["response_format"] == {"type": "json_object"}
-            assert image_url.startswith("data:image/jpeg;base64,")
-            encoded = image_url.split(",", 1)[1]
             if provider == "qwen":
                 assert payload["enable_thinking"] is False
-        with Image.open(BytesIO(base64.b64decode(encoded, validate=True))) as image:
-            assert image.format == "JPEG"
-            assert image.size == (36, 18)
-            assert image.getpixel((10, 10)) == (255, 255, 255)
         content = json.dumps({"candidates": [{"pn": " ABC-123 ", "confidence": 1}]})
         return httpx.Response(200, json=envelope(content))
 
@@ -348,7 +335,7 @@ def test_invalid_source_image_never_calls_model_and_returns_slot(settings):
     def handler(_):
         pytest.fail("损坏图片不得调用模型")
 
-    with pytest.raises(ImageValidationError):
+    with pytest.raises(VisionInvalidResponse):
         call(settings, b"not an image", handler)
     assert vision_module._VISION_SLOTS.acquire(blocking=False)
     assert vision_module._VISION_SLOTS.acquire(blocking=False)
@@ -392,39 +379,16 @@ def test_two_concurrent_calls_reject_third_and_release_after_cancellation(settin
     asyncio.run(run())
 
 
-def test_cancelled_image_preparation_keeps_slot_until_thread_finishes(settings, png, monkeypatch):
-    started = threading.Event()
-    finish = threading.Event()
-
-    def prepare(data, mime):
-        started.set()
-        if not finish.wait(timeout=3):
-            raise AssertionError("测试必须释放图片线程")
-        return b"jpeg"
-
-    monkeypatch.setattr(vision_module, "prepare_vision_image", prepare)
-
-    async def run():
-        def unexpected(_):
-            pytest.fail("取消解码后不得发送图片")
-
-        async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected)) as client:
-            adapter = create_vision(settings, client=client)
-            task = asyncio.create_task(adapter.recognize_pn(png, "image/png"))
-            try:
-                assert await asyncio.to_thread(started.wait, 2)
-                task.cancel()
-                await asyncio.sleep(0)
-                assert vision_module._VISION_SLOTS.acquire(blocking=False)
-                assert not vision_module._VISION_SLOTS.acquire(blocking=False)
-                vision_module._VISION_SLOTS.release()
-            finally:
-                finish.set()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-            assert vision_module._VISION_SLOTS.acquire(blocking=False)
-            assert vision_module._VISION_SLOTS.acquire(blocking=False)
-            vision_module._VISION_SLOTS.release()
-            vision_module._VISION_SLOTS.release()
-
-    asyncio.run(run())
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://bucket.invalid/a.jpg",
+        "data:image/png;base64,AAAA",
+        "https://user:password@bucket.invalid/a.jpg",
+        "https://bucket.invalid/a.jpg#secret",
+        "https://bucket.invalid/a\n.jpg",
+    ],
+)
+def test_non_https_or_embedded_credentials_image_url_is_rejected(settings, url):
+    with pytest.raises(VisionInvalidResponse):
+        call(settings, url, lambda _: pytest.fail("错误图片 URL 不得调用模型"))
