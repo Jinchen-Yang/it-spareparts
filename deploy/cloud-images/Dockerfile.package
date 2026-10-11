@@ -1,0 +1,25 @@
+# FC custom.debian11 provides Python 3.12. Build its native dependencies on
+# Debian 11 as well; never copy macOS wheels or a newer glibc into the ZIP.
+FROM ghcr.io/astral-sh/uv:0.12.23 AS uv
+FROM python:3.12-slim-bullseye AS package
+COPY --from=uv /uv /bin/uv
+WORKDIR /build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
+COPY backend/uv.lock ./uv.lock
+COPY deploy/cloud-images/package_code.py ./package_code.py
+RUN python package_code.py constraints
+RUN uv pip install --python /usr/local/bin/python --target /bundle/python \
+    --constraint constraints.txt fastapi fonttools httpx oss2 \
+    opencv-python-headless pillow pydantic-settings sqlalchemy uvicorn
+COPY backend/app /bundle/app
+COPY deploy/cloud-images/bootstrap /bundle/bootstrap
+RUN mkdir -p /bundle/fonts /output \
+    && cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /bundle/fonts/ \
+    && chmod 755 /bundle/bootstrap \
+    && PYTHONPATH=/bundle/python:/bundle python -S -c \
+       'import app.cloud_worker; import oss2; import cv2; from fontTools.ttLib import TTFont; TTFont("/bundle/fonts/NotoSansCJK-Regular.ttc", fontNumber=0)' \
+    && python package_code.py archive
+
+FROM scratch AS export
+COPY --from=package /output/cloud-images.zip /cloud-images.zip

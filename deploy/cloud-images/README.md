@@ -8,6 +8,65 @@
 uvicorn app.cloud_worker:app --host 0.0.0.0 --port 9000 --no-access-log
 ```
 
+### 不依赖 ACR 的代码包部署
+
+也可使用 FC `custom.debian11` 自带的 Python 3.12，运行同一个 `app.cloud_worker:app`。
+这种方式不需要创建 ACR 实例或配置镜像仓库密码。ACR 个人版不提供 OpenAPI，
+也不支持企业版的 `GetAuthorizationToken`；不要通过更换 SDK 或签名反复调用该接口。
+依据：[ACR 个人版限制](https://help.aliyun.com/zh/acr/user-guide/create-a-container-registry-personal-edition-instance/)、
+[FC 自定义运行时](https://help.aliyun.com/zh/functioncompute/custom-runtime/)。
+
+从仓库根目录构建（在 Linux/amd64 上执行；其他架构须显式指定平台）：
+
+```sh
+docker build --platform linux/amd64 --target package \
+  -t it-shop-next-cloud-package:RELEASE \
+  -f deploy/cloud-images/Dockerfile.package .
+container=$(docker create it-shop-next-cloud-package:RELEASE)
+docker cp "$container:/output/cloud-images.zip" ./cloud-images.zip
+docker rm "$container"
+```
+
+构建在 Debian 11 中安装 `backend/uv.lock` 锁定的依赖，包含 OpenCV、完整 Noto CJK 字体和
+独立 HTTP 入口。ZIP 不包含环境配置、密钥或数据库。`bootstrap` 使用 FC 的 Python 3.12，
+从 `/code/python` 加载依赖。上传的代码包存储在私有桶的独立 `deployments/cloud-images/` 前缀，
+不要对该前缀套用图片临时目录的生命周期。
+
+启动必须保留 Python 的 `-S` 参数，跳过平台的 `site-packages`，只通过 `PYTHONPATH`
+加载代码包内的锁定依赖。真实联调发现 FC 预装旧版 `pyOpenSSL` 会与包内新版
+`cryptography` 冲突，出现 `module 'lib' has no attribute 'GEN_EMAIL'`；不能把启动成功
+当成 OSS SDK 可用。构建检查同时导入 `oss2`，上线验证仍必须执行真实读取。
+
+部署工具依赖 `alibabacloud-fc20230330`、`alibabacloud-tea-openapi`、`oss2`。
+管理凭据文件仅含 `ALIBABA_CLOUD_ACCESS_KEY_ID` 和 `ALIBABA_CLOUD_ACCESS_KEY_SECRET`；
+运行环境文件沿用仓库外的 `next.env`。先不带 `--apply` 查看计划，再显式创建：
+
+```sh
+python deploy/cloud-images/deploy_fc.py \
+  --credentials-env /private/fc-admin.env --runtime-env /private/next.env \
+  --account-id ACCOUNT_ID --package ./cloud-images.zip \
+  --receipt ./fc-deployment.json --apply
+```
+
+该工具只创建 `it-shop-next-` 前缀的新函数，不覆盖已存在函数。初始配置为 2 vCPU、2 GiB、
+330 秒执行超时、单实例并发 2、函数并发上限 2，不设置预留实例。
+HTTP 入口只放行 POST；业务 HMAC 鉴权、请求体限制和重放保护由现有处理端执行。
+只有 OSS 运行凭据与图片处理配置进入函数，不传入数据库、模型或管理凭据。
+
+使用 `verify_fc.py` 在接入业务应用前验证真实链路：
+
+```sh
+python deploy/cloud-images/verify_fc.py \
+  --credentials-env /private/fc-admin.env --runtime-env /private/next.env \
+  --deployment-receipt ./fc-deployment.json --receipt ./fc-verification.json
+```
+
+验证包括无签名拒绝、V4 直传与 CORS、完整解码与 SHA256、不可变复制与重试、缩略图、
+识别副本及原图/中文水印 ZIP。仅使用合成图，结束时删除本次测试对象，不写商品或库存。
+验证通过后，将回执的 HTTPS 地址填入业务侧 `CLOUD_IMAGES_URL`，备份原环境配置后
+只重建新系统 backend/worker；若后端 IP 改变，reload 新系统前端 Nginx，保留入口网络连接。
+云函数启用与否不改变迁移窗口内保持 AI agent 停止的要求。
+
 建议初始资源为 2 vCPU、2 GiB，常规图片函数超时至少 65 秒（启用打包后须按下文提高），单实例并发 2、实例数量上限由业务量与账户配额设置。输入上限仍为 20 MiB、4000 万像素；这里不是容量验收结论，须用真实图片测试耗时和内存后调整。HTTP 自定义域名/网关必须使用 HTTPS。`/v1/process` 请求体最大 16 KiB，独立 `/v1/bundle` 最大 256 KiB（最多 100 张图的固定快照）；运行端逐块限制，绝不接收图片二进制。禁止请求日志收集密钥或签名 URL。应用请求整体超时默认 60 秒，云端 55 秒响应超时后后台处理仍占用并发槽直至结束。
 
 ## 配置
