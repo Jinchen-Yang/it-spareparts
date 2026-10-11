@@ -4,13 +4,48 @@ from datetime import timedelta
 from uuid import uuid4
 
 from fastapi import APIRouter
+from sqlalchemy import select
 
 from app.auth import AuthDep, SessionDep
-from app.image_schemas import UploadSignInput, UploadSignResponse
-from app.models import UploadSession, now_utc
+from app.image_schemas import (
+    FilenameMatch,
+    MatchedPn,
+    UploadMatchInput,
+    UploadMatchResponse,
+    UploadSignInput,
+    UploadSignResponse,
+)
+from app.models import PN, UploadSession, now_utc
 from app.services.gallery import StorageDep
+from app.services.pn import pn_from_filename
 
 router = APIRouter(prefix="/uploads", tags=["图片上传"])
+
+
+@router.post("/match", response_model=UploadMatchResponse)
+def match_filenames(payload: UploadMatchInput, database: SessionDep, auth: AuthDep):
+    parsed = [(filename, *pn_from_filename(filename)) for filename in payload.filenames]
+    # 仅查询卡片所需列，不触发图库、SKU 或存储访问；空标识和超长归一值不可能命中。
+    normalized = {pn_norm for _, _, pn_norm in parsed if 0 < len(pn_norm) <= 256}
+    matches = {}
+    if normalized:
+        rows = database.execute(
+            select(PN.id, PN.pn_display, PN.pn_norm, PN.brand, PN.category_major).where(
+                PN.pn_norm.in_(normalized)
+            )
+        ).mappings()
+        matches = {row["pn_norm"]: MatchedPn.model_validate(dict(row)) for row in rows}
+    return UploadMatchResponse(
+        items=[
+            FilenameMatch(
+                filename=filename,
+                raw_pn=raw_pn,
+                pn_norm=pn_norm,
+                pn=matches.get(pn_norm),
+            )
+            for filename, raw_pn, pn_norm in parsed
+        ]
+    )
 
 
 @router.post("/sign", response_model=UploadSignResponse)

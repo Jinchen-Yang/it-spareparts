@@ -5,6 +5,7 @@ import type { PageResult, Pn, PnQuery, PnUpdate, Session, User } from "./types.t
 export { ApiError, onUnauthorized, setCsrfToken } from "./client.ts";
 export type * from "./types.ts";
 export * from "./images.ts";
+export * from "./uploads.ts";
 export { CONTRACT, type EndpointSpec } from "./registry.ts";
 
 export const login = endpoint(
@@ -13,17 +14,17 @@ export const login = endpoint(
 );
 
 export const getSession = endpoint(
-  { method: "GET", path: "/api/auth/me", summary: "恢复当前登录状态", pages: ["登录", "商品列表", "PN 详情", "账号管理"], response: "Session { user, csrf_token }", notes: "401 时清除前端用户数据和 CSRF 令牌，返回登录页。" },
+  { method: "GET", path: "/api/auth/me", summary: "恢复当前登录状态", pages: ["登录", "商品列表", "PN 详情", "批量上传", "账号管理"], response: "Session { user, csrf_token }", notes: "401 时清除前端用户数据和 CSRF 令牌，返回登录页。" },
   (signal?: AbortSignal) => request<Session>("/api/auth/me", { signal }),
 );
 
 export const logout = endpoint(
-  { method: "POST", path: "/api/auth/logout", summary: "注销当前会话", pages: ["商品列表", "PN 详情", "账号管理"], response: "204，无响应体", notes: "写请求携带 X-CSRF-Token；服务端清除会话 cookie。" },
+  { method: "POST", path: "/api/auth/logout", summary: "注销当前会话", pages: ["商品列表", "PN 详情", "批量上传", "账号管理"], response: "204，无响应体", notes: "写请求携带 X-CSRF-Token；服务端清除会话 cookie。" },
   () => request<void>("/api/auth/logout", { method: "POST" }),
 );
 
 export const listPn = endpoint(
-  { method: "GET", path: "/api/pn", summary: "查询 PN 商品列表", pages: ["商品列表"], request: "query: q, category, missing_image, fill_status, page, page_size", response: "PageResult<Pn>，含 main_image 和 gallery_revision", notes: "category 为大类；默认包含零库存 PN。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。" },
+  { method: "GET", path: "/api/pn", summary: "查询 PN 商品列表", pages: ["商品列表", "批量上传"], request: "query: q, category, missing_image, fill_status, page, page_size", response: "PageResult<Pn>，含 main_image 和 gallery_revision", notes: "category 为大类；默认包含零库存 PN。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。" },
   (query: PnQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) {

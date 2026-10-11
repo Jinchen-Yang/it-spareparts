@@ -4,7 +4,7 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
-from threading import Barrier
+from threading import Barrier, Event, Lock
 from uuid import UUID, uuid4
 
 import pytest
@@ -494,7 +494,9 @@ def test_unknown_pn_or_upload_ticket_is_not_registered(login_client, storage):
     client = login_client()
     pn = product(client)
     signed = stage(client, storage, picture())
+    stored_before = dict(storage.objects)
     assert register(client, signed, str(uuid4())).status_code == 404
+    assert storage.objects == stored_before
     assert register(client, {"upload_id": str(uuid4())}, pn["id"]).status_code == 404
     assert gallery(client, pn["id"])["images"] == []
 
@@ -590,3 +592,104 @@ def test_delete_rejects_out_of_range_or_excessive_revision(login_client, storage
         == 422
     )
     assert gallery(client, pn["id"])["gallery_revision"] == 1
+
+
+def pause_first_storage_call(monkeypatch, storage, operation):
+    """只暂停第一个远程操作，后续调用可正常完成，不通过 sleep 猜测调度。"""
+    entered, release = Event(), Event()
+    decision = Lock()
+    original = getattr(storage, operation)
+
+    def delayed(key, *args, **kwargs):
+        with decision:
+            first = not entered.is_set()
+            if first:
+                entered.set()
+        if first and not release.wait(timeout=5):
+            raise AssertionError("测试未及时释放模拟的存储请求")
+        return original(key, *args, **kwargs)
+
+    monkeypatch.setattr(storage, operation, delayed)
+    return entered, release
+
+
+@pytest.mark.parametrize("operation", ["read_limited", "put_if_absent"])
+def test_slow_registration_storage_does_not_block_existing_gallery_edits(
+    login_client, storage, monkeypatch, operation
+):
+    uploader, editor = login_client(), login_client("staff")
+    pn = product(uploader)
+    existing = upload(uploader, storage, pn["id"])["image"]
+    signed = stage(uploader, storage, picture("blue"))
+    entered, release = pause_first_storage_call(monkeypatch, storage, operation)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending_upload = pool.submit(register, uploader, signed, pn["id"])
+        try:
+            assert entered.wait(timeout=2), "注册请求未进入存储操作"
+            pending_edit = pool.submit(
+                editor.patch,
+                f"/api/images/{existing['id']}",
+                json={"expected_revision": 1, "is_defect": True},
+            )
+            edited = pending_edit.result(timeout=2)
+            assert edited.status_code == 200, edited.text
+            assert edited.json()["gallery_revision"] == 2
+            assert not release.is_set()
+        finally:
+            release.set()
+        registered = pending_upload.result(timeout=3)
+    assert registered.status_code == 201, registered.text
+    detail = gallery(editor, pn["id"])
+    assert detail["gallery_revision"] == 3
+    assert [item["sort_order"] for item in detail["images"]] == [0, 1]
+    assert detail["images"][0]["id"] == existing["id"]
+    assert detail["images"][0]["is_defect"] is True
+
+
+@pytest.mark.parametrize("operation", ["read_limited", "put_if_absent"])
+@pytest.mark.parametrize("completed_state", ["active", "deleted", "other_pn"])
+def test_slow_storage_does_not_lock_ticket_or_break_concurrent_replay(
+    login_client, storage, postgres_database, monkeypatch, operation, completed_state
+):
+    first, second = login_client(), login_client()
+    pn = product(first)
+    target = product(first, "OTHER-PN") if completed_state == "other_pn" else pn
+    signed = stage(first, storage, picture())
+    entered, release = pause_first_storage_call(monkeypatch, storage, operation)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending_first = pool.submit(register, first, signed, pn["id"])
+        try:
+            assert entered.wait(timeout=2), "注册请求未进入存储操作"
+            pending_second = pool.submit(register, second, signed, target["id"])
+            completed = pending_second.result(timeout=2)
+            assert completed.status_code == 201, completed.text
+            if completed_state == "deleted":
+                deleted = second.delete(
+                    f"/api/images/{completed.json()['image']['id']}",
+                    headers={"If-Match": '"1"'},
+                )
+                assert deleted.status_code == 204, deleted.text
+            assert not release.is_set()
+        finally:
+            release.set()
+        replayed = pending_first.result(timeout=3)
+    if completed_state == "active":
+        assert replayed.status_code == 200, replayed.text
+        assert replayed.json()["duplicate"] is True
+        assert replayed.json()["image"]["id"] == completed.json()["image"]["id"]
+        assert replayed.json()["gallery_revision"] == 1
+    else:
+        assert replayed.status_code == 409, replayed.text
+    detail = gallery(first, pn["id"])
+    assert detail["gallery_revision"] == {"active": 1, "deleted": 2, "other_pn": 0}[completed_state]
+    if completed_state != "active":
+        assert detail["images"] == []
+        assert detail["has_image"] is False
+    with postgres_database.sessions() as session:
+        assert session.scalar(select(func.count()).select_from(Image)) == 1
+        assert session.scalar(select(func.count()).select_from(AgentJob)) == 1
+        assert session.get(UploadSession, UUID(signed["upload_id"])).consumed_image_id == (
+            UUID(completed.json()["image"]["id"])
+        )

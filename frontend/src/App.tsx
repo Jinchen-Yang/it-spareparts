@@ -5,6 +5,7 @@ import LoginPage from "./pages/LoginPage";
 import ProductListPage from "./pages/ProductListPage";
 import ProductDetailPage from "./pages/ProductDetailPage";
 import AccountsPage from "./pages/AccountsPage";
+import BulkUploadPage from "./pages/BulkUploadPage";
 
 function AppContent() {
   const auth = useAuth();
@@ -14,7 +15,7 @@ function AppContent() {
       <Layout.Header className="shell-header app-header">
         <Link to="/pn" className="brand-link"><span className="brand-mark" aria-hidden="true">PN</span><Typography.Text strong>备件图库</Typography.Text></Link>
         {auth.user ? <>
-          <nav className="app-nav" aria-label="主导航"><NavLink to="/pn">商品</NavLink>{auth.user.role === "admin" && <NavLink to="/accounts">账号管理</NavLink>}</nav>
+          <nav className="app-nav" aria-label="主导航"><NavLink to="/pn">商品</NavLink><NavLink to="/upload">批量上传</NavLink>{auth.user.role === "admin" && <NavLink to="/accounts">账号管理</NavLink>}</nav>
           <Space className="account-actions"><Typography.Text className="account-name">{auth.user.display_name}</Typography.Text><Button onClick={() => void auth.signOut()}>退出登录</Button></Space>
         </> : <span className="brand-eyebrow">PN 图库 + 库存</span>}
       </Layout.Header>
@@ -26,6 +27,7 @@ function AppContent() {
           <Routes>
             <Route path="/pn" element={<ProductListPage />} />
             <Route path="/pn/:id" element={<ProductDetailPage />} />
+            <Route path="/upload" element={<BulkUploadPage />} />
             <Route path="/accounts" element={auth.user.role === "admin" ? <AccountsPage currentUser={auth.user} onCurrentUserChanged={auth.updateCurrentUser} onCurrentUserPasswordReset={() => auth.expireSession("密码已更新，请重新登录。")} /> : <Navigate to="/pn" replace />} />
             <Route path="*" element={<Navigate to="/pn" replace />} />
           </Routes>

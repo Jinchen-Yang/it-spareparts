@@ -4,13 +4,51 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from app.schema_base import StrictInput
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_GALLERY_REVISION = 2_147_483_647
 ImageMime = Literal["image/jpeg", "image/png", "image/webp"]
+
+
+class UploadMatchInput(StrictInput):
+    filenames: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=255, strict=True)]],
+        Field(min_length=1, max_length=200),
+    ]
+
+    @field_validator("filenames")
+    @classmethod
+    def validate_basenames(cls, filenames: list[str]) -> list[str]:
+        for filename in filenames:
+            if not filename.strip() or any(char in filename for char in ("/", "\\", "\x00")):
+                raise ValueError("请提交不含目录和空字符的文件名")
+            try:
+                filename.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ValueError("文件名包含无效字符") from None
+        return filenames
+
+
+class MatchedPn(BaseModel):
+    id: UUID
+    pn_display: str
+    pn_norm: str
+    brand: str
+    category_major: str
+
+
+class FilenameMatch(BaseModel):
+    filename: str
+    raw_pn: str
+    pn_norm: str
+    pn: MatchedPn | None
+
+
+class UploadMatchResponse(BaseModel):
+    items: list[FilenameMatch]
 
 
 class UploadSignInput(StrictInput):
