@@ -3,6 +3,8 @@ import { Alert, Button, Card, Checkbox, Empty, Form, Input, Modal, Pagination, R
 import { PlusOutlined, SearchOutlined } from "@ant-design/icons";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { createPn, getPn, listPn, type FillStatus, type PageResult, type Pn, type PnQuery } from "../api";
+import ProductSearch from "../components/ProductSearch";
+import { shortSpecs } from "../components/productValues";
 import PnStatus, { fillStatusLabels } from "../components/PnStatus";
 import RequestError from "../components/RequestError";
 import ImageThumbnail from "../components/ImageThumbnail";
@@ -92,8 +94,9 @@ export default function ProductListPage({ mobile = false }: { mobile?: boolean }
   }, [params]);
 
   useEffect(() => {
-    form.setFieldsValue({ q: query.q || "", category: query.category || "", fill_status: query.fill_status, missing_image: !!query.missing_image });
-  }, [form, query]);
+    const currentQuery = form.getFieldValue("q") as string | undefined;
+    form.setFieldsValue({ q: currentQuery?.trim() === (query.q || "") ? currentQuery : query.q || "", category: query.category || "", fill_status: query.fill_status, missing_image: !!query.missing_image });
+  }, [form, query.q, query.category, query.fill_status, query.missing_image]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -144,7 +147,7 @@ export default function ProductListPage({ mobile = false }: { mobile?: boolean }
       {mobile && <Radio.Group size="large" aria-label="商品好坏件视图" value={grade} onChange={(event) => { const next = new URLSearchParams(params); next.set("grade", event.target.value); setParams(next); }}><Radio.Button value="good">好件</Radio.Button><Radio.Button value="bad">坏件</Radio.Button></Radio.Group>}
       <Card className="filter-card">
         <Form form={form} layout="vertical" onFinish={search} className="product-filters">
-          <Form.Item name="q" label="搜索商品"><Input allowClear placeholder="PN、品牌或商品简介" /></Form.Item>
+          <Form.Item name="q" label="搜索商品"><ProductSearch onSearch={(q) => search({ ...form.getFieldsValue(), q })} onSelect={(pn) => navigate(`${productPath}/${pn.id}${mobile ? `?grade=${grade}` : ""}`)} /></Form.Item>
           <Form.Item name="category" label="品类"><Input allowClear placeholder="输入大类名称" /></Form.Item>
           <Form.Item name="fill_status" label="补全状态"><Select allowClear placeholder="全部状态" options={Object.entries(fillStatusLabels).map(([value, label]) => ({ value, label }))} /></Form.Item>
           <Form.Item name="missing_image" valuePropName="checked" className="filter-checkbox"><Checkbox>仅看缺图</Checkbox></Form.Item>
@@ -164,12 +167,12 @@ export default function ProductListPage({ mobile = false }: { mobile?: boolean }
               <Card><Empty description={query.q || query.category || query.fill_status || query.missing_image ? "没有符合筛选条件的商品" : "暂无 PN，点击「新建 PN」开始建档"} /></Card>
             ) : (
               <div className="product-list" aria-label="商品列表结果">
-                {!mobile && <div className="product-list-columns" aria-hidden="true"><span>PN / 品牌</span><span>品类</span><span>补全状态</span><span>好件库存</span><span>坏件库存</span></div>}
+                {!mobile && <div className="product-list-columns" aria-hidden="true"><span>商品 PN / 描述</span><span>品类</span><span>补全状态</span><span>好件库存</span><span>坏件库存</span></div>}
                 <ul>
                   {data.items.map((pn) => (
                     <PnDropUpload key={pn.id} pn={pn} enabled={!mobile} items={uploads.filter((item) => item.pn.id === pn.id)} actions={uploadActions} add={(target, files) => uploadQueue.current?.add(target, files)}>
                       <div className="product-row">
-                        <div className="product-identity"><div className="product-thumbnail"><ImageThumbnail image={pn.main_image} alt={`${pn.pn_display} 通用主图`} emptyLabel={pn.has_image ? "暂无通用图" : "暂无图片"} /></div><div className="product-identity-text"><Link to={`${productPath}/${pn.id}${mobile ? `?grade=${grade}` : ""}`} className="pn-text" aria-label={`查看 ${pn.pn_display}`} draggable={false}><strong>{pn.pn_display}</strong></Link><span>{pn.brand || "品牌待填"}</span></div></div>
+                        <div className="product-identity"><div className="product-thumbnail"><ImageThumbnail image={pn.main_image} alt={`${pn.pn_display} 通用主图`} emptyLabel={pn.has_image ? "暂无通用图" : "暂无图片"} /></div><div className="product-identity-text"><Link to={`${productPath}/${pn.id}${mobile ? `?grade=${grade}` : ""}`} className="pn-text" aria-label={`查看 ${pn.pn_display}`} draggable={false}><strong>{pn.pn_display}</strong></Link><span className="product-summary">{pn.summary || "描述待补充"}</span><span>{[pn.brand || "品牌待填", shortSpecs(pn.specs)].filter(Boolean).join(" · ")}</span>{!!pn.ordered_pns?.length && <span className="product-ordered-pns">下单 PN：{pn.ordered_pns.join("、")}</span>}{!!pn.matched_ordered_pns?.length && <span>匹配下单 PN：{pn.matched_ordered_pns.join("、")}</span>}</div></div>
                         <span className="product-category">{[pn.category_major, pn.category_minor].filter(Boolean).join(" / ") || "品类待填"}</span>
                         <div className="product-tags"><PnStatus status={pn.fill_status} />{!pn.has_image && <Tag>缺图</Tag>}</div>
                         {(!mobile || grade === "good") && <div className="product-quantity"><span className="mobile-label">好件库存</span><strong>{pn.skus.find((sku) => sku.grade === "good")?.qty_on_hand ?? 0}</strong></div>}

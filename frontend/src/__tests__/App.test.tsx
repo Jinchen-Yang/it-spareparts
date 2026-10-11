@@ -99,8 +99,9 @@ describe("登录与 PN 商品", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "保存资料" }));
     await screen.findByText("商品资料已保存，状态为已确认。");
     expect(savedBody?.summary).toBe("服务器内存");
-    expect(savedBody?.specs).toEqual({ 容量: "32 GB", 频率: 2666, 接口: { 类型: "DDR4", 通道: [1, 2] } });
-    expect(savedBody?.skus).toEqual([{ grade: "good", title: "内存好件", description: "功能正常" }, { grade: "bad", title: "", description: "无法使用，仅供维修" }]);
+    expect(savedBody?.specs_patch).toEqual({ 频率: 2666 });
+    expect(savedBody?.specs).toBeUndefined();
+    expect(savedBody?.skus).toEqual([{ grade: "good", title: "内存好件", description: "功能正常" }, { grade: "bad", description: "无法使用，仅供维修" }]);
     expect(screen.queryByRole("dialog")).toBeNull();
   }, 60_000);
 

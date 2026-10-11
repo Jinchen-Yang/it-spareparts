@@ -1,4 +1,4 @@
-import type { PnUpdate, Sku } from "../api/types";
+import type { Pn, PnUpdate, Sku } from "../api/types";
 
 interface DescriptionDraft {
   good_title: string;
@@ -13,6 +13,29 @@ export function changedSkuDescriptions(skus: Sku[], draft: DescriptionDraft): No
     const previous = skus.find((sku) => sku.grade === grade);
     const title = draft[`${grade}_title`] || "";
     const description = draft[`${grade}_description`] || "";
-    return title === (previous?.title || "") && description === (previous?.description || "") ? [] : [{ grade, title, description }];
+    const changes = {
+      ...(title !== (previous?.title || "") ? { title } : {}),
+      ...(description !== (previous?.description || "") ? { description } : {}),
+    };
+    return Object.keys(changes).length ? [{ grade, ...changes }] : [];
   });
+}
+
+/** 未改字段不提交，避免保存其他内容时误锁上游或 AI 可补全字段。 */
+export function changedProductFields(pn: Pick<Pn, "brand" | "manufacturer" | "category_major" | "category_minor" | "summary" | "specs">, draft: Pick<PnUpdate, "brand" | "manufacturer" | "category_major" | "category_minor" | "summary" | "specs">): PnUpdate {
+  const changes: PnUpdate = {};
+  for (const key of ["brand", "manufacturer", "category_major", "category_minor", "summary"] as const) {
+    if (!(key in draft)) continue;
+    const next = key === "summary" ? draft[key] || "" : draft[key]?.trim() || "";
+    if (next !== (pn[key] || "")) changes[key] = next;
+  }
+  if (draft.specs) {
+    const patch: Record<string, unknown | null> = {};
+    for (const key of new Set([...Object.keys(pn.specs), ...Object.keys(draft.specs)])) {
+      if (!(key in draft.specs)) patch[key] = null;
+      else if (JSON.stringify(draft.specs[key]) !== JSON.stringify(pn.specs[key])) patch[key] = draft.specs[key];
+    }
+    if (Object.keys(patch).length) changes.specs_patch = patch;
+  }
+  return changes;
 }

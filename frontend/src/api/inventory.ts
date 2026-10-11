@@ -3,10 +3,10 @@ import { endpoint } from "./registry.ts";
 import type { Grade, PageResult, Sku } from "./types.ts";
 
 export interface ImportConfiguration { configured: boolean; adapter_version: string | null; message: string; max_file_bytes: number; max_rows: number }
-export interface ImportSummary { pn: string; grade: Grade; quantity: number }
+export interface ImportSummary { pn: string; grade: Grade; quantity: number; description?: string | null; ordered_pns?: string[]; missing_received_count?: number; conflicts?: string[] }
 export interface SkippedImportRow { row_number: number; reason_code: "missing_pn" | "missing_grade" | "missing_pn_and_grade" }
-export interface ImportBatch { id: string; file_name: string; file_sha256: string; adapter_version: string; rows: number; total_rows: number; skipped_count: number; summary: ImportSummary[]; status: "previewed" | "applied" | "reverted"; created_at: string; applied_at: string | null; reverted_at: string | null }
-export interface StockLedgerItem { id: string; sku_id: string; kind: "in" | "adjust" | "revert" | "opening" | "merge"; qty: number; balance_after: number; reason: string; batch_id: string | null; operator_id: string; created_at: string }
+export interface ImportBatch { id: string; file_name: string; file_sha256: string; adapter_version: string; rows: number; total_rows: number; skipped_count: number; summary: ImportSummary[]; original_summary?: ImportSummary[] | null; receipt_backfilled_at?: string | null; status: "previewed" | "applied" | "reverted"; created_at: string; applied_at: string | null; reverted_at: string | null }
+export interface StockLedgerItem { id: string; sku_id: string; kind: "in" | "adjust" | "revert" | "opening" | "merge" | "reassign_out" | "reassign_in"; qty: number; balance_after: number; reason: string; batch_id: string | null; operator_id: string; created_at: string }
 export interface ReferencePrice { kind: "purchase" | "sale"; amount: string; currency: string; occurred_at: string; source: string }
 export interface PriceReference { pn: string; prices: ReferencePrice[]; reference_only: true }
 export type ExportKind = "stock" | "products" | "pending-pn";
@@ -28,7 +28,7 @@ export const getSkippedImportRows = endpoint(
   (id: string, page: number = 1, signal?: AbortSignal) => request<PageResult<SkippedImportRow>>(`/api/imports/${encodeURIComponent(id)}/skipped-rows?page=${page}&page_size=20`, { signal }),
 );
 export const previewImport = endpoint(
-  { method: "POST", path: "/api/imports/preview", summary: "上传 Excel 并预览各 PN 增加数量", pages: ["库存导入"], request: "query: filename；body: 原始文件字节 application/octet-stream", response: "201，ImportBatch", notes: "仅 .xlsx 项目回收台账「备件明细」，最多 10 MiB、5000 个非空明细行；有效行每行 +1，SN 可空。缺少 PN 或好坏件的行自动跳过，全部跳过仍建立零入库行预览。台账汇总不计数；文件结构或其余有效行字段非法返回 422，不保留部分预览。相同文件 SHA256 返回 409，预览不增加库存。" },
+  { method: "POST", path: "/api/imports/preview", summary: "上传 Excel 并预览各 PN 增加数量", pages: ["库存导入"], request: "query: filename；body: 原始文件字节 application/octet-stream", response: "201，ImportBatch", notes: "仅 .xlsx 项目回收台账「备件明细」，最多 10 MiB、5000 个非空明细行；有效行每行 +1，SN 可空。缺少 PN 或好坏件的行自动跳过，全部跳过仍建立零入库行预览。台账汇总不计数；业务校验失败返回 422，但可读取工作簿会保留管理员原始档案和错误报告。相同文件 SHA256 返回 409，预览不增加库存。" },
   (file: File, signal?: AbortSignal) => request<ImportBatch>(`/api/imports/preview?filename=${encodeURIComponent(file.name)}`, { method: "POST", rawBody: file, signal, timeoutMs: 60_000 }),
 );
 export const confirmImport = endpoint(
@@ -54,4 +54,21 @@ export const getPriceReference = endpoint(
 export const exportInventory = endpoint(
   { method: "GET", path: "/api/exports/{kind}.csv", summary: "导出库存、商品或待填 PN", pages: ["库存导入"], request: "kind: stock / products / pending-pn", response: "带 BOM 的 CSV 文件", notes: "上限 10000 个 PN，超限明确报错；不含 SN，转义公式前缀，商品主图链接会过期。" },
   (kind: ExportKind, signal?: AbortSignal) => request<Blob>(`/api/exports/${kind}.csv`, { responseType: "blob", timeoutMs: 60_000, signal }),
+);
+
+export interface ImportArchive { id: string; file_sha256: string; file_name: string; sheets: (string | { name: string; rows?: number; columns?: number })[]; status: string; error: string | null; batch_id: string | null; created_at: string }
+export interface RawImportCell { column: number; coordinate: string; header: string | null; value: unknown; data_type: string; number_format: string; formula: string | null; cached_value: unknown }
+export interface RawImportRow { sheet_name: string; row_number: number; cells: RawImportCell[] }
+export interface RawImportRows extends PageResult<RawImportRow> { archive: ImportArchive }
+export const listImportArchives = endpoint(
+  { method: "GET", path: "/api/import-archives", summary: "管理员查询原始工作簿档案", pages: ["原始导入档案"], request: "query: page, page_size", response: "PageResult<ImportArchive>", notes: "含业务校验失败但工作簿可读取的档案；只在管理员页面展示。" },
+  (page = 1, signal?: AbortSignal) => request<PageResult<ImportArchive>>(`/api/import-archives?page=${page}&page_size=20`, { signal }),
+);
+export const getArchiveRawRows = endpoint(
+  { method: "GET", path: "/api/import-archives/{id}/raw-rows", summary: "管理员逐行查看原始工作簿", pages: ["原始导入档案"], request: "query: sheet_name?, page, page_size", response: "RawImportRows { archive, items, total, page, page_size }", notes: "保留表头、无表头列、原始类型、格式、公式及缓存值。" },
+  (id: string, page = 1, sheetName?: string, signal?: AbortSignal) => request<RawImportRows>(`/api/import-archives/${encodeURIComponent(id)}/raw-rows?page=${page}&page_size=20${sheetName ? `&sheet_name=${encodeURIComponent(sheetName)}` : ""}`, { signal }),
+);
+export const getImportRawRows = endpoint(
+  { method: "GET", path: "/api/imports/{id}/raw-rows", summary: "管理员查看批次原始单元格", pages: ["库存导入", "原始导入档案"], request: "query: sheet_name?, page, page_size", response: "RawImportRows { archive, items, total, page, page_size }", notes: "原始业务字段不进入商品搜索或 AI 上下文。" },
+  (id: string, page = 1, sheetName?: string, signal?: AbortSignal) => request<RawImportRows>(`/api/imports/${encodeURIComponent(id)}/raw-rows?page=${page}&page_size=20${sheetName ? `&sheet_name=${encodeURIComponent(sheetName)}` : ""}`, { signal }),
 );

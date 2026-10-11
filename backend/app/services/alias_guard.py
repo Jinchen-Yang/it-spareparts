@@ -23,6 +23,8 @@ def resolve_pn(database: Session, pn_id: UUID) -> PN:
 
 
 def assert_pn_writable(database: Session, pn: PN) -> None:
+    if not pn.catalog_active:
+        raise HTTPException(409, "该编号仅作为下单 PN 保留，请选择实际收到的商品")
     if pn.merged_into_id is not None:
         target = resolve_pn(database, pn.id)
         raise HTTPException(
