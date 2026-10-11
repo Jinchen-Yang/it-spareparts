@@ -1,0 +1,53 @@
+"""应用配置只从环境变量读取，不读取仓库内的密钥文件。"""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(extra="ignore", hide_input_in_errors=True)
+
+    app_env: Literal["development", "test", "production"] = "development"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    database_url: SecretStr = SecretStr("postgresql+psycopg://shop:shop@localhost:5432/shop")
+
+    # 凭据在对应能力启用时才要求提供；步骤 0 不访问 OSS 或模型服务。
+    oss_endpoint: str = ""
+    oss_bucket: str = ""
+    oss_access_key_id: SecretStr = SecretStr("")
+    oss_access_key_secret: SecretStr = SecretStr("")
+
+    text_model_provider: str = ""
+    text_model_name: str = ""
+    text_model_api_key: SecretStr = SecretStr("")
+    text_model_base_url: str = ""
+    vision_model_provider: str = ""
+    vision_model_name: str = ""
+    vision_model_api_key: SecretStr = SecretStr("")
+    vision_model_base_url: str = ""
+    search_model_provider: str = ""
+    search_model_name: str = ""
+    search_model_api_key: SecretStr = SecretStr("")
+    search_model_base_url: str = ""
+    ai_confidence_threshold: float = Field(default=0.7, ge=0, le=1)
+
+    @field_validator("database_url")
+    @classmethod
+    def validate_database_url(cls, value: SecretStr) -> SecretStr:
+        try:
+            url = make_url(value.get_secret_value())
+        except ArgumentError:
+            raise ValueError("DATABASE_URL 必须是有效的 PostgreSQL 连接串") from None
+        if url.drivername != "postgresql+psycopg" or not url.database:
+            raise ValueError("DATABASE_URL 必须使用 postgresql+psycopg 并指定数据库名")
+        return value
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

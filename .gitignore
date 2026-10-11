@@ -1,0 +1,25 @@
+# 私有配置与凭证
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python 本地环境与测试产物
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 前端本地环境与构建产物
+node_modules/
+dist/
+coverage/
+
+# 工具与系统临时文件
+.tools/
+.DS_Store
+*.log

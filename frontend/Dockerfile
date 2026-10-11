@@ -1,4 +1,4 @@
-# 原型：构建静态文件，用 nginx 托管。docker compose up -d --build 即可。
+# 构建静态前端；通过 nginx 同源代理后端 /api。
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
