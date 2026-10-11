@@ -1,6 +1,7 @@
 """it-spareparts 的两个专用只读 POST 查询；无数据库连接、无任何上游写接口。"""
 
 import argparse
+import re
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -149,17 +150,37 @@ def map_snapshot(snapshot: dict) -> dict:
         "frequency": "频率",
         "rank": "Rank",
         "cache": "缓存",
+        "cache_size": "缓存",
+        "l3_cache": "三级缓存",
+        "cores": "核数",
+        "cpu_cores": "核数",
+        "core_count": "核数",
+        "number_of_cores": "核数",
+        "核心数": "核数",
+        "threads": "线程数",
+        "thread_count": "线程数",
+        "number_of_threads": "线程数",
+        "socket": "插槽",
+        "cpu_socket": "插槽",
+        "socket_type": "插槽",
+        "base_frequency": "主频",
+        "base_clock": "主频",
+        "turbo_frequency": "睿频",
+        "boost_clock": "睿频",
         "part_type": "部件类型",
         "speed": "速度等级"
         if parsed.get("category_major") == "内存"
         or "内存" in str(fields.get("category_major", "")) + str(fields.get("category_minor", ""))
         else "速率",
     }
+    # 仅归一已知参数名的书写差异；未知键及原始 key/value/unit 保持可追溯。
+    spec_names = {re.sub(r"[\s_-]+", "", key).lower(): value for key, value in spec_names.items()}
     for item in snapshot.get("specs", [])[:100]:
         if not isinstance(item, dict) or not isinstance(item.get("key"), str):
             continue
         raw_key = item["key"].strip()[:100]
-        key, value = spec_names.get(raw_key, raw_key), item.get("value")
+        key = spec_names.get(re.sub(r"[\s_-]+", "", raw_key).lower(), raw_key)
+        value = item.get("value")
         if not key or value is None or str(value).strip() == "":
             continue
         unit = str(item.get("unit") or "")[:100]

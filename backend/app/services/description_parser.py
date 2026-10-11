@@ -2,7 +2,7 @@
 
 import re
 
-_PARSER_VERSION = 3
+_PARSER_VERSION = 4
 _OEMS = (
     ("H3C", r"(?<![A-Z0-9])H3C(?![A-Z0-9])|新华三|华三"),
     ("Huawei", r"HUAWEI|华为"),
@@ -154,6 +154,41 @@ def parse_description(raw: str) -> dict:
                 )
             ],
         )
+    elif fields.get("category_major") == "处理器":
+        put(
+            "核数",
+            [
+                int(x)
+                for x in re.findall(
+                    r"(?<![A-Z0-9.])(\d{1,3})\s*(?:CORES?\b|核(?:心)?(?!显))", subject, re.I
+                )
+            ],
+        )
+        put(
+            "线程数",
+            [
+                int(x)
+                for x in re.findall(r"(?<![A-Z0-9.])(\d{1,4})\s*(?:THREADS?\b|线程)", subject, re.I)
+            ],
+        )
+        caches = re.findall(
+            r"(?<![A-Z0-9.])(\d+(?:\.\d+)?)\s*(MB|KB)\s*(?:L3\s*)?(?:CACHE\b|缓存)",
+            subject,
+            re.I,
+        ) + re.findall(r"(?:CACHE\b|缓存)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(MB|KB)\b", subject, re.I)
+        caches += re.findall(r"\d+\s*CORES?\s*/\s*(\d+(?:\.\d+)?)\s*(MB|KB)(?=\s*/)", subject, re.I)
+        put("缓存", [f"{value} {unit.upper()}" for value, unit in caches])
+        for label, expression in (
+            ("主频", r"(?:BASE\s*(?:CLOCK|FREQUENCY)?|主频|基准频率)"),
+            (
+                "睿频",
+                r"(?:MAX\s*TURBO\s*(?:FREQUENCY)?|TURBO\s*(?:FREQUENCY)?|BOOST\s*(?:CLOCK)?|睿频|加速频率)",
+            ),
+        ):
+            readings = re.findall(
+                expression + r"\s*[:：-]?\s*(\d+(?:\.\d+)?)\s*(GHz|MHz)\b", subject, re.I
+            )
+            put(label, [f"{value} {unit.upper()}" for value, unit in readings])
 
     if fields.get("category_major") in {"内存", "硬盘"}:
         capacities = []

@@ -6,7 +6,7 @@ import ProductSearch from "../components/ProductSearch";
 import { suggestPn, type PnSuggestion } from "../api";
 
 vi.mock("../api", () => ({ suggestPn: vi.fn() }));
-const suggestion: PnSuggestion = { id: "received-b", pn_display: "RECEIVED-B", summary: "服务器内存", brand: "H3C", category_major: "内存", specs: { 容量: "32 GB" }, skus: [], ordered_pns: ["ORDER-A", "ORDER-C"], matched_ordered_pns: ["ORDER-A"] };
+const suggestion: PnSuggestion = { id: "received-b", pn_display: "RECEIVED-B", summary: "Server memory", display_summary: "服务器内存", brand: "H3C", category_major: "memory", specs: { capacity: "32 GB" }, skus: [], ordered_pns: ["ORDER-A", "ORDER-C"], matched_ordered_pns: ["ORDER-A"] };
 function Harness({ search = vi.fn(), select = vi.fn() }: { search?: (value: string) => void; select?: (pn: PnSuggestion) => void }) {
   const [value, setValue] = useState("");
   return <ProductSearch value={value} onChange={setValue} onSearch={search} onSelect={select} />;
@@ -24,6 +24,8 @@ it("输入停止 200ms 后同时更新查询和联想，辅助 PN 命中可用�
   expect(search).toHaveBeenCalledWith("ORDER-A");
   expect(suggestPn).toHaveBeenCalledWith("ORDER-A", expect.any(AbortSignal));
   expect(screen.getByRole("option").textContent).toContain("服务器内存");
+  expect(screen.getByRole("option").textContent).toContain("容量：32 GB");
+  expect(screen.getByRole("option").textContent).not.toContain("Server memory");
   expect(screen.getByText("匹配下单 PN：ORDER-A")).toBeTruthy();
   fireEvent.keyDown(screen.getByRole("combobox"), { key: "ArrowDown" });
   expect(screen.getByRole("option").getAttribute("aria-selected")).toBe("true");

@@ -4,7 +4,7 @@ import { PlusOutlined, SearchOutlined } from "@ant-design/icons";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { createPn, getPn, listPn, type FillStatus, type PageResult, type Pn, type PnQuery } from "../api";
 import ProductSearch from "../components/ProductSearch";
-import { shortSpecs } from "../components/productValues";
+import { categoryLabel, shortSpecs } from "../components/productValues";
 import PnStatus, { fillStatusLabels } from "../components/PnStatus";
 import RequestError from "../components/RequestError";
 import ImageThumbnail from "../components/ImageThumbnail";
@@ -154,7 +154,7 @@ export default function ProductListPage({ mobile = false }: { mobile?: boolean }
           <Form.Item className="filter-actions"><Space><Button htmlType="submit" type="primary" icon={<SearchOutlined aria-hidden="true" />}>查询</Button><Button onClick={() => { form.resetFields(); setParams(mobile ? { grade } : {}); }}>重置</Button></Space></Form.Item>
         </Form>
       </Card>
-      {!mobile && <div className="pn-upload-guidance"><span>JPEG、PNG、WebP · 单张不超过 20 MB · 可连续往不同 PN 拖入多张照片</span><Link to="/upload">混合文件按名称归类</Link></div>}
+      <div className="pn-upload-guidance"><span>JPEG、PNG、WebP · 单张不超过 20 MB · 每次最多 10 张，可分次追加</span>{!mobile && <Link to="/upload">混合文件按名称归类</Link>}</div>
       {hasUnfinishedUploads && <Alert className="form-alert" type="info" showIcon message="照片正在本页处理，筛选和翻页不影响上传。离开本页后，未完成的照片需要重新选择。" />}
       {thumbnailWaiting && <Alert className="form-alert" type="info" showIcon message="图片已经归档，部分缩略图仍在处理中。" action={<Button size="small" onClick={() => setThumbnailAttempt((value) => value + 1)}>刷新缩略图状态</Button>} />}
       {error && <RequestError message={error} retry={() => setAttempt((value) => value + 1)} />}
@@ -170,10 +170,10 @@ export default function ProductListPage({ mobile = false }: { mobile?: boolean }
                 {!mobile && <div className="product-list-columns" aria-hidden="true"><span>商品 PN / 描述</span><span>品类</span><span>补全状态</span><span>好件库存</span><span>坏件库存</span></div>}
                 <ul>
                   {data.items.map((pn) => (
-                    <PnDropUpload key={pn.id} pn={pn} enabled={!mobile} items={uploads.filter((item) => item.pn.id === pn.id)} actions={uploadActions} add={(target, files) => uploadQueue.current?.add(target, files)}>
+                    <PnDropUpload key={pn.id} pn={pn} enabled={pn.catalog_active !== false} mobile={mobile} items={uploads.filter((item) => item.pn.id === pn.id)} actions={uploadActions} add={(target, files) => uploadQueue.current?.add(target, files)}>
                       <div className="product-row">
-                        <div className="product-identity"><div className="product-thumbnail"><ImageThumbnail image={pn.main_image} alt={`${pn.pn_display} 通用主图`} emptyLabel={pn.has_image ? "暂无通用图" : "暂无图片"} /></div><div className="product-identity-text"><Link to={`${productPath}/${pn.id}${mobile ? `?grade=${grade}` : ""}`} className="pn-text" aria-label={`查看 ${pn.pn_display}`} draggable={false}><strong>{pn.pn_display}</strong></Link><span className="product-summary">{pn.summary || "描述待补充"}</span><span>{[pn.brand || "品牌待填", shortSpecs(pn.specs)].filter(Boolean).join(" · ")}</span>{!!pn.ordered_pns?.length && <span className="product-ordered-pns">下单 PN：{pn.ordered_pns.join("、")}</span>}{!!pn.matched_ordered_pns?.length && <span>匹配下单 PN：{pn.matched_ordered_pns.join("、")}</span>}</div></div>
-                        <span className="product-category">{[pn.category_major, pn.category_minor].filter(Boolean).join(" / ") || "品类待填"}</span>
+                        <div className="product-identity"><div className="product-thumbnail"><ImageThumbnail image={pn.main_image} alt={`${pn.pn_display} 通用主图`} emptyLabel={pn.has_image ? "暂无通用图" : "暂无图片"} /></div><div className="product-identity-text"><Link to={`${productPath}/${pn.id}${mobile ? `?grade=${grade}` : ""}`} className="pn-text" aria-label={`查看 ${pn.pn_display}`} draggable={false}><strong>{pn.pn_display}</strong></Link><span className="product-summary">{pn.display_summary || pn.summary || "描述待补充"}</span><span>{[pn.brand || "品牌待填", shortSpecs(pn.specs)].filter(Boolean).join(" · ")}</span>{!!pn.ordered_pns?.length && <span className="product-ordered-pns">下单 PN：{pn.ordered_pns.join("、")}</span>}{!!pn.matched_ordered_pns?.length && <span>匹配下单 PN：{pn.matched_ordered_pns.join("、")}</span>}</div></div>
+                        <span className="product-category">{[pn.category_major, pn.category_minor].map(categoryLabel).filter(Boolean).join(" / ") || "品类待填"}</span>
                         <div className="product-tags"><PnStatus status={pn.fill_status} />{!pn.has_image && <Tag>缺图</Tag>}</div>
                         {(!mobile || grade === "good") && <div className="product-quantity"><span className="mobile-label">好件库存</span><strong>{pn.skus.find((sku) => sku.grade === "good")?.qty_on_hand ?? 0}</strong></div>}
                         {(!mobile || grade === "bad") && <div className="product-quantity"><span className="mobile-label">坏件库存</span><strong>{pn.skus.find((sku) => sku.grade === "bad")?.qty_on_hand ?? 0}</strong></div>}

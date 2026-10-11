@@ -105,6 +105,39 @@ describe("登录与 PN 商品", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   }, 60_000);
 
+  it("中文参数与品类只影响显示，修改核数仍按原键增量保存", async () => {
+    window.history.replaceState({}, "", "/pn/pn-1");
+    const englishProduct = { ...product, category_major: "processor", category_minor: "server processor", summary: "Original processor description", display_summary: "服务器处理器 32核", specs: { cores: 32, interface: "PCIe 4.0", platform: "server" } };
+    let savedBody: Record<string, unknown> | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (input === "/api/auth/me") return session();
+      if (input === "/api/pn/pn-1" && init?.method === "GET") return json(englishProduct);
+      if (input === "/api/pn/pn-1" && init?.method === "PATCH") {
+        savedBody = JSON.parse(String(init.body));
+        return json({ ...englishProduct, specs: { ...englishProduct.specs, cores: 64 } });
+      }
+      throw new Error(`未登记请求：${input}`);
+    }));
+    renderApp();
+    expect(await screen.findByText("服务器处理器 32核")).toBeTruthy();
+    expect(screen.getByText("32核")).toBeTruthy();
+    expect(screen.getByText("PCIe 4.0")).toBeTruthy();
+    expect(screen.getByText("查看原始简介")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "编辑商品资料" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑商品资料" });
+    expect((within(dialog).getByLabelText("品类大类") as HTMLInputElement).value).toBe("处理器");
+    expect((within(dialog).getByLabelText("品类小类") as HTMLInputElement).value).toBe("服务器处理器");
+    expect((within(dialog).getByLabelText("商品简介") as HTMLInputElement).value).toBe(englishProduct.summary);
+    const names = within(dialog).getAllByLabelText("参数名") as HTMLInputElement[];
+    const values = within(dialog).getAllByLabelText("参数值") as HTMLInputElement[];
+    expect(names.map((input) => input.value)).toEqual(["核数", "接口", "适用平台"]);
+    expect(values.map((input) => input.value)).toEqual(["32", "PCIe 4.0", "服务器"]);
+    fireEvent.change(values[0], { target: { value: "64" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存资料" }));
+    await screen.findByText("商品资料已保存，状态为已确认。");
+    expect(savedBody).toEqual({ specs_patch: { cores: 64 } });
+  }, 30_000);
+
   it("退出失败即隐藏商品，重试成功后留在登录页", async () => {
     let logoutAttempts = 0;
     const fetchStub = vi.fn(async (input: RequestInfo | URL) => {

@@ -30,6 +30,20 @@ beforeEach(() => {
 afterEach(() => { queues.splice(0).forEach((queue) => queue.dispose()); vi.unstubAllGlobals(); vi.resetAllMocks(); });
 
 describe("直接拖入 PN 的照片队列", () => {
+  it("单次超过10张整批拒绝，10张成功后仍可追加", async () => {
+    const state = create();
+    const files = Array.from({ length: 11 }, (_, index) => selected(`${index}.jpg`));
+    expect(() => state.queue.add(pnA, files)).toThrow("每次最多上传 10 张图片，本次未上传");
+    expect(state.items()).toEqual([]);
+    expect(signUpload).not.toHaveBeenCalled();
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    state.queue.add(pnA, files.slice(0, 10));
+    await waitFor(() => expect(state.registered).toHaveBeenCalledTimes(10));
+    state.queue.add(pnA, files.slice(10));
+    await waitFor(() => expect(state.registered).toHaveBeenCalledTimes(11));
+    expect(state.items()).toHaveLength(11);
+  });
+
   it("立即预览并固定投放PN，不读取文件名归类，最多三个并发且允许连续加入其他PN", async () => {
     const completions: (() => void)[] = [];
     vi.mocked(uploadToOss).mockImplementation((_file, _ticket, _signal, progress) => new Promise<void>((resolve) => { progress?.(43); completions.push(resolve); }));

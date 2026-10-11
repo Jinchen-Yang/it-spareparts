@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     itsp_catalog_token: SecretStr = SecretStr("")
     itsp_catalog_refresh_hours: int = Field(default=24, ge=1, le=168)
     ai_paused: bool = False
+    # 每个研究任务的模型请求串行执行；同库只允许一个 research worker。
+    ai_worker_concurrency: int = Field(default=10, ge=1, le=10)
 
     ai_confidence_threshold: float = Field(default=0.7, ge=0, le=1)
 

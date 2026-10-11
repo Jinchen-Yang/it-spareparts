@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, Descriptions, Table, Typography } from "antd";
 import { getPnReceipts, getPnSources, type FieldSource, type PnReceipt, type PnReceipts, type PnSources } from "../api";
-import { displayValue } from "./productValues";
+import { categoryLabel, displayValue, parameterLabel, parameterValue, unitLabel } from "./productValues";
 
 const fieldLabels: Record<string, string> = { brand: "品牌", manufacturer: "制造商", category_major: "品类大类", category_minor: "品类小类", summary: "简介", specs: "参数" };
 const sourceLabels: Record<string, string> = { manual: "人工", human: "人工", itsp: "it-spareparts", excel: "Excel", ai: "AI" };
-const labelField = (key: string) => key.startsWith("specs.") ? `参数 · ${key.slice(6)}` : fieldLabels[key] || (key === "itsp_match" ? "上游 PN 匹配" : key);
+const labelField = (key: string) => key.startsWith("specs.") ? `参数 · ${parameterLabel(key.slice(6))}` : fieldLabels[key] || (key === "itsp_match" ? "上游 PN 匹配" : key);
+const fieldValue = (key: string, value: unknown) => key.startsWith("specs.") ? parameterValue(key.slice(6), value) : key.startsWith("category_") ? categoryLabel(displayValue(value)) : displayValue(value);
 const matchLabels: Record<string, string> = { exact: "精确匹配", not_found: "未找到相同 PN", ambiguous: "匹配存在歧义", alias: "仅别名匹配，待确认", merged: "上游已合并，待确认", mismatch: "编号不一致", needs_review: "上游待复核", inactive: "上游资料已停用" };
 function sourceValue(value: FieldSource): string {
   const source = sourceLabels[value.source] || (value.source === "legacy" ? "历史资料" : value.source);
-  return [source, value.unit ? `单位：${value.unit}` : "", value.upstream_source ? `上游来源：${value.upstream_source}` : ""].filter(Boolean).join(" · ");
+  return [source, value.unit ? `单位：${unitLabel(value.unit)}` : "", value.upstream_source ? `上游来源：${value.upstream_source}` : ""].filter(Boolean).join(" · ");
 }
 
 export default function ProductProvenance({ pnId, revision }: { pnId: string; revision: string }) {
@@ -35,7 +36,7 @@ export default function ProductProvenance({ pnId, revision }: { pnId: string; re
     {error && <Alert type="warning" showIcon message="部分来源明细未加载，请刷新重试。" />}
     {sources && <>
       <Descriptions title="字段来源" size="small" column={2} items={Object.entries(sources.field_sources || {}).map(([key, value]) => ({ key, label: labelField(key), children: sourceValue(value) }))} />
-      {!!Object.keys(sources.source_conflicts || {}).length && <Alert className="form-alert" type="warning" showIcon message="部分资料存在冲突，待人工核对" description={<ul>{Object.entries(sources.source_conflicts).map(([key, value]) => <li key={key}>{labelField(key)}：{value.map((item) => item.status ? matchLabels[item.status] || "待确认" : `${displayValue(item.value)}${item.count ? `（${item.count} 行）` : ""}`).join("；")}</li>)}</ul>} />}
+      {!!Object.keys(sources.source_conflicts || {}).length && <Alert className="form-alert" type="warning" showIcon message="部分资料存在冲突，待人工核对" description={<ul>{Object.entries(sources.source_conflicts).map(([key, value]) => <li key={key}>{labelField(key)}：{value.map((item) => item.status ? matchLabels[item.status] || "待确认" : `${fieldValue(key, item.value)}${item.count ? `（${item.count} 行）` : ""}`).join("；")}</li>)}</ul>} />}
       {sources.itsp_snapshot?.status && <Typography.Paragraph type="secondary">it-spareparts：{matchLabels[sources.itsp_snapshot.status] || "待确认"}{sources.itsp_snapshot.checked_at ? ` · 核对时间 ${new Date(sources.itsp_snapshot.checked_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}（北京）` : ""}</Typography.Paragraph>}
       <Typography.Title level={3} className="section-title">Excel 辅助描述</Typography.Title>
       {sources.excel_descriptions?.length ? <ul className="excel-descriptions">{sources.excel_descriptions.map((value, index) => <li key={index}>

@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import PN, SKU, ImportBatch, ImportRow
+from app.services.catalog_display import catalog_search_text
 from app.services.description_parser import parse_description
 from app.services.pn import normalize_pn
 
@@ -202,6 +203,7 @@ def refresh_search_text(pn: PN) -> None:
     fragments = [pn.pn_display, pn.pn_norm, *(pn.ordered_pns or [])]
     fragments.extend(str(getattr(pn, key) or "") for key in CATALOG_FIELDS)
     fragments.extend(f"{key} {value}" for key, value in (pn.specs or {}).items())
+    fragments.append(catalog_search_text(pn))
     fragments.extend(item["description"] for item in (pn.excel_descriptions or []))
     pn.search_text = " ".join(fragments)
 

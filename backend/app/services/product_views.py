@@ -2,6 +2,7 @@
 
 from app.models import PN
 from app.schemas import PnDetail, PnResponse
+from app.services.catalog_display import display_summary
 from app.services.gallery import serialize_image
 from app.services.storage import Storage
 
@@ -13,6 +14,7 @@ def serialize_pn(pn: PN, storage: Storage, *, detail: bool = True) -> PnResponse
     )
     main = next((image for image in gallery if not image.is_defect), None)
     base = PnResponse.model_validate(pn)
+    base.display_summary = display_summary(pn)
     base.main_image = serialize_image(main, storage) if main else None
     if not detail:
         return base

@@ -51,6 +51,7 @@ export interface Pn {
   category_major: string | null;
   category_minor: string | null;
   summary: string | null;
+  display_summary?: string | null;
   specs: Record<string, unknown>;
   has_image: boolean;
   main_image: PnImage | null;
@@ -82,7 +83,7 @@ export interface PnUpdate {
   skus?: { grade: Grade; title?: string; description?: string }[];
 }
 
-export type PnSuggestion = Pick<Pn, "id" | "pn_display" | "summary" | "brand" | "manufacturer" | "ordered_pns" | "matched_ordered_pns" | "category_major" | "specs" | "skus">;
+export type PnSuggestion = Pick<Pn, "id" | "pn_display" | "summary" | "display_summary" | "brand" | "manufacturer" | "ordered_pns" | "matched_ordered_pns" | "category_major" | "specs" | "skus">;
 export interface FieldSource { source: string; value: unknown; part_id?: number; checked_at?: string; raw_key?: string; raw_value?: string; unit?: string; upstream_source?: string }
 export interface ExcelDescription { description: string; parsed: { fields: Record<string, unknown>; conflicts: Record<string, unknown>; unparsed: string[] }; sources: { batch_id: string; row_number: number; sheet: string; ordered_pn: string; received_pn: string }[] }
 export interface PnSources {

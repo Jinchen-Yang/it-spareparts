@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Input } from "antd";
 import { suggestPn, type PnSuggestion } from "../api";
-import { shortSpecs } from "./productValues";
+import { categoryLabel, shortSpecs } from "./productValues";
 
 interface Props {
   id?: string;
@@ -73,8 +73,8 @@ export default function ProductSearch({ id, value = "", onChange, onSearch, onSe
     {expanded && <div className="product-suggestions">
       <ul id={listId} role="listbox" aria-label="商品搜索建议">
         {items.map((pn, index) => <li key={pn.id} id={`${listId}-${index}`} role="option" aria-selected={active === index} onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => select(pn)}>
-          <strong>{pn.pn_display}</strong><span>{pn.summary || "描述待补充"}</span>
-          <small>{[pn.brand, pn.category_major, shortSpecs(pn.specs)].filter(Boolean).join(" · ")}</small>
+          <strong>{pn.pn_display}</strong><span>{pn.display_summary || pn.summary || "描述待补充"}</span>
+          <small>{[pn.brand, categoryLabel(pn.category_major), shortSpecs(pn.specs)].filter(Boolean).join(" · ")}</small>
           {!!pn.matched_ordered_pns?.length && <small>匹配下单 PN：{pn.matched_ordered_pns.join("、")}</small>}
         </li>)}
       </ul>

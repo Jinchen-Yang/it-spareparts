@@ -22,7 +22,7 @@ from app.agents.worker import run_once as execute_once
 from app.models import PN, SKU, AgentJob, AgentRun, now_utc
 from app.services.catalog import research_context
 
-SOURCE = "https://example.com/product"
+SOURCE = "https://example.com/products/AI-PN-123"
 
 
 class NoImages:
@@ -151,6 +151,28 @@ def test_worker_applies_each_field_and_keeps_initial_human_brand(login_client, p
     assert run["result"]["missing_image"] is True
     assert run["result"]["applied_fields"] == ["good_title"]
     assert client.get(f"/api/agent-runs/{run['id']}").status_code == 200
+
+
+def test_zero_valid_sources_fail_the_attempt_and_keep_retry_budget(login_client, postgres_database):
+    pn_id = create(login_client())
+
+    class EmptySearch(RecordedResearch):
+        async def search(self, pn):
+            return SearchResult(provider="recorded", model="empty")
+
+        async def analyze(self, pn, evidence):
+            raise AssertionError("没有来源不得生成资料")
+
+    assert run_once(postgres_database.sessions, EmptySearch())
+    with postgres_database.sessions() as session:
+        job = session.scalar(select(AgentJob).where(AgentJob.pn_id == pn_id))
+        run = session.scalar(select(AgentRun).where(AgentRun.pn_id == pn_id))
+        pn = session.get(PN, pn_id)
+        assert job.status == "queued" and job.attempts == 1
+        assert run.status == "failed" and "未包含可追溯" in run.error
+        assert run.steps[-1]["node"] == "classify"
+        assert not pn.brand and not pn.summary
+        assert all(not sku.title and not sku.description for sku in pn.skus)
 
 
 def test_human_edit_during_model_call_wins_without_blocking_other_fields(

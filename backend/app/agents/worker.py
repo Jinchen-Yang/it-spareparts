@@ -4,12 +4,14 @@ import argparse
 import asyncio
 import logging
 import signal
-from contextlib import suppress
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from threading import Event
 from time import monotonic
 from uuid import UUID
 
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.agents.adapters import create_research
@@ -24,7 +26,7 @@ from app.agents.jobs import (
 )
 from app.config import get_settings
 from app.db import Database
-from app.models import PN, AgentRun
+from app.models import AgentJob
 from app.services.catalog import research_context
 from app.services.itsp_catalog import sync_catalog
 
@@ -38,11 +40,60 @@ NODE_ORDER = [
     "find_images",
     "score",
 ]
+WORKER_LOCK_KEY = 0x495453484F504149
+HEARTBEAT_SECONDS = 30
+
+
+class WorkerOwnershipError(RuntimeError):
+    """同一数据库只有一个研究任务池，避免进程数叠加模型并发。"""
+
+
+@contextmanager
+def research_worker_lock(database):
+    with database.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        acquired = connection.scalar(
+            text("SELECT pg_try_advisory_lock(:key)"), {"key": WORKER_LOCK_KEY}
+        )
+        if not acquired:
+            raise WorkerOwnershipError("已有 AI research worker 运行，拒绝启动第二个任务池")
+        try:
+            owner_pid = connection.scalar(text("SELECT pg_backend_pid()"))
+            # 旧进程锁连接中断后，已有模型调用可能仍在收尾；租约到期前不叠加新任务池。
+            with database.sessions() as session:
+                live_claim = session.scalar(
+                    select(AgentJob.id)
+                    .where(
+                        AgentJob.kind == "research",
+                        AgentJob.status == "running",
+                        AgentJob.locked_until > func.now(),
+                    )
+                    .limit(1)
+                )
+            if live_claim is not None:
+                raise WorkerOwnershipError("仍有未到期的研究任务，请等待旧进程收尾或租约到期")
+
+            def verify_owner():
+                try:
+                    if (
+                        connection.invalidated
+                        or connection.scalar(text("SELECT pg_backend_pid()")) != owner_pid
+                    ):
+                        raise WorkerOwnershipError("AI worker 数据库锁已失效，停止领取任务")
+                except SQLAlchemyError:
+                    raise WorkerOwnershipError("AI worker 数据库锁连接中断，停止领取任务") from None
+
+            yield verify_owner
+        finally:
+            if not connection.invalidated:
+                with suppress(SQLAlchemyError):
+                    connection.execute(
+                        text("SELECT pg_advisory_unlock(:key)"), {"key": WORKER_LOCK_KEY}
+                    )
 
 
 async def _heartbeat(sessions, claim):
     while True:
-        await asyncio.sleep(30)
+        await asyncio.sleep(HEARTBEAT_SECONDS)
 
         def renew():
             with sessions.begin() as session:
@@ -52,19 +103,23 @@ async def _heartbeat(sessions, claim):
             return
 
 
-async def process_claim(sessions, claim, adapter, image_importer=None):
-    with sessions.begin() as session:
-        pn = session.get(PN, claim.pn_id)
-        run = session.get(AgentRun, claim.run_id)
-        context = research_context(pn)
-        run.snapshot = {**run.snapshot, "catalog": context}
-        state = {"pn": pn.pn_display, "threshold": run.threshold}
-        if hasattr(adapter, "with_context"):
-            adapter = adapter.with_context(context)
+async def process_claim(sessions, claim, adapter, image_importer=None, *, settings=None):
     heartbeat = asyncio.create_task(_heartbeat(sessions, claim))
     failed_node = "search"
     try:
         async with asyncio.timeout(600):
+            if settings is not None:
+                await asyncio.to_thread(sync_catalog, sessions, settings, pn_ids=[claim.pn_id])
+            with sessions.begin() as session:
+                owned = owned_research(session, claim)
+                if owned is None:
+                    return
+                pn, _, run = owned
+                context = research_context(pn)
+                run.snapshot = {**run.snapshot, "catalog": context}
+                state = {"pn": pn.pn_display, "threshold": run.threshold}
+                if hasattr(adapter, "with_context"):
+                    adapter = adapter.with_context(context)
             async for update in build_graph(adapter, image_importer).astream(
                 state, stream_mode="updates"
             ):
@@ -172,10 +227,98 @@ def run_once(
         claim = claim_research(session, threshold, pn_ids=pn_ids)
     if claim is None:
         return False
-    if settings is not None:
-        sync_catalog(sessions, settings, pn_ids=[claim.pn_id])
-    asyncio.run(process_claim(sessions, claim, adapter, image_importer))
+    execute_claim(sessions, claim, adapter, image_importer, settings=settings)
     return True
+
+
+def execute_claim(sessions, claim, adapter, image_importer=None, *, settings=None):
+    asyncio.run(process_claim(sessions, claim, adapter, image_importer, settings=settings))
+
+
+def run_worker(
+    database,
+    adapter,
+    settings,
+    *,
+    image_importer=None,
+    stopping=None,
+    pn_ids=None,
+    maximum=None,
+    once=False,
+    pause_file=None,
+):
+    """最多保留 N 个已领取任务，无预取队列；尝试数在领取时计入预算。"""
+    stopping = stopping if stopping is not None else Event()
+    concurrency = 1 if once else settings.ai_worker_concurrency
+    maximum = 1 if once else maximum
+    if maximum is not None and maximum < 1:
+        raise ValueError("maximum 必须大于 0")
+    attempted, last_sync = 0, 0.0
+    futures = set()
+    with research_worker_lock(database) as verify_owner:
+        with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="research") as pool:
+            logger.info("AI 补全 worker 已启动（单进程，最多 %s 个并发任务）", concurrency)
+            try:
+                while not stopping.is_set():
+                    finished = {future for future in futures if future.done()}
+                    futures.difference_update(finished)
+                    for future in finished:
+                        try:
+                            future.result()
+                        except Exception:
+                            logger.warning("AI 任务处理异常，未完成任务按租约与重试预算恢复")
+                    verify_owner()
+                    if settings.ai_paused or (pause_file and pause_file.exists()):
+                        if maximum is not None:
+                            break
+                        stopping.wait(1)
+                        continue
+                    if maximum is not None and attempted >= maximum:
+                        break
+                    if len(futures) >= concurrency:
+                        wait(futures, timeout=0.5, return_when=FIRST_COMPLETED)
+                        continue
+                    try:
+                        if monotonic() - last_sync > 60:
+                            sync_catalog(database.sessions, settings, pn_ids=pn_ids)
+                            last_sync = monotonic()
+                        # 同步期间可能收到暂停信号，不再领取下一个任务。
+                        if stopping.is_set() or (pause_file and pause_file.exists()):
+                            continue
+                        # 上游同步可能长时间阻塞；领取前再次确认进程锁仍属于本连接。
+                        verify_owner()
+                        with database.sessions.begin() as session:
+                            claim = claim_research(
+                                session, settings.ai_confidence_threshold, pn_ids=pn_ids
+                            )
+                    except SQLAlchemyError:
+                        logger.warning("AI 队列暂不可用，稍后重试")
+                        stopping.wait(1)
+                        continue
+                    if claim is None:
+                        if maximum is not None and not futures:
+                            break
+                        stopping.wait(0.5)
+                        continue
+                    attempted += 1
+                    futures.add(
+                        pool.submit(
+                            execute_claim,
+                            database.sessions,
+                            claim,
+                            adapter,
+                            image_importer,
+                            settings=settings,
+                        )
+                    )
+            finally:
+                # 暂停/退出只停止领取；在途任务保持续租和分阶段提交，完成后才释放进程锁。
+                for future in futures:
+                    try:
+                        future.result()
+                    except Exception:
+                        logger.warning("AI 任务处理异常，未完成任务按租约与重试预算恢复")
+    return attempted
 
 
 def main():
@@ -183,7 +326,7 @@ def main():
     from app.services.cloud_images import create_cloud_images
     from app.services.storage import create_storage
 
-    parser = argparse.ArgumentParser(description="单进程串行执行 AI 商品补全")
+    parser = argparse.ArgumentParser(description="单进程有界并发执行 AI 商品补全")
     parser.add_argument("--pn-id", type=UUID, action="append", help="仅处理指定 PN，可重复")
     parser.add_argument("--max-jobs", type=int, help="本次最多执行的任务尝试数")
     parser.add_argument("--once", action="store_true", help="最多执行一次，然后退出")
@@ -205,39 +348,21 @@ def main():
         database.sessions, cloud, storage, HTTPWatermarkInspector(settings)
     )
     adapter = create_research(settings)
-    logger.info("AI 补全 worker 已启动（串行领取）")
-    completed, last_sync = 0, 0.0
-    maximum = 1 if args.once else args.max_jobs
     try:
-        while not stopping.is_set():
-            if settings.ai_paused or (args.pause_file and args.pause_file.exists()):
-                if args.once or maximum:
-                    break
-                stopping.wait(1)
-                continue
-            if maximum is not None and completed >= maximum:
-                break
-            try:
-                if monotonic() - last_sync > 60:
-                    sync_catalog(database.sessions, settings, pn_ids=args.pn_id)
-                    last_sync = monotonic()
-                worked = run_once(
-                    database.sessions,
-                    adapter,
-                    threshold=settings.ai_confidence_threshold,
-                    image_importer=importer,
-                    pn_ids=args.pn_id,
-                    settings=settings,
-                )
-            except SQLAlchemyError:
-                logger.warning("AI 队列暂不可用，稍后重试")
-                worked = False
-            if worked:
-                completed += 1
-            elif args.once or maximum is not None:
-                break
-            else:
-                stopping.wait(1)
+        run_worker(
+            database,
+            adapter,
+            settings,
+            image_importer=importer,
+            stopping=stopping,
+            pn_ids=args.pn_id,
+            maximum=args.max_jobs,
+            once=args.once,
+            pause_file=args.pause_file,
+        )
+    except WorkerOwnershipError as error:
+        logger.error("%s", error)
+        raise SystemExit(1) from None
     finally:
         database.dispose()
 

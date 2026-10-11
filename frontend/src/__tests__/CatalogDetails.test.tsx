@@ -47,11 +47,13 @@ it("列表输入后自动查询并显示描述和辅助 PN；保留完整参数�
   const mock = vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input);
     if (path.startsWith("/api/pn/suggest")) return json({ query: "DDR4 32GB", items: [] });
-    return json({ items: [{ ...product, summary: "服务器内存 32GB", ordered_pns: ["ORDER-A", "ORDER-C"], specs: { 代际: "DDR4", 容量: "32 GB" } }], total: 1 });
+    return json({ items: [{ ...product, summary: "Server memory 32GB", display_summary: "服务器内存 32GB", category_major: "memory", ordered_pns: ["ORDER-A", "ORDER-C"], specs: { generation: "DDR4", capacity: "32 GB", interface: "SAS" } }], total: 1 });
   });
   vi.stubGlobal("fetch", mock);
   render(view(<MemoryRouter initialEntries={["/pn"]}><ProductListPage /></MemoryRouter>));
   expect(await screen.findByText("服务器内存 32GB")).toBeTruthy();
+  expect(screen.queryByText("Server memory 32GB")).toBeNull();
+  expect(screen.getByText(/容量：32 GB · 接口：SAS · 代际：DDR4/)).toBeTruthy();
   expect(screen.getByText("下单 PN：ORDER-A、ORDER-C")).toBeTruthy();
   fireEvent.change(screen.getByRole("combobox", { name: "搜索商品" }), { target: { value: "DDR4 32GB" } });
   await screen.findByText("服务器内存 32GB");

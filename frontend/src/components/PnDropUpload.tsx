@@ -4,6 +4,7 @@ import { UploadOutlined } from "@ant-design/icons";
 import type { MatchedPn } from "../api/uploads";
 import { collectDroppedFiles, type SelectedFile } from "../uploads/collectFiles";
 import { canCancelUpload, isUploading, type PnUploadItem } from "../uploads/PnUploadQueue";
+import { IMAGE_SELECTION_LIMIT_MESSAGE, MAX_IMAGES_PER_SELECTION } from "../uploads/uploadLimits";
 
 export interface UploadActions {
   retry: (id: number) => void;
@@ -48,13 +49,19 @@ export function PnUploadStrip({ items, actions }: { items: PnUploadItem[]; actio
 }
 
 /** 整条 PN 都是投放目标；选择按钮只作为键盘操作的辅助入口。 */
-export default function PnDropUpload({ pn, children, items, add, actions, enabled = true }: { pn: MatchedPn; children: React.ReactNode; items: PnUploadItem[]; add: (pn: MatchedPn, files: SelectedFile[]) => void; actions: UploadActions; enabled?: boolean }) {
+export default function PnDropUpload({ pn, children, items, add, actions, enabled = true, mobile = false }: { pn: MatchedPn; children: React.ReactNode; items: PnUploadItem[]; add: (pn: MatchedPn, files: SelectedFile[]) => void; actions: UploadActions; enabled?: boolean; mobile?: boolean }) {
   const [active, setActive] = useState(false);
   const [issues, setIssues] = useState<string[]>([]);
   const input = useRef<HTMLInputElement>(null);
   const collecting = useRef(new Set<AbortController>());
   const dragDepth = useRef(0);
   useEffect(() => () => { for (const controller of collecting.current) controller.abort(); }, []);
+
+  function addSelection(files: SelectedFile[]) {
+    if (files.length > MAX_IMAGES_PER_SELECTION) { setIssues([IMAGE_SELECTION_LIMIT_MESSAGE]); return; }
+    setIssues([]);
+    if (files.length) add(pn, files);
+  }
 
   async function drop(event: DragEvent<HTMLLIElement>) {
     event.preventDefault(); event.stopPropagation();
@@ -63,13 +70,24 @@ export default function PnDropUpload({ pn, children, items, add, actions, enable
     const controller = new AbortController();
     collecting.current.add(controller);
     const files: SelectedFile[] = [];
+    const readIssues: string[] = [];
+    setIssues([]);
     try {
       await collectDroppedFiles(event.dataTransfer, {
         signal: controller.signal,
-        onFile: (file) => files.push(file),
-        onIssue: (issue) => setIssues((values) => [...values, `${issue.relativePath}：${issue.message}`]),
+        onFile: (file) => {
+          files.push(file);
+          if (files.length > MAX_IMAGES_PER_SELECTION) {
+            setIssues([IMAGE_SELECTION_LIMIT_MESSAGE]);
+            controller.abort();
+          }
+        },
+        onIssue: (issue) => readIssues.push(`${issue.relativePath}：${issue.message}`),
       });
-      if (!controller.signal.aborted) add(pn, files);
+      if (!controller.signal.aborted) {
+        if (readIssues.length) setIssues([...readIssues, "本次未上传，请重新选择可读取的图片。"]);
+        else addSelection(files);
+      }
     } catch (error) {
       if (!controller.signal.aborted) setIssues((values) => [...values, error instanceof Error ? error.message : "文件读取失败，请重试。"]);
     } finally { collecting.current.delete(controller); }
@@ -82,8 +100,8 @@ export default function PnDropUpload({ pn, children, items, add, actions, enable
     onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setActive(false); }} onDrop={(event) => void drop(event)}>
     {children}
     <div className="pn-drop-content">
-      <div className="pn-drop-hint"><UploadOutlined aria-hidden="true" /><span>{active ? `松开，上传到 ${pn.pn_display}` : "把照片拖到这一行，自动加入此 PN 图集"}</span><Button size="small" onClick={() => input.current?.click()} aria-label={`为 ${pn.pn_display} 选择图片`}>选择图片</Button></div>
-      <input ref={input} type="file" multiple hidden accept="image/jpeg,image/png,image/webp" aria-label={`${pn.pn_display} 图片文件`} onChange={(event) => { const files = Array.from(event.currentTarget.files || [], (file) => ({ file, relativePath: file.name })); event.currentTarget.value = ""; add(pn, files); }} />
+      <div className="pn-drop-hint"><UploadOutlined aria-hidden="true" /><span>{active ? `松开，上传到 ${pn.pn_display}` : mobile ? "选择照片，直接加入此 PN 图集 · 每次最多 10 张" : "把照片拖到此商品卡片，自动加入此 PN 图集 · 每次最多 10 张"}</span><Button size={mobile ? "middle" : "small"} onClick={() => input.current?.click()} aria-label={`为 ${pn.pn_display} 选择图片`}>选择图片</Button></div>
+      <input ref={input} type="file" multiple hidden accept="image/jpeg,image/png,image/webp" aria-label={`${pn.pn_display} 图片文件`} onChange={(event) => { const files = Array.from(event.currentTarget.files || [], (file) => ({ file, relativePath: file.name })); event.currentTarget.value = ""; addSelection(files); }} />
       {items.length > 0 && <PnUploadStrip items={items} actions={actions} />}
       {issues.length > 0 && <div className="pn-upload-error" role="alert">{issues.join("；")}<Button size="small" type="text" onClick={() => setIssues([])}>收起提示</Button></div>}
     </div>

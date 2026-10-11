@@ -10,6 +10,7 @@ from app.agents.contracts import (
     Evidence,
     FieldProposal,
     ImageProposal,
+    ResearchError,
     SearchResult,
 )
 from app.agents.graph import ResearchNodes, build_graph
@@ -74,8 +75,8 @@ def test_no_search_evidence_does_not_trigger_hallucinated_analysis():
         async def analyze(self, pn, evidence):
             raise AssertionError("空证据不能触发资料生成")
 
-    result = asyncio.run(build_graph(Empty()).ainvoke({"pn": "PN-123", "threshold": 0.7}))
-    assert result["fields"] == result["images"] == []
+    with pytest.raises(ResearchError, match="未包含可追溯"):
+        asyncio.run(build_graph(Empty()).ainvoke({"pn": "PN-123", "threshold": 0.7}))
 
 
 def test_fabricated_citation_and_foreign_watermark_cannot_auto_apply():

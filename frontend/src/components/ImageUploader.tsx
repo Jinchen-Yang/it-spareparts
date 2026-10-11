@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Button, Space, Tag, Typography } from "antd";
 import { CameraOutlined, UploadOutlined } from "@ant-design/icons";
 import { ApiError } from "../api/client";
+import { IMAGE_SELECTION_LIMIT_MESSAGE, MAX_IMAGES_PER_SELECTION } from "../uploads/uploadLimits";
 import {
   IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, registerImage, signUpload, uploadToOss,
   type ImageRegistration, type UploadTicket,
@@ -47,6 +48,7 @@ function statusText(item: UploadItem): string {
 
 function UploadQueue({ pnId, onRegistered, disabled = false, isDefect = false, onBusyChange, source = "upload", prepareFile, camera = false }: ImageUploaderProps) {
   const [items, setItems] = useState<UploadItem[]>([]);
+  const [selectionError, setSelectionError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const records = useRef(new Map<number, UploadItem>());
@@ -165,6 +167,8 @@ function UploadQueue({ pnId, onRegistered, disabled = false, isDefect = false, o
     const selected = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = "";
     if (disabled) return;
+    if (selected.length > MAX_IMAGES_PER_SELECTION) { setSelectionError(IMAGE_SELECTION_LIMIT_MESSAGE); return; }
+    setSelectionError(null);
     for (const file of selected) {
       const id = nextId.current++;
       let error: string | undefined;
@@ -199,8 +203,9 @@ function UploadQueue({ pnId, onRegistered, disabled = false, isDefect = false, o
       <Space wrap>
         {camera && <Button type="primary" size="large" icon={<CameraOutlined aria-hidden="true" />} disabled={disabled} onClick={() => cameraInput.current?.click()}>拍下一面</Button>}
         <Button icon={<UploadOutlined aria-hidden="true" />} disabled={disabled} onClick={() => fileInput.current?.click()}>选择图片</Button>
-        <Typography.Text type="secondary">{camera ? "每拍一面再点一次，可连续追加；也可从相册选图。" : `JPEG、PNG 或 WebP，单张不超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB，可多选。`}</Typography.Text>
+        <Typography.Text type="secondary">{camera ? "每拍一面再点一次，可连续追加；相册每次最多选择 10 张。" : `JPEG、PNG 或 WebP，单张不超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB，每次最多 10 张，可分次追加。`}</Typography.Text>
       </Space>
+      {selectionError && <div className="pn-upload-error" role="alert">{selectionError}</div>}
       <input
         ref={fileInput}
         aria-label="选择上传图片"

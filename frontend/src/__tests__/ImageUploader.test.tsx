@@ -95,7 +95,7 @@ describe("图片上传队列", () => {
     expect((screen.getByLabelText("选择上传图片") as HTMLInputElement).value).toBe("");
   }, 15_000);
 
-  it("处理 10 张以上图片，并保留每次选择时的瑕疵标记", async () => {
+  it("允许分次追加超过10张，并保留每次选择时的瑕疵标记", async () => {
     let completeFirst!: (response: Response) => void;
     const firstResponse = new Promise<Response>((resolve) => { completeFirst = resolve; });
     const bodies: RegistrationBody[] = [];
@@ -119,6 +119,18 @@ describe("图片上传队列", () => {
     expect(screen.getAllByText("成功")).toHaveLength(11);
     expect(onBusyChange.mock.calls.map(([busy]) => busy)).toEqual([true, false]);
   }, 15_000);
+
+  it("单次选择11张时全部拒绝，重新选择后正常上传", async () => {
+    const fetchMock = stubTransfers((body) => json(registered(body), 201));
+    const onRegistered = vi.fn();
+    render(<ImageUploader pnId="pn-1" onRegistered={onRegistered} />);
+    selectFiles(Array.from({ length: 11 }, (_, index) => `${index}.png`));
+    expect(screen.getByRole("alert").textContent).toContain("每次最多上传 10 张图片，本次未上传");
+    expect(fetchMock).not.toHaveBeenCalled();
+    selectFiles(["单张.png"]);
+    await waitFor(() => expect(onRegistered).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 
   it("切换 PN 和卸载时中断请求，旧队列不继续上传", async () => {
     const signals: AbortSignal[] = [];

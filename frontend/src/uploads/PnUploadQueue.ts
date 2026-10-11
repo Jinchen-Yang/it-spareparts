@@ -2,6 +2,7 @@ import { ApiError } from "../api/client";
 import { IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, registerImage, signUpload, uploadToOss, type ImageRegistration, type PnImage, type UploadTicket } from "../api/images";
 import type { MatchedPn } from "../api/uploads";
 import type { SelectedFile } from "./collectFiles";
+import { IMAGE_SELECTION_LIMIT_MESSAGE, MAX_IMAGES_PER_SELECTION } from "./uploadLimits";
 
 export type PnUploadStage = "queued" | "signing" | "uploading" | "registering" | "done" | "duplicate" | "failed" | "cancelled";
 export interface PnUploadItem {
@@ -36,6 +37,7 @@ export class PnUploadQueue {
 
   add(pn: MatchedPn, selected: SelectedFile[]): number[] {
     if (!this.alive) return [];
+    if (selected.length > MAX_IMAGES_PER_SELECTION) throw new Error(IMAGE_SELECTION_LIMIT_MESSAGE);
     const ids = selected.map(({ file }) => {
       const id = this.nextId++;
       let error: string | undefined;
