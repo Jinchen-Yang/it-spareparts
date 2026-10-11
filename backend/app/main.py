@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from app.api.agents import router as agents_router
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
 from app.api.images import router as images_router
@@ -114,6 +115,7 @@ def create_app(
     application.include_router(auth_router, prefix="/api")
     application.include_router(users_router, prefix="/api")
     application.include_router(pn_router, prefix="/api")
+    application.include_router(agents_router, prefix="/api")
     application.include_router(uploads_router, prefix="/api")
     application.include_router(images_router, prefix="/api")
     application.include_router(recognize_router, prefix="/api")

@@ -8,6 +8,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
+from app.agents.jobs import enqueue_research, record_manual_fields
 from app.auth import AuthDep, SessionDep
 from app.models import PN, SKU, now_utc
 from app.schemas import FillStatus, PnCreate, PnDetail, PnPage, PnUpdate
@@ -100,6 +101,17 @@ def create_pn(payload: PnCreate, database: SessionDep, auth: AuthDep, storage: S
     )
     database.add(pn)
     try:
+        database.flush()
+        record_manual_fields(
+            pn,
+            [
+                key
+                for key, value in payload.model_dump().items()
+                if key in {"brand", "category_major", "category_minor", "summary", "specs"}
+                and value
+            ],
+        )
+        enqueue_research(database, pn)
         database.commit()
     except IntegrityError:
         database.rollback()
@@ -119,6 +131,7 @@ def update_pn(
     )
     if pn is None:
         raise HTTPException(404, "PN 不存在")
+    changed_fields = list(payload.model_dump(exclude_unset=True, exclude={"skus"}))
     for key, value in payload.model_dump(exclude_unset=True, exclude={"skus"}).items():
         setattr(pn, key, value)
     if payload.skus:
@@ -129,6 +142,8 @@ def update_pn(
             sku.description = changed.description
             sku.desc_status = "confirmed"
             sku.desc_confidence = None
+            changed_fields.extend([f"{changed.grade}_title", f"{changed.grade}_description"])
+    record_manual_fields(pn, changed_fields)
     pn.fill_status = "confirmed"
     pn.confidence = None
     pn.updated_at = now_utc()

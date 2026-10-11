@@ -1,0 +1,98 @@
+"""模型只输出候选资料，外部文字不能直接触发数据库或文件操作。"""
+
+from typing import Any, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
+
+
+class Evidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(max_length=500)
+    url: HttpUrl
+    snippet: str = Field(default="", max_length=10000)
+    image_urls: list[HttpUrl] = Field(default_factory=list, max_length=20)
+
+
+class SearchResult(BaseModel):
+    evidence: list[Evidence] = Field(default_factory=list, max_length=30)
+    provider: str = Field(default="", max_length=64)
+    model: str = Field(default="", max_length=200)
+    tokens: int = Field(default=0, ge=0)
+
+
+FieldName = Literal[
+    "brand",
+    "category_major",
+    "category_minor",
+    "summary",
+    "specs",
+    "good_title",
+    "good_description",
+    "bad_title",
+    "bad_description",
+]
+
+
+class FieldProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    field: FieldName
+    value: str | dict[str, str | int | float | bool]
+    confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
+    source_urls: list[HttpUrl] = Field(default_factory=list, max_length=10)
+
+    @field_validator("value")
+    @classmethod
+    def bound_value(cls, value):
+        import json
+
+        if len(json.dumps(value, ensure_ascii=False, allow_nan=False)) > 20000:
+            raise ValueError("补全内容过长")
+        if isinstance(value, dict) and len(value) > 100:
+            raise ValueError("参数项过多")
+        return value
+
+
+class ImageProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: HttpUrl
+    source_url: HttpUrl
+    confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
+    has_foreign_watermark: bool = False
+
+
+class AnalysisResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fields: list[FieldProposal] = Field(default_factory=list, max_length=9)
+    images: list[ImageProposal] = Field(default_factory=list, max_length=20)
+    provider: str = Field(default="", max_length=64)
+    model: str = Field(default="", max_length=200)
+    tokens: int = Field(default=0, ge=0)
+
+    @field_validator("fields")
+    @classmethod
+    def unique_and_typed(cls, fields):
+        if len({item.field for item in fields}) != len(fields):
+            raise ValueError("同一字段不能重复补全")
+        for item in fields:
+            if (item.field == "specs") != isinstance(item.value, dict):
+                raise ValueError("参数必须是对象，其他补全字段必须是文字")
+            limit = 100 if item.field in {"brand", "category_major", "category_minor"} else 200
+            if (item.field.endswith("title") or limit == 100) and len(item.value) > limit:
+                raise ValueError("补全字段超过商品字段长度")
+        return fields
+
+
+class ResearchAdapter(Protocol):
+    async def search(self, pn: str) -> SearchResult: ...
+    async def analyze(self, pn: str, evidence: list[Evidence]) -> AnalysisResult: ...
+
+
+class ResearchError(Exception):
+    """异常消息不带模型密钥、请求体或原始签名 URL。"""
+
+
+def safe_record(value: Any) -> Any:
+    """模型结构由 Pydantic 限长后才进入运行记录。"""
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    return value

@@ -181,7 +181,12 @@ def test_register_uses_actual_content_and_enqueues_thumbnail(
         assert stored.sha256 == hashlib.sha256(data).hexdigest()
         assert not stored.oss_key.startswith("uploads/")
         assert storage.objects[stored.oss_key] == data
-        assert session.scalar(select(func.count()).select_from(AgentJob)) == 1
+        assert (
+            session.scalar(
+                select(func.count()).select_from(AgentJob).where(AgentJob.kind == "thumbnail")
+            )
+            == 1
+        )
     detail = gallery(client, pn["id"])
     assert detail["has_image"] is True
     assert detail["main_image"]["id"] == image["id"]
@@ -211,7 +216,12 @@ def test_duplicate_and_consumed_ticket_replay_preserve_original_metadata(
         assert body["gallery_revision"] == original["gallery_revision"]
     with postgres_database.sessions() as session:
         assert session.scalar(select(func.count()).select_from(Image)) == 1
-        assert session.scalar(select(func.count()).select_from(AgentJob)) == 1
+        assert (
+            session.scalar(
+                select(func.count()).select_from(AgentJob).where(AgentJob.kind == "thumbnail")
+            )
+            == 1
+        )
 
 
 def test_same_bytes_may_belong_to_different_pn(login_client, storage, postgres_database):
@@ -276,7 +286,12 @@ def test_registration_rejects_unverified_object_without_database_effects(
     assert response.status_code == (409 if case == "missing" else 422), response.text
     with postgres_database.sessions() as session:
         assert session.scalar(select(func.count()).select_from(Image)) == 0
-        assert session.scalar(select(func.count()).select_from(AgentJob)) == 0
+        assert (
+            session.scalar(
+                select(func.count()).select_from(AgentJob).where(AgentJob.kind == "thumbnail")
+            )
+            == 0
+        )
     detail = gallery(client, pn["id"])
     assert detail["has_image"] is False
     assert detail["gallery_revision"] == 0
@@ -476,7 +491,12 @@ def test_concurrent_duplicate_registration_adds_one_image_and_one_job(
     assert gallery(clients[0], pn["id"])["gallery_revision"] == 1
     with postgres_database.sessions() as session:
         assert session.scalar(select(func.count()).select_from(Image)) == 1
-        assert session.scalar(select(func.count()).select_from(AgentJob)) == 1
+        assert (
+            session.scalar(
+                select(func.count()).select_from(AgentJob).where(AgentJob.kind == "thumbnail")
+            )
+            == 1
+        )
 
 
 def test_gallery_has_no_nine_image_limit(login_client, storage):
@@ -548,7 +568,12 @@ def test_registration_rolls_back_when_thumbnail_enqueue_fails(
             register(client, signed, pn["id"])
     with postgres_database.sessions() as session:
         assert session.scalar(select(func.count()).select_from(Image)) == 0
-        assert session.scalar(select(func.count()).select_from(AgentJob)) == 0
+        assert (
+            session.scalar(
+                select(func.count()).select_from(AgentJob).where(AgentJob.kind == "thumbnail")
+            )
+            == 0
+        )
         assert session.scalar(select(func.count()).select_from(AuditLog)) == 0
         assert session.get(UploadSession, UUID(signed["upload_id"])).consumed_image_id is None
     detail = gallery(client, pn["id"])
@@ -689,7 +714,12 @@ def test_slow_storage_does_not_lock_ticket_or_break_concurrent_replay(
         assert detail["has_image"] is False
     with postgres_database.sessions() as session:
         assert session.scalar(select(func.count()).select_from(Image)) == 1
-        assert session.scalar(select(func.count()).select_from(AgentJob)) == 1
+        assert (
+            session.scalar(
+                select(func.count()).select_from(AgentJob).where(AgentJob.kind == "thumbnail")
+            )
+            == 1
+        )
         assert session.get(UploadSession, UUID(signed["upload_id"])).consumed_image_id == (
             UUID(completed.json()["image"]["id"])
         )

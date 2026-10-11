@@ -4,10 +4,12 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -71,6 +73,8 @@ class PN(Base):
     specs: Mapped[dict] = mapped_column(JSONB, default=dict)
     summary: Mapped[str] = mapped_column(Text, default="")
     has_image: Mapped[bool] = mapped_column(Boolean, default=False)
+    ai_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    ai_field_revisions: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     gallery_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
@@ -138,6 +142,9 @@ class Image(Base):
     status: Mapped[str] = mapped_column(String(16), default="gallery")
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     is_defect: Mapped[bool] = mapped_column(Boolean, default=False)
+    has_foreign_watermark: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
     thumbnail_status: Mapped[str] = mapped_column(String(16), default="pending")
     uploaded_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
@@ -166,6 +173,7 @@ class AgentJob(Base):
     __tablename__ = "agent_job"
     __table_args__ = (
         UniqueConstraint("kind", "image_id"),
+        Index("ix_agent_job_pn_kind_created", "pn_id", "kind", "created_at"),
         CheckConstraint("status IN ('queued','running','done','failed')", name="status"),
         CheckConstraint("attempts >= 0", name="attempts"),
     )
@@ -200,3 +208,27 @@ class AuditLog(Base):
     entity_id: Mapped[UUID]
     detail: Mapped[dict] = mapped_column(JSONB, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class AgentRun(Base):
+    __tablename__ = "agent_run"
+    __table_args__ = (
+        UniqueConstraint("job_id", "attempt"),
+        CheckConstraint("status IN ('running','done','failed','expired')", name="status"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    job_id: Mapped[UUID] = mapped_column(ForeignKey("agent_job.id", ondelete="CASCADE"), index=True)
+    pn_id: Mapped[UUID] = mapped_column(ForeignKey("pn.id", ondelete="CASCADE"), index=True)
+    attempt: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16), default="running")
+    threshold: Mapped[float]
+    pn_revision: Mapped[int] = mapped_column(Integer)
+    snapshot: Mapped[dict] = mapped_column(JSONB, default=dict)
+    steps: Mapped[list] = mapped_column(JSONB, default=list)
+    result: Mapped[dict] = mapped_column(JSONB, default=dict)
+    models: Mapped[dict] = mapped_column(JSONB, default=dict)
+    cost_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

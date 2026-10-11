@@ -101,6 +101,7 @@ class ImageResponse(BaseModel):
     status: Literal["gallery", "candidate", "deleted"]
     sort_order: int
     is_defect: bool
+    has_foreign_watermark: bool = False
     thumbnail_status: Literal["pending", "ready", "failed"]
     created_at: datetime
 

@@ -36,6 +36,7 @@ def serialize_image(image: Image, storage: Storage) -> ImageResponse:
         status=image.status,
         sort_order=image.sort_order,
         is_defect=image.is_defect,
+        has_foreign_watermark=image.has_foreign_watermark,
         thumbnail_status=image.thumbnail_status,
         created_at=image.created_at,
     )

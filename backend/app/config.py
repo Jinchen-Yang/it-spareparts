@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     search_model_name: str = ""
     search_model_api_key: SecretStr = SecretStr("")
     search_model_base_url: str = ""
+    research_timeout_seconds: float = Field(default=60, ge=1, le=120)
     ai_confidence_threshold: float = Field(default=0.7, ge=0, le=1)
 
     @field_validator("database_url")

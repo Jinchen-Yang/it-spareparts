@@ -1,0 +1,49 @@
+"""AI 运行记录仅包含结构化资料，不暴露模型凭据或签名图片 URL。"""
+
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict
+
+
+class ResearchJobResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    pn_id: UUID
+    status: Literal["queued", "running", "done", "failed"]
+    attempts: int
+    error: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class RefillResponse(BaseModel):
+    job: ResearchJobResponse
+    created: bool
+    message: str
+
+
+class AgentRunResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    job_id: UUID
+    pn_id: UUID
+    attempt: int
+    status: Literal["running", "done", "failed", "expired"]
+    threshold: float
+    pn_revision: int
+    steps: list[dict]
+    result: dict
+    models: dict
+    cost_tokens: int
+    error: str | None
+    created_at: datetime
+    finished_at: datetime | None
+
+
+class ResearchHistoryResponse(BaseModel):
+    latest_job: ResearchJobResponse | None
+    runs: list[AgentRunResponse]
+    threshold: float
