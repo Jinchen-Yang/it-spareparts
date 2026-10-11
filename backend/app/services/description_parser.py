@@ -2,7 +2,7 @@
 
 import re
 
-_PARSER_VERSION = 2
+_PARSER_VERSION = 3
 _OEMS = (
     ("H3C", r"(?<![A-Z0-9])H3C(?![A-Z0-9])|新华三|华三"),
     ("Huawei", r"HUAWEI|华为"),
@@ -47,10 +47,19 @@ def _primary_component(raw: str) -> tuple[str, str] | None:
     rules = (
         (
             "卡",
+            "PCIe扩展卡",
+            r"\bPCI[ -]?E(?:XPRESS)?\s+SWITCH\s+(?:BOARD|CARD)\b",
+        ),
+        (
+            "卡",
             "存储扩展卡",
             r"(?:NVME\s+SSD|存储|硬盘|SSD|NVME|SAS)[^,，;；()]{0,80}?(?:扩展卡|扩展模块|\bEXPANDER\b)|\bEXPANDER\s+(?:MODULE|CARD)\b",
         ),
-        ("主板", "背板", r"(?:DISK|HDD|SSD|NVME)\s+BACKPLANE|背板|\bBACKPLANE\b|\bBKPLN\b"),
+        (
+            "主板",
+            "背板",
+            r"(?:NVME\s+)?(?:DISK|HDD|SSD|NVME)\s+(?:BACKPLANE|(?:BKPLN|BCKPLN)\b)|背板|\b(?:BACKPLANE|BKPLN|BCKPLN)\b",
+        ),
         (
             "主板",
             "系统主板",

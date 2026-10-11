@@ -493,6 +493,25 @@ def test_explicit_backplane_and_cpu_board_win_over_supported_parts():
     )
 
 
+def test_pcie_switch_board_is_an_expansion_board_not_network_switch():
+    parsed = parse_description("DEMO GPU Rack Server PCIE Switch Board, Monolithic")
+    assert parsed["fields"]["category_major"] == "卡"
+    assert parsed["fields"]["category_minor"] == "PCIe扩展卡"
+    assert parse_description("DEMO Ethernet Switch 24-Port")["fields"]["category_minor"] == "交换机"
+
+
+def test_abbreviated_nvme_hdd_backplane_is_not_a_disk():
+    for abbreviation in ("BKPLN", "BCKPLN", "BACKPLANE"):
+        parsed = parse_description(f"SPS-PCA NVMe HDD {abbreviation} DEMO Server")
+        assert parsed["fields"]["category_major"] == "主板"
+        assert parsed["fields"]["category_minor"] == "背板"
+    assert parse_description("DEMO NVMe SSD 1TB")["fields"]["category_minor"] == "固态硬盘"
+    assert (
+        parse_description("SPS-PCA 24 SFF HDD BackplaneDemo 2000")["fields"]["category_minor"]
+        == "背板"
+    )
+
+
 def test_dual_power_is_configuration_not_power_supply_product():
     parsed = parse_description("数据通信-H3C SecPath DEMO-异常流量清洗系统设备(双电源)-国内版")
     assert parsed["fields"]["category_minor"] == "网络安全设备"
