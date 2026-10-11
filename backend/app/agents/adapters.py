@@ -8,7 +8,14 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import ValidationError
 
-from app.agents.contracts import AnalysisResult, Evidence, ResearchError, SearchResult
+from app.agents.contracts import (
+    AnalysisResult,
+    Evidence,
+    ImageProposal,
+    ImageValidationIssue,
+    ResearchError,
+    SearchResult,
+)
 from app.agents.relevance import partition_evidence
 from app.config import Settings
 
@@ -63,6 +70,32 @@ def _tokens(data):
         if all(type(value) is int and value >= 0 for value in parts):
             total = sum(parts)
     return total if type(total) is int and 0 <= total <= 1_000_000_000 else 0
+
+
+def _analysis_result(payload) -> AnalysisResult:
+    # 完整 JSON、顶层契约及文字字段仍须全部通过。图片错误不撤销合法文字，
+    # 也不能由模型伪造诊断来绕过图片校验。
+    if not isinstance(payload, dict) or "image_validation_errors" in payload:
+        raise ValueError("补全结构无效")
+    result = AnalysisResult.model_validate({**payload, "images": []})
+    candidates = payload.get("images", [])
+    if not isinstance(candidates, list) or len(candidates) > 20:
+        return result.model_copy(
+            update={"image_validation_errors": [ImageValidationIssue(reason="invalid_collection")]}
+        )
+    images, issues = [], []
+    for index, candidate in enumerate(candidates):
+        try:
+            images.append(ImageProposal.model_validate(candidate))
+        except ValidationError as error:
+            issues.append(
+                ImageValidationIssue(
+                    index=index,
+                    reason="invalid_candidate",
+                    error_types=sorted({item["type"] for item in error.errors()})[:8],
+                )
+            )
+    return result.model_copy(update={"images": images, "image_validation_errors": issues})
 
 
 def _content(data, *, dashscope=False):
@@ -400,11 +433,15 @@ class HTTPResearch:
             },
         )
         try:
-            result = AnalysisResult.model_validate(_json(_content(data)))
+            result = _analysis_result(_json(_content(data)))
             return result.model_copy(
                 update={"provider": provider, "model": name, "tokens": _tokens(data)}
             )
-        except (ValueError, TypeError, KeyError, ValidationError):
+        except ValidationError as error:
+            # 留下可定位的校验类型；Pydantic 的 input/ctx/loc 可能带模型原值，不落日志。
+            kinds = ", ".join(sorted({item["type"] for item in error.errors()})[:6])
+            raise ResearchError(f"文本模型未返回有效的补全候选（结构校验：{kinds}）") from None
+        except (ValueError, TypeError, KeyError):
             raise ResearchError("文本模型未返回有效的补全候选") from None
 
 
