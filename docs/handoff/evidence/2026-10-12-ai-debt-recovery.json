@@ -1,0 +1,180 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-10-11 23:35:11.192902+00:00",
+  "scope": "充值后仅原3个PN受控重试；此回执是一次有界验收，不代表后续常驻队列全部完成或持续稳定。",
+  "release": "7834b51",
+  "window": {
+    "started_at": "2026-10-11T23:33:03.768675Z",
+    "container_finished_at": "2026-10-11T23:34:14.677881436Z",
+    "container_exit_code": 0,
+    "baseline_at": "2026-10-11 23:29:33.888870+00:00"
+  },
+  "conclusion": "可恢复正式队列；本轮未发布无依据新文字或正式图片，原有非空值保持。允许资料不足和缺图，不能将done解释为全部补齐。",
+  "summary": {
+    "pn_count": 3,
+    "attempts": 3,
+    "run_statuses": {
+      "done": 2,
+      "failed": 1
+    },
+    "job_statuses": {
+      "done": 2,
+      "queued": 1
+    },
+    "each_job_attempts_before": 1,
+    "each_job_attempts_after": 2,
+    "attempt_budget_reset": false,
+    "new_applied_fields": 0,
+    "nonempty_existing_fields_preserved": 22,
+    "manual_locks_in_sample": 0,
+    "preexisting_values_changed": 0,
+    "new_image_rows": 0,
+    "new_gallery_images": 0,
+    "candidate_image_results": 4,
+    "preexisting_candidate_rechecks": 2,
+    "previous_processing_recovered_as_candidate": 2
+  },
+  "products": [
+    {
+      "pn": "408290-001",
+      "run_status": "done",
+      "job_status": "done",
+      "attempt": 2,
+      "recorded_accepted_evidence_count": 5,
+      "new_applied_fields": 0,
+      "gallery_added": 0,
+      "sku_copy_filled_count": 4,
+      "notes": "保留原有四项文案；两张既有候选复核，一张旧预留恢复为候选。"
+    },
+    {
+      "pn": "AB463-69113",
+      "run_status": "done",
+      "job_status": "done",
+      "attempt": 2,
+      "recorded_accepted_evidence_count": 1,
+      "new_applied_fields": 0,
+      "gallery_added": 0,
+      "sku_copy_filled_count": 0,
+      "notes": "一张旧预留恢复为候选；本轮提议字段置信度0.7，未超过严格阈值，文案仍缺失。"
+    },
+    {
+      "pn": "X710-DA4",
+      "run_status": "failed",
+      "job_status": "queued",
+      "attempt": 2,
+      "recorded_accepted_evidence_count": 7,
+      "new_applied_fields": 0,
+      "gallery_added": 0,
+      "sku_copy_filled_count": 4,
+      "notes": "保留原有四项文案；图片发现未完成，失败后按原预算排队，未重置attempts。"
+    }
+  ],
+  "images": {
+    "publication_policy": "四个候选结果均未读到完整PN且身份未通过，因此保持candidate；未人工升级，未新增gallery。",
+    "recovered_objects": [
+      {
+        "pn": "408290-001",
+        "status": "candidate",
+        "original_dimensions": [
+          47,
+          47
+        ],
+        "original_sha256_matches_database": true,
+        "original_decode_passed": true,
+        "thumbnail_dimensions": [
+          47,
+          47
+        ],
+        "thumbnail_sha256_matches_oss_metadata": true,
+        "thumbnail_decode_passed": true
+      },
+      {
+        "pn": "AB463-69113",
+        "status": "candidate",
+        "original_dimensions": [
+          500,
+          263
+        ],
+        "original_sha256_matches_database": true,
+        "original_decode_passed": true,
+        "thumbnail_dimensions": [
+          500,
+          263
+        ],
+        "thumbnail_sha256_matches_oss_metadata": true,
+        "thumbnail_decode_passed": true
+      }
+    ],
+    "verification_method": "原图通过同地域云inspect完整解码并核对数据库SHA256/字节数/尺寸；WebP缩略图读取实际字节、计算SHA256、与OSS对象元数据比对并完整解码。校验没有修改数据库或对象。",
+    "quality_note": "408290-001恢复图仅47×47像素，视觉质量不合格，保持候选；候选可读取不等于可发布。"
+  },
+  "cloud_observation": {
+    "http_status_counts": {
+      "200": 24,
+      "503": 9
+    },
+    "http_403": 0,
+    "http_429": 0,
+    "tracebacks": 0,
+    "errors_503": {
+      "count": 9,
+      "operation": "discover_remote_images",
+      "classification": "storage_unavailable",
+      "logged_attempt": 1
+    },
+    "interpretation": "本次有界窗口未再观察到欠费403或限流429；9个503均发生在外部图片发现，未阻断原有文字保护及两张旧预留恢复。此日志分类不证明每个外站失败的具体原因。"
+  },
+  "concurrency": {
+    "sampled_running_jobs_peak": 3,
+    "sampled_running_runs_peak": 3,
+    "measurement": "任务状态采样峰值，不是每个模型或云服务HTTP调用并发。"
+  },
+  "inventory": {
+    "selected_before": {
+      "good": 3,
+      "bad": 1,
+      "total": 4
+    },
+    "selected_after": {
+      "good": 3,
+      "bad": 1,
+      "total": 4
+    },
+    "global_after": {
+      "good": 2354,
+      "bad": 1999,
+      "total": 4353
+    },
+    "conserved": true
+  },
+  "remaining_prior_processing": {
+    "pn": "231125-001",
+    "created_at": "2026-10-11T20:38:29.428870Z",
+    "count": 1,
+    "status": "processing",
+    "incident_boundary": "早于本次欠费观察窗口，不属于这次21:08的两张预留图；该旧记录未纳入本次3PN试跑。",
+    "action": "保留原图记录、来源和原run，等待精确补偿审查；未执行补偿脚本、未修改库存或发布图片。"
+  },
+  "independent_review": {
+    "status": "bounded_sample_passed",
+    "reviewed_new_values": 0,
+    "reviewed_preexisting_value_preservation": 22,
+    "reviewed_new_gallery_images": 0,
+    "recovered_original_and_thumbnail_byte_checks": 2,
+    "candidate_identity_not_approved": true,
+    "limitations": [
+      "22项原非空字段验证保持，不等于本轮重新逐条认证全部历史字段内容。",
+      "未把候选图片的模型结果当作人工身份认可；本轮没有需要发布的正式新图。",
+      "仅覆盖3个原任务的一次重试，不能推断无限队列后续稳定性。",
+      "不重置尝试次数；X710-DA4仍按剩余预算排队，AB463-69113仍缺文案，三个PN均缺正式图库图。"
+    ]
+  },
+  "evidence_files": {
+    "baseline": ".tools/received-pn/debt-recovery-three-baseline.json",
+    "final_readback": ".tools/received-pn/debt-recovery-three-readback-final.json",
+    "combined_sampling": ".tools/received-pn/debt-recovery-three-readback-combined.json",
+    "quality": ".tools/received-pn/debt-recovery-three-quality-private.json",
+    "object_verification": ".tools/received-pn/debt-recovery-two-image-verification.json",
+    "cloud_logs": ".tools/received-pn/debt-recovery-three-cloud-logs.json"
+  }
+}
