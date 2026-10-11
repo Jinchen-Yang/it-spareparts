@@ -5,7 +5,7 @@
 
 ## 现在在哪一步
 
-**方案已定稿，等业务方说「开工」后开始前后端重构。** 一期目标是下周直接投入使用。
+**2026-10-11 已授权开工，当前为步骤 0：可启动的工程骨架。** 后续按 [Issue #3](https://github.com/Jinchen-Yang/spareparts-shop/issues/3) 逐步实现 PN 图库；每一步单独提 PR，测试支持离线运行。云环境不执行生产部署和域名切换。
 
 | 文档 | 内容 |
 |---|---|
@@ -30,8 +30,9 @@
 ## 代码现状
 
 - **线上旧系统**：`https://shop.ybwznt.com` 运行的是按旧模型做的系统，代码在分支 `release/shop-prod-candidate`（草稿 PR #1，不合并）。业务方决定**推倒重来**；旧系统在新系统切换前继续运行，PN 和照片等数据切换时迁移过来（见 `docs/11` §13）。
-- `main` 上的 `frontend/` 是更早的 mock 原型，开工后整体替换，替换前打标签 `prototype-v0.5`。
-- `backend/`：开工后按 `docs/11` 新建（FastAPI + PostgreSQL + LangGraph）。
+- 旧 mock 原型已保存在标签 `prototype-v0.5`；`frontend/` 是 React 18 + Vite + Ant Design 5 的新空壳，仅连接真实健康检查。账号、商品和图片功能按后续步骤增加。
+- `backend/`：FastAPI + SQLAlchemy 2 + Alembic 骨架，提供存活与数据库就绪检查；PostgreSQL 15 独立数据库，LangGraph 在步骤 6 接入。
+- 本地开发配置见 [`deploy/README.md`](deploy/README.md)，配置项见 [`deploy/.env.example`](deploy/.env.example)。新系统 compose 项目及容器均使用 `it-shop-next` 前缀。
 
 ## 给协作者
 
