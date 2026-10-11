@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 52 个接口，涉及 12 个页面。
+共 53 个接口，涉及 13 个页面。
 
 ## 按接口
 
@@ -13,6 +13,7 @@
 | PATCH | `/api/images/{id}` | 排序、选择通用主图、标记瑕疵或移入图集 | { expected_revision, sort_order?, is_defect?, status?: gallery } | ImageUpdateResult { image, gallery_revision } | sort_order 是含瑕疵图的完整图库的零起始位置；非瑕疵图移到 0 即通用主图。候选图转入时只传 status。409 后重新读取 PN 详情，不自动重放修改。 | PN 详情 |
 | DELETE | `/api/images/{id}` | 软删除 PN 图片或候选图 | header If-Match: "&lt;gallery_revision&gt;" | 204，无响应体；ETag 为新版本 | 缺失版本为 428，版本冲突为 409；前端成功或冲突后刷新 PN 详情。 | PN 详情 |
 | POST | `/api/uploads/match` | 批量按图片文件名精确匹配已有 PN | { filenames: string[] }，1–200 个不含目录的文件名 | { items: [{ filename, raw_pn, pn_norm, pn: { id, pn_display, pn_norm, brand, category_major } \| null }] } | 保留输入顺序与重复文件名；仅去最后一个图片扩展名，再按 PN 规则归一并整值匹配。不拆编号或固件后缀，不按目录归类，不自动新建 PN。 | 批量上传 |
+| GET | `/api/system/cloud-images` | 读取图片服务暂停与恢复状态 | — | CloudServiceStatus { state, reason_code, message, paused_at, next_probe_at, last_probe_at, recovered_at } | 认证只读；展示安全中文原因和下次检查时间，不返回云地址、凭据或原始错误。低频恢复探测由后台执行。 | 全局上传队列、PN 详情、PN 别名合并 |
 | POST | `/api/uploads/resumable` | 幂等创建图片分片上传会话 | { client_request_id, filename, bytes, content_type, pn_id? } | ResumableSession { upload_id, status, part_size, parts, expires_at, bytes, filename, content_type, pn_id } | 相同 client_request_id 和内容元数据返回同一会话；每片 1 MiB，图片最多 20 MiB。原图分片直传 OSS。 | 全局上传队列 |
 | GET | `/api/uploads/{id}/resumable` | 核对 OSS 已上传分片与会话状态 | — | ResumableSession，parts 来自 OSS ListParts | 暂停后恢复以服务端分片列表为准，仅续传缺片；失效会话需要明确重新上传。 | 全局上传队列 |
 | POST | `/api/uploads/{id}/parts/{number}/sign` | 签发单片 OSS PUT 地址 | — | { url, headers, expires_at } | 签名绑定分片序号和大小；过期重签前先核对 OSS 已完成片，不携带应用 cookie 或 CSRF。 | 全局上传队列 |
@@ -23,7 +24,7 @@
 | POST | `/api/pn/{id}/bundle` | 创建图片 ZIP 导出任务 | { grade, expected_revision, watermark, image_ids?: UUID[] } | 202，ImageBundle | 省略 image_ids 表示该视图全部图片；可选子集分批导出。409 需刷新图集后重新选择。水印仅作用于导出副本，默认关闭。 | 手机商品 |
 | GET | `/api/bundles/{id}` | 查询本人的图片导出进度和分包下载链接 | — | ImageBundle { id, status, grade, gallery_revision, image_count, total_bytes, archives, error, expires_at } | 完成后逐包直接打开临时 OSS 签名地址，不把 ZIP 读入前端内存；过期 410 后可重新生成。 | 手机商品 |
 | POST | `/api/pn/{id}/refill` | 请求补全 PN 资料并查找图片 | — | 202，{ job: ResearchJob, created, message } | 无请求体；同 PN 24 小时内复用已有任务，不支持强制绕过。新建 PN 会自动排队。 | PN 详情、手机商品 |
-| GET | `/api/pn/{id}/runs` | 查看 PN 最近补全任务及运行记录 | query: limit=20（1–100） | ResearchHistory { latest_job, runs, threshold } | 记录阈值、来源、实际生效和跳过字段、候选图片、节点过程及 token 用量。图片只展示 OSS 图库中的结果，不自动加载来源站图片。 | PN 详情、手机商品 |
+| GET | `/api/pn/{id}/runs` | 查看 PN 最近补全任务及运行记录 | query: limit=20（1–100） | ResearchHistory { latest_job, runs, threshold, image_recoveries } | 记录阈值、来源、实际生效和跳过字段、候选图片、节点过程及 token 用量。waiting_cloud 表示保留当前尝试等待云服务恢复，不等同仍在执行。image_recoveries 最多100条安全恢复状态与中文原因，不返回内部对象位置；图片只展示 OSS 图库中的结果，不自动加载来源站图片。 | PN 详情、手机商品 |
 | GET | `/api/agent-runs/{id}` | 读取单次补全运行详情 | — | AgentRun { status, steps, result, models, cost_tokens, threshold, error } | — | PN 详情、手机商品 |
 | GET | `/api/imports/config` | 读取 Excel 模板配置状态 | — | ImportConfiguration | 默认支持项目回收台账 .xlsx 的「备件明细」；含维保订单号的模板暂不支持。停用适配器时 configured=false，禁止提交。 | 库存导入 |
 | GET | `/api/imports` | 查询导入批次 | query: page, page_size | PageResult&lt;ImportBatch&gt; | total_rows 为非空明细总行数，rows 为有效入库行数，skipped_count 为跳过行数；仅汇总数量，不返回 SN、来源和原表明细。 | 库存导入 |
@@ -50,7 +51,7 @@
 | POST | `/api/auth/logout` | 注销当前会话 | — | 204，无响应体 | 写请求携带 X-CSRF-Token；服务端清除会话 cookie。 | 商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | GET | `/api/pn` | 查询 PN 商品列表 | query: q, category, missing_image, fill_status, page, page_size | PageResult&lt;Pn&gt;，含 display_summary、main_image 和 gallery_revision | display_summary 是只读派生的中文展示简介，原始 summary 保留；category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认包含有效零库存商品，隐藏仅作辅助下单编号的历史记录。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。 | 商品列表、批量上传、手机商品、PN 别名合并 |
 | GET | `/api/pn/{id}` | 读取 PN 详情、图库、候选图与好坏件描述 | — | Pn，含 display_summary、两个 SKU、images、candidates、main_image、gallery_revision | display_summary 仅用于展示；编辑仍读取原始 summary。图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。 | PN 详情、手机拍照建档、手机商品、手机原图、PN 别名合并 |
-| GET | `/api/pn/suggest` | 实时联想商品 | query: q, limit（默认 8） | { items: PnSuggestion[], query } | 检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。 | 商品列表、手机商品 |
+| GET | `/api/pn/suggest` | 实时联想商品 | query: q, limit（默认 8；归档与合并选择器为 10，范围 1–20） | { items: PnSuggestion[], query } | 检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。 | 商品列表、手机商品、混合批量上传、PN 别名合并 |
 | GET | `/api/pn/{id}/sources` | 读取商品字段来源和 Excel 辅助描述 | — | PnSources { field_sources, source_conflicts, excel_descriptions, itsp_snapshot } | 逐字段保留人工、上游、Excel 和 AI 来源；仅包含商品资料。 | PN 详情 |
 | GET | `/api/pn/{id}/receipts` | 读取下单与实收 PN 的入库方向及独立盘点调整 | — | PnReceipts { items, adjustments, total_quantity } | 按方向、好坏件、批次统计有效入库，实收缺失保持空值；不将下单 PN 作为商品合并依据。 | PN 详情 |
 | POST | `/api/pn` | 确认新建 PN | { pn_display } | 201，Pn | 归一后精确去重；新建状态为待填，好坏件各一份零库存 SKU。 | 商品列表、手机拍照建档 |
@@ -79,6 +80,7 @@
 - `POST /api/images` — OSS 上传完成后登记到 PN 图集
 - `PATCH /api/images/{id}` — 排序、选择通用主图、标记瑕疵或移入图集
 - `DELETE /api/images/{id}` — 软删除 PN 图片或候选图
+- `GET /api/system/cloud-images` — 读取图片服务暂停与恢复状态
 - `POST /api/pn/{id}/refill` — 请求补全 PN 资料并查找图片
 - `GET /api/pn/{id}/runs` — 查看 PN 最近补全任务及运行记录
 - `GET /api/agent-runs/{id}` — 读取单次补全运行详情
@@ -114,11 +116,25 @@
 
 ### 全局上传队列
 
+- `GET /api/system/cloud-images` — 读取图片服务暂停与恢复状态
 - `POST /api/uploads/resumable` — 幂等创建图片分片上传会话
 - `GET /api/uploads/{id}/resumable` — 核对 OSS 已上传分片与会话状态
 - `POST /api/uploads/{id}/parts/{number}/sign` — 签发单片 OSS PUT 地址
 - `POST /api/uploads/{id}/complete` — 幂等合并 OSS 图片分片
 - `DELETE /api/uploads/{id}/resumable` — 取消分片会话并清理未完成分片
+
+### PN 别名合并
+
+- `GET /api/system/cloud-images` — 读取图片服务暂停与恢复状态
+- `POST /api/alias-merges/preview` — 预览两个 PN 合并后的数量及图片处理
+- `POST /api/alias-merges` — 确认预览并创建 PN 别名合并任务
+- `GET /api/alias-merges` — 读取 PN 合并任务记录
+- `GET /api/alias-merges/{id}` — 读取合并进度与结果
+- `POST /api/alias-merges/{id}/retry` — 恢复失败的 PN 合并任务
+- `POST /api/alias-merges/{id}/cancel` — 取消尚未完成的 PN 合并并解除预留
+- `GET /api/pn` — 查询 PN 商品列表
+- `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
+- `GET /api/pn/suggest` — 实时联想商品
 
 ### 手机商品
 
@@ -150,17 +166,6 @@
 - `GET /api/import-archives/{id}/raw-rows` — 管理员逐行查看原始工作簿
 - `GET /api/imports/{id}/raw-rows` — 管理员查看批次原始单元格
 
-### PN 别名合并
-
-- `POST /api/alias-merges/preview` — 预览两个 PN 合并后的数量及图片处理
-- `POST /api/alias-merges` — 确认预览并创建 PN 别名合并任务
-- `GET /api/alias-merges` — 读取 PN 合并任务记录
-- `GET /api/alias-merges/{id}` — 读取合并进度与结果
-- `POST /api/alias-merges/{id}/retry` — 恢复失败的 PN 合并任务
-- `POST /api/alias-merges/{id}/cancel` — 取消尚未完成的 PN 合并并解除预留
-- `GET /api/pn` — 查询 PN 商品列表
-- `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
-
 ### 登录
 
 - `POST /api/auth/login` — 账号密码登录
@@ -178,6 +183,10 @@
 ### 手机原图
 
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
+
+### 混合批量上传
+
+- `GET /api/pn/suggest` — 实时联想商品
 
 ## 响应类型
 

@@ -320,3 +320,72 @@ def test_unreadable_or_conflicting_pn_preserves_original_as_candidate(
         assert pn.has_image is False
         assert image.source_url == SOURCE and image.oss_key in cloud.storage.objects
     assert not cloud.clean_calls
+
+
+@pytest.mark.parametrize(
+    "pause_at",
+    ["import_response_lost", "recognition", "copy_after_write", "copy_after_write_source_gone"],
+)
+def test_cloud_pause_resumes_same_staged_bytes_without_fetching_again(
+    login_client, postgres_database, pause_at
+):
+    from app.agents.jobs import defer_research
+    from app.services.cloud_service import CloudPaused
+
+    _, pn_id, claim, cloud, inspector, importer = setup(
+        login_client, postgres_database, [clean(), clean()]
+    )
+    fetches = []
+    original_import = cloud.import_remote_image
+    original_copy = cloud.copy
+    original_recognition = cloud.recognition
+    interrupted = False
+
+    def counted_import(*args):
+        nonlocal interrupted
+        fetches.append(args)
+        result = original_import(*args)
+        if pause_at == "import_response_lost" and not interrupted:
+            interrupted = True
+            raise CloudPaused("debt")
+        return result
+
+    def copy_then_lose_response(*args, **kwargs):
+        nonlocal interrupted
+        result = original_copy(*args, **kwargs)
+        if pause_at.startswith("copy_after_write") and not interrupted:
+            interrupted = True
+            if pause_at == "copy_after_write_source_gone":
+                cloud.storage.delete_staging(args[0])
+            raise CloudPaused("debt")
+        return result
+
+    def blocked_recognition(*args, **kwargs):
+        nonlocal interrupted
+        if pause_at == "recognition" and not interrupted:
+            interrupted = True
+            raise CloudPaused("debt")
+        return original_recognition(*args, **kwargs)
+
+    cloud.import_remote_image = counted_import
+    cloud.copy = copy_then_lose_response
+    cloud.recognition = blocked_recognition
+    try:
+        with pytest.raises(CloudPaused):
+            asyncio.run(importer.import_image(claim, item()))
+        with postgres_database.sessions.begin() as session:
+            assert defer_research(session, claim, CloudPaused("debt"))
+        with postgres_database.sessions.begin() as session:
+            resumed = claim_research(session, 0.7)
+            assert resumed.run_id == claim.run_id and resumed.attempt == claim.attempt
+        result = asyncio.run(importer.import_image(resumed, item()))
+        assert result["status"] == "candidate"
+        assert len(fetches) == 1
+        with postgres_database.sessions() as session:
+            images = session.scalars(select(Image).where(Image.pn_id == pn_id)).all()
+            assert len(images) == 1 and images[0].status == "candidate"
+            assert cloud.storage.objects[images[0].oss_key] == picture("red")
+            assert images[0].source_url == SOURCE
+            assert not session.get(PN, pn_id).has_image
+    finally:
+        importer.close()

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
-import { Alert, Button, Card, Checkbox, Empty, Input, Space, Tag, Typography } from "antd";
+import { Alert, Button, Card, Checkbox, Empty, Space, Tag, Typography } from "antd";
 import { FolderOpenOutlined, InboxOutlined, UploadOutlined } from "@ant-design/icons";
 import { Link } from "react-router-dom";
-import { listPn } from "../api";
+import ProductSearch from "../components/ProductSearch";
 import type { MatchedPn } from "../api/uploads";
 import { UploadBoundary, useUploads } from "../uploads/GlobalUploadProvider";
 import { BulkUploadQueue, type BulkUploadItem } from "../uploads/BulkUploadQueue";
@@ -19,6 +19,7 @@ function statusLabel(item: BulkUploadItem): string {
     case "uploading": return "2/3 直传图片";
     case "registering": return "3/3 登记到 PN";
     case "paused": return "已暂停，请在全局面板继续";
+    case "waiting_cloud": return "等待云服务恢复，进度已保留";
     case "cancelled": return "已取消";
     case "done": return item.restored ? "完成，已恢复图片" : "上传完成";
     case "duplicate": return "重复，此 PN 已有同图";
@@ -38,17 +39,12 @@ function BulkUploadContent() {
   const [selected, setSelected] = useState<number[]>([]);
   const [target, setTarget] = useState<MatchedPn | null>(null);
   const [search, setSearch] = useState("");
-  const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<MatchedPn[]>([]);
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const [searched, setSearched] = useState(false);
-  const [resultTotal, setResultTotal] = useState(0);
   const [dropActive, setDropActive] = useState(false);
   const [targetActive, setTargetActive] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const queue = useRef<BulkUploadQueue | null>(null);
   const collectionController = useRef<AbortController | null>(null);
-  const searchController = useRef<AbortController | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const alive = useRef(true);
@@ -60,7 +56,6 @@ function BulkUploadContent() {
     return () => {
       alive.current = false;
       collectionController.current?.abort();
-      searchController.current?.abort();
       queue.current?.dispose();
       queue.current = null;
       if (fileInput.current) fileInput.current.value = "";
@@ -102,26 +97,6 @@ function BulkUploadContent() {
     event.preventDefault();
     setDropActive(false);
     if (event.dataTransfer.types.includes("Files")) void collect((options) => collectDroppedFiles(event.dataTransfer, options));
-  }
-
-  async function searchPn() {
-    searchController.current?.abort();
-    const query = search.trim();
-    if (!query) { setResults([]); setSearched(false); setSearching(false); setSearchError(null); return; }
-    const controller = new AbortController();
-    searchController.current = controller;
-    setSearching(true);
-    setSearchError(null);
-    setSearched(false);
-    setResults([]);
-    try {
-      const response = await listPn({ q: query, page_size: 20 }, controller.signal);
-      if (!controller.signal.aborted && alive.current) { setResults(response.items); setResultTotal(response.total); setSearched(true); }
-    } catch (error) {
-      if (!controller.signal.aborted && alive.current) setSearchError(error instanceof Error ? error.message : "搜索失败，请重试。");
-    } finally {
-      if (!controller.signal.aborted && alive.current) setSearching(false);
-    }
   }
 
   function assign(ids: number[], destination = target) {
@@ -177,10 +152,9 @@ function BulkUploadContent() {
         </li>)}</ul> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无待归类图片" />}
       </Card>
       <Card title="选择归档 PN" className="bulk-target-card">
-        <Input.Search placeholder="输入 PN 或品牌后搜索" aria-label="搜索归档 PN" value={search} onChange={(event) => setSearch(event.target.value)} onSearch={() => void searchPn()} enterButton="搜索" loading={searching} />
-        {searchError && <Alert className="bulk-notice" type="error" message={searchError} />}
-        {searched && !results.length && <Typography.Paragraph className="bulk-search-note">未找到已有 PN，请检查输入；如需新建，可到商品页确认建档后再搜索。</Typography.Paragraph>}
-        {!!results.length && <><ul className="bulk-pn-results" aria-label="PN 搜索结果">{results.map((pn) => <li key={pn.id} aria-label={`归档到 ${pn.pn_display}`} onDragOver={(event) => { if (event.dataTransfer.types.includes(DRAG_TYPE)) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } }} onDrop={(event) => dropOnTarget(event, pn)}><Button block type={target?.id === pn.id ? "primary" : "default"} onClick={() => setTarget(pn)}><span className="pn-text">{pn.pn_display}</span>{pn.brand && <span> · {pn.brand}</span>}</Button></li>)}</ul>{resultTotal > results.length && <Typography.Paragraph type="secondary">已显示前 20 项，请输入更完整的 PN 缩小范围。</Typography.Paragraph>}</>}
+        <ProductSearch label="搜索归档 PN" suggestionLabel="归档 PN 搜索建议" value={search} limit={10} onChange={(value) => { setSearch(value); setTarget(null); }} onSelect={setTarget} onResults={setResults} />
+        <Typography.Paragraph type="secondary">输入即显示前 10 个候选；请先确认归档 PN。结果收起后，也可把照片拖到下方对应 PN。</Typography.Paragraph>
+        {!!results.length && <ul className="bulk-pn-results" aria-label="PN 搜索结果">{results.map((pn) => <li key={pn.id} aria-label={`归档到 ${pn.pn_display}`} onDragOver={(event) => { if (event.dataTransfer.types.includes(DRAG_TYPE)) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } }} onDrop={(event) => dropOnTarget(event, pn)}><Button block type={target?.id === pn.id ? "primary" : "default"} onClick={() => setTarget(pn)}><span className="pn-text">{pn.pn_display}</span>{pn.brand && <span> · {pn.brand}</span>}</Button></li>)}</ul>}
         <div className={`bulk-pn-target${targetActive ? " is-active" : ""}`} onDragOver={(event) => { if (target && event.dataTransfer.types.includes(DRAG_TYPE)) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setTargetActive(true); } }} onDragLeave={() => setTargetActive(false)} onDrop={(event) => dropOnTarget(event)} aria-label="PN 归档区域">
           {target ? <><Typography.Text type="secondary">归档到</Typography.Text><Typography.Title level={3} className="pn-text">{target.pn_display}</Typography.Title><Typography.Paragraph type="secondary">把待归类照片拖到这里，或使用下方按钮。</Typography.Paragraph><Button type="primary" disabled={!checkedIds.length} onClick={() => assign(checkedIds)}>归档已选 {checkedIds.length} 张</Button></> : <Typography.Paragraph type="secondary">先搜索并选择一个已有 PN，再拖入照片或归档勾选项。</Typography.Paragraph>}
         </div>

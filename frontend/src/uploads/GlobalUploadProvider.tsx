@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { PnUploadQueue, isUnfinished, type PnUploadItem, type QueueOptions } from "./PnUploadQueue";
 import { IndexedUploadPersistence } from "./uploadPersistence";
 import FloatingUploadPanel from "../components/FloatingUploadPanel";
+import { useCloudService } from "../components/CloudServiceProvider";
 
 interface UploadContextValue { queue: PnUploadQueue | null; items: PnUploadItem[]; storageNotice: string | null; restoring: boolean }
 const UploadContext = createContext<UploadContextValue | null>(null);
@@ -11,6 +12,7 @@ export function GlobalUploadProvider({ userId, children, persistent = true, pane
   const [queue, setQueue] = useState<PnUploadQueue | null>(null);
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(persistent);
+  const cloudService = useCloudService();
   useEffect(() => {
     let active = true;
     setItems([]); setStorageNotice(null); setRestoring(persistent);
@@ -24,6 +26,9 @@ export function GlobalUploadProvider({ userId, children, persistent = true, pane
     const timer = setInterval(() => next.tick(), 1000);
     return () => { active = false; clearInterval(timer); next.dispose(); };
   }, [userId, persistent, queueOptions]);
+  useEffect(() => {
+    if (cloudService && queue) queue.setCloudServicePaused(cloudService.state === "paused" ? cloudService.message || "图片服务暂时不可用，恢复后自动继续。" : null);
+  }, [cloudService, queue]);
   useEffect(() => {
     if (!items.some(isUnfinished)) return;
     const beforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };

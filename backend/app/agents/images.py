@@ -3,7 +3,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
@@ -14,7 +14,9 @@ from app.agents.adapters import HTTPResearch, _content, _json, _tokens
 from app.agents.contracts import ResearchError
 from app.agents.jobs import owned_research
 from app.models import Image
+from app.services.cloud_service import CloudPaused
 from app.services.pn import normalize_pn
+from app.services.storage import ObjectNotFound
 
 
 class WatermarkRegion(BaseModel):
@@ -289,6 +291,8 @@ class CloudResearchImages:
                 },
             )
             return visual, url
+        except CloudPaused:
+            raise
         except Exception as error:
             self._record(
                 claim,
@@ -335,7 +339,9 @@ class CloudResearchImages:
                     },
                 },
             ]
-        if needs_copy:
+        # 断点恢复可能已完成目标复制且暂存源已清理；调用方已完整inspect目标。
+        # 此时不能发起source==target的复制（存储层会拒绝自覆盖）。
+        if needs_copy and source_key != target_key:
             await self._cloud_call(
                 self.cloud.copy,
                 source_key,
@@ -421,8 +427,96 @@ class CloudResearchImages:
             ]
         return output
 
+    async def _resume_import(self, claim, item, pn, reference):
+        """同一 run 在云中断后复用已抓到的字节，不重新访问外部图片。"""
+        if not claim.resumed:
+            return None
+        with self.sessions() as session:
+            owned = owned_research(session, claim)
+            if owned is None:
+                raise ResearchError("补全任务租约已失效")
+            steps = owned[2].steps
+            candidates = [
+                step
+                for step in steps
+                if step.get("node") == "import_image_complete" and step.get("input") == item
+            ]
+            saved = candidates[-1]["output"] if candidates else None
+            pending = [
+                step
+                for step in steps
+                if step.get("node") == "import_image"
+                and step.get("input") == item
+                and step.get("output", {}).get("status") == "requested"
+            ]
+            if saved is None and not pending:
+                return None
+            staging_key = saved["staging_key"] if saved else pending[-1]["output"]["staging_key"]
+            if not staging_key.startswith(f"uploads/ai/{claim.run_id}/"):
+                raise ResearchError("原图暂存路径与运行记录不符")
+            reservation = next(
+                (
+                    step["output"]
+                    for step in reversed(steps)
+                    if step.get("node") == "reserve_image"
+                    and step.get("input", {}).get("url") == item["url"]
+                    and step.get("output", {}).get("staging_key") == staging_key
+                ),
+                None,
+            )
+            target_key = None
+            if reservation and saved is not None:
+                image = session.get(Image, UUID(reservation["image_id"]))
+                if image is None or (
+                    image.pn_id,
+                    image.sha256,
+                    image.oss_key,
+                    image.source_url,
+                ) != (claim.pn_id, saved["sha256"], reservation["target_key"], item["source_url"]):
+                    raise ResearchError("原图预留来源或归属已变化，需要人工核查")
+                target_key = image.oss_key
+                if image.status != "processing":
+                    return {
+                        "image_id": str(image.id),
+                        "status": image.status,
+                        "source_url": image.source_url,
+                        "duplicate": True,
+                        "resumed": True,
+                    }
+        if saved is None:
+            # 抓取可能已成功，但响应在保存metadata前丢失；先查同一暂存对象。
+            try:
+                meta = await self._cloud_call(self.storage.head, staging_key)
+                info = await self._cloud_call(self.cloud.inspect, staging_key, meta.content_type)
+            except ObjectNotFound:
+                # 尚无对象时仍沿用原key；云端put-if-absent保证重试不覆盖。
+                info = await self._cloud_call(
+                    self.cloud.import_remote_image, item["url"], staging_key
+                )
+            saved = {**asdict(info), "staging_key": staging_key}
+            self._record(claim, "import_image_complete", inputs=item, output=saved)
+        try:
+            info = await self._cloud_call(self.cloud.inspect, staging_key, saved["content_type"])
+            key = staging_key
+        except ObjectNotFound:
+            if target_key is None:
+                raise ResearchError("云中断前已抓取的原图不再存在，需要人工核查") from None
+            info = await self._cloud_call(self.cloud.inspect, target_key, saved["content_type"])
+            key = target_key
+        if any(
+            getattr(info, field) != saved[field]
+            for field in ("sha256", "bytes", "content_type", "width", "height")
+        ):
+            raise ResearchError("原图预留内容已变化，需要人工核查")
+        visual, _ = await self._visual(claim, key, info.content_type, pn, reference)
+        # 续跑只恢复为候选；现有人工图库和原图身份门槛均不放宽。
+        return await self._publish(claim, item, info, key, visual, force_candidate=True)
+
     async def import_image(self, claim, item: dict) -> dict:
         pn, reference, threshold = self._context(claim)
+        resumed = await self._resume_import(claim, item, pn, reference)
+        if resumed is not None:
+            return resumed
         staging_key = f"uploads/ai/{claim.run_id}/{uuid4().hex}"
         self._record(
             claim,
@@ -431,6 +525,12 @@ class CloudResearchImages:
             output={"staging_key": staging_key, "status": "requested"},
         )
         info = await self._cloud_call(self.cloud.import_remote_image, item["url"], staging_key)
+        self._record(
+            claim,
+            "import_image_complete",
+            inputs=item,
+            output={**asdict(info), "staging_key": staging_key},
+        )
         visual, original_url = await self._visual(
             claim, staging_key, info.content_type, pn, reference
         )
@@ -476,6 +576,8 @@ class CloudResearchImages:
                 claim, clean_item, cleaned, clean_key, reviewed, original_image_id=raw["image_id"]
             )
             return {**derived, "preserved_original_image_id": raw["image_id"]}
+        except CloudPaused:
+            raise
         except Exception as error:
             self._record(
                 claim,

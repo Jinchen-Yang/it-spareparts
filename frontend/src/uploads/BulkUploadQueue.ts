@@ -4,7 +4,7 @@ import { matchUploadFilenames, type MatchedPn } from "../api/uploads";
 import { PnUploadQueue, type PnUploadItem } from "./PnUploadQueue";
 import type { SelectedFile } from "./collectFiles";
 
-export type BulkStage = "matching" | "unmatched" | "queued" | "signing" | "uploading" | "registering" | "done" | "duplicate" | "failed" | "paused" | "cancelled";
+export type BulkStage = "matching" | "unmatched" | "queued" | "signing" | "uploading" | "registering" | "waiting_cloud" | "done" | "duplicate" | "failed" | "paused" | "cancelled";
 
 export interface BulkUploadItem {
   id: number;

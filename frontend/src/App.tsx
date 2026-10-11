@@ -13,6 +13,7 @@ import OriginalPhotosPage from "./pages/OriginalPhotosPage";
 import ImportPage from "./pages/ImportPage";
 import ImportArchivesPage from "./pages/ImportArchivesPage";
 import AliasMergePage from "./pages/AliasMergePage";
+import CloudServiceProvider from "./components/CloudServiceProvider";
 
 function ProductRoute({ detail = false }: { detail?: boolean }) {
   const location = useLocation();
@@ -40,7 +41,7 @@ function AppContent() {
         {(auth.status === "checking" || auth.status === "logging_out") && <div className="loading-panel auth-loading" role="status"><Spin /><span>{auth.status === "checking" ? "正在恢复登录状态…" : "正在退出登录…"}</span></div>}
         {auth.status === "anonymous" && <LoginPage />}
         {(auth.status === "error" || auth.status === "logout_error") && <div className="page"><Card><Result status="warning" title={auth.status === "logout_error" ? "退出尚未完成" : "暂时无法连接服务"} subTitle={auth.notice} extra={<Button type="primary" onClick={auth.status === "logout_error" ? () => void auth.signOut() : auth.retry}>{auth.status === "logout_error" ? "重试退出" : "重新连接"}</Button>} /></Card></div>}
-        {auth.status === "authenticated" && auth.user && <GlobalUploadProvider key={auth.user.id} userId={auth.user.id}><div className="page product-page">
+        {auth.status === "authenticated" && auth.user && <CloudServiceProvider key={auth.user.id}><GlobalUploadProvider userId={auth.user.id}><div className="page product-page">
           <Routes>
             <Route path="/pn" element={<ProductRoute />} />
             <Route path="/pn/:id" element={<ProductRoute detail />} />
@@ -55,7 +56,7 @@ function AppContent() {
             <Route path="/accounts" element={auth.user.role === "admin" ? <AccountsPage currentUser={auth.user} onCurrentUserChanged={auth.updateCurrentUser} onCurrentUserPasswordReset={() => auth.expireSession("密码已更新，请重新登录。")} /> : <Navigate to="/pn" replace />} />
             <Route path="*" element={<Navigate to="/pn" replace />} />
           </Routes>
-        </div></GlobalUploadProvider>}
+        </div></GlobalUploadProvider></CloudServiceProvider>}
       </Layout.Content>
     </Layout>
   );

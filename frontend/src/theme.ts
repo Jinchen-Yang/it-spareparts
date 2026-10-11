@@ -1,42 +1,55 @@
 import { theme, type ThemeConfig } from "antd";
 
 /**
- * 「控制台」主题：深蓝黑底、冷色分层、电光蓝为主色、青色作数据高亮。
- * 与 it-spareparts 的暖白主题刻意区分；密度更高（控件 32px、字号 13）。
+ * 灰白主题：浅灰画布、白色面板、深灰操作，状态信息保留红 / 黄 / 绿。
+ * 保持现有信息密度（控件 32px、字号 13）。
  * 所有页面 / 组件只引用这里的 COLORS 或 index.css 里的 --c-* 变量，不写死色值。
  */
 export const COLORS = {
-  page: "#0B1220",           // 画布底
-  surface: "#111A2B",        // 卡片 / 面板
-  inset: "#182439",          // 卡内嵌套 / 表头 / 悬浮
-  header: "#0E1627",         // 顶栏 / 侧栏
-  accent: "#4C8DFF",         // 主色：电光蓝
-  accentStrong: "#8FB8FF",   // 关键数字 / 链接
-  accentSoft: "#16233D",     // 蓝色提醒底
-  accentSoftBorder: "#2A3F66",
-  signal: "#22D3EE",         // 青色：数据 / 信号线，克制使用
-  text: "#E7EEF9",
-  text2: "#A3B3CC",
-  text3: "#7C8DA8",
-  border: "#24324B",
-  borderSoft: "#1C2940",
-  danger: "#F26D7D",
-  warning: "#F5B14B",
-  success: "#3DD598",
-  shadow: "0 0 0 1px rgba(76,141,255,.08), 0 8px 24px rgba(0,0,0,.35)",
+  page: "#F6F6F6",           // 画布底
+  surface: "#FFFFFF",        // 卡片 / 面板
+  inset: "#F4F4F5",          // 卡内嵌套 / 表头 / 悬浮
+  header: "#FFFFFF",         // 顶栏 / 侧栏
+  accent: "#3F3F46",         // 主要操作
+  accentStrong: "#27272A",   // 关键数字 / 链接
+  accentSoft: "#F4F4F5",     // 选中项 / 提示底
+  accentSoftBorder: "#D4D4D8",
+  signal: "#52525B",
+  text: "#18181B",
+  text2: "#52525B",
+  text3: "#6B6B73",
+  border: "#D4D4D8",
+  borderSoft: "#E4E4E7",
+  danger: "#B42318",
+  warning: "#A15C00",
+  success: "#237447",
+  shadow: "0 2px 6px rgba(24,24,27,.04), 0 12px 32px rgba(24,24,27,.08)",
 };
 
 export const FONT_SANS = "'IBM Plex Sans', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif";
 export const FONT_MONO = "'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace";
 
 export const themeConfig: ThemeConfig = {
-  algorithm: theme.darkAlgorithm,
+  algorithm: theme.defaultAlgorithm,
   token: {
     colorPrimary: COLORS.accent,
+    colorPrimaryHover: COLORS.signal,
+    colorPrimaryActive: COLORS.text,
+    colorPrimaryBg: COLORS.accentSoft,
+    colorPrimaryBgHover: COLORS.borderSoft,
+    colorPrimaryBorder: COLORS.accentSoftBorder,
     colorInfo: COLORS.accent,
+    colorInfoBg: COLORS.accentSoft,
+    colorInfoBorder: COLORS.border,
     colorSuccess: COLORS.success,
+    colorSuccessBg: "#F0F8F3",
+    colorSuccessBorder: "#B8DCC5",
     colorWarning: COLORS.warning,
+    colorWarningBg: "#FFF8EB",
+    colorWarningBorder: "#EAD2A6",
     colorError: COLORS.danger,
+    colorErrorBg: "#FFF3F2",
+    colorErrorBorder: "#F0C5C1",
     colorBgBase: COLORS.page,
     colorBgLayout: COLORS.page,
     colorBgContainer: COLORS.surface,
@@ -44,11 +57,13 @@ export const themeConfig: ThemeConfig = {
     colorText: COLORS.text,
     colorTextSecondary: COLORS.text2,
     colorTextTertiary: COLORS.text3,
-    colorTextQuaternary: "#5B6B85",
+    colorTextPlaceholder: COLORS.text3,
+    colorTextQuaternary: "#A1A1AA",
     colorBorder: COLORS.border,
     colorBorderSecondary: COLORS.borderSoft,
     colorLink: COLORS.accentStrong,
-    colorLinkHover: COLORS.signal,
+    colorLinkHover: COLORS.text,
+    colorLinkActive: COLORS.text,
     borderRadius: 6,
     borderRadiusLG: 8,
     borderRadiusSM: 4,
@@ -61,6 +76,12 @@ export const themeConfig: ThemeConfig = {
   components: {
     Layout: { headerBg: COLORS.header, headerColor: COLORS.text, headerHeight: 52, bodyBg: COLORS.page, siderBg: COLORS.header },
     Menu: {
+      itemBg: COLORS.header,
+      itemColor: COLORS.text2,
+      itemHoverColor: COLORS.text,
+      itemHoverBg: COLORS.inset,
+      itemSelectedColor: COLORS.text,
+      itemSelectedBg: COLORS.accentSoft,
       darkItemBg: COLORS.header,
       darkSubMenuItemBg: COLORS.header,
       darkItemColor: COLORS.text2,
@@ -79,7 +100,7 @@ export const themeConfig: ThemeConfig = {
     Tag: { defaultBg: COLORS.inset, defaultColor: COLORS.text2 },
     Descriptions: { labelBg: COLORS.inset },
     Segmented: { itemSelectedBg: COLORS.accentSoft, itemSelectedColor: COLORS.accentStrong, trackBg: COLORS.inset },
-    Tabs: { inkBarColor: COLORS.signal, itemSelectedColor: COLORS.text, itemColor: COLORS.text2 },
+    Tabs: { inkBarColor: COLORS.accent, itemSelectedColor: COLORS.text, itemColor: COLORS.text2 },
     Badge: { colorBgContainer: COLORS.surface },
     Timeline: { tailColor: COLORS.border },
     Input: { activeBorderColor: COLORS.accent, hoverBorderColor: COLORS.accentSoftBorder },

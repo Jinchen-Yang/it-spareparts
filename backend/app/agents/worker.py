@@ -6,6 +6,7 @@ import logging
 import signal
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
+from copy import deepcopy
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -20,6 +21,7 @@ from app.agents.graph import build_graph
 from app.agents.jobs import (
     apply_fields,
     claim_research,
+    defer_research,
     fail_research,
     owned_research,
     renew_research,
@@ -28,6 +30,7 @@ from app.config import get_settings
 from app.db import Database
 from app.models import AgentJob
 from app.services.catalog import research_context
+from app.services.cloud_service import CloudPaused, park_expired_jobs
 from app.services.itsp_catalog import sync_catalog
 
 logger = logging.getLogger(__name__)
@@ -116,13 +119,27 @@ async def process_claim(sessions, claim, adapter, image_importer=None, *, settin
                     return
                 pn, _, run = owned
                 context = research_context(pn)
-                run.snapshot = {**run.snapshot, "catalog": context}
-                state = {"pn": pn.pn_display, "threshold": run.threshold}
+                checkpoint = run.result.get("_checkpoint")
+                if not checkpoint:
+                    run.snapshot = {**run.snapshot, "catalog": context}
+                state = {
+                    "pn": pn.pn_display,
+                    "threshold": run.threshold,
+                    **(checkpoint.get("state", {}) if checkpoint else {}),
+                }
+                state["steps"] = list(run.steps)
+                next_node = checkpoint["next_node"] if checkpoint else "search"
                 if hasattr(adapter, "with_context"):
                     adapter = adapter.with_context(context)
-            async for update in build_graph(adapter, image_importer).astream(
-                state, stream_mode="updates"
-            ):
+
+            async def updates():
+                if next_node is not None:
+                    async for update in build_graph(
+                        adapter, image_importer, start_at=next_node
+                    ).astream(state, stream_mode="updates"):
+                        yield update
+
+            async for update in updates():
                 for node, value in update.items():
                     state.update(value)
                     with sessions.begin() as session:
@@ -132,6 +149,18 @@ async def process_claim(sessions, claim, adapter, image_importer=None, *, settin
                         run = owned[2]
                         run.steps = state["steps"]
                         run.cost_tokens = state.get("tokens", 0)
+                        node_index = NODE_ORDER.index(node)
+                        run.result = {
+                            **run.result,
+                            "_checkpoint": {
+                                "state": deepcopy(
+                                    {key: value for key, value in state.items() if key != "steps"}
+                                ),
+                                "next_node": NODE_ORDER[node_index + 1]
+                                if node_index + 1 < len(NODE_ORDER)
+                                else None,
+                            },
+                        }
                         if "search" in state:
                             run.models = {
                                 **run.models,
@@ -177,6 +206,8 @@ async def process_claim(sessions, claim, adapter, image_importer=None, *, settin
                     if image_importer is None:
                         raise ResearchError("云端抓图尚未配置，候选资料已保留")
                     image_results.append(await image_importer.import_image(claim, item))
+                except CloudPaused:
+                    raise
                 except Exception as error:
                     message = (
                         str(error)
@@ -212,6 +243,9 @@ async def process_claim(sessions, claim, adapter, image_importer=None, *, settin
                         claim,
                         "图片候选校验、发现或抓取未完成；文字结果已保留，将按任务预算重试",
                     )
+    except CloudPaused as error:
+        with sessions.begin() as session:
+            defer_research(session, claim, error)
     except Exception as error:
         message = (
             str(error)
@@ -290,6 +324,12 @@ def run_worker(
                         wait(futures, timeout=0.5, return_when=FIRST_COMPLETED)
                         continue
                     try:
+                        if image_importer is not None:
+                            ensure = getattr(
+                                getattr(image_importer, "cloud", None), "ensure_available", None
+                            )
+                            if ensure is not None:
+                                ensure()
                         if monotonic() - last_sync > 60:
                             sync_catalog(database.sessions, settings, pn_ids=pn_ids)
                             last_sync = monotonic()
@@ -302,6 +342,12 @@ def run_worker(
                             claim = claim_research(
                                 session, settings.ai_confidence_threshold, pn_ids=pn_ids
                             )
+                    except CloudPaused:
+                        park_expired_jobs(database.sessions)
+                        if maximum is not None and not futures:
+                            break
+                        stopping.wait(1)
+                        continue
                     except SQLAlchemyError:
                         logger.warning("AI 队列暂不可用，稍后重试")
                         stopping.wait(1)
@@ -357,7 +403,7 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: stopping.set())
     database = Database(settings)
     storage = create_storage(settings)
-    cloud = create_cloud_images(settings)
+    cloud = create_cloud_images(settings, sessions=database.sessions)
     importer = CloudResearchImages(
         database.sessions, cloud, storage, HTTPWatermarkInspector(settings)
     )

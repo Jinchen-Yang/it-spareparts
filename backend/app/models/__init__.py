@@ -319,7 +319,9 @@ class AgentRun(Base):
     __tablename__ = "agent_run"
     __table_args__ = (
         UniqueConstraint("job_id", "attempt"),
-        CheckConstraint("status IN ('running','done','failed','expired')", name="status"),
+        CheckConstraint(
+            "status IN ('running','done','failed','expired','waiting_cloud')", name="status"
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -340,5 +342,7 @@ class AgentRun(Base):
 
 
 # 独立模块避免图片、数量账的模型相互混杂。
+from app.ai_image_recovery_models import AiImageRecovery  # noqa: E402, F401
 from app.alias_models import AliasMerge, PnMergeReservation  # noqa: E402, F401
+from app.cloud_service_models import CloudServiceState  # noqa: E402, F401
 from app.inventory_models import ImportBatch, ImportRow, StockTxn  # noqa: E402, F401

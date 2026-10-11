@@ -8,6 +8,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import PN, AgentJob, BundleRequest, Image, PnMergeReservation, now_utc
+from app.services.cloud_service import is_paused
 
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 120
@@ -56,6 +57,8 @@ def claim_job(
     session: Session, *, now: datetime | None = None, lease_seconds: int = LEASE_SECONDS
 ) -> ClaimedJob | None:
     """在调用方的短事务中领取一个已支持的图片任务；未知 kind 留给后续处理器。"""
+    if is_paused(session):
+        return None
     now = now or now_utc()
     if lease_seconds <= 0:
         raise ValueError("任务租约时间必须大于零")
@@ -208,6 +211,28 @@ def complete_job(
     job.error = None
     job.lease_token = None
     job.locked_until = None
+    return True
+
+
+def defer_job(session, claim, error, *, now=None):
+    job = _owned_job(session, claim, now)
+    if job is None:
+        return False
+    now = now or now_utc()
+    job.status = "queued"
+    job.attempts = max(0, job.attempts - 1)
+    job.error = str(error)
+    job.available_at = now
+    job.finished_at = None
+    job.started_at = None
+    job.lease_token = None
+    job.locked_until = None
+    if job.kind == "bundle":
+        bundle = session.scalar(
+            select(BundleRequest).where(BundleRequest.job_id == job.id).with_for_update()
+        )
+        if bundle is not None:
+            bundle.deadline_at = None
     return True
 
 

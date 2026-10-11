@@ -10,11 +10,13 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import Settings, get_settings
 from app.db import Database
 from app.models import Image
+from app.services.ai_image_recovery import recover_one as recover_ai_image
 from app.services.alias_merges import process_one_merge
 from app.services.bundles import run_bundle
 from app.services.cloud_images import CloudImages, create_cloud_images
+from app.services.cloud_service import CloudPaused, park_expired_jobs
 from app.services.image_processing import ImageValidationError
-from app.services.queue import claim_job, complete_job, fail_job, renew_lease
+from app.services.queue import claim_job, complete_job, defer_job, fail_job, renew_lease
 from app.services.registration import recover_one
 from app.services.resumable import cleanup_one
 from app.services.storage import Storage, StorageError, create_storage
@@ -30,9 +32,18 @@ def run_once(
     settings: Settings | None = None,
 ) -> bool:
     """可注入同一个真实或 fake 存储，处理一笔任务；无任务时返回 False。"""
+    ensure = getattr(cloud, "ensure_available", None)
+    if ensure is not None:
+        try:
+            ensure()
+        except CloudPaused:
+            park_expired_jobs(sessions)
+            return False
     if cleanup_one(sessions, storage):
         return True
     if process_one_merge(sessions, storage, cloud):
+        return True
+    if recover_ai_image(sessions, cloud, storage):
         return True
     if recover_one(sessions, cloud, storage):
         return True
@@ -60,6 +71,9 @@ def run_once(
         cloud.thumbnail(key, thumb_key, expected_sha256=sha256, expected_bytes=expected_bytes)
         with sessions.begin() as session:
             complete_job(session, claim, thumb_key)
+    except CloudPaused as error:
+        with sessions.begin() as session:
+            defer_job(session, claim, error)
     except (StorageError, ImageValidationError) as error:
         with sessions.begin() as session:
             fail_job(session, claim, str(error))
@@ -80,7 +94,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, lambda *_: stopping.set())
     database = Database(settings)
     storage = create_storage(settings)
-    cloud = create_cloud_images(settings, storage)
+    cloud = create_cloud_images(settings, storage, sessions=database.sessions)
     logger.info("缩略图 worker 已启动")
     try:
         while not stopping.is_set():

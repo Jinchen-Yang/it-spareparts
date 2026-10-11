@@ -1,4 +1,5 @@
 import { ApiError, request } from "./client.ts";
+import { isCloudServicePaused } from "./cloud-service.ts";
 import { IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, registerImage } from "./images.ts";
 import type { ImageRegistration } from "./image-types.ts";
 import { endpoint } from "./registry.ts";
@@ -66,6 +67,7 @@ function assertActive(signal?: AbortSignal) {
   if (signal?.aborted) throw new DOMException("上传已暂停", "AbortError");
 }
 function retryable(error: unknown) {
+  if (isCloudServicePaused(error)) return false;
   return error instanceof ApiError && !(error instanceof ResumableUploadError) && (error.status === 0 || [408, 425, 429].includes(error.status) || error.status >= 500);
 }
 function waitRetry(attempt: number, signal?: AbortSignal) {

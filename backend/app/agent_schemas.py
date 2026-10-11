@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ResearchJobResponse(BaseModel):
@@ -31,7 +31,7 @@ class AgentRunResponse(BaseModel):
     job_id: UUID
     pn_id: UUID
     attempt: int
-    status: Literal["running", "done", "failed", "expired"]
+    status: Literal["running", "done", "failed", "expired", "waiting_cloud"]
     threshold: float
     pn_revision: int
     steps: list[dict]
@@ -43,7 +43,17 @@ class AgentRunResponse(BaseModel):
     finished_at: datetime | None
 
 
+class ImageRecoveryResponse(BaseModel):
+    image_id: UUID
+    status: Literal["pending", "running", "done", "failed", "skipped"]
+    attempts: int
+    error_code: str | None
+    message: str
+    updated_at: datetime
+
+
 class ResearchHistoryResponse(BaseModel):
     latest_job: ResearchJobResponse | None
     runs: list[AgentRunResponse]
     threshold: float
+    image_recoveries: list[ImageRecoveryResponse] = Field(default_factory=list)

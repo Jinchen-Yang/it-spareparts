@@ -32,18 +32,17 @@ function view(path = "/aliases?source=source-pn") {
 }
 function usual(path: string): Response {
   if (path === "/api/pn/source-pn") return json(source);
-  if (path.startsWith("/api/pn?")) return json({ items: [source, target], total: 2, page: 1, page_size: 10 });
+  if (path.startsWith("/api/pn/suggest?")) return json({ items: [source, target], query: "MASTER" });
   if (path === "/api/alias-merges/preview") return json({ ...preview, internal_sn: "SN-NEVER-RENDER" });
   if (path === "/api/alias-merges/job-one") return json(job);
   return json(emptyHistory);
 }
 async function readyPreview() {
   await screen.findByRole("heading", { name: "SOURCE-PN" });
-  fireEvent.change(screen.getByRole("textbox", { name: "搜索主 PN" }), { target: { value: "MASTER" } });
-  fireEvent.click(screen.getByRole("button", { name: /搜\s*索/ }));
-  await screen.findByRole("button", { name: "选择 MASTER-PN" });
-  expect(screen.getByRole("button", { name: "已在另一侧选择" }).hasAttribute("disabled")).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "选择 MASTER-PN" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "搜索主 PN" }), { target: { value: "MASTER" } });
+  await screen.findByRole("option", { name: /MASTER-PN/ });
+  expect(screen.getByRole("option", { name: /SOURCE-PN/ }).getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(screen.getByRole("option", { name: /MASTER-PN/ }));
   fireEvent.click(screen.getByRole("button", { name: "预览合并" }));
   await screen.findByText("确认合并内容");
 }
@@ -172,4 +171,27 @@ it("路由切换来源PN会清除旧快照和人工确认，不能提交上一�
   expect(screen.queryByText("确认合并内容")).toBeNull();
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByRole("button", { name: "确认合并到 MASTER-PN" })).toBeNull();
+}, 30_000);
+
+it("重新选择立即使预览与人工确认失效，输入匹配PN也必须点选后重新预览", async () => {
+  const mock = vi.fn(async (input: RequestInfo | URL) => usual(String(input)));
+  vi.stubGlobal("fetch", mock); view(); await readyPreview(); accept();
+  fireEvent.click(screen.getByRole("button", { name: "重新选择主 PN" }));
+  expect(screen.queryByText("确认合并内容")).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  const input = screen.getByRole("combobox", { name: "搜索主 PN" });
+  fireEvent.change(input, { target: { value: "MASTER-PN" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await screen.findByRole("option", { name: /MASTER-PN/ });
+  expect(screen.getByRole("button", { name: "预览合并" }).hasAttribute("disabled")).toBe(true);
+  expect(mock.mock.calls.filter(([url]) => String(url) === "/api/alias-merges/preview")).toHaveLength(1);
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.queryByText("确认合并内容")).toBeNull();
+  expect(screen.getByRole("button", { name: "预览合并" }).hasAttribute("disabled")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "预览合并" }));
+  await screen.findByText("确认合并内容");
+  expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  const urls = mock.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith("/api/pn/suggest?"));
+  expect(urls).toHaveLength(2); expect(urls.every((url) => url.endsWith("&limit=10"))).toBe(true);
 }, 30_000);

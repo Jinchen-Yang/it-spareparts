@@ -6,7 +6,7 @@ import { canCancelUpload, canPauseUpload, isUnfinished, isUploading, type PnUplo
 
 export const formatBytes = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${Math.round(bytes)} B`;
 export const formatEta = (seconds: number | null) => seconds === null ? "计算中" : seconds < 60 ? `${Math.ceil(seconds)} 秒` : `${Math.ceil(seconds / 60)} 分钟`;
-const labels = { queued: "等待上传", preparing: "处理照片", signing: "准备续传", uploading: "上传中", registering: "确认归档", paused: "已暂停", done: "已完成", duplicate: "已有同图", failed: "上传失败", cancelled: "已取消" };
+const labels = { queued: "等待上传", preparing: "处理照片", signing: "准备续传", uploading: "上传中", registering: "确认归档", waiting_cloud: "等待云服务恢复", paused: "已暂停", done: "已完成", duplicate: "已有同图", failed: "上传失败", cancelled: "已取消" };
 
 export function uploadTotals(items: PnUploadItem[]) {
   const effective = items.filter((item) => item.stage !== "cancelled");
@@ -14,7 +14,7 @@ export function uploadTotals(items: PnUploadItem[]) {
   const loaded = effective.reduce((sum, item) => sum + Math.min(item.bytes || 0, item.totalBytes || 0), 0);
   const speed = effective.reduce((sum, item) => sum + (isUploading(item) ? item.speed || 0 : 0), 0);
   return { total, loaded, speed, progress: total ? Math.round(loaded / total * 100) : 0, remaining: effective.filter(isUnfinished).length,
-    eta: speed && !effective.some((item) => item.stage === "paused" || item.stage === "failed") ? Math.max(0, total - loaded) / speed : null };
+    eta: speed && !effective.some((item) => ["paused", "failed", "waiting_cloud"].includes(item.stage)) ? Math.max(0, total - loaded) / speed : null };
 }
 
 export default function FloatingUploadPanel({ queue, items, storageNotice, restoring }: { queue: PnUploadQueue; items: PnUploadItem[]; storageNotice: string | null; restoring: boolean }) {
@@ -22,7 +22,7 @@ export default function FloatingUploadPanel({ queue, items, storageNotice, resto
   const [page, setPage] = useState(0);
   if (!items.length) return null;
   const totals = uploadTotals(items);
-  const etaText = items.some((item) => item.stage === "failed") ? "待重试" : items.some((item) => item.stage === "paused") ? "暂停中" : formatEta(totals.eta);
+  const etaText = items.some((item) => item.stage === "waiting_cloud") ? "等待云服务恢复" : items.some((item) => item.stage === "failed") ? "待重试" : items.some((item) => item.stage === "paused") ? "暂停中" : formatEta(totals.eta);
   const currentPage = Math.min(page, Math.floor((items.length - 1) / 100));
   const visible = [...items.filter(isUnfinished), ...items.filter((item) => !isUnfinished(item))].slice(currentPage * 100, (currentPage + 1) * 100);
   return <aside className={`global-upload-panel${expanded ? " is-expanded" : ""}`} aria-label="全局上传面板">

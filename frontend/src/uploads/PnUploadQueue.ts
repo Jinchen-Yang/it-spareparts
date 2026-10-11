@@ -1,4 +1,5 @@
 import { ApiError } from "../api/client";
+import { announceCloudServicePause, isCloudServicePaused } from "../api/cloud-service";
 import { IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, type ImageRegistration, type PnImage } from "../api/images";
 import { cancelResumable, uploadResumable, type ResumableUploadState } from "../api/resumable";
 import type { MatchedPn } from "../api/uploads";
@@ -7,7 +8,7 @@ import type { SelectedFile } from "./collectFiles";
 import type { SavedUpload, UploadPersistence } from "./uploadPersistence";
 import { IMAGE_SELECTION_LIMIT_MESSAGE, MAX_IMAGES_PER_SELECTION } from "./uploadLimits";
 
-export type PnUploadStage = "queued" | "preparing" | "signing" | "uploading" | "registering" | "paused" | "done" | "duplicate" | "failed" | "cancelled";
+export type PnUploadStage = "queued" | "preparing" | "signing" | "uploading" | "registering" | "waiting_cloud" | "paused" | "done" | "duplicate" | "failed" | "cancelled";
 export interface PnUploadItem {
   id: number; pn: MatchedPn; name: string; stage: PnUploadStage; progress: number;
   bytes?: number; totalBytes?: number; speed?: number; eta?: number | null;
@@ -25,8 +26,8 @@ export interface QueueOptions {
   now?: () => number;
 }
 export const isUploading = (item: PnUploadItem) => ["queued", "preparing", "signing", "uploading", "registering"].includes(item.stage);
-export const isUnfinished = (item: PnUploadItem) => isUploading(item) || item.stage === "paused" || item.stage === "failed";
-export const canPauseUpload = (item: PnUploadItem) => ["queued", "preparing", "signing", "uploading"].includes(item.stage);
+export const isUnfinished = (item: PnUploadItem) => isUploading(item) || item.stage === "paused" || item.stage === "failed" || item.stage === "waiting_cloud";
+export const canPauseUpload = (item: PnUploadItem) => ["queued", "preparing", "signing", "uploading", "waiting_cloud"].includes(item.stage);
 export const canCancelUpload = (item: PnUploadItem) => isUnfinished(item) && item.stage !== "registering";
 
 /** 认证用户级队列：所有页面共用文件槽，每个文件由 transport 串行处理分片。 */
@@ -46,6 +47,7 @@ export class PnUploadQueue {
   private nextId = Date.now() * 1000;
   private alive = true;
   private allPaused = false;
+  private cloudPausedMessage: string | null = null;
   private progressTimer?: ReturnType<typeof setTimeout>;
   private ready: boolean;
   private saving: Promise<void> = Promise.resolve();
@@ -64,10 +66,31 @@ export class PnUploadQueue {
   subscribe(listener: (items: PnUploadItem[]) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   subscribeRegistered(listener: (pn: MatchedPn, result: ImageRegistration) => void) { this.registeredListeners.add(listener); return () => { this.registeredListeners.delete(listener); }; }
 
+  setCloudServicePaused(message: string | null) {
+    if (!this.alive) return;
+    this.cloudPausedMessage = message;
+    for (const item of this.records.values()) {
+      if (message && item.stage === "queued") {
+        item.stage = "waiting_cloud"; item.error = message; this.resetRate(item);
+      } else if (!message && item.stage === "waiting_cloud") {
+        item.stage = this.allPaused ? "paused" : "queued"; item.error = undefined;
+        if (!this.pending.includes(item.id)) this.pending.push(item.id);
+      }
+    }
+    if (message) {
+      for (const waiter of this.slotWaiters.splice(0)) {
+        waiter.signal.removeEventListener("abort", waiter.abort);
+        waiter.reject(new ApiError(503, message, { code: "cloud_paused" }));
+      }
+    }
+    this.publish(); void this.persist().then(() => this.pump());
+  }
+
   /** 未确认 PN 的贴码照只借用并发槽，仍需员工确认后才归档。 */
   acquireUploadSlot(signal: AbortSignal): Promise<() => void> {
     return new Promise((resolve, reject) => {
       if (!this.alive || signal.aborted) { reject(new DOMException("上传已取消", "AbortError")); return; }
+      if (this.cloudPausedMessage) { reject(new ApiError(503, this.cloudPausedMessage, { code: "cloud_paused" })); return; }
       const waiter = { signal, resolve, reject, abort: () => {
         const index = this.slotWaiters.indexOf(waiter);
         if (index !== -1) this.slotWaiters.splice(index, 1);
@@ -88,7 +111,7 @@ export class PnUploadQueue {
       else if (!file.size) error = "图片文件为空，请重新选择。";
       else if (!options.prepare && file.size > MAX_IMAGE_BYTES) error = "单张图片不能超过 20 MB，请重新选择。";
       else if (file.name.length > 255 || /[/\\\0]/.test(file.name)) error = "文件名无效或超过 255 个字符，请重命名后重新选择。";
-      const item: PnUploadItem = { id, pn: { ...pn }, name: file.name, stage: error ? "failed" : this.allPaused ? "paused" : "queued", progress: 0, bytes: 0, totalBytes: file.size, speed: 0, eta: null, uploaded: false, retryable: false, error, source: options.source || "upload", isDefect: !!options.isDefect };
+      const item: PnUploadItem = { id, pn: { ...pn }, name: file.name, stage: error ? "failed" : this.allPaused ? "paused" : this.cloudPausedMessage ? "waiting_cloud" : "queued", progress: 0, bytes: 0, totalBytes: file.size, speed: 0, eta: null, uploaded: false, retryable: false, error: error || this.cloudPausedMessage || undefined, source: options.source || "upload", isDefect: !!options.isDefect };
       this.records.set(id, item);
       if (!error) {
         this.files.set(id, file);
@@ -145,7 +168,7 @@ export class PnUploadQueue {
   }
   remove(id: number) {
     const item = this.records.get(id);
-    if (!item || isUploading(item) || item.stage === "paused") return;
+    if (!item || isUploading(item) || item.stage === "paused" || item.stage === "waiting_cloud") return;
     if (item.stage === "failed") this.cancel(id);
     this.releasePreview(item); this.files.delete(id); this.states.delete(id); this.preparations.delete(id); this.records.delete(id);
     this.publish(); void this.persist();
@@ -222,7 +245,7 @@ export class PnUploadQueue {
   }
   private enqueue(item: PnUploadItem) {
     if (!this.files.has(item.id)) return;
-    item.stage = "queued"; item.error = undefined; item.retryable = false; this.resetRate(item);
+    item.stage = this.cloudPausedMessage ? "waiting_cloud" : "queued"; item.error = this.cloudPausedMessage || undefined; item.retryable = false; this.resetRate(item);
     if (!this.pending.includes(item.id)) this.pending.push(item.id);
     this.publish(); void this.persist().then(() => this.pump());
   }
@@ -230,7 +253,7 @@ export class PnUploadQueue {
   private resetRate(item: PnUploadItem) { item.speed = 0; item.eta = null; this.samples.delete(item.id); }
   private publish() { clearTimeout(this.progressTimer); this.progressTimer = undefined; if (this.alive) { const items = this.snapshot(); this.onChange(items); for (const listener of this.listeners) listener(items); } }
   private pump() {
-    while (this.alive && this.ready && this.active < Math.max(1, Math.min(3, this.concurrency))) {
+    while (this.alive && this.ready && !this.cloudPausedMessage && this.active < Math.max(1, Math.min(3, this.concurrency))) {
       const waiter = this.slotWaiters.shift();
       if (waiter) {
         waiter.signal.removeEventListener("abort", waiter.abort);
@@ -300,6 +323,12 @@ export class PnUploadQueue {
       this.onRegistered(item.pn, result); for (const listener of this.registeredListeners) listener(item.pn, result);
     } catch (error) {
       if (signal.aborted || !this.alive) return;
+      if (isCloudServicePaused(error)) {
+        item.stage = "waiting_cloud"; item.error = error.message; item.retryable = false;
+        this.setCloudServicePaused(error.message);
+        announceCloudServicePause(error.message);
+        return;
+      }
       item.stage = "failed";
       item.restartRequired = !!(error && typeof error === "object" && "restartRequired" in error && error.restartRequired);
       item.retryable = this.files.has(item.id) && !(error instanceof ApiError && [400, 401, 403, 413, 422].includes(error.status)) && !item.restartRequired;

@@ -17,11 +17,13 @@ from app.api.images import router as images_router
 from app.api.inventory import router as inventory_router
 from app.api.pn import router as pn_router
 from app.api.recognize import router as recognize_router
+from app.api.system import router as system_router
 from app.api.uploads import router as uploads_router
 from app.api.users import router as users_router
 from app.config import Settings, get_settings
 from app.db import Database
 from app.services.cloud_images import CloudImages, create_cloud_images
+from app.services.cloud_service import CloudPaused
 from app.services.import_adapter import ImportAdapter
 from app.services.project_ledger import ProjectLedgerImportAdapter
 from app.services.storage import (
@@ -62,7 +64,9 @@ def create_app(
         application.state.cloud_images = (
             cloud_images
             if cloud_images is not None
-            else create_cloud_images(settings, application.state.storage)
+            else create_cloud_images(
+                settings, application.state.storage, sessions=application.state.database.sessions
+            )
         )
         application.state.vision = vision if vision is not None else create_vision(settings)
         try:
@@ -104,7 +108,15 @@ def create_app(
             else 503
         )
         return JSONResponse(
-            status_code=code, content={"detail": str(error) or "图片存储暂不可用，请稍后重试"}
+            status_code=code,
+            content={
+                "detail": str(error) or "图片存储暂不可用，请稍后重试",
+                **(
+                    {"code": "cloud_paused", "reason_code": error.reason_code}
+                    if isinstance(error, CloudPaused)
+                    else {}
+                ),
+            },
         )
 
     @application.exception_handler(VisionError)
@@ -128,6 +140,7 @@ def create_app(
         )
 
     application.include_router(health_router, prefix="/api")
+    application.include_router(system_router, prefix="/api")
     application.include_router(auth_router, prefix="/api")
     application.include_router(users_router, prefix="/api")
     application.include_router(pn_router, prefix="/api")

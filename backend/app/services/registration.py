@@ -12,6 +12,7 @@ from app.image_schemas import RegisterImageInput
 from app.models import PN, Image, UploadIntent, UploadSession, now_utc
 from app.services.alias_guard import assert_pn_writable
 from app.services.cloud_images import CloudImages
+from app.services.cloud_service import CloudPaused
 from app.services.gallery import audit, finish_change, gallery_images, lock_pn
 from app.services.image_names import image_filename
 from app.services.image_processing import ImageValidationError
@@ -258,11 +259,27 @@ def recover_one(sessions, cloud: CloudImages, storage: Storage) -> bool:
             return False
         upload_id = intent.upload_id
         intent.attempts += 1
+        claimed_attempt = intent.attempts
         # 同步调用最多 90 秒，过期后可重新领取；重复云操作本身必须幂等。
         intent.available_at = now_utc() + timedelta(seconds=120)
+        claimed_until = intent.available_at
     try:
         with sessions() as database:
             publish_intent(database, upload_id, cloud, storage)
+    except CloudPaused as error:
+        with sessions.begin() as database:
+            intent = database.scalar(
+                select(UploadIntent).where(UploadIntent.upload_id == upload_id).with_for_update()
+            )
+            if (
+                intent is not None
+                and intent.status == "prepared"
+                and intent.attempts == claimed_attempt
+                and intent.available_at == claimed_until
+            ):
+                intent.attempts = max(0, intent.attempts - 1)
+                intent.available_at = now_utc()
+                intent.error = str(error)
     except Exception as error:
         with sessions.begin() as database:
             intent = database.get(UploadIntent, upload_id)

@@ -23,6 +23,53 @@ function pendingUpload(_file: File, options: ResumableUploadOptions) {
   options.onStage?.("uploading");
   return new Promise<ImageRegistration>((_resolve, reject) => options.signal?.addEventListener("abort", () => reject(new DOMException("暂停", "AbortError")), { once: true }));
 }
+it("欠费等待不丢会话和文件，恢复沿原会话继续且不恢复人工暂停项", async () => {
+  const persistence = { load: vi.fn(async () => []), save: vi.fn(async (_items: SavedUpload[]) => {}), close: vi.fn() };
+  vi.mocked(uploadResumable).mockImplementationOnce(async (_file, options) => {
+    await options.onState?.({ ...options.state!, uploadId: "cloud-wait-session" });
+    options.onStage?.("registering");
+    throw new ApiError(503, "云账号欠费，等待恢复", { code: "cloud_paused", reason_code: "debt" });
+  });
+  const state = create({ persistence }, 1);
+  await state.queue.initialized;
+  const [a] = state.queue.add(pn("A"), [selected("a.jpg")]);
+  const [b] = state.queue.add(pn("B"), [selected("b.jpg")]);
+  await waitFor(() => expect(state.items().map((item) => item.stage)).toEqual(["waiting_cloud", "waiting_cloud"]));
+  const [c] = state.queue.add(pn("C"), [selected("c.jpg")]);
+  state.queue.pause(b);
+  await state.queue.flush();
+  expect(vi.mocked(uploadResumable)).toHaveBeenCalledTimes(1);
+  expect(persistence.save.mock.calls.at(-1)?.[0]).toHaveLength(3);
+  expect(persistence.save.mock.calls.at(-1)?.[0].find((item) => item.id === a)?.state.uploadId).toBe("cloud-wait-session");
+  expect(state.items().every((item) => !!item.previewUrl)).toBe(true);
+  state.queue.setCloudServicePaused(null);
+  await waitFor(() => expect(state.registered).toHaveBeenCalledTimes(2));
+  expect(state.items().find((item) => item.id === c)?.stage).toBe("done");
+  expect(state.items().find((item) => item.id === b)?.stage).toBe("paused");
+  const calls = vi.mocked(uploadResumable).mock.calls;
+  expect(calls.map(([, options]) => options.pnId).sort()).toEqual(["A", "A", "C"]);
+  const resumed = calls.filter(([, options]) => options.pnId === "A")[1][1];
+  expect(resumed.state?.uploadId).toBe("cloud-wait-session");
+  expect(resumed.state?.clientRequestId).toBe(calls[0][1].state?.clientRequestId);
+  expect(state.items().filter((item) => item.stage === "failed")).toHaveLength(0);
+});
+
+it("普通503只标记该文件失败，不错误暂停其他商品", async () => {
+  vi.mocked(uploadResumable).mockRejectedValueOnce(new ApiError(503, "普通存储错误", { code: "other_error" }));
+  const state = create({}, 1);
+  state.queue.add(pn("A"), [selected("a.jpg")]); state.queue.add(pn("B"), [selected("b.jpg")]);
+  await waitFor(() => expect(state.items().map((item) => item.stage)).toEqual(["failed", "done"]));
+  expect(state.items()[0].retryable).toBe(true);
+});
+
+it("云暂停时贴码照明确报等待错误，不永久占住上传槽", async () => {
+  const state = create(); state.queue.setCloudServicePaused("等待云服务恢复");
+  await expect(state.queue.acquireUploadSlot(new AbortController().signal)).rejects.toMatchObject({ status: 503, detail: { code: "cloud_paused" } });
+  state.queue.setCloudServicePaused(null);
+  const release = await state.queue.acquireUploadSlot(new AbortController().signal); release();
+  state.queue.add(pn(), [selected()]);
+  await waitFor(() => expect(state.registered).toHaveBeenCalledTimes(1));
+});
 beforeEach(() => {
   let id = 0;
   vi.stubGlobal("URL", class extends URL { static createObjectURL = vi.fn(() => `blob:${++id}`); static revokeObjectURL = vi.fn(); });
