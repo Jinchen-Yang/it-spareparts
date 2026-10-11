@@ -315,3 +315,48 @@ def test_backfill_rejects_corrupted_original_transaction(postgres_database, user
             backfill_receipts(db, batch_id=batch.id, content=content, actor_id=actor, apply=True)
         db.rollback()
         assert db.get(ImportBatch, batch.id).receipt_backfilled_at is None
+
+
+def test_only_valid_receipt_reactivates_inactive_pn(login_client, postgres_database):
+    from uuid import UUID
+
+    client = login_client()
+    created = client.post("/api/pn", json={"pn_display": "RECEIVED-AGAIN"}).json()
+    pn_id = created["id"]
+    sku = next(item for item in created["skus"] if item["grade"] == "good")
+    with postgres_database.sessions.begin() as db:
+        db.get(PN, UUID(pn_id)).catalog_active = False
+    assert client.patch(f"/api/pn/{pn_id}", json={"summary": "普通编辑不能恢复"}).status_code == 409
+    assert (
+        client.post(
+            f"/api/sku/{sku['id']}/adjust",
+            json={
+                "quantity": 1,
+                "expected_revision": sku["stock_revision"],
+                "reason": "普通盘点不能恢复",
+            },
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            "/api/uploads/sign",
+            json={
+                "pn_id": pn_id,
+                "filename": "inactive.png",
+                "bytes": 1,
+                "content_type": "image/png",
+            },
+        ).status_code
+        == 409
+    )
+    with postgres_database.sessions() as db:
+        assert db.get(PN, UUID(pn_id)).catalog_active is False
+    content = workbook_bytes([detail("ORDER-NEW", received_pn="RECEIVED-AGAIN")])
+    preview = client.post("/api/imports/preview?filename=reactivate.xlsx", content=content)
+    assert preview.status_code == 201, preview.text
+    confirmed = client.post(f"/api/imports/{preview.json()['id']}/confirm")
+    assert confirmed.status_code == 200, confirmed.text
+    with postgres_database.sessions() as db:
+        assert db.get(PN, UUID(pn_id)).catalog_active is True
+        assert db.get(SKU, UUID(sku["id"])).qty_on_hand == 1

@@ -153,7 +153,9 @@ def backfill_receipts(
     )
     all_skus = database.scalars(select(SKU).where(SKU.pn_id.in_(affected_ids))).all()
     by_key = {(sku.pn_id, sku.grade): sku.id for sku in all_skus}
-    skus = _lock_skus(database, [sku.id for sku in all_skus])
+    # 多批次回填会再次遇到前一批停用的下单编号；仍检查合并屏障，
+    # 待本批明细归属更新后按全部已入库批次重新计算 active 状态。
+    skus = _lock_skus(database, [sku.id for sku in all_skus], allow_inactive=True)
     before_by_grade = {
         grade: sum(sku.qty_on_hand for sku in skus.values() if sku.grade == grade)
         for grade in ("good", "bad")

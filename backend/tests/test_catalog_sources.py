@@ -459,3 +459,61 @@ def test_old_sync_response_cannot_overwrite_a_newer_snapshot(postgres_database, 
 def test_size_is_not_extracted_from_firmware_number():
     parsed = parse_description("硬盘 固件1.2.5 600GB SAS")
     assert "尺寸" not in parsed["fields"]["specs"]
+
+
+def test_switch_without_power_supply_is_not_classified_as_power():
+    parsed = parse_description(
+        "装配组件-DEMO-SW-L3以太网交换机主机(48*SFP28+8*QSFP28)-(无电源无风扇)-国内版"
+    )
+    assert parsed["fields"]["category_major"] == "网络设备"
+    assert parsed["fields"]["category_minor"] == "交换机"
+
+
+def test_network_card_with_sfp_interface_is_not_an_optical_transceiver():
+    parsed = parse_description("网卡-16Gb/s-SFP+-2端口-PCIe3.0 x8-HHHL-服务器物料")
+    assert parsed["fields"]["category_major"] == "网络设备"
+    assert parsed["fields"]["category_minor"] == "网卡"
+
+
+def test_storage_expander_supporting_ssds_is_not_an_ssd():
+    parsed = parse_description(
+        "H3C,DEMO-NVME,4 Ports NVMe SSD Expander Module(Supporting 4 NVMe SSDs),Domestic Version"
+    )
+    assert parsed["fields"]["category_major"] == "卡"
+    assert parsed["fields"]["category_minor"] == "存储扩展卡"
+
+
+def test_explicit_backplane_and_cpu_board_win_over_supported_parts():
+    assert (
+        parse_description("HP Disk Backplane SAS/SATA 8-Slot")["fields"]["category_minor"] == "背板"
+    )
+    assert (
+        parse_description("HP CPU Board 2nd Processor and Memory Board")["fields"]["category_minor"]
+        == "系统主板"
+    )
+
+
+def test_dual_power_is_configuration_not_power_supply_product():
+    parsed = parse_description("数据通信-H3C SecPath DEMO-异常流量清洗系统设备(双电源)-国内版")
+    assert parsed["fields"]["category_minor"] == "网络安全设备"
+    assert parse_description("服务器整机-双电源")["fields"].get("category_major") != "电源"
+    assert (
+        parse_description("HP Power Supply 750W AC Hot-Plug")["fields"]["category_major"] == "电源"
+    )
+
+
+def test_primary_product_wins_in_both_directions_of_compatibility_text():
+    cases = [
+        ("电源模块-750W-用于某型号交换机", "电源模块"),
+        ("HP Power Supply 750W for Ethernet Switch", "电源模块"),
+        ("光模块-10Gb/s-用于网卡", "光模块"),
+        ("SFP+ Transceiver for Ethernet Adapter", "光模块"),
+        ("网卡-SFP+-2端口", "网卡"),
+        ("交换机-无电源无风扇", "交换机"),
+        ("DDR4内存-适用于CPU计算板", "服务器内存"),
+        ("电源模块-用于H3C交换机", "电源模块"),
+    ]
+    for description, expected in cases:
+        parsed = parse_description(description)
+        assert parsed["fields"]["category_minor"] == expected, description
+    assert "brand" not in parse_description("电源模块-用于H3C交换机")["fields"]
