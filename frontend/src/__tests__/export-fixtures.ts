@@ -12,7 +12,7 @@ export const product: Pn = {
   id: "pn-export", pn_norm: "PN-EXPORT", pn_display: "PN-EXPORT", source: "self", fill_status: "confirmed", confidence: null,
   brand: "测试品牌", category_major: "测试品类", category_minor: null, summary: "测试商品", specs: {}, has_image: true, main_image: gallery[0], gallery_revision: 7, images: gallery, candidates: [],
   created_at: "2026-10-11T00:00:00Z", updated_at: "2026-10-11T00:00:00Z",
-  skus: ["good", "bad"].map((grade) => ({ id: `sku-${grade}`, pn_id: "pn-export", grade: grade as "good" | "bad", title: grade === "good" ? "功能正常测试商品" : "坏件拆件测试商品", description: grade === "good" ? "好件描述\n功能正常" : "坏件描述\n仅供拆件，瑕疵见图", qty_on_hand: grade === "good" ? 5 : 2, desc_status: "confirmed", desc_confidence: null })),
+  skus: ["good", "bad"].map((grade) => ({ id: `sku-${grade}`, pn_id: "pn-export", grade: grade as "good" | "bad", title: grade === "good" ? "功能正常测试商品" : "坏件拆件测试商品", description: grade === "good" ? "好件描述\n功能正常" : "坏件描述\n仅供拆件，瑕疵见图", qty_on_hand: grade === "good" ? 5 : 2, stock_revision: 0, desc_status: "confirmed", desc_confidence: null })),
 };
 export const options: BundleOptions = { pn_id: product.id, grade: "bad", gallery_revision: 7, image_count: 3, total_bytes: 3 * 1024 * 1024, watermark_available: true, limits: { max_images: 1000, max_bytes: 1024 ** 3, part_max_images: 100, part_max_bytes: 128 * 1024 ** 2 } };
 export const bundle: ImageBundle = { id: "bundle-1", pn_id: product.id, grade: "bad", gallery_revision: 7, watermark: false, status: "queued", image_count: 3, total_bytes: 3 * 1024 * 1024, archives: [], error: null, expires_at: null };

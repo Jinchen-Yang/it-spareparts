@@ -1,0 +1,52 @@
+import { request } from "./client.ts";
+import { endpoint } from "./registry.ts";
+import type { Grade, PageResult, Sku } from "./types.ts";
+
+export interface ImportConfiguration { configured: boolean; adapter_version: string | null; message: string; max_file_bytes: number; max_rows: number }
+export interface ImportSummary { pn: string; grade: Grade; quantity: number }
+export interface ImportBatch { id: string; file_name: string; file_sha256: string; adapter_version: string; rows: number; summary: ImportSummary[]; status: "previewed" | "applied" | "reverted"; created_at: string; applied_at: string | null; reverted_at: string | null }
+export interface StockLedgerItem { id: string; sku_id: string; kind: "in" | "adjust" | "revert" | "opening" | "merge"; qty: number; balance_after: number; reason: string; batch_id: string | null; operator_id: string; created_at: string }
+export interface ReferencePrice { kind: "purchase" | "sale"; amount: string; currency: string; occurred_at: string; source: string }
+export interface PriceReference { pn: string; prices: ReferencePrice[]; reference_only: true }
+export type ExportKind = "stock" | "products" | "pending-pn";
+
+export const getImportConfiguration = endpoint(
+  { method: "GET", path: "/api/imports/config", summary: "读取 Excel 模板配置状态", pages: ["库存导入"], response: "ImportConfiguration", notes: "未收到真实模板时 configured=false，禁止提交文件，不猜测表头。" },
+  (signal?: AbortSignal) => request<ImportConfiguration>("/api/imports/config", { signal }),
+);
+export const listImports = endpoint(
+  { method: "GET", path: "/api/imports", summary: "查询导入批次", pages: ["库存导入"], request: "query: page, page_size", response: "PageResult<ImportBatch>", notes: "仅汇总数量，不返回 SN 和原表明细。" },
+  (page = 1, signal?: AbortSignal) => request<PageResult<ImportBatch>>(`/api/imports?page=${page}&page_size=20`, { signal }),
+);
+export const getImport = endpoint(
+  { method: "GET", path: "/api/imports/{id}", summary: "查看批次预览和当前状态", pages: ["库存导入"], response: "ImportBatch" },
+  (id: string, signal?: AbortSignal) => request<ImportBatch>(`/api/imports/${encodeURIComponent(id)}`, { signal }),
+);
+export const previewImport = endpoint(
+  { method: "POST", path: "/api/imports/preview", summary: "上传 Excel 并预览各 PN 增加数量", pages: ["库存导入"], request: "query: filename；body: 原始文件字节 application/octet-stream", response: "201，ImportBatch", notes: "最多 10 MiB、5000 个实物行；每个有效行 +1，SN 可空。相同文件 SHA256 返回 409，预览不增加库存。" },
+  (file: File, signal?: AbortSignal) => request<ImportBatch>(`/api/imports/preview?filename=${encodeURIComponent(file.name)}`, { method: "POST", rawBody: file, signal, timeoutMs: 60_000 }),
+);
+export const confirmImport = endpoint(
+  { method: "POST", path: "/api/imports/{id}/confirm", summary: "确认整批入库", pages: ["库存导入"], response: "ImportBatch", notes: "确认重试幂等。新 PN 自动建好坏件 SKU，数量按各行归集。" },
+  (id: string, signal?: AbortSignal) => request<ImportBatch>(`/api/imports/${encodeURIComponent(id)}/confirm`, { method: "POST", timeoutMs: 60_000, signal }),
+);
+export const revertImport = endpoint(
+  { method: "POST", path: "/api/imports/{id}/revert", summary: "按原因撤销整批入库", pages: ["库存导入"], request: "{ reason }", response: "ImportBatch", notes: "任一 SKU 库存不足则整批拒绝，不部分撤销。" },
+  (id: string, reason: string, signal?: AbortSignal) => request<ImportBatch>(`/api/imports/${encodeURIComponent(id)}/revert`, { method: "POST", body: { reason }, timeoutMs: 60_000, signal }),
+);
+export const adjustStock = endpoint(
+  { method: "POST", path: "/api/sku/{id}/adjust", summary: "按盘点结果修正数量", pages: ["PN 详情"], request: "{ quantity, expected_revision, reason }", response: "Sku", notes: "所有登录员工可修正，必须写原因。版本冲突后重新读取数量，由员工重新确认。" },
+  (id: string, input: { quantity: number; expected_revision: number; reason: string }, signal?: AbortSignal) => request<Sku>(`/api/sku/${encodeURIComponent(id)}/adjust`, { method: "POST", body: input, signal }),
+);
+export const getStockLedger = endpoint(
+  { method: "GET", path: "/api/sku/{id}/ledger", summary: "读取数量变动流水", pages: ["PN 详情"], request: "query: page, page_size", response: "PageResult<StockLedgerItem>", notes: "仅数量、原因、操作人和时间，不含 SN。" },
+  (id: string, page = 1, signal?: AbortSignal) => request<PageResult<StockLedgerItem>>(`/api/sku/${encodeURIComponent(id)}/ledger?page=${page}&page_size=20`, { signal }),
+);
+export const getPriceReference = endpoint(
+  { method: "GET", path: "/api/pn/{id}/price-ref", summary: "只读查询历史售价与采购价", pages: ["PN 详情"], response: "PriceReference", notes: "参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。" },
+  (id: string, signal?: AbortSignal) => request<PriceReference>(`/api/pn/${encodeURIComponent(id)}/price-ref`, { signal }),
+);
+export const exportInventory = endpoint(
+  { method: "GET", path: "/api/exports/{kind}.csv", summary: "导出库存、商品或待填 PN", pages: ["库存导入"], request: "kind: stock / products / pending-pn", response: "带 BOM 的 CSV 文件", notes: "上限 10000 个 PN，超限明确报错；不含 SN，转义公式前缀，商品主图链接会过期。" },
+  (kind: ExportKind, signal?: AbortSignal) => request<Blob>(`/api/exports/${kind}.csv`, { responseType: "blob", timeoutMs: 60_000, signal }),
+);

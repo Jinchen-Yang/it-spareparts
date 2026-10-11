@@ -1,0 +1,110 @@
+import { useEffect, useRef, useState } from "react";
+import { Alert, Button, Card, Form, Input, Modal, Space, Table, Tag, Typography } from "antd";
+import { confirmImport, exportInventory, getImport, getImportConfiguration, listImports, previewImport, revertImport, type ExportKind, type ImportBatch, type ImportConfiguration, type ImportSummary, type PageResult } from "../api";
+
+const statuses = { previewed: "待确认", applied: "已入库", reverted: "已撤销" };
+const date = (value: string) => new Date(value).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+const message = (reason: unknown) => reason instanceof Error ? reason.message : "操作未完成，请重试";
+
+export default function ImportPage() {
+  const [config, setConfig] = useState<ImportConfiguration | null>(null);
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [batches, setBatches] = useState<PageResult<ImportBatch> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [attempt, setAttempt] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<ImportBatch | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [reverting, setReverting] = useState(false);
+  const [exporting, setExporting] = useState<ExportKind | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const upload = useRef<AbortController | null>(null);
+  const exportRequest = useRef<AbortController | null>(null);
+  const mutation = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const operation = useRef(0);
+  const [form] = Form.useForm<{ reason: string }>();
+
+  useEffect(() => {
+    const controller = new AbortController(); setConfigError(null);
+    getImportConfiguration(controller.signal).then((value) => { if (!controller.signal.aborted) setConfig(value); }).catch((reason: unknown) => { if (!controller.signal.aborted) { setConfig(null); setConfigError(message(reason)); } });
+    return () => controller.abort();
+  }, [attempt]);
+  useEffect(() => {
+    const controller = new AbortController(); setLoading(true); setError(null); setBatches(null);
+    listImports(page, controller.signal).then((value) => { if (!controller.signal.aborted) setBatches(value); }).catch((reason: unknown) => { if (!controller.signal.aborted) setError(message(reason)); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [page, attempt]);
+  useEffect(() => {
+    if (!selectedId) return;
+    const controller = new AbortController(); setSelected(null); setDetailError(null); setDetailLoading(true); setReverting(false);
+    getImport(selectedId, controller.signal).then((value) => { if (!controller.signal.aborted) setSelected(value); }).catch((reason: unknown) => { if (!controller.signal.aborted) setDetailError(message(reason)); }).finally(() => { if (!controller.signal.aborted) setDetailLoading(false); });
+    return () => controller.abort();
+  }, [selectedId, attempt]);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; operation.current += 1; upload.current?.abort(); exportRequest.current?.abort(); mutation.current?.abort(); }; }, []);
+
+  async function preview(file: File) {
+    if (!config?.configured || busy || upload.current || mutation.current) return;
+    setNotice(null);
+    if (!file.size || file.size > config.max_file_bytes) { setNotice(`文件不能为空，且不能超过 ${Math.floor(config.max_file_bytes / 1024 / 1024)} MiB。`); return; }
+    const controller = new AbortController(); upload.current = controller; setBusy(true);
+    try { const result = await previewImport(file, controller.signal); if (!controller.signal.aborted) { setPage(1); setAttempt((value) => value + 1); setSelectedId(result.id); } }
+    catch (reason) { if (!controller.signal.aborted) setNotice(message(reason)); }
+    finally { if (!controller.signal.aborted && mounted.current) setBusy(false); if (upload.current === controller) upload.current = null; }
+  }
+  async function apply(reason?: string) {
+    if (!selected || busy || mutation.current || upload.current) return;
+    const batchId = selected.id, current = ++operation.current;
+    const controller = new AbortController(); mutation.current = controller;
+    const active = () => mounted.current && !controller.signal.aborted && operation.current === current && selectedIdRef.current === batchId;
+    setBusy(true); setDetailError(null);
+    try { const result = reason === undefined ? await confirmImport(batchId, controller.signal) : await revertImport(batchId, reason.trim(), controller.signal); if (!active()) return; setSelected(result); setReverting(false); setAttempt((value) => value + 1); setNotice(result.status === "applied" ? "整批入库已完成。" : "整批入库已撤销。"); }
+    catch (error) { if (active()) setDetailError(message(error)); }
+    finally { if (active()) setBusy(false); if (mutation.current === controller) mutation.current = null; }
+  }
+  async function download(kind: ExportKind) {
+    if (exporting || exportRequest.current) return;
+    const controller = new AbortController(); exportRequest.current = controller;
+    setExporting(kind); setNotice(null);
+    try { const blob = await exportInventory(kind, controller.signal); if (controller.signal.aborted || !mounted.current || exportRequest.current !== controller) return; const url = URL.createObjectURL(blob); const anchor = document.createElement("a"); anchor.href = url; anchor.download = `${kind}.csv`; document.body.append(anchor); anchor.click(); anchor.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000); }
+    catch (reason) { if (!controller.signal.aborted && mounted.current) setNotice(message(reason)); }
+    finally { if (!controller.signal.aborted && mounted.current) setExporting(null); if (exportRequest.current === controller) exportRequest.current = null; }
+  }
+  return <section aria-labelledby="inventory-heading">
+    <div className="page-header"><div><h1 id="inventory-heading">库存导入与导出</h1><p className="sub">按 PN 汇总数量，一行实物明细入库一件。</p></div><Button onClick={() => setAttempt((value) => value + 1)} disabled={busy}>刷新</Button></div>
+    {notice && <Alert className="form-alert" message={notice} type="info" showIcon closable onClose={() => setNotice(null)} />}
+    <Card title="Excel 导入" className="form-alert">
+      {configError && <Alert className="form-alert" message={configError} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
+      {config && <Alert className="form-alert" message={config.configured ? "模板已配置，可以先上传预览。" : "等待 Excel 样例"} description={config.message} type={config.configured ? "success" : "info"} showIcon />}
+      <Typography.Paragraph>预览列出每个 PN 的好件、坏件增加数量，确认后才入库。相同文件不能重复导入；已入库的批次可填写原因整批撤销。</Typography.Paragraph>
+      <input ref={input} type="file" accept=".xlsx,.xls" aria-label="选择库存 Excel 文件" style={{ display: "none" }} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void preview(file); }} />
+      <Button type="primary" disabled={!config?.configured || busy} loading={busy && !selectedId} onClick={() => input.current?.click()}>选择 Excel 并预览</Button>
+    </Card>
+    <Card title="数据导出" className="form-alert"><Space wrap>{([["stock", "库存数量"], ["products", "商品资料"], ["pending-pn", "待填与待修改 PN"]] as [ExportKind, string][]).map(([kind, label]) => <Button key={kind} disabled={exporting !== null} loading={exporting === kind} onClick={() => void download(kind)}>导出{label}</Button>)}</Space><Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>商品资料包含临时有效的主图链接；过期后请重新导出。</Typography.Paragraph></Card>
+    <Card title="导入批次（北京时间）">
+      {error && <Alert className="form-alert" message={error} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
+      <Table<ImportBatch> rowKey="id" loading={loading} dataSource={batches?.items || []} scroll={{ x: 700 }} pagination={{ current: page, pageSize: 20, total: batches?.total || 0, onChange: setPage, showSizeChanger: false }} locale={{ emptyText: "暂无导入批次" }} columns={[
+        { title: "文件", dataIndex: "file_name" }, { title: "实物行数", dataIndex: "rows" },
+        { title: "状态", dataIndex: "status", render: (status: ImportBatch["status"]) => <Tag color={status === "applied" ? "green" : status === "reverted" ? "default" : "orange"}>{statuses[status]}</Tag> },
+        { title: "创建时间", dataIndex: "created_at", render: date }, { title: "操作", render: (_, batch) => <Button disabled={busy} onClick={() => setSelectedId(batch.id)}>查看批次</Button> },
+      ]} />
+    </Card>
+    <Modal title="导入批次" open={selectedId !== null} width={780} loading={detailLoading} footer={null} closable={!busy} maskClosable={!busy} keyboard={!busy} onCancel={() => { if (busy) return; setSelectedId(null); setSelected(null); setReverting(false); }} destroyOnHidden>
+      {detailError && <Alert className="form-alert" message={detailError} type="error" showIcon action={!selected && <Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
+      {selected && <><Typography.Paragraph><strong>{selected.file_name}</strong> · {selected.rows} 件 · {statuses[selected.status]}</Typography.Paragraph>
+        <Table<ImportSummary> rowKey={(row) => `${row.pn}:${row.grade}`} size="small" dataSource={selected.summary} pagination={{ pageSize: 20, hideOnSinglePage: true }} scroll={{ x: 440 }} columns={[{ title: "PN", dataIndex: "pn" }, { title: "好坏件", dataIndex: "grade", render: (grade: string) => grade === "good" ? "好件" : "坏件" }, { title: "本批数量", dataIndex: "quantity", render: (value: number) => `+${value}` }]} />
+        {selected.status === "previewed" && <><Typography.Paragraph>请核对以上归集结果。确认后各 PN 的库存增加对应数量。</Typography.Paragraph><Button type="primary" loading={busy} onClick={() => void apply()}>确认整批入库</Button></>}
+        {selected.status === "applied" && !reverting && <Button danger disabled={busy} onClick={() => { form.resetFields(); setReverting(true); }}>撤销整批入库</Button>}
+        {selected.status === "applied" && reverting && <Form form={form} layout="vertical" onFinish={(values) => void apply(values.reason)} disabled={busy}><Alert className="form-alert" type="warning" message="撤销会扣回本批全部数量。任一商品库存不足时，整批均不会变动。" showIcon /><Form.Item name="reason" label="撤销原因" rules={[{ required: true, whitespace: true, message: "请填写撤销原因" }]}><Input.TextArea rows={3} maxLength={1000} /></Form.Item><Space><Button onClick={() => setReverting(false)}>取消</Button><Button danger type="primary" htmlType="submit" loading={busy}>确认整批撤销</Button></Space></Form>}
+        {selected.status === "reverted" && <Alert type="info" showIcon message="本批已撤销。同内容文件仍保留防重记录，不能再次导入。" />}
+      </>}
+    </Modal>
+  </section>;
+}

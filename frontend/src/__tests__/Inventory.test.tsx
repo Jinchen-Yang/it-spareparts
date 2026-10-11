@@ -1,0 +1,153 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { act, cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ConfigProvider } from "antd";
+import ImportPage from "../pages/ImportPage";
+import StockPanel from "../components/StockPanel";
+import PriceReference from "../components/PriceReference";
+import { ApiError, adjustStock, confirmImport, exportInventory, getImport, getImportConfiguration, getPriceReference, listImports, previewImport, revertImport, type ImportBatch, type PriceReference as PriceResult, type Sku } from "../api";
+
+vi.mock("../api", async (importOriginal) => ({ ...await importOriginal<typeof import("../api")>(), getImportConfiguration: vi.fn(), listImports: vi.fn(), getImport: vi.fn(), previewImport: vi.fn(), confirmImport: vi.fn(), revertImport: vi.fn(), adjustStock: vi.fn(), exportInventory: vi.fn(), getStockLedger: vi.fn(), getPriceReference: vi.fn() }));
+const batch: ImportBatch = { id: "batch", file_name: "实物.xlsx", rows: 5, summary: [{ pn: "PN-1", grade: "bad", quantity: 5 }], status: "previewed", adapter_version: "fixture", file_sha256: "a".repeat(64), created_at: "2026-10-11T00:00:00Z", applied_at: null, reverted_at: null };
+const sku: Sku = { id: "sku", pn_id: "pn", grade: "bad", title: "", description: "", qty_on_hand: 7, stock_revision: 3, desc_status: "pending", desc_confidence: null };
+function view(component: React.ReactNode) { return <ConfigProvider theme={{ token: { motion: false } }}>{component}</ConfigProvider>; }
+beforeEach(() => {
+  configure({ asyncUtilTimeout: 10_000 });
+  const computedStyle = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element) => computedStyle(element));
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() })));
+  vi.mocked(getImportConfiguration).mockResolvedValue({ configured: false, adapter_version: null, message: "等待业务方 Excel 样例确认列映射，当前不能入账", max_file_bytes: 10 * 1024 ** 2, max_rows: 5000 });
+  vi.mocked(listImports).mockResolvedValue({ items: [batch], total: 1, page: 1, page_size: 20 });
+  vi.mocked(getImport).mockResolvedValue(batch);
+});
+afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it("没有真实模板时停留在待样例状态，不能用隐藏文件控件绕过", async () => {
+  render(view(<ImportPage />));
+  await screen.findByText("等待 Excel 样例");
+  expect((screen.getByRole("button", { name: "选择 Excel 并预览" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("选择库存 Excel 文件"), { target: { files: [new File(["fake"], "test.xlsx")] } });
+  expect(previewImport).not.toHaveBeenCalled();
+}, 60_000);
+it("查看预览不直接增加数量，必须明确确认整批入库", async () => {
+  vi.mocked(confirmImport).mockResolvedValue({ ...batch, status: "applied" });
+  render(view(<ImportPage />));
+  fireEvent.click(await screen.findByRole("button", { name: "查看批次" }));
+  await screen.findByText("+5");
+  expect(confirmImport).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "确认整批入库" }));
+  await waitFor(() => expect(confirmImport).toHaveBeenCalledExactlyOnceWith("batch", expect.any(AbortSignal)));
+}, 60_000);
+it("撤销必须填写原因，库存冲突保持批次与错误可见", async () => {
+  vi.mocked(getImport).mockResolvedValue({ ...batch, status: "applied" });
+  vi.mocked(revertImport).mockRejectedValue(new ApiError(409, "库存不足，尚未修改任何库存"));
+  render(view(<ImportPage />));
+  fireEvent.click(await screen.findByRole("button", { name: "查看批次" }));
+  fireEvent.click(await screen.findByRole("button", { name: "撤销整批入库" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认整批撤销" }));
+  await screen.findByText("请填写撤销原因"); expect(revertImport).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("撤销原因"), { target: { value: "  导入批次有误  " } });
+  fireEvent.click(screen.getByRole("button", { name: "确认整批撤销" }));
+  await screen.findByText("库存不足，尚未修改任何库存");
+  expect(revertImport).toHaveBeenCalledExactlyOnceWith("batch", "导入批次有误", expect.any(AbortSignal));
+}, 60_000);
+it("盘点发送读取时的版本，409禁止覆盖，必须刷新后重新确认", async () => {
+  const onChanged = vi.fn(), onReload = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(adjustStock).mockRejectedValue(new ApiError(409, "库存版本已变化"));
+  render(view(<StockPanel sku={sku} onChanged={onChanged} onReload={onReload} />));
+  fireEvent.click(screen.getByRole("button", { name: "盘点改数" }));
+  fireEvent.change(screen.getByLabelText("实际数量"), { target: { value: "9" } });
+  fireEvent.change(screen.getByLabelText("调整原因"), { target: { value: "复核实物" } });
+  fireEvent.click(screen.getByRole("button", { name: "确认盘点数量" }));
+  await screen.findByText("库存版本已变化");
+  expect(adjustStock).toHaveBeenCalledExactlyOnceWith("sku", { quantity: 9, expected_revision: 3, reason: "复核实物" }, expect.any(AbortSignal));
+  expect(onChanged).not.toHaveBeenCalled();
+  expect((screen.getByRole("button", { name: "确认盘点数量" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "刷新数量" }));
+  await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
+}, 60_000);
+
+function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { promise, resolve }; }
+it("确认处理中ESC不能切换批次，迟到结果不能串进另一弹窗", async () => {
+  const pending = deferred<ImportBatch>(); vi.mocked(confirmImport).mockReturnValue(pending.promise);
+  render(view(<ImportPage />));
+  fireEvent.click(await screen.findByRole("button", { name: "查看批次" }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认整批入库" }));
+  await waitFor(() => expect(confirmImport).toHaveBeenCalledTimes(1));
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape", code: "Escape", keyCode: 27 });
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "查看批次", hidden: true }) as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => pending.resolve({ ...batch, status: "applied" }));
+}, 60_000);
+it("退出页面后取消CSV读取，旧响应不会再触发下载", async () => {
+  const pending = deferred<Blob>(); vi.mocked(exportInventory).mockReturnValue(pending.promise);
+  const createObjectURL = vi.fn().mockReturnValue("blob:offline");
+  const OriginalURL = URL;
+  vi.stubGlobal("URL", class extends OriginalURL { static createObjectURL = createObjectURL; static revokeObjectURL = vi.fn(); });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+  const { unmount } = render(view(<ImportPage />));
+  fireEvent.click(screen.getByRole("button", { name: "导出库存数量" }));
+  const signal = vi.mocked(exportInventory).mock.calls[0][1]; expect(signal?.aborted).toBe(false);
+  unmount(); expect(signal?.aborted).toBe(true);
+  await act(async () => pending.resolve(new Blob(["PN,数量\nA,5"])));
+  expect(createObjectURL).not.toHaveBeenCalled(); expect(click).not.toHaveBeenCalled();
+}, 60_000);
+
+it("盘点期间资料刷新仍使用打开弹窗时的数量版本", async () => {
+  const onChanged = vi.fn(), onReload = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(adjustStock).mockRejectedValue(new ApiError(409, "库存版本已变化"));
+  const { rerender } = render(view(<StockPanel sku={sku} onChanged={onChanged} onReload={onReload} />));
+  fireEvent.click(screen.getByRole("button", { name: "盘点改数" }));
+  fireEvent.change(screen.getByLabelText("实际数量"), { target: { value: "9" } });
+  fireEvent.change(screen.getByLabelText("调整原因"), { target: { value: "复核实物" } });
+  rerender(view(<StockPanel sku={{ ...sku, stock_revision: 4, qty_on_hand: 10 }} onChanged={onChanged} onReload={onReload} />));
+  fireEvent.click(screen.getByRole("button", { name: "确认盘点数量" }));
+  await screen.findByText("库存版本已变化");
+  expect(adjustStock).toHaveBeenCalledExactlyOnceWith("sku", { quantity: 9, expected_revision: 3, reason: "复核实物" }, expect.any(AbortSignal));
+  expect(onChanged).not.toHaveBeenCalled();
+}, 60_000);
+
+it("登录退出卸载后取消盘点请求，迟到结果不再修改详情", async () => {
+  const pending = deferred<Sku>(), onChanged = vi.fn();
+  vi.mocked(adjustStock).mockReturnValue(pending.promise);
+  const { unmount } = render(view(<StockPanel sku={sku} onChanged={onChanged} onReload={vi.fn()} />));
+  fireEvent.click(screen.getByRole("button", { name: "盘点改数" }));
+  fireEvent.change(screen.getByLabelText("调整原因"), { target: { value: "复核" } });
+  fireEvent.click(screen.getByRole("button", { name: "确认盘点数量" }));
+  await waitFor(() => expect(adjustStock).toHaveBeenCalledTimes(1));
+  const signal = vi.mocked(adjustStock).mock.calls[0][2];
+  unmount(); expect(signal?.aborted).toBe(true);
+  await act(async () => pending.resolve({ ...sku, stock_revision: 4 }));
+  expect(onChanged).not.toHaveBeenCalled();
+}, 60_000);
+
+it("登录退出卸载后取消入账请求，旧响应不再重新读取批次", async () => {
+  const pending = deferred<ImportBatch>(); vi.mocked(confirmImport).mockReturnValue(pending.promise);
+  const { unmount } = render(view(<ImportPage />));
+  fireEvent.click(await screen.findByRole("button", { name: "查看批次" }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认整批入库" }));
+  await waitFor(() => expect(confirmImport).toHaveBeenCalledTimes(1));
+  const signal = vi.mocked(confirmImport).mock.calls[0][1];
+  const reads = vi.mocked(listImports).mock.calls.length;
+  unmount(); expect(signal?.aborted).toBe(true);
+  await act(async () => pending.resolve({ ...batch, status: "applied" }));
+  expect(listImports).toHaveBeenCalledTimes(reads);
+}, 60_000);
+
+it("参考价按需只读加载，不可用时保留说明，退出后丢弃旧结果", async () => {
+  vi.mocked(getPriceReference).mockRejectedValueOnce(new ApiError(503, "参考价数据源未配置"));
+  const pending = deferred<PriceResult>(); vi.mocked(getPriceReference).mockReturnValueOnce(pending.promise);
+  const { unmount } = render(view(<PriceReference pnId="pn" />));
+  expect(getPriceReference).not.toHaveBeenCalled();
+  expect(screen.getByText("历史采购价和售价仅供参考，不是本商品的定价。")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText("参考价数据源未配置");
+  const refresh = screen.getByRole("button", { name: /刷\s*新/ });
+  await waitFor(() => expect(refresh.classList.contains("ant-btn-loading")).toBe(false));
+  fireEvent.click(refresh);
+  await waitFor(() => expect(getPriceReference).toHaveBeenCalledTimes(2));
+  const signal = vi.mocked(getPriceReference).mock.calls[1][1];
+  unmount(); expect(signal?.aborted).toBe(true);
+  await act(async () => pending.resolve({ pn: "PN-1", prices: [{ kind: "purchase", amount: "100.00", currency: "CNY", occurred_at: "2026-10-11T00:00:00Z", source: "历史记录" }], reference_only: true }));
+  expect(screen.queryByText("100.00 CNY")).toBeNull();
+}, 60_000);

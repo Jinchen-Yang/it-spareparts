@@ -31,6 +31,7 @@ export interface Sku {
   title: string;
   description: string;
   qty_on_hand: number;
+  stock_revision: number;
   desc_status: string;
   desc_confidence: number | null;
 }
