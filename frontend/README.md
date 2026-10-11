@@ -1,5 +1,7 @@
 # spareparts-shop 前端（原型期）
 
+> ⚠️ **旧原型（2026-10-11 起）**：本目录是按「一 SN 一档案」设计的旧原型，和现行方案（PN 是商品、SN 退到后台）不符。开工后会按 [`docs/11-前后端重构方案.md`](../docs/11-前后端重构方案.md) §9 整体重写，重写前打标签 `prototype-v0.5`。
+
 Vite + React 18 + TypeScript + Ant Design 5，与 it-spareparts 同栈同主题。**当前没有后端**：所有数据来自 `src/mock`（内存样例，刷新即重置），页面上的每个动作都通过 `src/api/index.ts` 里登记了契约的函数完成。
 
 ```bash
