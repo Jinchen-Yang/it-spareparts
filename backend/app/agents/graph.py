@@ -149,13 +149,14 @@ class ResearchNodes:
 
     def score(self, state: ResearchState) -> dict:
         evidence_urls = {item["url"] for item in state["search"]["evidence"]}
-        marketplace_only = bool(evidence_urls) and all(
-            (urlsplit(url).hostname or "").lower()
-            in {"www.goofish.com", "goofish.com", "2.taobao.com"}
-            for url in evidence_urls
-        )
         fields = []
         for item in state["fields"]:
+            # 只按本字段实际引用评分，其他未被引用的网页不能抵消来源降分。
+            marketplace_only = bool(item["source_urls"]) and all(
+                (urlsplit(url).hostname or "").lower()
+                in {"www.goofish.com", "goofish.com", "2.taobao.com"}
+                for url in item["source_urls"]
+            )
             cited = bool(item["source_urls"]) and set(item["source_urls"]) <= evidence_urls
             confidence = round(max(0, item["confidence"] - (0.1 if marketplace_only else 0)), 10)
             fields.append(

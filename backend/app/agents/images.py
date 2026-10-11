@@ -16,10 +16,10 @@ from app.models import Image
 
 class WatermarkRegion(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    x: float = Field(ge=0, le=1, allow_inf_nan=False)
-    y: float = Field(ge=0, le=1, allow_inf_nan=False)
-    width: float = Field(gt=0, le=1, allow_inf_nan=False)
-    height: float = Field(gt=0, le=1, allow_inf_nan=False)
+    x: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
+    y: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
+    width: float = Field(gt=0, le=1, allow_inf_nan=False, strict=True)
+    height: float = Field(gt=0, le=1, allow_inf_nan=False, strict=True)
     kind: Literal["overlay_watermark", "product_label", "uncertain"]
 
     @model_validator(mode="after")
@@ -74,10 +74,10 @@ class HTTPWatermarkInspector:
             model_config = ConfigDict(extra="forbid")
             has_foreign_watermark: StrictBool
             matches_product: StrictBool
-            match_confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
-            confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
+            match_confidence: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
+            confidence: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
             quality_ok: StrictBool
-            quality_confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
+            quality_confidence: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
             regions: list[WatermarkRegion] = Field(default_factory=list, max_length=10)
 
         provider, _, _, _ = self.client._configuration("vision")

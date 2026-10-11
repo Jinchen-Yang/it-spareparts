@@ -106,7 +106,7 @@ def test_fabricated_citation_and_foreign_watermark_cannot_auto_apply():
     assert result["images"][0]["eligible"] is False
 
 
-@pytest.mark.parametrize("confidence", [float("nan"), float("inf"), -0.1, 1.1])
+@pytest.mark.parametrize("confidence", [float("nan"), float("inf"), -0.1, 1.1, True, False, "0.99"])
 def test_unbounded_confidence_rejected(confidence):
     with pytest.raises(ValidationError):
         FieldProposal(field="brand", value="品牌", confidence=confidence)
@@ -188,3 +188,34 @@ def test_empty_high_confidence_values_cannot_erase_product_information():
         }
     )
     assert all(not field["eligible"] for field in result["fields"])
+
+
+def test_unrelated_official_result_does_not_remove_marketplace_field_penalty():
+    market = "https://www.goofish.com/item?id=123"
+    official = "https://vendor.example/specs"
+    result = ResearchNodes(RecordedResearch()).score(
+        {
+            "threshold": 0.7,
+            "search": {"evidence": [{"url": market}, {"url": official}]},
+            "fields": [
+                {"field": "brand", "value": "品牌", "confidence": 0.8, "source_urls": [market]},
+                {
+                    "field": "summary",
+                    "value": "官方说明",
+                    "confidence": 0.8,
+                    "source_urls": [official],
+                },
+            ],
+            "images": [],
+        }
+    )
+    assert result["fields"][0]["confidence"] == 0.7
+    assert result["fields"][0]["eligible"] is False
+    assert result["fields"][1]["confidence"] == 0.8
+    assert result["fields"][1]["eligible"] is True
+
+
+@pytest.mark.parametrize("confidence", [True, False, "0.99"])
+def test_image_score_requires_numeric_json_value(confidence):
+    with pytest.raises(ValidationError):
+        ImageProposal(url="https://example.com/a.jpg", source_url=SOURCE, confidence=confidence)

@@ -183,3 +183,18 @@ def test_cleanup_only_small_edge_overlays_and_never_product_labels():
     assert safe_cleanup_regions(result(region(x=0.4, y=0.4)), 0.7) == []
     assert safe_cleanup_regions(result(region(width=0.3, height=0.2)), 0.7) == []
     assert safe_cleanup_regions(result(region(), region(x=0.7, y=0.7, kind="product_label")), 0.7)
+
+
+@pytest.mark.parametrize("field", ["confidence", "match_confidence", "quality_confidence"])
+@pytest.mark.parametrize("invalid", [True, False, "0.99"])
+def test_visual_confidence_rejects_boolean_and_string(field, invalid):
+    content = dict(
+        has_foreign_watermark=False,
+        confidence=0.95,
+        matches_product=True,
+        match_confidence=0.95,
+        quality_ok=True,
+        quality_confidence=0.95,
+    )
+    content[field] = invalid
+    test_invalid_visual_result_cannot_be_treated_as_clean(json.dumps(content))

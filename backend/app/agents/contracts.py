@@ -37,7 +37,7 @@ class FieldProposal(BaseModel):
     model_config = ConfigDict(extra="forbid")
     field: FieldName
     value: str | dict[str, str | int | float | bool]
-    confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
+    confidence: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
     source_urls: list[HttpUrl] = Field(default_factory=list, max_length=10)
 
     @field_validator("value")
@@ -56,7 +56,7 @@ class ImageProposal(BaseModel):
     model_config = ConfigDict(extra="forbid")
     url: HttpUrl
     source_url: HttpUrl
-    confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
+    confidence: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
     has_foreign_watermark: bool = False
 
 
