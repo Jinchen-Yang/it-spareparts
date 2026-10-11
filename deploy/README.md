@@ -76,6 +76,7 @@ bucket CORS 允许实际使用的前端 Origin 执行 `POST`、`GET`、`HEAD`，
 `TEXT_MODEL_*` 和 `SEARCH_MODEL_*` 独立配置。文本角色支持 GLM、DeepSeek、通义；搜索角色只支持 GLM 和通义。DeepSeek 的 [Responses 文档](https://api-docs.deepseek.com/guides/responses_api/)说明 `web_search` 等内置工具被忽略，本系统明确拒绝把它当作搜索服务，不降级成无来源回答。
 
 - GLM 按 [对话内置搜索协议](https://docs.bigmodel.cn/cn/guide/tools/web-search)发送 `tools.web_search`，要求返回结构化来源，解析顶层 `web_search`。
+- GLM 还可改用 [Anthropic 端点](https://docs.bigmodel.cn/cn/guide/develop/claude)（`SEARCH_MODEL_BASE_URL=https://open.bigmodel.cn/api/anthropic`，Coding Plan 套餐额度）：发送 Messages 协议的服务端 `web_search` 工具（`max_uses` 限制 2 次），解析 `tool_result` 里的结构化来源；适配器按 `BASE_URL` 是否含 `/api/anthropic` 自动选择协议。
 - 通义按 [原生 DashScope 联网搜索协议](https://help.aliyun.com/zh/model-studio/web-search/)发送 `enable_search`、`forced_search`、`enable_source`，解析 `output.search_info.search_results`。当前适配纯文本 Generation 搜索（例如账号可用的 `qwen-plus`）。Qwen3.5 等多模态搜索需要另一接口及流式协议，本适配器尚不支持，不能只更换模型名。搜索 `BASE_URL` 应为控制台的 `/api/v1` 前缀；普通 OpenAI 兼容地址不能返回本系统需要的完整来源，配置时直接拒绝。
 - `RESEARCH_TIMEOUT_SECONDS` 默认 60，范围 1–120，限制完整单次 HTTP 调用；响应最多 512 KiB，不跟随重定向，不回显模型原文错误。`AI_CONFIDENCE_THRESHOLD` 默认 0.7，必须严格大于阈值且引用来自真实检索结果，才自动应用字段。
 

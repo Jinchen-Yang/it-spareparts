@@ -90,6 +90,122 @@ def test_qwen_uses_native_dashscope_and_structured_search_results():
     assert result.tokens == 9
 
 
+ANTHROPIC_SEARCH = {
+    "type": "message",
+    "role": "assistant",
+    "model": "glm-5.3-flash",
+    "stop_reason": "end_turn",
+    "content": [
+        {"type": "thinking", "thinking": "先搜索。", "signature": "s"},
+        {
+            "type": "server_tool_use",
+            "id": "call-1",
+            "name": "web_search_prime",
+            "input": {"location": "cn", "search_query": "PN-1"},
+        },
+        {
+            "type": "tool_result",
+            "tool_use_id": "call-1",
+            "content": (
+                "[{'text': [{'title': '产品', 'link': '" + SOURCE + "', "
+                "'content': '规格', 'refer': 'ref_1'}]}]"
+            ),
+        },
+        {"type": "text", "text": "PN-1 是某厂商的产品。来源：产品"},
+    ],
+    "usage": {"input_tokens": 100, "output_tokens": 50},
+}
+
+
+ANTHROPIC_SEARCH_HYBRID = {
+    "type": "message",
+    "role": "assistant",
+    "model": "glm-5.3-flash",
+    "stop_reason": "end_turn",
+    "content": [
+        {
+            "type": "tool_result",
+            "tool_use_id": "call-1",
+            # 实测形状：引号单双混杂、末条 content 截断，无法整体按 JSON/字面量解析。
+            "content": (
+                "[{'text': [{'title': '产品页', 'link': '" + SOURCE + "', "
+                "'content': '规格说明', 'refer': 'ref_1'}, "
+                '{"title": "资料页", "link": "https://example.com/pn-2", '
+                '"content": "被截断的长摘要1000\xa0...'
+            ),
+        },
+    ],
+    "usage": {"input_tokens": 90, "output_tokens": 40},
+}
+
+
+def test_glm_anthropic_search_tolerates_hybrid_quotes_and_truncation():
+    result = asyncio.run(
+        HTTPResearch(
+            settings(search_model_base_url="https://open.bigmodel.cn/api/anthropic"),
+            transport=httpx.MockTransport(lambda request: reply(ANTHROPIC_SEARCH_HYBRID)),
+        ).search("PN-1")
+    )
+    assert [str(item.url) for item in result.evidence] == [
+        SOURCE,
+        "https://example.com/pn-2",
+    ]
+    assert result.evidence[0].snippet == "规格说明"
+    assert result.evidence[1].snippet == ""
+    assert result.tokens == 130
+
+
+def test_glm_anthropic_search_uses_server_tool_and_parses_literal_sources():
+    def handler(request):
+        assert str(request.url) == "https://open.bigmodel.cn/api/anthropic/v1/messages"
+        assert request.headers["x-api-key"] == "search-secret"
+        assert request.headers["anthropic-version"] == "2023-06-01"
+        assert "authorization" not in request.headers
+        body = json.loads(request.content)
+        assert body["tools"] == [
+            {"type": "web_search_20250305", "name": "web_search", "max_uses": 2}
+        ]
+        assert "PN-1" in body["messages"][0]["content"]
+        return reply(ANTHROPIC_SEARCH)
+
+    result = asyncio.run(
+        HTTPResearch(
+            settings(
+                search_model_name="glm-5.3-flash",
+                search_model_base_url="https://open.bigmodel.cn/api/anthropic",
+            ),
+            transport=httpx.MockTransport(handler),
+        ).search("PN-1")
+    )
+    assert [str(item.url) for item in result.evidence] == [SOURCE]
+    assert result.evidence[0].snippet == "规格"
+    assert result.provider == "glm" and result.model == "glm-5.3-flash"
+    assert result.tokens == 150
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda data: data.update(stop_reason="max_tokens"),
+        lambda data: data["content"].pop(2),
+        lambda data: data["content"][2].update(content="解析不了的乱码"),
+        lambda data: data["content"][2].update(
+            content=json.dumps([{"text": [{"title": "无链接", "content": "x"}]}])
+        ),
+    ],
+)
+def test_glm_anthropic_search_rejects_truncated_or_sourceless(mutate):
+    data = json.loads(json.dumps(ANTHROPIC_SEARCH))
+    mutate(data)
+    with pytest.raises(ResearchError):
+        asyncio.run(
+            HTTPResearch(
+                settings(search_model_base_url="https://open.bigmodel.cn/api/anthropic"),
+                transport=httpx.MockTransport(lambda request: reply(data)),
+            ).search("PN-1")
+        )
+
+
 @pytest.mark.parametrize(
     "overrides",
     [

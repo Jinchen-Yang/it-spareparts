@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from urllib.parse import urlsplit
 
 import httpx
@@ -66,6 +67,69 @@ def _content(data, *, dashscope=False):
     return message["content"]
 
 
+_ANTHROPIC_ENTRY_RE = re.compile(
+    r"(?P<tq>['\"])title(?P=tq)\s*:\s*(?P<tq2>['\"])(?P<title>.*?)(?P=tq2)\s*,\s*"
+    r"(?P<lq>['\"])link(?P=lq)\s*:\s*(?P<lq2>['\"])(?P<link>.*?)(?P=lq2)"
+    r"(?:\s*,\s*(?P<cq>['\"])content(?P=cq)\s*:\s*(?P<cq2>['\"])(?P<content>.*?)(?P=cq2))?",
+    re.DOTALL,
+)
+
+
+def _anthropic_entries(content) -> list[dict]:
+    """Anthropic 端点 tool_result 的 content 是字符串化搜索结果。
+
+    实测为有损序列化：引号风格单双混杂、长内容被截断，无法按 JSON 或 Python
+    字面量整体解析。title/link 始终成对完整，用容错正则逐条提取；content 缺失
+    或截断时该条只保留标题与链接。
+    """
+    if not isinstance(content, str):
+        return []
+    return [
+        {
+            "title": match.group("title"),
+            "link": match.group("link"),
+            "content": match.group("content") or "",
+        }
+        for match in _ANTHROPIC_ENTRY_RE.finditer(content)
+    ]
+
+
+def _anthropic_search(provider: str, name: str, data: dict) -> SearchResult:
+    try:
+        if data.get("type") != "message" or data.get("stop_reason") != "end_turn":
+            raise ValueError("模型输出未完整结束")
+        blocks = data.get("content")
+        if not isinstance(blocks, list):
+            raise ValueError
+        evidence = []
+        seen = set()
+        for block in blocks:
+            if not isinstance(block, dict) or block.get("type") != "tool_result":
+                continue
+            for entry in _anthropic_entries(block.get("content")):
+                url = entry.get("link")
+                if not isinstance(url, str) or not url or url in seen:
+                    continue
+                seen.add(url)
+                try:
+                    evidence.append(
+                        Evidence(
+                            title=str(entry.get("title", ""))[:500],
+                            url=url,
+                            snippet=str(entry.get("content", ""))[:10000],
+                        )
+                    )
+                except ValidationError:
+                    continue
+        if not evidence:
+            raise ValueError
+        return SearchResult(
+            evidence=evidence[:30], provider=provider, model=name, tokens=_tokens(data)
+        )
+    except (ValueError, TypeError, KeyError, AttributeError, ValidationError):
+        raise ResearchError("联网搜索未返回可验证的来源结构") from None
+
+
 class HTTPResearch:
     def __init__(self, settings: Settings, *, transport=None):
         self.settings = settings
@@ -80,11 +144,17 @@ class HTTPResearch:
         if provider not in DEFAULTS or not name or not key:
             raise ResearchError("补全所需的搜索或文本模型尚未配置")
         base = getattr(self.settings, f"{role}_model_base_url").strip().rstrip("/")
+        protocol = "openai"
         if role == "search" and provider == "qwen":
             base = base or "https://dashscope.aliyuncs.com/api/v1"
             if "compatible-mode" in base:
                 raise ResearchError("通义搜索需配置原生 DashScope 地址才能保留检索来源")
             path = "/services/aigc/text-generation/generation"
+        elif role == "search" and provider == "glm" and "/api/anthropic" in base:
+            # GLM Coding Plan 的 Anthropic 端点：服务端 web_search 工具走套餐额度，
+            # 不消耗开放平台按次计费的搜索余额。
+            path = "/v1/messages"
+            protocol = "anthropic"
         else:
             base = base or DEFAULTS[provider]
             path = "/chat/completions"
@@ -104,16 +174,22 @@ class HTTPResearch:
             valid = False
         if not valid:
             raise ResearchError("模型地址必须是无凭据的 HTTPS 服务地址")
-        return provider, name, key, base + path
+        return provider, name, key, base + path, protocol
 
     async def _request(self, role, payload):
-        provider, name, key, url = self._configuration(role)
+        provider, name, key, url, protocol = self._configuration(role)
         payload["model"] = name
         timeout = (
             self.settings.vision_model_timeout_seconds
             if role == "vision"
             else self.settings.research_timeout_seconds
         )
+        headers = {"Accept-Encoding": "identity"}
+        if protocol == "anthropic":
+            headers["x-api-key"] = key
+            headers["anthropic-version"] = "2023-06-01"
+        else:
+            headers["Authorization"] = f"Bearer {key}"
         try:
             async with asyncio.timeout(timeout):
                 async with httpx.AsyncClient(
@@ -125,7 +201,7 @@ class HTTPResearch:
                         "POST",
                         url,
                         json=payload,
-                        headers={"Authorization": f"Bearer {key}", "Accept-Encoding": "identity"},
+                        headers=headers,
                     ) as response:
                         if response.status_code != 200:
                             raise ResearchError("搜索或文本模型服务暂不可用")
@@ -146,9 +222,19 @@ class HTTPResearch:
             raise ResearchError("搜索或文本模型返回格式无效") from None
 
     async def search(self, pn: str) -> SearchResult:
-        provider, _, _, _ = self._configuration("search")
+        provider, _, _, _, protocol = self._configuration("search")
         query = f"产品零件号 {pn} 厂商官网 参数 产品图片 闲鱼同款描述"
         messages = [{"role": "user", "content": query}]
+        if protocol == "anthropic":
+            provider, name, data = await self._request(
+                "search",
+                {
+                    "max_tokens": 4096,
+                    "messages": messages,
+                    "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 2}],
+                },
+            )
+            return _anthropic_search(provider, name, data)
         if provider == "qwen":
             payload = {
                 "input": {"messages": messages},

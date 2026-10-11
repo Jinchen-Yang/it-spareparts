@@ -80,7 +80,7 @@ class HTTPWatermarkInspector:
             quality_confidence: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
             regions: list[WatermarkRegion] = Field(default_factory=list, max_length=10)
 
-        provider, _, _, _ = self.client._configuration("vision")
+        provider, _, _, _, _ = self.client._configuration("vision")
         parts = [
             {"type": "text", "text": f"{VISUAL_PROMPT}\nPN 和参考数据：{pn} {reference}"},
             {"type": "image_url", "image_url": {"url": image_url}},
