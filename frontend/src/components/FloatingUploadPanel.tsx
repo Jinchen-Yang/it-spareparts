@@ -21,6 +21,7 @@ export default function FloatingUploadPanel({ queue, items, storageNotice, resto
   const [page, setPage] = useState(0);
   if (!items.length) return null;
   const totals = uploadTotals(items);
+  const etaText = items.some((item) => item.stage === "failed") ? "待重试" : items.some((item) => item.stage === "paused") ? "暂停中" : formatEta(totals.eta);
   const currentPage = Math.min(page, Math.floor((items.length - 1) / 100));
   const visible = [...items.filter(isUnfinished), ...items.filter((item) => !isUnfinished(item))].slice(currentPage * 100, (currentPage + 1) * 100);
   return <aside className={`global-upload-panel${expanded ? " is-expanded" : ""}`} aria-label="全局上传面板">
@@ -29,7 +30,7 @@ export default function FloatingUploadPanel({ queue, items, storageNotice, resto
     </button>
     {storageNotice && <p className="global-upload-storage-warning pn-upload-error" role="alert">{storageNotice}</p>}
     {expanded && <div id="global-upload-details" className="global-upload-details">
-      <div className="global-upload-summary"><span>{formatBytes(totals.loaded)} / {formatBytes(totals.total)}</span><span>预计剩余：{formatEta(totals.eta)}</span></div>
+      <div className="global-upload-summary"><span>{formatBytes(totals.loaded)} / {formatBytes(totals.total)}</span><span>{totals.remaining ? `预计剩余：${etaText}` : "已完成"}</span></div>
       <Progress percent={totals.progress} showInfo={false} strokeColor="var(--c-success)" size="small" />
       {restoring && <p role="status">正在恢复本账户的上传任务…</p>}
       {!storageNotice && <p className="global-upload-note">切换页面继续上传。刷新后可恢复已保存任务；暂停保留已完成分片。</p>}

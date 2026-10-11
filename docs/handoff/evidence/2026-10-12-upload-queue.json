@@ -1,0 +1,191 @@
+{
+  "schema_version": 1,
+  "scope": "PR24 global browser queue and OSS multipart production acceptance; PR26 ETA text correction",
+  "recorded_at": "2026-10-11T20:15:25.956556+00:00",
+  "tested_release": "3fd64da",
+  "schema": "0013_resumable_upload",
+  "privacy": {
+    "synthetic_images_only": true,
+    "pn_ids_omitted": true,
+    "account_ids_omitted": true,
+    "object_keys_omitted": true,
+    "signed_urls_omitted": true,
+    "credentials_omitted": true
+  },
+  "local_validation": {
+    "frontend_full": {
+      "files": 29,
+      "passed": 199,
+      "seconds": 44.13
+    },
+    "backend_full": {
+      "passed": 1160,
+      "seconds": 133.21
+    },
+    "resumable_transport_tests": 31,
+    "queue_and_provider_tests": 14,
+    "eta_text_followup_tests": 3,
+    "build_and_typecheck": "passed",
+    "api_contract": {
+      "endpoints": 52,
+      "pages": 12
+    },
+    "ci_scope_note": "Full suites precede ETA-only follow-up; the follow-up was validated with the existing 3 provider tests."
+  },
+  "simulated_load": {
+    "files": 120,
+    "groups": 3,
+    "per_group": 40,
+    "completed": 120,
+    "peak_parallel_files": 3,
+    "transport": "mock; not real network throughput"
+  },
+  "real_browser": {
+    "new_unique_images": 30,
+    "new_image_bytes": 85322226,
+    "new_image_mib": 81.37,
+    "groups": {
+      "A": 10,
+      "B": 10,
+      "C": 10
+    },
+    "extra_duplicate_inputs": 10,
+    "total_input_tasks": 40,
+    "final_gallery_images": 30,
+    "route_changes_continue": "observed by primary browser operator",
+    "panel_expand_collapse": "observed by primary browser operator",
+    "over_limit": {
+      "selected": 11,
+      "rejected_entire_selection": true,
+      "upload_session_created": false
+    },
+    "resume": {
+      "original_page_closed": true,
+      "new_page_restored_files": 3,
+      "restored_as_paused": true,
+      "continued_then_changed_route": true,
+      "same_prior_upload_ids_completed": 2,
+      "prior_live_oss_part1_bytes_each": 1048576,
+      "final_part1_matches_source_md5": true,
+      "before_etag_retained": false,
+      "waiting_file_created_new_session": true,
+      "all_three_resolved_as_existing_images": true,
+      "browser_reload_performed": false
+    }
+  },
+  "session_monitor": {
+    "elapsed_seconds": 524.141,
+    "samples": 524,
+    "errors": 0,
+    "peak_uploading_sessions": 3,
+    "peak_completing_sessions": 2,
+    "peak_uploading_plus_completing_sessions": 3,
+    "peak_completed_sessions": 40,
+    "first_completed_at": "2026-10-11T20:01:55.351970+00:00",
+    "all_three_groups_completed_at": "2026-10-11T20:05:52.371190+00:00",
+    "reason": "operator_stop"
+  },
+  "session_monitor_limitations": [
+    "1 Hz session snapshots do not measure every concurrent OSS PUT.",
+    "Paused browser files may remain in uploading state.",
+    "Monitoring began after 3 sessions had completed; no end-to-end throughput conclusion."
+  ],
+  "readback": {
+    "database_sha256_and_bytes_match_all_30": true,
+    "gallery_count": 30,
+    "thumbnails_ready": 30,
+    "direct_oss_thumbnail_decode": {
+      "status": "passed",
+      "verified": 30,
+      "started_at": "2026-10-11T20:13:30.802027+00:00",
+      "completed_at": "2026-10-11T20:13:37.153676+00:00",
+      "pillow_verify_all": true
+    },
+    "original_bytes_download_scope": "The separate multipart API probe downloaded and hashed its one original; the browser group used cloud-validated database hashes for its 30 originals."
+  },
+  "real_multipart_api": {
+    "status": "passed",
+    "started_at": "2026-10-11T19:59:57.404448+00:00",
+    "completed_at": "2026-10-11T20:00:06.718550+00:00",
+    "checks": {
+      "complete_init_idempotent": true,
+      "cors_preflight_put_content_type": true,
+      "server_recorded_first_part": true,
+      "incomplete_merge_rejected": true,
+      "resume_uploaded_missing_parts_only": [
+        2,
+        3,
+        4
+      ],
+      "complete_retry_idempotent": true,
+      "register_retry_idempotent": true,
+      "registered_original_sha256_matches": true,
+      "thumbnail_readback_decodes": true,
+      "cancel_init_idempotent": true,
+      "cancel_aborted_real_oss_upload": true,
+      "cancel_retry_idempotent": true
+    }
+  },
+  "retry_evidence_scope": {
+    "real": [
+      "Manual pause and new-page resume with same upload IDs",
+      "Same completed upload registration retry",
+      "Real incomplete-merge rejection then upload only missing parts 2/3/4",
+      "Real multipart cancel and repeated cancel"
+    ],
+    "mock_only": [
+      "Browser network disconnect, unknown initialization/complete/register responses",
+      "Signature expiry refresh and forced timeout retry",
+      "Storage quota or permission failure",
+      "Cross-account queue lifecycle"
+    ]
+  },
+  "cleanup": {
+    "status": "applied",
+    "evidence_reported_by": "primary operator",
+    "scope": "Three queue PNs plus one separate multipart-probe PN",
+    "test_pns_deleted": 4,
+    "unique_images_deleted": 31,
+    "upload_sessions": 42,
+    "exact_object_keys_deleted": 104,
+    "stock_before": {
+      "good": 2354,
+      "bad": 1999
+    },
+    "stock_after": {
+      "good": 2354,
+      "bad": 1999
+    },
+    "guards_before_apply": {
+      "stock_txn": 0,
+      "import_row": 0,
+      "pn_merge": 0,
+      "pn_merge_reservation": 0,
+      "incoming_merged_pn": 0
+    },
+    "repeat_apply": "already_applied",
+    "post_cleanup_catalog": {
+      "active_pns": 1429,
+      "gallery_images": 2,
+      "candidate_images": 14,
+      "inventory_total": 4353
+    }
+  },
+  "not_executed_in_browser": [
+    "Reload button or forced refresh; new-page restoration was tested instead",
+    "Deliberate offline/weak-network and expired-session UI",
+    "Storage quota/private-mode failure",
+    "Logging out and switching user accounts",
+    "Cross-tab shared scheduling (not implemented)",
+    "Real network load above 30 unique images plus 10 duplicate inputs"
+  ],
+  "source_artifact_sha256": {
+    "queue-browser-receipt.json": "8494da5e5e703edd954ea62591147d3dd50d846f8928298c0c30de19f9ce06b5",
+    "multipart-live-receipt.json": "5c3ef5cc63e6dcb9640600751307648d1b825a0b38ed7e7e8d9ed1e0a8b817a6",
+    "queue-session-monitor-summary.json": "bca0a898a3b6f15da41e842cd6783b4427bb6b0c8713047a5d9d05555a511be9",
+    "queue-pause-listparts-before.json": "47a973227eb6ebf519cde65999756a7c70e22051629787aedc92addd16c0d964",
+    "queue-pause-resume-after.json": "b215133a356d56995c34839406337404700c1d11f8b80d10aee6e379817d6d1d",
+    "queue-browser-db-inspect.json": "5e1ba719e1c20f657bc375777d3e76b7344f74fae3da4ad8a364ab3d3137548d",
+    "queue-thumbnails-readback.json": "211c59a4c70c10d4e25d4462931a2c50456eeab2c784933180d467604c0fce46"
+  }
+}
