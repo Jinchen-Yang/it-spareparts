@@ -48,6 +48,18 @@ class RemoteImage:
 
 
 @dataclass(frozen=True)
+class RemoteImportedImage(RemoteImage):
+    key: str
+
+
+@dataclass(frozen=True)
+class RemoteImageCandidate:
+    url: str
+    source_url: str
+    caption: str = ""
+
+
+@dataclass(frozen=True)
 class RemoteRecognitionImage:
     key: str
     content_type: str
@@ -118,6 +130,22 @@ class CloudImages(Protocol):
         watermark_text: str | None = None,
         timeout_seconds: float | None = None,
     ) -> CloudBundleArchive: ...
+
+    def import_remote_image(self, url: str, staging_key: str) -> RemoteImportedImage: ...
+
+    def discover_remote_images(self, source_url: str) -> list[RemoteImageCandidate]: ...
+
+    def clean_remote_image(
+        self,
+        source_key: str,
+        target_key: str,
+        regions: list[dict],
+        *,
+        expected_sha256: str,
+        expected_bytes: int,
+        content_type: str,
+        protected_regions: list[dict] | None = None,
+    ) -> RemoteImportedImage: ...
 
 
 def object_key(value: object, prefixes: tuple[str, ...]) -> str:
@@ -425,6 +453,92 @@ class HTTPCloudImages:
         except (TypeError, ValueError, AttributeError):
             raise StorageUnavailable("云端打包结果无效") from None
 
+    def _imported(self, result: dict, expected_key: str) -> RemoteImportedImage:
+        try:
+            image = RemoteImportedImage(**result)
+            object_key(image.key, ("uploads/ai/",))
+            if (
+                image.key != expected_key
+                or not isinstance(image.sha256, str)
+                or not _HASH.fullmatch(image.sha256)
+                or type(image.width) is not int
+                or type(image.height) is not int
+                or min(image.width, image.height) < 1
+                or image.width * image.height > MAX_IMAGE_PIXELS
+                or type(image.bytes) is not int
+                or not 1 <= image.bytes <= MAX_IMAGE_BYTES
+                or (image.content_type, image.extension)
+                not in {
+                    ("image/jpeg", "jpg"),
+                    ("image/png", "png"),
+                    ("image/webp", "webp"),
+                }
+                or not isinstance(image.source_etag, str)
+                or not 1 <= len(image.source_etag) <= 256
+                or any(ord(c) < 32 or ord(c) == 127 for c in image.source_etag)
+            ):
+                raise ValueError
+            return image
+        except (TypeError, ValueError):
+            raise StorageUnavailable("云端抓图或修补结果无效") from None
+
+    def import_remote_image(self, url: str, staging_key: str) -> RemoteImportedImage:
+        result = self._call("import_remote_image", {"url": url, "staging_key": staging_key})
+        return self._imported(result, staging_key)
+
+    def discover_remote_images(self, source_url: str) -> list[RemoteImageCandidate]:
+        result = self._call("discover_remote_images", {"source_url": source_url})
+        try:
+            if set(result) != {"candidates"} or not isinstance(result["candidates"], list):
+                raise ValueError
+            if len(result["candidates"]) > 20:
+                raise ValueError
+            candidates = [RemoteImageCandidate(**raw) for raw in result["candidates"]]
+            for item in candidates:
+                for url in (item.url, item.source_url):
+                    parsed = urlsplit(url)
+                    if (
+                        not isinstance(url, str)
+                        or len(url) > 4096
+                        or parsed.scheme != "https"
+                        or not parsed.hostname
+                        or parsed.username
+                        or parsed.password
+                        or parsed.port not in {None, 443}
+                        or any(ord(c) <= 32 or ord(c) == 127 or c == "\\" for c in url)
+                    ):
+                        raise ValueError
+                if not isinstance(item.caption, str) or len(item.caption) > 500:
+                    raise ValueError
+            return candidates
+        except (TypeError, ValueError, AttributeError):
+            raise StorageUnavailable("云端网页候选结果无效") from None
+
+    def clean_remote_image(
+        self,
+        source_key: str,
+        target_key: str,
+        regions: list[dict],
+        *,
+        expected_sha256: str,
+        expected_bytes: int,
+        content_type: str,
+        protected_regions: list[dict] | None = None,
+    ) -> RemoteImportedImage:
+        result = self._call(
+            "clean_remote_image",
+            {
+                "source_key": source_key,
+                "target_key": target_key,
+                "regions": regions,
+                "expected_sha256": expected_sha256,
+                "expected_bytes": expected_bytes,
+                "content_type": content_type,
+                "protected_regions": protected_regions,
+            },
+        )
+        return self._imported(result, target_key)
+
 
 def create_cloud_images(settings: Settings, storage: Storage | None = None) -> CloudImages:
     # storage 参数便于工厂注入，绝不据其类型自动启用本地执行。
@@ -438,10 +552,10 @@ def get_cloud_images(request: Request) -> CloudImages:
 class FakeCloudImages:
     """显式测试替身；延迟导入，应用生产路径不加载图像解码运行端。"""
 
-    def __init__(self, storage: Storage, settings: Settings | None = None):
+    def __init__(self, storage: Storage, settings: Settings | None = None, *, fetcher=None):
         from app.cloud_worker import LocalCloudImages
 
-        self._runtime = LocalCloudImages(storage, settings=settings)
+        self._runtime = LocalCloudImages(storage, settings=settings, fetcher=fetcher)
 
     def inspect(self, *args, **kwargs) -> RemoteImage:
         return self._runtime.inspect(*args, **kwargs)
@@ -458,6 +572,14 @@ class FakeCloudImages:
     def bundle(self, *args, **kwargs) -> CloudBundleArchive:
         return self._runtime.bundle(*args, **kwargs)
 
+    def import_remote_image(self, *args, **kwargs) -> RemoteImportedImage:
+        return self._runtime.import_remote_image(*args, **kwargs)
+
+    def discover_remote_images(self, *args, **kwargs) -> list[RemoteImageCandidate]:
+        return self._runtime.discover_remote_images(*args, **kwargs)
+
+    def clean_remote_image(self, *args, **kwargs) -> RemoteImportedImage:
+        return self._runtime.clean_remote_image(*args, **kwargs)
+
     def dispatch(self, operation: str, arguments: dict) -> dict:
-        result = getattr(self, operation)(**arguments)
-        return {"ok": True} if result is None else asdict(result)
+        return self._runtime.dispatch(operation, arguments)

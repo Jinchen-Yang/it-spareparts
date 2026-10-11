@@ -234,6 +234,20 @@ a { text-decoration: none; }
 .phone-capture-page .ant-btn-lg { min-height: 44px; height: auto; white-space: normal; }
 .phone-capture-page .ant-input-search-button { min-width: 72px; white-space: nowrap; }
 .mobile-product-actions { margin-top: 16px; }
+.pn-ai-panel { margin-top: 20px; }
+.ai-loading, .ai-poll-note { margin-top: 12px; color: var(--c-text2); }
+.ai-alert, .ai-history { margin-top: 16px; }
+.ai-run-details > .form-alert { margin-top: 12px; }
+.ai-field-results, .ai-image-results { list-style: none; margin: 16px 0; padding: 0; }
+.ai-field-results > li, .ai-image-results > li { padding: 12px 0; border-top: 1px solid var(--c-border-soft); }
+.ai-field-results > li > div:first-child, .ai-image-results > li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ai-record-text { margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow-y: auto; padding: 10px; background: var(--c-page); border-radius: 4px; font-family: inherit; font-size: 13px; }
+.ai-sources { width: 100%; font-size: 12px; overflow-wrap: anywhere; }
+.ai-run-error { color: var(--c-danger); width: 100%; overflow-wrap: anywhere; }
+.ai-extra { margin-top: 16px; }
+.ai-extra > summary, .ai-steps summary { cursor: pointer; padding: 8px 0; }
+.ai-extra li { overflow-wrap: anywhere; margin-bottom: 8px; }
+.ai-steps { padding-left: 20px; }
 .mobile-catalog .mobile-label { display: inline; }
 .mobile-export-actions { display: grid; gap: 12px; margin-top: 20px; }
 .original-preview-link { display: block; text-align: center; padding: 12px; border: 1px solid var(--c-border); border-radius: 8px; }

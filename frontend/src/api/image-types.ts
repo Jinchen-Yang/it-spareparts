@@ -15,6 +15,7 @@ export interface PnImage {
   status: "gallery" | "candidate" | "deleted";
   sort_order: number;
   is_defect: boolean;
+  has_foreign_watermark?: boolean;
   thumbnail_status: ThumbnailStatus;
   created_at: string;
 }

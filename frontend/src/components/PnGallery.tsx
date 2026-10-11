@@ -27,7 +27,7 @@ function GalleryImageCard({ image, position, isMain, disabled, previous, next, p
   const style: CSSProperties = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.65 : 1 };
 
   return <li ref={setNodeRef} style={style} className="gallery-image-card">
-    <div className="gallery-image-heading"><span>图片 {position + 1}</span><Space size={4}>{isMain && <Tag color="blue">通用主图</Tag>}{image.is_defect && <Tag color="orange">瑕疵图</Tag>}</Space></div>
+    <div className="gallery-image-heading"><span>图片 {position + 1}</span><Space size={4} wrap>{isMain && <Tag color="blue">通用主图</Tag>}{image.is_defect && <Tag color="orange">瑕疵图</Tag>}{image.has_foreign_watermark && <Tag color="orange">含他人水印</Tag>}</Space></div>
     <button type="button" className="image-preview-button" onClick={() => preview(image)} aria-label={`查看图片 ${position + 1} 原图`}><ImageThumbnail image={image} alt={`PN 图片 ${position + 1}`} /></button>
     <div className="gallery-image-actions">
       {!candidate && <Space size={4}>

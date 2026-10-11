@@ -1,0 +1,202 @@
+"""节点可独立验证，整个流程由 LangGraph 编排。"""
+
+import asyncio
+from typing import Any, TypedDict
+from urllib.parse import urlsplit
+
+from langgraph.graph import END, START, StateGraph
+
+from app.agents.contracts import AnalysisResult, ResearchAdapter, ResearchError, SearchResult
+
+
+class ResearchState(TypedDict, total=False):
+    pn: str
+    threshold: float
+    search: dict[str, Any]
+    analysis: dict[str, Any]
+    discovery: list[dict[str, Any]]
+    references: list[dict[str, Any]]
+    fields: list[dict[str, Any]]
+    images: list[dict[str, Any]]
+    steps: list[dict[str, Any]]
+    tokens: int
+
+
+def append_step(state: ResearchState, node: str, output: Any) -> list[dict[str, Any]]:
+    inputs = {
+        "search": {"pn": state.get("pn")},
+        "discover_images": {
+            "sources": [item["url"] for item in state.get("search", {}).get("evidence", [])]
+        },
+        "classify": {
+            "pn": state.get("pn"),
+            "evidence": state.get("search", {}).get("evidence", []),
+        },
+        "reference": {
+            "sources": [item["url"] for item in state.get("search", {}).get("evidence", [])]
+        },
+        "summarize": {"fields": state.get("analysis", {}).get("fields", [])},
+        "find_images": {"images": state.get("analysis", {}).get("images", [])},
+        "score": {
+            "threshold": state.get("threshold"),
+            "fields": state.get("fields", []),
+            "images": state.get("images", []),
+        },
+    }.get(node, {})
+    return [*state.get("steps", []), {"node": node, "input": inputs, "output": output}]
+
+
+class ResearchNodes:
+    def __init__(self, adapter: ResearchAdapter, discoverer=None):
+        self.adapter = adapter
+        self.discoverer = discoverer
+
+    async def search(self, state: ResearchState) -> dict:
+        result = await self.adapter.search(state["pn"])
+        data = result.model_dump(mode="json")
+        return {
+            "search": data,
+            "tokens": result.tokens,
+            "steps": append_step(state, "search", data),
+        }
+
+    async def discover_images(self, state: ResearchState) -> dict:
+        semaphore = asyncio.Semaphore(3)
+
+        async def discover(entry):
+            try:
+                if self.discoverer is None:
+                    return {
+                        "source_url": entry["url"],
+                        "images": [],
+                        "error": "云端网页候选发现尚未配置",
+                    }
+                async with semaphore:
+                    images = await self.discoverer.discover_images(entry["url"])
+                # 这里只接受云端实际提取的 URL，后面模型输出必须再与此集合求交。
+                return {"source_url": entry["url"], "images": images[:20]}
+            except Exception as error:
+                message = (
+                    str(error)
+                    if isinstance(error, ResearchError)
+                    else f"来源网页未取到图片（{type(error).__name__}）"
+                )
+                return {"source_url": entry["url"], "images": [], "error": message}
+
+        entries = state["search"]["evidence"]
+        results = await asyncio.gather(*(discover(entry) for entry in entries[:10]))
+        discovered = {item["source_url"]: item["images"] for item in results}
+        evidence = [{**entry, "image_urls": discovered.get(entry["url"], [])} for entry in entries]
+        return {
+            "search": {**state["search"], "evidence": evidence},
+            "discovery": results,
+            "steps": append_step(state, "discover_images", results),
+        }
+
+    async def classify(self, state: ResearchState) -> dict:
+        evidence = SearchResult.model_validate(state["search"]).evidence
+        # 没有证据时不让模型凭参数记忆编造产品资料。
+        result = await self.adapter.analyze(state["pn"], evidence) if evidence else AnalysisResult()
+        data = result.model_dump(mode="json")
+        return {
+            "analysis": data,
+            "tokens": state.get("tokens", 0) + result.tokens,
+            "steps": append_step(state, "classify", data),
+        }
+
+    def reference(self, state: ResearchState) -> dict:
+        evidence = state["search"]["evidence"]
+        # 闲鱼参考是可选信息，拿不到不阻塞厂商资料与补全。
+        references = [
+            entry
+            for entry in evidence
+            if (urlsplit(entry["url"]).hostname or "").lower()
+            in {"www.goofish.com", "goofish.com", "2.taobao.com"}
+        ]
+        return {"references": references, "steps": append_step(state, "reference", references)}
+
+    def summarize(self, state: ResearchState) -> dict:
+        fields = state["analysis"]["fields"]
+        return {"fields": fields, "steps": append_step(state, "summarize", fields)}
+
+    def find_images(self, state: ResearchState) -> dict:
+        allowed = {
+            (url, entry["url"])
+            for entry in state["search"]["evidence"]
+            for url in entry.get("image_urls", [])
+        }
+        seen: set[str] = set()
+        images = []
+        for item in state["analysis"]["images"]:
+            if item["url"] not in seen and (item["url"], item["source_url"]) in allowed:
+                seen.add(item["url"])
+                images.append(item)
+        # 模型不确定的实际网页图片仍保留为候选，绝不拿编造的地址发下载请求。
+        for entry in state["search"]["evidence"]:
+            for url in entry.get("image_urls", []):
+                if url not in seen:
+                    seen.add(url)
+                    images.append(
+                        {
+                            "url": url,
+                            "source_url": entry["url"],
+                            "confidence": 0,
+                            "has_foreign_watermark": False,
+                        }
+                    )
+        images = images[:20]
+        return {"images": images, "steps": append_step(state, "find_images", images)}
+
+    def score(self, state: ResearchState) -> dict:
+        evidence_urls = {item["url"] for item in state["search"]["evidence"]}
+        fields = []
+        for item in state["fields"]:
+            # 只按本字段实际引用评分，其他未被引用的网页不能抵消来源降分。
+            marketplace_only = bool(item["source_urls"]) and all(
+                (urlsplit(url).hostname or "").lower()
+                in {"www.goofish.com", "goofish.com", "2.taobao.com"}
+                for url in item["source_urls"]
+            )
+            cited = bool(item["source_urls"]) and set(item["source_urls"]) <= evidence_urls
+            confidence = round(max(0, item["confidence"] - (0.1 if marketplace_only else 0)), 10)
+            fields.append(
+                {
+                    **item,
+                    "model_confidence": item["confidence"],
+                    "confidence": confidence,
+                    "adjustments": ["仅闲鱼来源减 0.1"] if marketplace_only else [],
+                    "eligible": cited and bool(item["value"]) and confidence > state["threshold"],
+                }
+            )
+        images = [
+            {
+                **item,
+                "eligible": item["source_url"] in evidence_urls
+                and item["confidence"] > state["threshold"]
+                and not item["has_foreign_watermark"],
+            }
+            for item in state["images"]
+        ]
+        output = {"fields": fields, "images": images}
+        return {**output, "steps": append_step(state, "score", output)}
+
+
+def build_graph(adapter: ResearchAdapter, discoverer=None):
+    nodes = ResearchNodes(adapter, discoverer)
+    graph = StateGraph(ResearchState)
+    order = [
+        "search",
+        "discover_images",
+        "classify",
+        "reference",
+        "summarize",
+        "find_images",
+        "score",
+    ]
+    for name in order:
+        graph.add_node(name, getattr(nodes, name))
+    graph.add_edge(START, order[0])
+    for before, after in zip(order, order[1:]):
+        graph.add_edge(before, after)
+    graph.add_edge(order[-1], END)
+    return graph.compile()

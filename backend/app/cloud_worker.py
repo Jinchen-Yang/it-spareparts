@@ -21,6 +21,8 @@ from app.services.cloud_images import (
     CloudBundleArchive,
     CloudBundleFile,
     RemoteImage,
+    RemoteImageCandidate,
+    RemoteImportedImage,
     RemoteRecognitionImage,
     _limits,
     object_key,
@@ -46,9 +48,10 @@ from app.services.storage import (
 class LocalCloudImages:
     """只有独立云进程使用的执行器。所有正式对象保持不可变，派生操作可重复执行。"""
 
-    def __init__(self, storage: Storage, settings: Settings | None = None):
+    def __init__(self, storage: Storage, settings: Settings | None = None, *, fetcher=None):
         self.storage = storage
         self.settings = settings or Settings()
+        self.fetcher = fetcher
 
     def _read(self, key: str, max_bytes: int) -> tuple[bytes, str]:
         metadata = self.storage.head(key)
@@ -191,13 +194,58 @@ class LocalCloudImages:
             timeout_seconds=timeout_seconds,
         )
 
+    def import_remote_image(self, url: str, staging_key: str) -> RemoteImportedImage:
+        from app.services.cloud_import import import_remote_image
+
+        return import_remote_image(self.storage, url, staging_key, fetcher=self.fetcher)
+
+    def discover_remote_images(self, source_url: str) -> list[RemoteImageCandidate]:
+        from app.services.cloud_import import discover_remote_images
+
+        return discover_remote_images(source_url, fetcher=self.fetcher)
+
+    def clean_remote_image(
+        self,
+        source_key: str,
+        target_key: str,
+        regions: list[dict],
+        *,
+        expected_sha256: str,
+        expected_bytes: int,
+        content_type: str,
+        protected_regions: list[dict] | None = None,
+    ) -> RemoteImportedImage:
+        from app.services.cloud_clean import clean_remote_image
+
+        return clean_remote_image(
+            self.storage,
+            source_key,
+            target_key,
+            regions,
+            expected_sha256=expected_sha256,
+            expected_bytes=expected_bytes,
+            content_type=content_type,
+            protected_regions=protected_regions,
+        )
+
     def dispatch(self, operation: str, arguments: dict) -> dict:
-        if operation not in {"inspect", "copy", "thumbnail", "recognition", "bundle"}:
+        if operation not in {
+            "inspect",
+            "copy",
+            "thumbnail",
+            "recognition",
+            "bundle",
+            "import_remote_image",
+            "discover_remote_images",
+            "clean_remote_image",
+        }:
             raise ImageValidationError("图片处理操作无效")
         try:
             result = getattr(self, operation)(**arguments)
         except TypeError:
             raise ImageValidationError("图片处理参数无效") from None
+        if operation == "discover_remote_images":
+            return {"candidates": [asdict(item) for item in result]}
         return {"ok": True} if result is None else asdict(result)
 
 
@@ -289,7 +337,17 @@ def create_cloud_app(
                 or set(payload) != {"operation", "arguments"}
                 or payload["operation"]
                 not in (
-                    {"bundle"} if is_bundle else {"inspect", "copy", "thumbnail", "recognition"}
+                    {"bundle"}
+                    if is_bundle
+                    else {
+                        "inspect",
+                        "copy",
+                        "thumbnail",
+                        "recognition",
+                        "import_remote_image",
+                        "discover_remote_images",
+                        "clean_remote_image",
+                    }
                 )
                 or not isinstance(payload["arguments"], dict)
             ):

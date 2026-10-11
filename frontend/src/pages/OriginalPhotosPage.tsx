@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Empty, Radio, Spin, Typography } from "antd";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { getPn, type Pn } from "../api";
 import { exportableImages } from "../uploads/exportSelection";
 
 export default function OriginalPhotosPage() {
   const { id = "" } = useParams();
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
+  const canonicalQuery = useRef(params.toString()); canonicalQuery.current = params.toString();
   const grade = params.get("grade") === "bad" ? "bad" : "good";
   const [pn, setPn] = useState<Pn | null>(null);
   const [loading, setLoading] = useState(true);
@@ -16,9 +18,13 @@ export default function OriginalPhotosPage() {
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true); setError(null); setPn(null); setFailed([]);
-    getPn(id, controller.signal).then((value) => { if (!controller.signal.aborted) setPn(value); }).catch((reason) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "读取原图失败"); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    getPn(id, controller.signal).then((value) => {
+      if (controller.signal.aborted) return;
+      if (value.id !== id) { navigate(`/m/pn/${encodeURIComponent(value.id)}/photos${canonicalQuery.current ? `?${canonicalQuery.current}` : ""}`, { replace: true }); return; }
+      setPn(value);
+    }).catch((reason) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "读取原图失败"); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [id, attempt]);
+  }, [id, attempt, navigate]);
   const images = exportableImages(pn?.images || [], grade);
   return <section className="original-photos-page"><Link className="back-link" to={`/m/pn/${id}?grade=${grade}`}>返回 PN 详情</Link><div className="page-header"><div><h1 className="pn-text">{pn?.pn_display || "PN 原图"}</h1><p className="sub">长按图片保存到手机。这些是原图，不含导出水印；ZIP 下载请返回详情。</p></div></div>
     <Radio.Group size="large" aria-label="原图好坏件视图" value={grade} onChange={(event) => setParams({ grade: event.target.value })}><Radio.Button value="good">好件原图</Radio.Button><Radio.Button value="bad">坏件原图</Radio.Button></Radio.Group>

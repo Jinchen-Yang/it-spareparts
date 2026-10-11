@@ -8,6 +8,7 @@ export * from "./images.ts";
 export * from "./uploads.ts";
 export * from "./recognize.ts";
 export * from "./bundles.ts";
+export * from "./agents.ts";
 export { CONTRACT, type EndpointSpec } from "./registry.ts";
 
 export const login = endpoint(
