@@ -10,6 +10,8 @@ from langgraph.graph import END, START, StateGraph
 from app.agents.contracts import ResearchAdapter, ResearchError, SearchResult
 from app.agents.relevance import product_image_url, product_page
 
+DISCOVERY_BUDGET_SECONDS = 60
+
 
 class ResearchState(TypedDict, total=False):
     pn: str
@@ -89,8 +91,30 @@ class ResearchNodes:
                 return {"source_url": entry["url"], "images": [], "error": message}
 
         entries = state["search"]["evidence"]
-        pages = [entry for entry in entries if product_page(entry["url"])]
-        results = await asyncio.gather(*(discover(entry) for entry in pages[:10]))
+        pages = [entry for entry in entries if product_page(entry["url"])][:10]
+        tasks = [asyncio.create_task(discover(entry)) for entry in pages]
+        try:
+            completed = (
+                (await asyncio.wait(tasks, timeout=DISCOVERY_BUDGET_SECONDS))[0] if tasks else set()
+            )
+            results = [
+                task.result()
+                if task in completed
+                else {
+                    "source_url": entry["url"],
+                    "images": [],
+                    "error": "图片发现排队或读取超过节点时间预算，已停止等待；文字补全继续",
+                    "error_code": "discovery_budget_exhausted",
+                }
+                for entry, task in zip(pages, tasks, strict=True)
+            ]
+        finally:
+            # 包括排队中的调用；外层取消仍向上传播，不能遗留等待任务继续耗用云端。
+            # 已开始的同步云调用由共享执行器继续持槽，完成后才释放。
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         discovered = {item["source_url"]: item["images"] for item in results}
         evidence = [{**entry, "image_urls": discovered.get(entry["url"], [])} for entry in entries]
         return {

@@ -160,6 +160,94 @@ def test_discovery_failure_does_not_abort_text_fields():
     assert result["images"] == []
 
 
+def test_discovery_budget_keeps_finished_pages_and_cancels_pending_calls(monkeypatch):
+    monkeypatch.setattr("app.agents.graph.DISCOVERY_BUDGET_SECONDS", 0.02)
+    pages = [f"https://example.com/product/{index}" for index in range(6)]
+    called, cancelled = [], []
+
+    class PartialDiscovery:
+        async def discover_images(self, url):
+            called.append(url)
+            if url == pages[0]:
+                return ["https://example.com/finished.jpg"]
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.append(url)
+
+    async def exercise():
+        nodes = ResearchNodes(RecordedResearch(), PartialDiscovery())
+        result = await nodes.discover_images({"search": {"evidence": [{"url": p} for p in pages]}})
+        assert not [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+        return result
+
+    result = asyncio.run(exercise())
+    assert called == pages[:4]  # 一个立即完成，三个等待；剩余页面从未进入调用。
+    assert set(cancelled) == set(pages[1:4])
+    assert result["discovery"][0] == {
+        "source_url": pages[0],
+        "images": ["https://example.com/finished.jpg"],
+    }
+    assert all(
+        item["error_code"] == "discovery_budget_exhausted" and not item["images"]
+        for item in result["discovery"][1:]
+    )
+    assert result["search"]["evidence"][0]["image_urls"] == ["https://example.com/finished.jpg"]
+    assert all(not item["image_urls"] for item in result["search"]["evidence"][1:])
+
+
+def test_discovery_budget_allows_text_classification_to_continue(monkeypatch):
+    monkeypatch.setattr("app.agents.graph.DISCOVERY_BUDGET_SECONDS", 0.02)
+
+    class WaitingDiscovery:
+        async def discover_images(self, url):
+            await asyncio.Event().wait()
+
+    result = asyncio.run(
+        build_graph(RecordedResearch(), WaitingDiscovery()).ainvoke(
+            {"pn": "PN-123", "threshold": 0.7}
+        )
+    )
+    assert result["fields"][0]["eligible"] is True
+    assert result["fields"][0]["value"] == "样例品牌"
+    assert result["images"] == []
+    assert result["discovery"][0]["error_code"] == "discovery_budget_exhausted"
+    assert "classify" in [step["node"] for step in result["steps"]]
+
+
+def test_outer_cancellation_propagates_and_cleans_all_discovery_tasks():
+    async def exercise():
+        called, cancelled = [], []
+        started = asyncio.Event()
+        pages = [f"https://example.com/product/{index}" for index in range(6)]
+
+        class WaitingDiscovery:
+            async def discover_images(self, url):
+                called.append(url)
+                if len(called) == 3:
+                    started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.append(url)
+
+        node = ResearchNodes(RecordedResearch(), WaitingDiscovery())
+        task = asyncio.create_task(
+            node.discover_images({"search": {"evidence": [{"url": p} for p in pages]}})
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert called == pages[:3]
+        assert set(cancelled) == set(called)
+        assert not [
+            pending for pending in asyncio.all_tasks() if pending is not asyncio.current_task()
+        ]
+
+    asyncio.run(exercise())
+
+
 def test_marketplace_deduction_does_not_round_above_exact_threshold():
     source = "https://www.goofish.com/item?id=123"
     result = ResearchNodes(RecordedResearch()).score(
