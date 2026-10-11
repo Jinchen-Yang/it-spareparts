@@ -12,6 +12,7 @@ from app.api.auth import router as auth_router
 from app.api.health import router as health_router
 from app.api.images import router as images_router
 from app.api.pn import router as pn_router
+from app.api.recognize import router as recognize_router
 from app.api.uploads import router as uploads_router
 from app.api.users import router as users_router
 from app.config import Settings, get_settings
@@ -24,12 +25,22 @@ from app.services.storage import (
     StorageError,
     create_storage,
 )
+from app.services.vision import (
+    VisionAdapter,
+    VisionBusy,
+    VisionError,
+    VisionInvalidResponse,
+    VisionNotConfigured,
+    VisionTimeout,
+    create_vision,
+)
 
 
 def create_app(
     settings: Settings | None = None,
     database: Database | None = None,
     storage: Storage | None = None,
+    vision: VisionAdapter | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
 
@@ -39,6 +50,7 @@ def create_app(
         application.state.settings = settings
         application.state.database = database or Database(settings)
         application.state.storage = storage if storage is not None else create_storage(settings)
+        application.state.vision = vision if vision is not None else create_vision(settings)
         try:
             yield
         finally:
@@ -78,12 +90,33 @@ def create_app(
             status_code=code, content={"detail": str(error) or "图片存储暂不可用，请稍后重试"}
         )
 
+    @application.exception_handler(VisionError)
+    async def vision_failure(_request, error: VisionError):
+        # 上游错误、密钥、图片和模型原文不能进入响应，包括测试或后续适配器的异常参数。
+        code, detail = (
+            (503, "视觉识别尚未配置，请手动输入 PN 或联系管理员")
+            if isinstance(error, VisionNotConfigured)
+            else (429, "识别请求较多，请稍后重试")
+            if isinstance(error, VisionBusy)
+            else (504, "视觉识别超时，请重试或手动输入 PN")
+            if isinstance(error, VisionTimeout)
+            else (502, "视觉识别结果无效，请重试或手动输入 PN")
+            if isinstance(error, VisionInvalidResponse)
+            else (503, "视觉识别暂不可用，请重试或手动输入 PN")
+        )
+        return JSONResponse(
+            status_code=code,
+            content={"detail": detail},
+            headers={"Retry-After": "1"} if code == 429 else None,
+        )
+
     application.include_router(health_router, prefix="/api")
     application.include_router(auth_router, prefix="/api")
     application.include_router(users_router, prefix="/api")
     application.include_router(pn_router, prefix="/api")
     application.include_router(uploads_router, prefix="/api")
     application.include_router(images_router, prefix="/api")
+    application.include_router(recognize_router, prefix="/api")
     return application
 
 

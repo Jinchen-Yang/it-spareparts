@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Button, Space, Tag, Typography } from "antd";
-import { UploadOutlined } from "@ant-design/icons";
+import { CameraOutlined, UploadOutlined } from "@ant-design/icons";
 import { ApiError } from "../api/client";
 import {
   IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, registerImage, signUpload, uploadToOss,
@@ -13,9 +13,12 @@ export interface ImageUploaderProps {
   disabled?: boolean;
   isDefect?: boolean;
   onBusyChange?: (busy: boolean) => void;
+  source?: "phone" | "upload";
+  prepareFile?: (file: File, signal?: AbortSignal) => Promise<File>;
+  camera?: boolean;
 }
 
-type Stage = "queued" | "signing" | "uploading" | "registering" | "done" | "duplicate" | "failed";
+type Stage = "queued" | "preparing" | "signing" | "uploading" | "registering" | "done" | "duplicate" | "failed";
 
 interface UploadItem {
   id: number;
@@ -26,11 +29,13 @@ interface UploadItem {
   retryable: boolean;
   restored?: boolean;
   error?: string;
+  prepared?: boolean;
 }
 
 function statusText(item: UploadItem): string {
   switch (item.stage) {
     case "queued": return item.uploaded ? "等待登记" : "等待上传";
+    case "preparing": return "处理照片中";
     case "signing": return "准备中";
     case "uploading": return "上传中";
     case "registering": return "登记中";
@@ -40,9 +45,10 @@ function statusText(item: UploadItem): string {
   }
 }
 
-function UploadQueue({ pnId, onRegistered, disabled = false, isDefect = false, onBusyChange }: ImageUploaderProps) {
+function UploadQueue({ pnId, onRegistered, disabled = false, isDefect = false, onBusyChange, source = "upload", prepareFile, camera = false }: ImageUploaderProps) {
   const [items, setItems] = useState<UploadItem[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
   const records = useRef(new Map<number, UploadItem>());
   const files = useRef(new Map<number, File>());
   const tickets = useRef(new Map<number, UploadTicket>());
@@ -67,6 +73,7 @@ function UploadQueue({ pnId, onRegistered, disabled = false, isDefect = false, o
       records.current.clear();
       pending.current = [];
       if (fileInput.current) fileInput.current.value = "";
+      if (cameraInput.current) cameraInput.current.value = "";
       if (busy.current) busyCallback.current?.(false);
       busy.current = false;
     };
@@ -88,6 +95,14 @@ function UploadQueue({ pnId, onRegistered, disabled = false, isDefect = false, o
     try {
       if (!ticket) {
         if (!file) throw new Error("文件已释放");
+        if (prepareFile && !item.prepared) {
+          item.stage = "preparing";
+          publish();
+          file = await prepareFile(file, signal);
+          if (signal.aborted || !alive.current) return;
+          files.current.set(item.id, file);
+          item.prepared = true;
+        }
         item.stage = "signing";
         publish();
         ticket = await signUpload({ filename: file.name, bytes: file.size, content_type: file.type }, signal);
@@ -104,7 +119,7 @@ function UploadQueue({ pnId, onRegistered, disabled = false, isDefect = false, o
 
       item.stage = "registering";
       publish();
-      const result = await registerImage({ upload_id: ticket.upload_id, pn_id: pnId, source: "upload", is_defect: item.isDefect }, signal);
+      const result = await registerImage({ upload_id: ticket.upload_id, pn_id: pnId, source, is_defect: item.isDefect }, signal);
       if (signal.aborted || !alive.current) return;
       tickets.current.delete(item.id);
       item.stage = result.duplicate && !result.restored ? "duplicate" : "done";
@@ -153,9 +168,9 @@ function UploadQueue({ pnId, onRegistered, disabled = false, isDefect = false, o
     for (const file of selected) {
       const id = nextId.current++;
       let error: string | undefined;
-      if (!IMAGE_MIME_TYPES.some((type) => type === file.type)) error = "仅支持 JPEG、PNG 和 WebP 图片，请重新选择。";
+      if (!prepareFile && !IMAGE_MIME_TYPES.some((type) => type === file.type)) error = "仅支持 JPEG、PNG 和 WebP 图片，请重新选择。";
       else if (file.size === 0) error = "图片文件为空，请重新选择。";
-      else if (file.size > MAX_IMAGE_BYTES) error = `单张图片不能超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB，请重新选择。`;
+      else if (!prepareFile && file.size > MAX_IMAGE_BYTES) error = `单张图片不能超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB，请重新选择。`;
       const item: UploadItem = { id, name: file.name, isDefect, stage: error ? "failed" : "queued", uploaded: false, retryable: false, error };
       records.current.set(id, item);
       if (!error) {
@@ -182,19 +197,21 @@ function UploadQueue({ pnId, onRegistered, disabled = false, isDefect = false, o
   return (
     <section aria-label="上传图片" style={{ minWidth: 0 }}>
       <Space wrap>
+        {camera && <Button type="primary" size="large" icon={<CameraOutlined aria-hidden="true" />} disabled={disabled} onClick={() => cameraInput.current?.click()}>拍下一面</Button>}
         <Button icon={<UploadOutlined aria-hidden="true" />} disabled={disabled} onClick={() => fileInput.current?.click()}>选择图片</Button>
-        <Typography.Text type="secondary">JPEG、PNG 或 WebP，单张不超过 {MAX_IMAGE_BYTES / 1024 / 1024} MB，可多选。</Typography.Text>
+        <Typography.Text type="secondary">{camera ? "每拍一面再点一次，可连续追加；也可从相册选图。" : `JPEG、PNG 或 WebP，单张不超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB，可多选。`}</Typography.Text>
       </Space>
       <input
         ref={fileInput}
         aria-label="选择上传图片"
         type="file"
         multiple
-        accept={IMAGE_MIME_TYPES.join(",")}
+        accept={prepareFile ? "image/*" : IMAGE_MIME_TYPES.join(",")}
         disabled={disabled}
         onChange={selectFiles}
         style={{ display: "none" }}
       />
+      {camera && <input ref={cameraInput} type="file" accept="image/*" capture="environment" aria-label="拍摄下一面" disabled={disabled} onChange={selectFiles} hidden />}
       {items.length > 0 && (
         <ul aria-label="上传队列" style={{ margin: "12px 0 0", padding: 0, listStyle: "none", maxHeight: 360, overflowY: "auto" }}>
           {items.map((item) => (

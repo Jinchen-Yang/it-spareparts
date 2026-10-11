@@ -44,11 +44,11 @@ export class BulkUploadQueue {
     else if (file.name.length > 255 || /[/\\\0]/.test(file.name)) error = "文件名无效或超过 255 个字符，请重命名后重新选择。";
     this.items.set(id, { id, name: file.name, relativePath, stage: error ? "failed" : "matching", pn: null, retryable: false, uploaded: false, error });
     if (!error) this.files.set(id, file);
-    this.publish();
     return id;
   }
 
   match(ids: number[]): Promise<void> {
+    this.publish();
     this.matching = this.matching.then(async () => {
       for (let offset = 0; offset < ids.length && this.alive; offset += 200) {
         const batch = ids.slice(offset, offset + 200).map((id) => this.items.get(id)).filter((item): item is BulkUploadItem => !!item && item.stage === "matching");

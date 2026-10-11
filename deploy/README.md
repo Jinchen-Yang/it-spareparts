@@ -50,3 +50,21 @@ bucket CORS 允许实际使用的前端 Origin 执行 `POST`、`GET`、`HEAD`，
 为 `uploads/` 和 `bundle/` 分别配置 1 天过期清理；不要对 `img/`、`thumb/` 配置相同规则。图片软删除只改数据库状态，原图继续保留。当前支持静态 JPEG、PNG、WebP，默认单张最大 20 MiB；HEIC、SVG 和动画图片会明确拒绝，需先转换格式。
 
 云环境验证使用显式注入的内存存储替身，运行实际图片解码和缩略图处理，不请求真实 OSS。真实 bucket 的权限、CORS、生命周期与直传连通性需在业务方环境配置后验收。
+
+## 视觉模型配置与离线验证
+
+步骤 4 只使用 `VISION_MODEL_PROVIDER/NAME/API_KEY/BASE_URL`，四项必须填写。模型配置错误时识别返回 503，其他功能和健康检查仍可使用。`BASE_URL` 是完整 HTTPS API 前缀，不包含 `/chat/completions`、密钥、查询参数或片段；通义地址须与业务空间、地域、API Key 和模型权限一致。
+
+以下接口按 **2026-10-11** 官方文档核对，已通过模拟 HTTP 请求验证序列化和错误处理，**三家真实 API 均未实连验证**。示例模型能否使用，以业务方账号当前权限为准。
+
+| PROVIDER | 示例 NAME | BASE_URL 示例 | 视觉请求区别与官方文档 |
+|---|---|---|---|
+| `glm` | `glm-4.6v` | `https://open.bigmodel.cn/api/paas/v4` | [GLM-4.6V](https://docs.bigmodel.cn/cn/guide/models/vlm/glm-4.6v.md) 使用裸 Base64 `image_url.url`；关闭思考，视觉 schema 不传 `response_format`，使用 JSON 提示并严格校验结果 |
+| `deepseek` | `deepseek-flash` | `https://api.deepseek.com` | [视觉输入](https://api-docs.deepseek.com/guides/vision/) 使用完整 `data:image/jpeg;base64,...`；[JSON 模式](https://api-docs.deepseek.com/guides/json_mode/)需要 `response_format=json_object` 和 JSON 提示 |
+| `qwen` | `qwen3-vl-plus` 或 `qwen3-vl-flash` | `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` | [视觉接口](https://help.aliyun.com/zh/model-studio/qwen-vl-compatible-with-openai) 使用完整 data URL；[结构化输出](https://help.aliyun.com/zh/model-studio/qwen-structured-output)采用非思考模式的 JSON Object，仍须本地校验字段 |
+
+识别时在内存生成长边不超过 2560、不放大、透明图叠白底、无 EXIF/GPS 的 JPEG 副本，最大 4 MiB；不改图库原图，不用 600px 缩略图识别贴码。每次最多返回 10 个候选，后端按 PN 归一结果查主数据，已有 PN 优先；最终由员工选择或确认新建。`AI_CONFIDENCE_THRESHOLD` 不用于自动确认贴码识别。
+
+`VISION_MODEL_TIMEOUT_SECONDS` 默认 45，允许 1–45 秒，限制单次模型 HTTP 请求完整接收；不自动重试。API 在读取图片前限制每进程同时识别 2 张，适配层也限制直接调用的并发；繁忙返回 429，模型超时返回 504，格式错误返回 502。响应限制为 256 KiB，不回显上游原文、URL 或密钥。测试使用显式 stub 和 `httpx.MockTransport`，没有生产假识别回退。
+
+`TEXT_MODEL_*`、`SEARCH_MODEL_*` 留到步骤 6。联网搜索将使用模型内置工具，不能仅更换普通 Chat 的 `BASE_URL` 就认为具有搜索能力。尤其 DeepSeek 虽已支持视觉，其 [Responses 文档](https://api-docs.deepseek.com/guides/responses_api/)明确说明 `web_search` 等内置工具被忽略，不能用作当前搜索角色；GLM 和通义需分别按官方内置搜索接口适配。

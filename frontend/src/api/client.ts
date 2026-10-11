@@ -38,7 +38,7 @@ function errorMessage(payload: unknown, status: number): string {
 
 export async function request<T>(
   path: string,
-  options: { method?: string; body?: unknown; headers?: HeadersInit; signal?: AbortSignal; publicRequest?: boolean } = {},
+  options: { method?: string; body?: unknown; headers?: HeadersInit; signal?: AbortSignal; publicRequest?: boolean; timeoutMs?: number } = {},
 ): Promise<T> {
   const method = options.method ?? "GET";
   const headers = new Headers(options.headers);
@@ -57,7 +57,7 @@ export async function request<T>(
   const timeout = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, 15_000);
+  }, options.timeoutMs ?? 15_000);
 
   try {
     const response = await fetch(path, {
