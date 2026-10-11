@@ -1487,5 +1487,28 @@
     "baseline_snapshot_sha256": "7e102d50c9b28cd25a603639668cdbbdca0fed6798bf2f556d2085dfbfc18820",
     "readback_tool": ".tools/received-pn/pilot-readback.py",
     "offline_report_tool": ".tools/received-pn/pilot-acceptance.py"
+  },
+  "acceptance_interpretation": {
+    "completeness_is_not_safety": "automated_checks_complete=0 是资料完整覆盖指标，不代表运行安全失败，也不要求20个PN全部补齐才能上线。",
+    "allowed_incomplete_outcomes": [
+      "缺少可信完整PN来源时不补全",
+      "置信度<=0.7时保持字段空值",
+      "有水印、低匹配或低质量图片仅进入候选",
+      "图片链路失败仍保留已验证并落库的文字"
+    ],
+    "observed_correct_protection": [
+      "7W83不同料号来源被拒，无字段写入",
+      "首PN低置信文案未应用",
+      "8张未通过视觉复核的图片未进入图库",
+      "已应用字段逐一与运行proposal和真实来源链接对上",
+      "20PN库存前后保持一致"
+    ],
+    "observed_incorrect_publications": [],
+    "not_yet_verified": [
+      "新增网卡图库图片的独立像素核验",
+      "20PN页面实际显示",
+      "本轮真实样本没有触发并发人工改动，不能用本轮读回替代已有人工保护回归测试"
+    ],
+    "gate": "完成代表样本真实性核验、修复已发现替代件来源漏洞后评估放开；允许可靠地保留缺项。"
   }
 }
