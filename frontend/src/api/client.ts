@@ -11,11 +11,13 @@ export function onUnauthorized(handler: (() => void) | null) {
 
 export class ApiError extends Error {
   status: number;
+  detail: unknown;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, detail?: unknown) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -23,6 +25,7 @@ function errorMessage(payload: unknown, status: number): string {
   if (payload && typeof payload === "object" && "detail" in payload) {
     const detail = payload.detail;
     if (typeof detail === "string") return detail;
+    if (detail && typeof detail === "object" && "message" in detail && typeof detail.message === "string") return detail.message;
     if (Array.isArray(detail)) {
       const messages = detail.map((entry: unknown) => {
         if (entry && typeof entry === "object" && "msg" in entry && typeof entry.msg === "string") return entry.msg;
@@ -38,12 +41,13 @@ function errorMessage(payload: unknown, status: number): string {
 
 export async function request<T>(
   path: string,
-  options: { method?: string; body?: unknown; headers?: HeadersInit; signal?: AbortSignal; publicRequest?: boolean; timeoutMs?: number } = {},
+  options: { method?: string; body?: unknown; rawBody?: Blob; responseType?: "json" | "blob"; headers?: HeadersInit; signal?: AbortSignal; publicRequest?: boolean; timeoutMs?: number } = {},
 ): Promise<T> {
   const method = options.method ?? "GET";
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
   if (options.body !== undefined) headers.set("Content-Type", "application/json");
+  if (options.rawBody !== undefined) headers.set("Content-Type", "application/octet-stream");
   if (!["GET", "HEAD"].includes(method) && !options.publicRequest) {
     if (!csrfToken) throw new ApiError(403, "会话校验已失效，请重新登录");
     headers.set("X-CSRF-Token", csrfToken);
@@ -65,7 +69,7 @@ export async function request<T>(
       headers,
       credentials: "same-origin",
       cache: "no-store",
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body: options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
       signal: controller.signal,
     });
     if (!response.ok) {
@@ -74,9 +78,11 @@ export async function request<T>(
         setCsrfToken(null);
         unauthorizedHandler?.();
       }
-      throw new ApiError(response.status, errorMessage(payload, response.status));
+      const detail = payload && typeof payload === "object" && "detail" in payload ? payload.detail : undefined;
+      throw new ApiError(response.status, errorMessage(payload, response.status), detail);
     }
     if (response.status === 204) return undefined as T;
+    if (options.responseType === "blob") return await response.blob() as T;
     return await response.json() as T;
   } catch (error) {
     if (error instanceof ApiError) throw error;

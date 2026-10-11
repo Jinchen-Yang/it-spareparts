@@ -10,6 +10,8 @@ import PnGallery from "../components/PnGallery";
 import MobileCopyText from "../components/MobileCopyText";
 import ImageBundleDownload from "../components/ImageBundleDownload";
 import PnAiPanel from "../components/PnAiPanel";
+import StockPanel from "../components/StockPanel";
+import PriceReference from "../components/PriceReference";
 
 interface EditValues {
   brand: string;
@@ -142,7 +144,7 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
         <>
           <div className="page-header">
             <div><h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1><p className="sub">{pn.brand || "品牌待填"}{pn.category_major ? ` · ${pn.category_major}` : ""}{pn.category_minor ? ` / ${pn.category_minor}` : ""}</p></div>
-            <Space wrap><PnStatus status={pn.fill_status} /><Button type="primary" icon={<EditOutlined aria-hidden="true" />} onClick={() => { setSaveError(null); setEditing(true); }}>编辑商品资料</Button></Space>
+            <Space wrap><PnStatus status={pn.fill_status} />{!mobile && <Link to={`/aliases?source=${encodeURIComponent(pn.id)}`}>合并 PN 别名</Link>}<Button type="primary" icon={<EditOutlined aria-hidden="true" />} onClick={() => { setSaveError(null); setEditing(true); }}>编辑商品资料</Button></Space>
           </div>
           {saved && <Alert type="success" showIcon message="商品资料已保存，状态为已确认。" className="form-alert" closable onClose={() => setSaved(false)} />}
           {mobile && <Radio.Group size="large" aria-label="商品好坏件视图" value={grade} onChange={(event) => { const next = new URLSearchParams(params); next.set("grade", event.target.value); setParams(next); }}><Radio.Button value="good">好件</Radio.Button><Radio.Button value="bad">坏件</Radio.Button></Radio.Group>}
@@ -163,16 +165,18 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
             </Card>
             <PnGallery key={pn.id} pn={pn} onPnChange={updateGallery} grade={mobile ? grade : undefined} hideGradeControl={mobile} />
           </div>
+          <PriceReference key={`price:${pn.id}`} pnId={pn.id} />
           <div className="grade-grid">
             {(mobile ? [grade] : ["good", "bad"] as Grade[]).map((grade) => {
               const sku = pn.skus.find((item) => item.grade === grade);
               return <Card key={grade} title={grade === "good" ? "好件" : "坏件"} extra={<span>在库 <strong>{sku?.qty_on_hand ?? 0}</strong> 件</span>}>
                 <Typography.Title level={2} className="section-title">{sku?.title || "标题待填"}</Typography.Title>
                 <Typography.Paragraph className="description-text" type={sku?.description ? undefined : "secondary"}>{sku?.description || "暂无描述，可编辑补充。"}</Typography.Paragraph>
+                {!mobile && sku && <StockPanel key={sku.id} sku={sku} onChanged={(updated) => setPn((current) => current?.id === updated.pn_id ? { ...current, skus: current.skus.map((value) => value.id === updated.id ? updated : value) } : current)} onReload={async (signal) => { const updated = await getPn(pn.id, signal); if (!signal?.aborted) setPn((current) => current?.id === updated.id ? updated : current); }} />}
               </Card>;
             })}
           </div>
-          <PnAiPanel key={pn.id} pnId={pn.id} onPnChange={updateAiResult} />
+          <PnAiPanel key={`ai:${pn.id}`} pnId={pn.id} onPnChange={updateAiResult} />
           <Modal title="编辑商品资料" open={editing} footer={null} width={760} destroyOnHidden closable={!saving} maskClosable={!saving} onCancel={() => { setEditing(false); form.resetFields(); }}>
             <Typography.Paragraph type="secondary">保存后标记为「已确认」。好件与坏件分别填写标题和描述。</Typography.Paragraph>
             {saveError && <Alert type="error" showIcon message={saveError} className="form-alert" />}

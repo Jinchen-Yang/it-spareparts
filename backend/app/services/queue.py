@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from app.models import PN, AgentJob, BundleRequest, Image, now_utc
+from app.models import PN, AgentJob, BundleRequest, Image, PnMergeReservation, now_utc
 
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 120
@@ -72,7 +72,12 @@ def claim_job(
         job = session.scalar(
             select(AgentJob)
             .join(PN, PN.id == AgentJob.pn_id)
-            .where(AgentJob.kind.in_(("thumbnail", "bundle")), due)
+            .where(
+                AgentJob.kind.in_(("thumbnail", "bundle")),
+                due,
+                PN.merged_into_id.is_(None),
+                ~PN.id.in_(select(PnMergeReservation.pn_id)),
+            )
             .order_by(AgentJob.available_at, AgentJob.created_at, AgentJob.id)
             .with_for_update(skip_locked=True, of=[PN, AgentJob])
             .limit(1)
@@ -120,7 +125,17 @@ def claim_job(
 
 def _owned_job(session: Session, claim: ClaimedJob, now: datetime | None) -> AgentJob | None:
     # 先锁 PN 再锁任务；API、worker 完成和重试都遵守同一个锁顺序。
-    if session.scalar(select(PN.id).where(PN.id == claim.pn_id).with_for_update()) is None:
+    pn = session.scalar(
+        select(PN)
+        .where(PN.id == claim.pn_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if (
+        pn is None
+        or pn.merged_into_id is not None
+        or session.get(PnMergeReservation, pn.id) is not None
+    ):
         return None
     job = session.scalar(
         select(AgentJob)

@@ -7,7 +7,8 @@ from uuid import UUID, uuid4
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from app.models import PN, AgentJob, AgentRun, now_utc
+from app.models import PN, AgentJob, AgentRun, PnMergeReservation, now_utc
+from app.services.alias_guard import assert_pn_writable
 
 LEASE_SECONDS = 180
 FIELDS = ("brand", "category_major", "category_minor", "summary", "specs")
@@ -38,6 +39,7 @@ def snapshot(pn: PN) -> dict:
 
 def enqueue_research(session: Session, pn: PN, *, now=None) -> tuple[AgentJob, bool]:
     """调用方必须持 PN 锁（新 PN 先 flush）；创建与入队在同一事务。"""
+    assert_pn_writable(session, pn)
     now = now or now_utc()
     job = session.scalar(
         select(AgentJob)
@@ -85,6 +87,8 @@ def claim_research(session: Session, threshold: float, *, now=None) -> ResearchC
             .where(
                 AgentJob.kind == "research",
                 due,
+                PN.merged_into_id.is_(None),
+                ~PN.id.in_(select(PnMergeReservation.pn_id)),
             )
             .order_by(AgentJob.available_at, AgentJob.created_at, AgentJob.id)
             .with_for_update(
@@ -143,7 +147,11 @@ def owned_research(session: Session, claim: ResearchClaim, *, now=None):
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if pn is None:
+    if (
+        pn is None
+        or pn.merged_into_id is not None
+        or session.get(PnMergeReservation, pn.id) is not None
+    ):
         return None
     job = session.scalar(
         select(AgentJob)

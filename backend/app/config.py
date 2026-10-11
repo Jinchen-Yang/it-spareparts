@@ -3,10 +3,22 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
+
+
+def validate_price_reference_endpoint(value: AnyHttpUrl) -> AnyHttpUrl:
+    if (
+        value.scheme != "https"
+        or value.username is not None
+        or value.password is not None
+        or value.query is not None
+        or value.fragment is not None
+    ):
+        raise ValueError("PRICE_REFERENCE_URL 必须为 HTTPS，且不能包含凭据、查询串或片段")
+    return value
 
 
 class Settings(BaseSettings):
@@ -45,7 +57,20 @@ class Settings(BaseSettings):
     search_model_api_key: SecretStr = SecretStr("")
     search_model_base_url: str = ""
     research_timeout_seconds: float = Field(default=60, ge=1, le=120)
+    price_reference_url: AnyHttpUrl | None = None
+    price_reference_token: SecretStr = SecretStr("")
+
     ai_confidence_threshold: float = Field(default=0.7, ge=0, le=1)
+
+    @field_validator("price_reference_url", mode="before")
+    @classmethod
+    def empty_price_url(cls, value):
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("price_reference_url")
+    @classmethod
+    def validate_price_url(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
+        return validate_price_reference_endpoint(value) if value is not None else None
 
     @field_validator("database_url")
     @classmethod

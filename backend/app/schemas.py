@@ -134,6 +134,7 @@ class SkuResponse(BaseModel):
     title: str
     description: str
     qty_on_hand: int
+    stock_revision: int
     desc_status: FillStatus
     desc_confidence: float | None
 
@@ -157,6 +158,7 @@ class PnResponse(BaseModel):
     updated_at: datetime
     skus: list[SkuResponse]
     gallery_revision: int
+    merged_into_id: UUID | None = None
     main_image: ImageResponse | None = None
 
 

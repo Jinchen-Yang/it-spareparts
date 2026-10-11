@@ -152,6 +152,8 @@ def create_bundle(
         ).encode()
     ).hexdigest()
     now = now_utc()
+    # 即使已有相同快照，也先阻止向合并中的 PN 发起写请求；旧结果仍可从任务地址读取。
+    pn = lock_pn(database, pn_id)
     existing = database.execute(
         select(BundleRequest, AgentJob)
         .join(AgentJob, AgentJob.id == BundleRequest.job_id)
@@ -171,7 +173,6 @@ def create_bundle(
         bundle, job = existing
         database.commit()
         return _serialize_bundle(bundle, job, storage)
-    pn = lock_pn(database, pn_id)
     check_revision(pn, payload.expected_revision)
     conditions = _image_conditions(pn_id, payload.grade, payload.image_ids)
     count, total_bytes = database.execute(

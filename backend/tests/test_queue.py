@@ -256,28 +256,31 @@ def test_restore_between_deleted_read_and_completion_requeues_without_losing_att
 
     class RestoreBetweenTransactions:
         def __init__(self):
-            self.transactions = 0
+            self.deleted_after_claim = False
+            self.restored_before_completion = False
 
         def __call__(self):
             return sessions()
 
         @contextmanager
         def begin(self):
-            self.transactions += 1
-            if self.transactions == 3:
-                # worker 已经无锁读到 deleted；完成事务尚未取得 PN 锁时恢复。
+            if self.deleted_after_claim and not self.restored_before_completion:
+                # worker 已无锁读到 deleted；完成事务拿 PN 锁以前恢复。
                 with sessions.begin() as restore:
                     restore.scalar(select(PN).where(PN.id == sample.pn_id).with_for_update())
                     image = restore.get(Image, sample.image_id)
                     image.status = "gallery"
                     enqueue_thumbnail(restore, image)
                     assert restore.get(AgentJob, sample.job_id).status == "running"
+                self.restored_before_completion = True
             with sessions.begin() as session:
                 yield session
-            if self.transactions == 2:
-                # 在领取事务结束、worker 普通读取开始前删除。
+            if not self.deleted_after_claim:
+                # 根据已领取状态定位竞态，前置队列检查增加事务也不改变测试含义。
                 with sessions.begin() as deletion:
-                    deletion.get(Image, sample.image_id).status = "deleted"
+                    if deletion.get(AgentJob, sample.job_id).status == "running":
+                        deletion.get(Image, sample.image_id).status = "deleted"
+                        self.deleted_after_claim = True
 
     storage = MemoryStorage()
     storage.put_if_absent(sample.key, sample.data, "image/png")
