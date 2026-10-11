@@ -16,7 +16,12 @@ class Evidence(BaseModel):
 class RejectedEvidence(BaseModel):
     title: str = Field(max_length=500)
     url: HttpUrl
-    reason: Literal["homepage_or_listing", "pn_not_matched", "short_pn_context_missing"]
+    reason: Literal[
+        "homepage_or_listing",
+        "pn_not_matched",
+        "short_pn_context_missing",
+        "compatibility_reference",
+    ]
 
 
 class SearchResult(BaseModel):
@@ -68,10 +73,20 @@ class ImageProposal(BaseModel):
     has_foreign_watermark: bool = False
 
 
+class ImageValidationIssue(BaseModel):
+    """适配器生成的诊断，只保留索引和校验类型，不记录原始值或网址。"""
+
+    model_config = ConfigDict(extra="forbid")
+    index: int | None = Field(default=None, ge=0, lt=20)
+    reason: Literal["invalid_collection", "invalid_candidate"]
+    error_types: list[str] = Field(default_factory=list, max_length=8)
+
+
 class AnalysisResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
     fields: list[FieldProposal] = Field(default_factory=list, max_length=10)
     images: list[ImageProposal] = Field(default_factory=list, max_length=20)
+    image_validation_errors: list[ImageValidationIssue] = Field(default_factory=list, max_length=20)
     provider: str = Field(default="", max_length=64)
     model: str = Field(default="", max_length=200)
     tokens: int = Field(default=0, ge=0)

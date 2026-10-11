@@ -317,6 +317,36 @@ def test_deepseek_native_search_keeps_structured_full_urls_and_real_excerpts(bas
     assert result.provider == "deepseek" and result.tokens == 150
 
 
+@pytest.mark.parametrize("provider", ["deepseek", "glm", "qwen"])
+def test_rejected_replacement_source_does_not_discard_valid_product_evidence(provider):
+    rows = [
+        {"title": "PN-123456-R2 memory", "url": SOURCE},
+        {"title": "Other-brand replacement for PN-123456-R2", "url": SOURCE + "/replacement"},
+    ]
+    if provider == "deepseek":
+        data = {
+            **DEEPSEEK_SEARCH,
+            "content": [
+                {
+                    "type": "web_search_tool_result",
+                    "content": [{"type": "web_search_result", **row} for row in rows],
+                }
+            ],
+        }
+    elif provider == "qwen":
+        data = {"output": {**completion(), "search_info": {"search_results": rows}}}
+    else:
+        data = completion(web_search=[{"title": row["title"], "link": row["url"]} for row in rows])
+    adapter = HTTPResearch(
+        settings(search_model_provider=provider),
+        transport=httpx.MockTransport(lambda request: reply(data)),
+    )
+    result = asyncio.run(adapter.search("PN-123456-R2"))
+    assert [str(entry.url) for entry in result.evidence] == [SOURCE]
+    assert result.rejected_evidence[0].reason == "compatibility_reference"
+    assert result.model_dump(mode="json")["rejected_evidence"][0]["url"] == SOURCE + "/replacement"
+
+
 @pytest.mark.parametrize(
     "content",
     [
@@ -418,6 +448,107 @@ def test_text_role_uses_its_own_provider_and_validates_write_allowlist():
         )
     )
     assert result.provider == "deepseek" and result.fields[0].field == "brand"
+
+
+@pytest.mark.parametrize("invalid_images", [None, {}, [{"confidence": "high"}], [{}] * 21])
+def test_invalid_image_structure_keeps_strictly_valid_text_with_diagnostics(invalid_images):
+    payload = {
+        "fields": [
+            {
+                "field": "good_title",
+                "value": "有来源的风扇好件",
+                "confidence": 0.95,
+                "source_urls": [SOURCE],
+            }
+        ],
+        "images": invalid_images,
+    }
+    adapter = HTTPResearch(
+        settings(),
+        transport=httpx.MockTransport(lambda request: reply(completion(json.dumps(payload)))),
+    )
+    result = asyncio.run(adapter.analyze("PN-123456", [Evidence(title="资料", url=SOURCE)]))
+    assert result.fields[0].value == "有来源的风扇好件"
+    assert not result.images and len(result.image_validation_errors) == 1
+    issue = result.image_validation_errors[0]
+    if isinstance(invalid_images, list) and len(invalid_images) == 1:
+        assert issue.index == 0 and issue.reason == "invalid_candidate"
+        assert "float_type" in issue.error_types
+    else:
+        assert issue.index is None and issue.reason == "invalid_collection"
+
+
+def test_invalid_image_does_not_discard_other_valid_images_or_leak_raw_values():
+    valid = {
+        "url": "https://example.com/product.jpg",
+        "source_url": SOURCE,
+        "confidence": 0.9,
+    }
+    payload = {
+        "fields": [],
+        "images": [{**valid, "confidence": "private-invalid-value"}, valid],
+    }
+    result = asyncio.run(
+        HTTPResearch(
+            settings(),
+            transport=httpx.MockTransport(lambda request: reply(completion(json.dumps(payload)))),
+        ).analyze("PN-123456", [])
+    )
+    assert len(result.images) == 1 and result.images[0].confidence == 0.9
+    assert result.image_validation_errors[0].index == 0
+    assert "private-invalid-value" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "fields": [{"field": "good_title", "value": "标题", "confidence": "high"}],
+            "images": [{}],
+        },
+        {"fields": [], "images": [], "image_validation_errors": []},
+        {"fields": [], "images": [], "untrusted": "extra"},
+    ],
+)
+def test_image_isolation_does_not_relax_text_or_top_level_contract(payload):
+    with pytest.raises(ResearchError):
+        asyncio.run(
+            HTTPResearch(
+                settings(),
+                transport=httpx.MockTransport(
+                    lambda request: reply(completion(json.dumps(payload)))
+                ),
+            ).analyze("PN-123456", [])
+        )
+
+
+def test_text_validation_failure_records_type_without_model_input():
+    payload = {
+        "fields": [{"field": "good_title", "value": "标题", "confidence": "private-invalid-value"}],
+        "images": [],
+    }
+    with pytest.raises(ResearchError) as raised:
+        asyncio.run(
+            HTTPResearch(
+                settings(),
+                transport=httpx.MockTransport(
+                    lambda request: reply(completion(json.dumps(payload)))
+                ),
+            ).analyze("PN-123456", [])
+        )
+    assert "float_type" in str(raised.value)
+    assert "private-invalid-value" not in str(raised.value)
+
+
+def test_truncated_text_envelope_is_not_salvaged_as_partial_image_result():
+    data = completion('{"fields":[],"images":[]}')
+    data["choices"][0]["finish_reason"] = "length"
+    with pytest.raises(ResearchError):
+        asyncio.run(
+            HTTPResearch(
+                settings(), transport=httpx.MockTransport(lambda request: reply(data))
+            ).analyze("PN-123456", [])
+        )
 
 
 def test_glm_53_text_limits_default_thinking_without_unsupported_disable():

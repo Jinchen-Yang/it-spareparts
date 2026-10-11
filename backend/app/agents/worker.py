@@ -149,7 +149,16 @@ async def process_claim(sessions, claim, adapter, image_importer=None, *, settin
                                 },
                             }
                     failed_node = NODE_ORDER[min(NODE_ORDER.index(node) + 1, len(NODE_ORDER) - 1)]
-            # 资料补全独立提交，后续网页/图片服务失败不会撤销已经验证的文字结果。
+            image_results = [
+                {
+                    "status": "failed",
+                    "stage": "validate_image",
+                    "error": "模型图片候选结构无效，已排除；文字结果独立保留",
+                    "validation": issue,
+                }
+                for issue in state.get("analysis", {}).get("image_validation_errors", [])
+            ]
+            # 资料补全独立提交，候选图片校验或后续图片服务失败不撤销合法文字。
             with sessions.begin() as session:
                 if not apply_fields(
                     session,
@@ -157,11 +166,11 @@ async def process_claim(sessions, claim, adapter, image_importer=None, *, settin
                     {
                         "fields": state.get("fields", []),
                         "images": state.get("images", []),
+                        "image_results": image_results,
                     },
                     complete=False,
                 ):
                     return
-            image_results = []
             for item in state.get("images", []):
                 failed_node = "import_image"
                 try:
@@ -199,7 +208,9 @@ async def process_claim(sessions, claim, adapter, image_importer=None, *, settin
                 applied = apply_fields(session, claim, result, complete=not retry_images)
                 if applied and retry_images:
                     fail_research(
-                        session, claim, "图片发现或抓取未完成；文字结果已保留，将按任务预算重试"
+                        session,
+                        claim,
+                        "图片候选校验、发现或抓取未完成；文字结果已保留，将按任务预算重试",
                     )
     except Exception as error:
         message = (
