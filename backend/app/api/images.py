@@ -17,7 +17,7 @@ from app.image_schemas import (
     ImageUpdate,
     RegisterImageInput,
 )
-from app.models import Image, UploadSession, now_utc
+from app.models import PN, Image, UploadSession, now_utc
 from app.services.gallery import (
     StorageDep,
     audit,
@@ -35,6 +35,40 @@ router = APIRouter(prefix="/images", tags=["图库"])
 logger = logging.getLogger(__name__)
 
 
+def _owned_ticket(database, upload_id: UUID, actor_id: UUID, *, lock: bool = False):
+    statement = select(UploadSession).where(UploadSession.id == upload_id)
+    if lock:
+        statement = statement.with_for_update().execution_options(populate_existing=True)
+    ticket = database.scalar(statement)
+    if ticket is None:
+        raise HTTPException(404, "上传凭证不存在")
+    if ticket.user_id != actor_id:
+        raise HTTPException(403, "不能使用其他账号的上传凭证")
+    return ticket
+
+
+def _consumed_upload(ticket, payload, response, database, storage):
+    """持票据锁后重查消费结果；旧请求不能恢复后来删除的图片。"""
+    if not ticket.consumed_image_id:
+        return None
+    image = database.get(Image, ticket.consumed_image_id)
+    if image is None or image.pn_id != payload.pn_id:
+        raise HTTPException(409, "上传已登记到其他商品，请重新选择文件上传")
+    pn = lock_pn(database, image.pn_id)
+    database.refresh(image)
+    if image.status == "deleted":
+        raise HTTPException(409, "图片已删除，请重新选择文件上传")
+    database.commit()
+    response.status_code = 200
+    response.headers["ETag"] = f'"{pn.gallery_revision}"'
+    return ImageRegistrationResponse(
+        image=serialize_image(image, storage),
+        duplicate=True,
+        restored=False,
+        gallery_revision=pn.gallery_revision,
+    )
+
+
 @router.post("", response_model=ImageRegistrationResponse, status_code=201)
 def register_image(
     payload: RegisterImageInput,
@@ -43,48 +77,57 @@ def register_image(
     auth: AuthDep,
     storage: StorageDep,
 ):
-    ticket = database.scalar(
-        select(UploadSession).where(UploadSession.id == payload.upload_id).with_for_update()
-    )
-    if ticket is None:
-        raise HTTPException(404, "上传凭证不存在")
-    if ticket.user_id != auth.user.id:
-        raise HTTPException(403, "不能使用其他账号的上传凭证")
+    actor_id = auth.user.id
+    ticket = _owned_ticket(database, payload.upload_id, actor_id)
     if ticket.consumed_image_id:
-        image = database.get(Image, ticket.consumed_image_id)
-        if image is None or image.pn_id != payload.pn_id or image.status == "deleted":
-            raise HTTPException(409, "上传已登记或图片已删除，请重新选择文件上传")
-        pn = lock_pn(database, image.pn_id)
-        database.refresh(image)
-        if image.status == "deleted":
-            raise HTTPException(409, "图片已删除，请重新选择文件上传")
-        response.status_code = 200
-        return ImageRegistrationResponse(
-            image=serialize_image(image, storage),
-            duplicate=True,
-            restored=False,
-            gallery_revision=pn.gallery_revision,
-        )
+        ticket = _owned_ticket(database, payload.upload_id, actor_id, lock=True)
+        existing = _consumed_upload(ticket, payload, response, database, storage)
+        if existing is not None:
+            return existing
+        raise HTTPException(409, "上传凭证状态已变化，请重试")
     if ticket.expires_at <= now_utc():
         raise HTTPException(410, "上传凭证已过期，请重新选择文件上传")
+    if database.scalar(select(PN.id).where(PN.id == payload.pn_id)) is None:
+        raise HTTPException(404, "PN 不存在")
+    staging_key, expected_bytes, content_type = (
+        ticket.staging_key,
+        ticket.bytes,
+        ticket.content_type,
+    )
+    # 远程存储与解码期间既不持行锁，也不占用数据库连接池。
+    database.commit()
     try:
-        data = storage.read_limited(ticket.staging_key, MAX_UPLOAD_BYTES)
+        data = storage.read_limited(staging_key, MAX_UPLOAD_BYTES)
     except ObjectNotFound:
+        # 并发重试可能已登记并清理临时对象；不能误报“尚未上传”。
+        ticket = _owned_ticket(database, payload.upload_id, actor_id, lock=True)
+        existing = _consumed_upload(ticket, payload, response, database, storage)
+        if existing is not None:
+            return existing
+        if ticket.expires_at <= now_utc():
+            raise HTTPException(410, "上传凭证已过期，请重新选择文件上传") from None
         raise HTTPException(409, "图片尚未上传，请先完成文件上传") from None
-    if len(data) != ticket.bytes:
+    if len(data) != expected_bytes:
         raise HTTPException(422, "图片实际大小与申请上传时不一致")
     try:
-        info = inspect_image(data, ticket.content_type)
+        info = inspect_image(data, content_type)
     except ImageValidationError as error:
         raise HTTPException(422, str(error)) from None
+    key = f"img/{payload.pn_id}/{info.sha256}.{info.extension}"
+    storage.put_if_absent(key, data, info.content_type)
+    # 存储完成后才进入短事务，重新确认票据、目标 PN 和图片的当前状态。
+    ticket = _owned_ticket(database, payload.upload_id, actor_id, lock=True)
+    existing = _consumed_upload(ticket, payload, response, database, storage)
+    if existing is not None:
+        return existing
+    if ticket.expires_at <= now_utc():
+        raise HTTPException(410, "上传凭证已过期，请重新选择文件上传")
     pn = lock_pn(database, payload.pn_id)
     image = database.scalar(select(Image).where(Image.pn_id == pn.id, Image.sha256 == info.sha256))
     duplicate = image is not None and image.status != "deleted"
     restored = image is not None and image.status == "deleted"
     gallery = gallery_images(database, pn)
     if image is None:
-        key = f"img/{pn.id}/{info.sha256}.{info.extension}"
-        storage.put_if_absent(key, data, info.content_type)
         image = Image(
             pn_id=pn.id,
             oss_key=key,
