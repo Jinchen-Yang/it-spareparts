@@ -40,6 +40,7 @@ def validate(values: dict) -> list[str]:
         "VISION_MODEL_TIMEOUT_SECONDS": (45, 1, 45, False),
         "RESEARCH_TIMEOUT_SECONDS": (60, 1, 120, False),
         "AI_CONFIDENCE_THRESHOLD": (0.7, 0, 1, False),
+        "AI_WORKER_CONCURRENCY": (10, 1, 10, True),
     }
     for name, (default, minimum, maximum, integer) in ranges.items():
         try:
@@ -61,7 +62,7 @@ def validate(values: dict) -> list[str]:
             continue  # 账号暂缺时明确未配置，不阻止独立图库和库存部署。
         if not all(values.get(name) for name in names):
             errors.append(f"{role}_MODEL_* 四项须全部配置或全部留空")
-        providers = {"glm", "qwen"} if role == "SEARCH" else {"glm", "deepseek", "qwen"}
+        providers = {"glm", "deepseek", "qwen"}
         provider = values.get(f"{role}_MODEL_PROVIDER", "")
         if provider not in providers:
             errors.append(f"{role}_MODEL_PROVIDER 不支持该提供方")

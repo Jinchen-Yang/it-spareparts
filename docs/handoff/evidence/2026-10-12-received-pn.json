@@ -1,0 +1,202 @@
+{
+  "scope": "it-shop-next production after receipt migration before AI pilot",
+  "migration_release": "3caed0d",
+  "schema": "0012_catalog_search",
+  "backup_directory": "/root/IT-shop/backups/next/received-pn-20261011T190830Z/",
+  "archive_and_inventory": {
+    "batch": "1526382d-4a70-4e2c-a268-6c0e9975354b",
+    "file_sha256": "a573b496c9ce81dd03b5a77917959cbf610d72a52046461770efeb74a562a794",
+    "archive_rows": 4359,
+    "value_cells": 28988,
+    "cell_differences": 0,
+    "valid_rows": 4353,
+    "skipped_rows": 1,
+    "received_missing": 3260,
+    "stock": {
+      "bad": 1999,
+      "good": 2354
+    },
+    "transactions": {
+      "reassign_in": 537,
+      "reassign_out": 537,
+      "in": 4353
+    },
+    "active_pns": 1429,
+    "upstream_statuses": {
+      "not_found": 1011,
+      "exact": 417,
+      "ambiguous": 1
+    },
+    "coverage": {
+      "summary": 1420,
+      "brand": 610,
+      "manufacturer": 52,
+      "category_major": 726,
+      "specs": 626
+    },
+    "research_jobs": {
+      "cancelled": 179,
+      "queued": 1429
+    }
+  },
+  "direction_checks": {
+    "batch": "1526382d-4a70-4e2c-a268-6c0e9975354b",
+    "read_only": true,
+    "current_summary_matches": true,
+    "original_summary_matches": true,
+    "original_summary_groups": 1438,
+    "skipped_report_matches": true,
+    "skipped_raw_rows_present": 1,
+    "archive_status": "accepted",
+    "archive_rows": 4359,
+    "value_cells": 28988,
+    "unheaded_cells": 21,
+    "formula_cells": 0,
+    "source_fields_preserved": 4353,
+    "original_in_rows_preserved": 4353,
+    "paired_reassignments_by_grade": {
+      "bad": 528,
+      "good": 9
+    },
+    "sku_quantity_mismatches": 0,
+    "read_only_revert_preconditions_pass": true,
+    "active_pns": 1429,
+    "inactive_pns": 179,
+    "new_actual_pns": 175,
+    "inactive_live_research_jobs": 0,
+    "research_jobs_before_pilot": {
+      "queued": 1429,
+      "cancelled": 179
+    }
+  },
+  "search": {
+    "measurement": "HTTP loopback inside production backend, includes application and database, excludes public network",
+    "results": {
+      "/api/pn/suggest": {
+        "requests": 130,
+        "p50_ms": 73.63,
+        "p95_ms": 84.44,
+        "max_ms": 148.38,
+        "samples": {
+          "内存": {
+            "items": 8,
+            "total": null
+          },
+          "盘": {
+            "items": 8,
+            "total": null
+          },
+          "SAS": {
+            "items": 8,
+            "total": null
+          },
+          "DDR4": {
+            "items": 8,
+            "total": null
+          },
+          "16GB": {
+            "items": 8,
+            "total": null
+          },
+          "硬盘 SAS": {
+            "items": 8,
+            "total": null
+          },
+          "H3C": {
+            "items": 8,
+            "total": null
+          },
+          "020": {
+            "items": 8,
+            "total": null
+          },
+          "03*": {
+            "items": 8,
+            "total": null
+          },
+          "DDR?-*": {
+            "items": 8,
+            "total": null
+          },
+          "%": {
+            "items": 1,
+            "total": null
+          },
+          "_": {
+            "items": 3,
+            "total": null
+          },
+          "NO-SUCH-PN-XYZ": {
+            "items": 0,
+            "total": null
+          }
+        }
+      },
+      "/api/pn": {
+        "requests": 130,
+        "p50_ms": 116.28,
+        "p95_ms": 141.31,
+        "max_ms": 151.4,
+        "samples": {
+          "内存": {
+            "items": 20,
+            "total": 133
+          },
+          "盘": {
+            "items": 20,
+            "total": 251
+          },
+          "SAS": {
+            "items": 20,
+            "total": 260
+          },
+          "DDR4": {
+            "items": 20,
+            "total": 83
+          },
+          "16GB": {
+            "items": 20,
+            "total": 44
+          },
+          "硬盘 SAS": {
+            "items": 20,
+            "total": 150
+          },
+          "H3C": {
+            "items": 20,
+            "total": 267
+          },
+          "020": {
+            "items": 14,
+            "total": 14
+          },
+          "03*": {
+            "items": 20,
+            "total": 177
+          },
+          "DDR?-*": {
+            "items": 20,
+            "total": 77
+          },
+          "%": {
+            "items": 1,
+            "total": 1
+          },
+          "_": {
+            "items": 3,
+            "total": 3
+          },
+          "NO-SUCH-PN-XYZ": {
+            "items": 0,
+            "total": 0
+          }
+        }
+      },
+      "ordered_lookup": {
+        "query": "0231AC4L",
+        "actual_products": 4
+      }
+    }
+  },
+  "source_data_included": false
+}

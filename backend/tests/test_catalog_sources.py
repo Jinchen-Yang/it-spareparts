@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+import pytest
 from sqlalchemy import select
 
 from app.agents.jobs import apply_fields, claim_research, enqueue_research
@@ -394,6 +395,105 @@ def test_upstream_spec_keys_map_to_same_keys_as_excel():
     )
     assert mapped["fields"]["specs"] == {"容量": "16 GB", "内存代际": "DDR4", "速度等级": "2666P"}
     assert mapped["spec_details"]["容量"]["raw_key"] == "capacity"
+
+
+@pytest.mark.parametrize(
+    "raw_key,canonical,value,unit",
+    [
+        ("cores", "核数", 24, "cores"),
+        ("cpu_cores", "核数", 24, "cores"),
+        ("cpuCores", "核数", 24, "cores"),
+        ("core_count", "核数", 24, "cores"),
+        ("number_of_cores", "核数", 24, "cores"),
+        ("核心数", "核数", 24, "核"),
+        ("threads", "线程数", 48, "threads"),
+        ("thread_count", "线程数", 48, "threads"),
+        ("number_of_threads", "线程数", 48, "threads"),
+        ("socket", "插槽", "SP3", ""),
+        ("cpu_socket", "插槽", "SP3", ""),
+        ("socket_type", "插槽", "SP3", ""),
+        ("base_frequency", "主频", "2.4", "GHz"),
+        ("base_clock", "主频", "2.4", "GHz"),
+        ("BASE CLOCK", "主频", "2.4", "GHz"),
+        ("turbo_frequency", "睿频", "3.4", "GHz"),
+        ("boost_clock", "睿频", "3.4", "GHz"),
+        ("boostClock", "睿频", "3.4", "GHz"),
+        ("cache_size", "缓存", 128, "MB"),
+        ("l3_cache", "三级缓存", 128, "MB"),
+        ("l2_cache", "l2_cache", 12, "MB"),
+        ("unknown-CPU-field", "unknown-CPU-field", "original", ""),
+    ],
+)
+def test_cpu_spec_aliases_preserve_original_values_and_units(raw_key, canonical, value, unit):
+    from app.services.itsp_catalog import map_snapshot
+
+    mapped = map_snapshot(
+        {
+            "partId": 1,
+            "pnStd": "CPU-SYNTHETIC",
+            "specs": [{"key": raw_key, "value": value, "unit": unit, "source": "manual"}],
+        }
+    )
+    assert mapped["fields"]["specs"] == {canonical: f"{value} {unit}".strip()}
+    assert mapped["spec_details"][canonical] == {
+        "raw_key": raw_key,
+        "raw_value": str(value),
+        "unit": unit,
+        "upstream_source": "manual",
+    }
+
+
+def test_cpu_cache_layer_is_not_collapsed_into_unspecified_cache():
+    from app.services.itsp_catalog import map_snapshot
+
+    mapped = map_snapshot(
+        {
+            "partId": 1,
+            "pnStd": "CPU-SYNTHETIC",
+            "specs": [
+                {"key": "cache_size", "value": 140, "unit": "MB", "source": "manual"},
+                {"key": "l3_cache", "value": 128, "unit": "MB", "source": "datasheet"},
+            ],
+        }
+    )
+    assert mapped["fields"]["specs"] == {"缓存": "140 MB", "三级缓存": "128 MB"}
+    assert mapped["spec_details"]["缓存"]["raw_key"] == "cache_size"
+    assert mapped["spec_details"]["三级缓存"]["raw_key"] == "l3_cache"
+    assert mapped["spec_details"]["三级缓存"]["upstream_source"] == "datasheet"
+
+
+def test_upstream_cpu_core_count_overrides_excel_without_duplicate_alias(postgres_database, users):
+    from app.services.itsp_catalog import map_snapshot
+
+    identifier = create_pn(postgres_database, users)
+    with postgres_database.sessions.begin() as session:
+        pn = session.get(PN, identifier)
+        add_applied_rows(session, pn, users["admin"], ["处理器 32 Cores 64 Threads"])
+        refresh_catalog(session, pn)
+        assert pn.specs["核数"] == 32
+        pn.itsp_snapshot = map_snapshot(
+            {
+                "partId": 100,
+                "pnStd": pn.pn_display,
+                "specs": [{"key": "cores", "value": 24, "unit": "cores", "source": "manual"}],
+            }
+        )
+        refresh_catalog(session, pn)
+    with postgres_database.sessions() as session:
+        pn = session.get(PN, identifier)
+        assert pn.specs == {"核数": "24 cores", "线程数": 64}
+        assert pn.field_sources["specs.核数"] == {
+            "source": "itsp",
+            "value": "24 cores",
+            "part_id": 100,
+            "checked_at": None,
+            "raw_key": "cores",
+            "raw_value": "24",
+            "unit": "cores",
+            "upstream_source": "manual",
+        }
+        assert pn.field_sources["specs.线程数"]["source"] == "excel"
+        assert pn.excel_descriptions[0]["parsed"]["fields"]["specs"]["核数"] == 32
 
 
 def test_ai_does_not_publish_copy_derived_from_outdated_catalog(postgres_database, users):

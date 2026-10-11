@@ -73,12 +73,17 @@ bucket CORS 允许实际使用的前端 Origin 执行 `POST`、`GET`、`HEAD`，
 
 ## AI 补全配置与运行
 
-`TEXT_MODEL_*` 和 `SEARCH_MODEL_*` 独立配置。文本角色支持 GLM、DeepSeek、通义；搜索角色只支持 GLM 和通义。DeepSeek 的 [Responses 文档](https://api-docs.deepseek.com/guides/responses_api/)说明 `web_search` 等内置工具被忽略，本系统明确拒绝把它当作搜索服务，不降级成无来源回答。
+`TEXT_MODEL_*` 和 `SEARCH_MODEL_*` 独立配置。文本和搜索角色均支持 GLM、DeepSeek、通义。DeepSeek 搜索使用 [Anthropic 兼容接口](https://api-docs.deepseek.com/zh-cn/guides/anthropic_api/)的原生 `web_search_20250305` 工具，解析服务端结构化商品页链接；不使用忽略内置搜索工具的 Responses 路径。
 
+- DeepSeek 搜索配置 `SEARCH_MODEL_PROVIDER=deepseek`、`SEARCH_MODEL_BASE_URL=https://api.deepseek.com/anthropic`；实际模型由账号可用模型决定。检索只保留完整 PN 对应的具体来源页，首页、列表页与无关结果不进入文字或图片候选。
 - GLM 按 [对话内置搜索协议](https://docs.bigmodel.cn/cn/guide/tools/web-search)发送 `tools.web_search`，要求返回结构化来源，解析顶层 `web_search`。
-- GLM 还可改用 [Anthropic 端点](https://docs.bigmodel.cn/cn/guide/develop/claude)（`SEARCH_MODEL_BASE_URL=https://open.bigmodel.cn/api/anthropic`，Coding Plan 套餐额度）：发送 Messages 协议的服务端 `web_search` 工具（`max_uses` 限制 2 次），解析 `tool_result` 里的结构化来源；适配器按 `BASE_URL` 是否含 `/api/anthropic` 自动选择协议。
+- GLM 还可改用 [Anthropic 端点](https://docs.bigmodel.cn/cn/guide/develop/claude)（`SEARCH_MODEL_BASE_URL=https://open.bigmodel.cn/api/anthropic`，Coding Plan 套餐额度）：发送 Messages 协议的服务端 `web_search` 工具（请求 `max_uses=2`，仍由本地总时限限制调用），解析 `tool_result` 里的结构化来源；适配器按 `BASE_URL` 是否含 `/api/anthropic` 自动选择协议。
 - 通义按 [原生 DashScope 联网搜索协议](https://help.aliyun.com/zh/model-studio/web-search/)发送 `enable_search`、`forced_search`、`enable_source`，解析 `output.search_info.search_results`。当前适配纯文本 Generation 搜索（例如账号可用的 `qwen-plus`）。Qwen3.5 等多模态搜索需要另一接口及流式协议，本适配器尚不支持，不能只更换模型名。搜索 `BASE_URL` 应为控制台的 `/api/v1` 前缀；普通 OpenAI 兼容地址不能返回本系统需要的完整来源，配置时直接拒绝。
 - `RESEARCH_TIMEOUT_SECONDS` 默认 60，范围 1–120，限制完整单次 HTTP 调用；响应最多 512 KiB，不跟随重定向，不回显模型原文错误。`AI_CONFIDENCE_THRESHOLD` 默认 0.7，必须严格大于阈值且引用来自真实检索结果，才自动应用字段。
+
+GLM 5.3 文字模型使用低推理强度，输出中文商品资料；不自行承诺质保、退换或检测结论。
+
+`AI_WORKER_CONCURRENCY` 默认 10，允许 1–10；同库只运行一个任务池，每个任务的模型调用串行，GLM 同时请求最多 10。`--once` 强制单并发，暂停时已领取任务继续收尾。
 
 启动 `uv run python -m app.agents.worker`；compose 的 `it-shop-next-agent` 独立运行该命令，不对外开放端口。新 PN 与任务在同一事务创建；同 PN 24 小时复用已有任务，最多尝试 3 次。180 秒租约每 30 秒续约，失效进程不能提交。后台整次执行预算 600 秒；文字结果先独立提交，抓图失败仍保留文字与错误记录。
 

@@ -167,6 +167,7 @@ class PnResponse(BaseModel):
     category_major: str
     category_minor: str
     summary: str
+    display_summary: str = ""
     specs: dict[str, Any]
     has_image: bool
     created_by: UUID

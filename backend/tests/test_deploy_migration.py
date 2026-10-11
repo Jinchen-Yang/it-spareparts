@@ -344,6 +344,9 @@ def test_migration_oss_uses_v4_and_rejects_existing_mismatched_content(monkeypat
         ("RESEARCH_TIMEOUT_SECONDS", "121"),
         ("AI_CONFIDENCE_THRESHOLD", "nan"),
         ("AI_CONFIDENCE_THRESHOLD", "inf"),
+        ("AI_WORKER_CONCURRENCY", "0"),
+        ("AI_WORKER_CONCURRENCY", "11"),
+        ("AI_WORKER_CONCURRENCY", "1.5"),
     ],
 )
 def test_production_preflight_rejects_bad_runtime_budget(name, value):
@@ -359,6 +362,19 @@ def test_production_zip_watermark_and_model_boundaries():
         "WATERMARK_TEXT": "公司名称",
     }
     assert validate(config) == []
+    assert (
+        validate(
+            {
+                **config,
+                "AI_WORKER_CONCURRENCY": "10",
+                "SEARCH_MODEL_PROVIDER": "deepseek",
+                "SEARCH_MODEL_NAME": "deepseek-flash",
+                "SEARCH_MODEL_API_KEY": "offline-key",
+                "SEARCH_MODEL_BASE_URL": "https://api.deepseek.com/anthropic",
+            }
+        )
+        == []
+    )
     assert any(
         "CLOUD_BUNDLE_FONT_PATH" in error
         for error in validate({**config, "CLOUD_BUNDLE_FONT_PATH": "/test/font.otf"})

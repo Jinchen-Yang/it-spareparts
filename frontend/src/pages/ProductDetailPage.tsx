@@ -6,8 +6,8 @@ import { getPn, updatePn, type Grade, type Pn } from "../api";
 import PnStatus from "../components/PnStatus";
 import RequestError from "../components/RequestError";
 import ProductProvenance from "../components/ProductProvenance";
-import { displayValue } from "../components/productValues";
-import { changedProductFields, changedSkuDescriptions } from "./productDetailForm";
+import { categoryLabel, parameterLabel, parameterValue } from "../components/productValues";
+import { changedProductFields, changedSkuDescriptions, parameterInputValue, parameterStorageKey } from "./productDetailForm";
 import PnGallery from "../components/PnGallery";
 import MobileCopyText from "../components/MobileCopyText";
 import ImageBundleDownload from "../components/ImageBundleDownload";
@@ -36,8 +36,8 @@ function editValues(pn: Pn): EditValues {
   const good = pn.skus.find((sku) => sku.grade === "good");
   const bad = pn.skus.find((sku) => sku.grade === "bad");
   return {
-    brand: pn.brand || "", manufacturer: pn.manufacturer || "", category_major: pn.category_major || "", category_minor: pn.category_minor || "", summary: pn.summary || "",
-    parameters: Object.entries(pn.specs).map(([name, value]) => ({ name, value: displayValue(value), originalKey: name })),
+    brand: pn.brand || "", manufacturer: pn.manufacturer || "", category_major: categoryLabel(pn.category_major), category_minor: categoryLabel(pn.category_minor), summary: pn.summary || "",
+    parameters: Object.entries(pn.specs).map(([name, value]) => ({ name: parameterLabel(name), value: parameterInputValue(name, value), originalKey: name })),
     good_title: good?.title || "", good_description: good?.description || "",
     bad_title: bad?.title || "", bad_description: bad?.description || "",
   };
@@ -96,7 +96,7 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
 
   async function submit(values: EditValues) {
     if (!pn) return;
-    const names = (values.parameters || []).map((row) => row.name.trim());
+    const names = (values.parameters || []).map(parameterStorageKey);
     if (new Set(names).size !== names.length) { setSaveError("参数名不能重复，请检查后保存。"); return; }
     for (const row of values.parameters || []) {
       const original = row.originalKey === undefined ? undefined : pn.specs[row.originalKey];
@@ -107,14 +107,18 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
     }
     const specs = Object.fromEntries((values.parameters || []).map((row) => {
       const original = row.originalKey === undefined ? undefined : pn.specs[row.originalKey];
-      const value = keepOriginalValue(original) || (row.originalKey !== undefined && row.value === displayValue(original)) ? original : typeof original === "number" ? Number(row.value) : row.value ?? "";
-      return [row.name.trim(), value];
+      const value = keepOriginalValue(original) || (row.originalKey !== undefined && row.value === parameterInputValue(row.originalKey, original)) ? original : typeof original === "number" ? Number(row.value) : row.value ?? "";
+      return [parameterStorageKey(row), value];
     }));
     setSaving(true);
     setSaveError(null);
     try {
       const skus = changedSkuDescriptions(pn.skus, values);
-      const changes = { ...changedProductFields(pn, { ...values, specs }), ...(skus.length ? { skus } : {}) };
+      const changes = { ...changedProductFields(pn, {
+        ...values, specs,
+        category_major: values.category_major === categoryLabel(pn.category_major) ? pn.category_major || "" : values.category_major,
+        category_minor: values.category_minor === categoryLabel(pn.category_minor) ? pn.category_minor || "" : values.category_minor,
+      }), ...(skus.length ? { skus } : {}) };
       if (!Object.keys(changes).length) { setEditing(false); return; }
       const updated = await updatePn(pn.id, changes);
       setPn(updated);
@@ -141,7 +145,7 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
       {pn && pn.catalog_active !== false && (
         <>
           <div className="page-header">
-            <div><h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1><p className="sub">{pn.brand || "品牌待填"}{pn.category_major ? ` · ${pn.category_major}` : ""}{pn.category_minor ? ` / ${pn.category_minor}` : ""}</p></div>
+            <div><h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1><p className="sub">{pn.brand || "品牌待填"}{pn.category_major ? ` · ${categoryLabel(pn.category_major)}` : ""}{pn.category_minor ? ` / ${categoryLabel(pn.category_minor)}` : ""}</p></div>
             <Space wrap><PnStatus status={pn.fill_status} />{!mobile && <Link to={`/aliases?source=${encodeURIComponent(pn.id)}`}>合并 PN 别名</Link>}<Button type="primary" icon={<EditOutlined aria-hidden="true" />} onClick={() => { setSaveError(null); setEditing(true); }}>编辑商品资料</Button></Space>
           </div>
           {saved && <Alert type="success" showIcon message="商品资料已保存，状态为已确认。" className="form-alert" closable onClose={() => setSaved(false)} />}
@@ -155,13 +159,14 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
                 { key: "manufacturer", label: "制造商", children: pn.manufacturer || "待填" },
                 { key: "source", label: "主数据来源", children: pn.source === "itsp" ? "it-spareparts" : "本系统自建" },
                 { key: "brand", label: "品牌", children: pn.brand || "待填" },
-                { key: "category", label: "品类", children: [pn.category_major, pn.category_minor].filter(Boolean).join(" / ") || "待填" },
+                { key: "category", label: "品类", children: [pn.category_major, pn.category_minor].map(categoryLabel).filter(Boolean).join(" / ") || "待填" },
                 { key: "updated", label: "更新时间", children: new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "short", hour12: false }).format(new Date(pn.updated_at)) + "（北京时间）" },
               ]} />
               <Typography.Title level={2} className="section-title">简介</Typography.Title>
-              <Typography.Paragraph className="description-text" type={pn.summary ? undefined : "secondary"}>{pn.summary || "暂无简介，可编辑补充。"}</Typography.Paragraph>
+              <Typography.Paragraph className="description-text" type={pn.display_summary || pn.summary ? undefined : "secondary"}>{pn.display_summary || pn.summary || "暂无简介，可编辑补充。"}</Typography.Paragraph>
+              {pn.summary && pn.display_summary && pn.summary !== pn.display_summary && <details className="original-description"><summary>查看原始简介</summary><Typography.Paragraph className="description-text">{pn.summary}</Typography.Paragraph></details>}
               <Typography.Title level={2} className="section-title">参数</Typography.Title>
-              {Object.keys(pn.specs).length ? <Descriptions column={1} size="small" items={Object.entries(pn.specs).map(([key, value]) => ({ key, label: key, children: <span className="description-text">{displayValue(value)}</span> }))} /> : <Typography.Text type="secondary">暂无参数，可编辑补充。</Typography.Text>}
+              {Object.keys(pn.specs).length ? <Descriptions column={1} size="small" items={Object.entries(pn.specs).map(([key, value]) => ({ key, label: parameterLabel(key), children: <span className="description-text">{parameterValue(key, value)}</span> }))} /> : <Typography.Text type="secondary">暂无参数，可编辑补充。</Typography.Text>}
             </Card>
             <PnGallery key={pn.id} pn={pn} onPnChange={updateGallery} grade={mobile ? grade : undefined} hideGradeControl={mobile} />
           </div>

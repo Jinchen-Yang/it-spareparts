@@ -35,3 +35,16 @@ def test_database_url_rejects_invalid_driver_or_missing_database(value):
 def test_confidence_threshold_rejects_values_outside_probability_range(threshold):
     with pytest.raises(ValidationError):
         Settings(ai_confidence_threshold=threshold)
+
+
+def test_research_concurrency_defaults_to_ten_and_reads_environment(monkeypatch):
+    monkeypatch.delenv("AI_WORKER_CONCURRENCY", raising=False)
+    assert Settings().ai_worker_concurrency == 10
+    monkeypatch.setenv("AI_WORKER_CONCURRENCY", "3")
+    assert Settings().ai_worker_concurrency == 3
+
+
+@pytest.mark.parametrize("concurrency", [0, -1, 11, 20, 1000])
+def test_research_concurrency_cannot_exceed_glm_budget(concurrency):
+    with pytest.raises(ValidationError):
+        Settings(ai_worker_concurrency=concurrency)

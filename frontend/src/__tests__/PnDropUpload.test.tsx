@@ -15,7 +15,7 @@ const json = (value: unknown, status = 200) => new Response(JSON.stringify(value
 const pn = (id: string) => ({ id, pn_display: `PN-${id}`, pn_norm: `PN-${id}`, brand: "测试品牌", category_major: null, category_minor: null, fill_status: "pending", has_image: false, main_image: null, skus: [{ grade: "good", qty_on_hand: 5 }, { grade: "bad", qty_on_hand: 2 }] });
 const registration = (id: string) => ({ image: { id: `image-${id}`, pn_id: id, filename: `PN-${id}_1.jpg`, thumb_url: `https://offline.example/${id}-thumb.jpg`, url: `https://offline.example/${id}.jpg`, thumbnail_status: "ready" }, duplicate: false, restored: false, gallery_revision: 1 });
 const transfer = (name: string) => ({ types: ["Files"], items: [], files: [new File(["photo"], name, { type: "image/jpeg" })] });
-function page() { return render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter><ProductListPage /></MemoryRouter></ConfigProvider>); }
+function page(mobile = false) { return render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter><ProductListPage mobile={mobile} /></MemoryRouter></ConfigProvider>); }
 beforeEach(() => {
   setCsrfToken("offline-csrf");
   vi.stubGlobal("URL", class extends URL { static createObjectURL = vi.fn(() => "blob:offline"); static revokeObjectURL = vi.fn(); });
@@ -52,6 +52,40 @@ it("拖到PN行立即预览、自动上传，连续向另一个PN投放不需要
   expect(fetchMock.mock.calls.some(([path]) => path === "/api/uploads/match")).toBe(false);
   expect(fetchMock.mock.calls.filter(([path]) => path === "/api/images").map(([, init]) => JSON.parse(String(init?.body)).pn_id)).toEqual(["B", "A"]);
 }, 15_000);
+
+it.each([false, true])("电脑/手机卡片（手机=%s）单次超过10张不部分上传，减少后直接归属当前PN", async (mobile) => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).startsWith("/api/pn?")) return json({ items: [pn("A")], total: 1 });
+    if (input === "/api/uploads/sign") return json({ upload_id: "ticket-a", method: "POST", url: "https://offline.example", fields: {}, headers: {}, max_bytes: 20971520 });
+    if (input === "/api/images") return json(registration(JSON.parse(String(init?.body)).pn_id), 201);
+    throw new Error(`意外请求 ${input}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  page(mobile);
+  const row = await screen.findByLabelText("向 PN-A 拖入图片");
+  const files = Array.from({ length: 11 }, (_, index) => new File(["photo"], `PN-B_${index}.jpg`, { type: "image/jpeg" }));
+  fireEvent.change(within(row).getByLabelText("PN-A 图片文件"), { target: { files } });
+  expect(within(row).getByRole("alert").textContent).toContain("每次最多上传 10 张图片，本次未上传");
+  expect(fetchMock.mock.calls.some(([path]) => path === "/api/uploads/sign")).toBe(false);
+  expect(within(row).queryByLabelText("本次上传图片")).toBeNull();
+  fireEvent.change(within(row).getByLabelText("PN-A 图片文件"), { target: { files: files.slice(0, 1) } });
+  await within(row).findByText("已加入图集");
+  expect(within(row).queryByRole("alert")).toBeNull();
+  expect(fetchMock.mock.calls.find(([path]) => path === "/api/uploads/sign")?.[1]?.body).toContain('"pn_id":"A"');
+  expect(fetchMock.mock.calls.some(([path]) => path === "/api/uploads/match")).toBe(false);
+}, 15_000);
+
+it("拖入11张时整批拒绝，尚未生成任何预览或上传请求", async () => {
+  const fetchMock = vi.fn(async () => json({ items: [pn("A")], total: 1 }));
+  vi.stubGlobal("fetch", fetchMock);
+  page();
+  const row = await screen.findByLabelText("向 PN-A 拖入图片");
+  fireEvent.drop(row, { dataTransfer: { types: ["Files"], items: [], files: Array.from({ length: 11 }, (_, index) => new File(["photo"], `${index}.jpg`, { type: "image/jpeg" })) } });
+  expect((await within(row).findByRole("alert")).textContent).toContain("每次最多上传 10 张图片，本次未上传");
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  expect(uploadToOss).not.toHaveBeenCalled();
+});
 
 it("缩略图未就绪时保留本地预览，不在上传完成后自动下载原图", () => {
   const actions = { retry: vi.fn(), cancel: vi.fn(), remove: vi.fn(), previewLoaded: vi.fn() };

@@ -4,6 +4,7 @@ import { CameraOutlined, CheckOutlined, ReloadOutlined, UploadOutlined } from "@
 import { Link } from "react-router-dom";
 import ImageThumbnail from "../components/ImageThumbnail";
 import ImageUploader from "../components/ImageUploader";
+import { categoryLabel, shortSpecs } from "../components/productValues";
 import { compressPhonePhoto } from "../capture/compressPhonePhoto";
 import { usePhoneCapture } from "../capture/usePhoneCapture";
 
@@ -32,7 +33,7 @@ export default function PhoneCapturePage() {
     {capture.error && <Alert type="error" showIcon message={capture.error} className="form-alert" />}
     {capture.notice && <Alert type="info" showIcon message={capture.notice} className="form-alert" />}
     {capture.phase === "complete" && capture.selected ? <>
-      <Card title="正在拍摄这个 PN" className="capture-current-pn"><Typography.Title level={2} className="pn-text">{capture.selected.pn_display}</Typography.Title><Typography.Paragraph>{[capture.selected.brand, capture.selected.category_major, capture.selected.category_minor].filter(Boolean).join(" · ") || "产品资料待补全"}</Typography.Paragraph><Link to={`/pn/${capture.selected.id}`}>查看 PN 图集</Link></Card>
+      <Card title="正在拍摄这个 PN" className="capture-current-pn"><Typography.Title level={2} className="pn-text">{capture.selected.pn_display}</Typography.Title><Typography.Paragraph>{[capture.selected.brand, categoryLabel(capture.selected.category_major), categoryLabel(capture.selected.category_minor)].filter(Boolean).join(" · ") || "产品资料待补全"}</Typography.Paragraph><Link to={`/pn/${capture.selected.id}`}>查看 PN 图集</Link></Card>
       <Card title="继续拍其他面" className="capture-next-card"><Typography.Paragraph type="secondary">正面、背面、接口等照片都会追加到上方 PN。切换零件前请点「拍另一个 PN」。</Typography.Paragraph>
         <ImageUploader key={capture.selected.id} pnId={capture.selected.id} source="phone" prepareFile={compressPhonePhoto} camera onBusyChange={setAppendBusy} onRegistered={() => setAppendCount((value) => value + 1)} />
         {!!appendCount && <Typography.Paragraph className="capture-count" aria-live="polite">已完成 {appendCount} 次追加。</Typography.Paragraph>}
@@ -49,13 +50,14 @@ export default function PhoneCapturePage() {
         {capture.phase === "review" && capture.ticketReady && !capture.fixed && <Button size="large" block className="capture-retry" onClick={() => void capture.retryRecognition()}>重新识别这张照片</Button>}
       </Card>
       {capture.phase === "review" && !capture.fixed && <Card title="确认照片上的 PN" className="capture-review">
-        {!!capture.candidates.length && <ul className="capture-candidates" aria-label="识别出的 PN 候选">{capture.candidates.map((candidate) => <li key={candidate.pn_norm}><Button block size="large" disabled={capture.busy} onClick={() => void capture.chooseCandidate(candidate)}><span className="pn-text">{candidate.pn?.pn_display || candidate.raw_pn}</span><Tag color={candidate.pn ? "blue" : "default"}>{candidate.pn ? "已有资料" : "待确认新 PN"}</Tag></Button>{candidate.pn?.brand && <Typography.Text type="secondary">{candidate.pn.brand} {candidate.pn.category_major}</Typography.Text>}</li>)}</ul>}
+        {!!capture.candidates.length && <ul className="capture-candidates" aria-label="识别出的 PN 候选">{capture.candidates.map((candidate) => <li key={candidate.pn_norm}><Button block size="large" disabled={capture.busy} onClick={() => void capture.chooseCandidate(candidate)}><span className="pn-text">{candidate.pn?.pn_display || candidate.raw_pn}</span><Tag color={candidate.pn ? "blue" : "default"}>{candidate.pn ? "已有资料" : "待确认新 PN"}</Tag></Button>{candidate.pn?.brand && <Typography.Text type="secondary">{candidate.pn.brand} {categoryLabel(candidate.pn.category_major)}</Typography.Text>}</li>)}</ul>}
         <Typography.Paragraph type="secondary">候选不对或未识别到时，输入标签上的完整 PN。请核对字符后再确认。</Typography.Paragraph>
         <Input.Search size="large" aria-label="手动输入 PN" placeholder="输入完整 PN" maxLength={256} value={manualPn} disabled={capture.busy} onChange={(event) => setManualPn(event.target.value)} onSearch={() => void capture.lookup(manualPn)} enterButton="查找" />
       </Card>}
       {capture.selected && <Card title={capture.fixed ? "已固定本次归档 PN" : "核对已有 PN"} className="capture-pn-review">
-        <div className="capture-pn-identity"><div className="capture-pn-thumbnail"><ImageThumbnail image={capture.selected.main_image} alt={`${capture.selected.pn_display} 已有图片`} emptyLabel={capture.selected.has_image ? "暂无通用图" : "暂无图片"} /></div><div><Typography.Title level={2} className="pn-text">{capture.selected.pn_display}</Typography.Title><Typography.Paragraph>{[capture.selected.brand, capture.selected.category_major, capture.selected.category_minor].filter(Boolean).join(" · ") || "品牌和品类待补全"}</Typography.Paragraph></div></div>
-        {capture.selected.summary && <Typography.Paragraph className="description-text">{capture.selected.summary}</Typography.Paragraph>}
+        <div className="capture-pn-identity"><div className="capture-pn-thumbnail"><ImageThumbnail image={capture.selected.main_image} alt={`${capture.selected.pn_display} 已有图片`} emptyLabel={capture.selected.has_image ? "暂无通用图" : "暂无图片"} /></div><div><Typography.Title level={2} className="pn-text">{capture.selected.pn_display}</Typography.Title><Typography.Paragraph>{[capture.selected.brand, categoryLabel(capture.selected.category_major), categoryLabel(capture.selected.category_minor)].filter(Boolean).join(" · ") || "品牌和品类待补全"}</Typography.Paragraph></div></div>
+        {(capture.selected.display_summary || capture.selected.summary) && <Typography.Paragraph className="description-text">{capture.selected.display_summary || capture.selected.summary}</Typography.Paragraph>}
+        {Object.keys(capture.selected.specs || {}).length > 0 && <Typography.Paragraph type="secondary">{shortSpecs(capture.selected.specs)}</Typography.Paragraph>}
         {!!capture.selected.images?.filter((image) => !image.is_defect).length && <div className="capture-existing-images" aria-label="已有通用图片">{capture.selected.images.filter((image) => !image.is_defect).slice(0, 4).map((image, index) => <ImageThumbnail key={image.id} image={image} alt={`已有通用图片 ${index + 1}`} />)}</div>}
         {capture.fixed && <Typography.Paragraph type="secondary">登记已经提交，重试仍使用这个 PN。请勿把本次照片改挂到其他零件。</Typography.Paragraph>}
         <Button type="primary" size="large" block icon={<CheckOutlined aria-hidden="true" />} disabled={capture.busy || !capture.ticketReady} loading={capture.phase === "saving"} onClick={() => void capture.confirm()}>{capture.fixed ? "重试登记贴码照片" : "确认是这个 PN，保存贴码照片"}</Button>

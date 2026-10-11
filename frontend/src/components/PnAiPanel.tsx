@@ -3,14 +3,21 @@ import { Alert, Button, Card, Collapse, Empty, Space, Spin, Tag, Typography } fr
 import { ReloadOutlined, ThunderboltOutlined } from "@ant-design/icons";
 import { getPn, type Pn } from "../api";
 import { getAgentRun, getResearchHistory, refillPn, type AgentRun, type ResearchHistory } from "../api/agents";
+import { categoryLabel, parameterLabel, parameterValue } from "./productValues";
 
-const fields: Record<string, string> = { brand: "品牌", category_major: "品类大类", category_minor: "品类小类", summary: "商品简介", specs: "参数", good_title: "好件标题", good_description: "好件描述", bad_title: "坏件标题", bad_description: "坏件描述" };
+const fields: Record<string, string> = { brand: "品牌", manufacturer: "制造商", category_major: "品类大类", category_minor: "品类小类", summary: "商品简介", specs: "参数", good_title: "好件标题", good_description: "好件描述", bad_title: "坏件标题", bad_description: "坏件描述" };
 const nodes: Record<string, string> = { search: "检索资料", discover_images: "寻找来源网页图片", classify: "核对品牌与参数", reference: "查看参考描述", summarize: "整理商品描述", find_images: "选择图片候选", score: "评估可信度", import_image: "获取图片", visual_check: "核对图片与水印", reserve_image: "准备图片归档", publish_image: "保存图片结果", clean_images: "处理图片副本" };
 const jobLabels = { queued: "等待处理", running: "补全中", done: "已完成", failed: "处理失败" };
 const runLabels = { running: "进行中", done: "已完成", failed: "本次未完成", expired: "本次已中断" };
 const percent = (value: number) => new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 4 }).format(value);
 const time = (value: string) => new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short", hour12: false }).format(new Date(value));
 const text = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? "";
+const fieldLabel = (field: string) => field.startsWith("specs.") ? `参数 · ${parameterLabel(field.slice(6))}` : fields[field] || field;
+function proposalText(field: string, value: unknown): string {
+  if (field === "specs" && value && typeof value === "object" && !Array.isArray(value)) return Object.entries(value).map(([key, entry]) => `${parameterLabel(key)}：${parameterValue(key, entry)}`).join("\n");
+  if (field.startsWith("specs.")) return parameterValue(field.slice(6), value);
+  return field.startsWith("category_") && typeof value === "string" ? categoryLabel(value) : text(value);
+}
 
 /** 模型内容只作为文字；来源仅允许普通网页链接，不把图片源地址渲染成自动请求。 */
 export function safeSourceUrl(value: string): string | null {
@@ -38,7 +45,7 @@ function RunDetails({ initial }: { initial: AgentRun }) {
   }
   const proposals = run.result.fields || [];
   return <div className="ai-run-details">
-    <Space wrap><Tag>{runLabels[run.status]}</Tag><Typography.Text type="secondary">本次阈值：严格大于 {percent(run.threshold)} · 用量：{run.cost_tokens} tokens</Typography.Text><Button size="small" loading={refreshing} onClick={() => void refresh()}>刷新本次记录</Button></Space>
+    <Space wrap><Tag>{runLabels[run.status]}</Tag><Typography.Text type="secondary">本次阈值：严格大于 {percent(run.threshold)} · 用量：{run.cost_tokens} 词元</Typography.Text><Button size="small" loading={refreshing} onClick={() => void refresh()}>刷新本次记录</Button></Space>
     {run.error && <Alert className="form-alert" type="warning" showIcon message={run.error} />}
     {error && <Alert className="form-alert" type="error" message={error} />}
     {run.result.missing_image && <Alert className="form-alert" type="info" message="这个 PN 仍缺少图集图片，可查看候选图或补拍。" />}
@@ -46,7 +53,7 @@ function RunDetails({ initial }: { initial: AgentRun }) {
       const applied = run.result.applied_fields?.includes(item.field);
       const skipped = run.result.skipped_fields?.includes(item.field);
       const label = applied ? "已写入商品" : skipped && item.eligible ? "保留现有资料" : "待人工核对";
-      return <li key={item.field}><div><strong>{fields[item.field] || item.field}</strong><Tag color={applied ? "green" : "default"}>{label}</Tag><span>可信度 {percent(item.confidence)}</span></div><pre className="ai-record-text">{text(item.value)}</pre><Sources urls={item.source_urls} /></li>;
+      return <li key={item.field}><div><strong>{fieldLabel(item.field)}</strong><Tag color={applied ? "green" : "default"}>{label}</Tag><span>可信度 {percent(item.confidence)}</span></div><pre className="ai-record-text">{proposalText(item.field, item.value)}</pre><Sources urls={item.source_urls} /></li>;
     })}</ul>}
     {(run.result.image_results?.length || 0) > 0 && <ul className="ai-image-results" aria-label="抓图结果">{run.result.image_results!.map((item, index) => <li key={`${item.image_id || item.source_url}:${index}`}><Tag color={item.status === "gallery" ? "green" : item.status === "failed" ? "red" : "default"}>{item.status === "gallery" ? "已加入图集" : item.status === "candidate" ? "待核对候选图" : item.status === "failed" ? "抓图未完成" : item.status === "deleted" ? "保留此前删除状态" : "图片已处理"}</Tag>{item.duplicate && <span>已有同图</span>}{item.preserved_original_image_id && <span>处理后的副本另存，原图已保留</span>}{item.error && <div className="ai-run-error">{item.error}</div>}<Sources urls={item.source_url ? [item.source_url] : []} /></li>)}</ul>}
     {(run.result.images?.length || 0) > 0 && <details className="ai-extra"><summary>图片来源与候选建议（{run.result.images!.length}）</summary><ul>{run.result.images!.map((item, index) => <li key={`${item.url}:${index}`}><span>候选 {index + 1} · 可信度 {percent(item.confidence)} · {item.eligible ? "进入图片复核" : "待人工核对"}</span>{item.has_foreign_watermark && <Tag color="orange">含他人水印</Tag>}<Sources urls={[item.source_url]} /></li>)}</ul></details>}

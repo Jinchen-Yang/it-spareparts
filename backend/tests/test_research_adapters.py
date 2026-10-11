@@ -10,7 +10,7 @@ from app.agents.adapters import HTTPResearch, _tokens
 from app.agents.contracts import Evidence, ResearchError
 from app.config import Settings
 
-SOURCE = "https://example.com/pn-1"
+SOURCE = "https://example.com/pn-123456"
 
 
 def settings(**overrides):
@@ -48,7 +48,7 @@ def test_glm_search_uses_provider_sources_not_urls_written_by_model():
         assert request.headers["authorization"] == "Bearer search-secret"
         tool = body["tools"][0]["web_search"]
         assert tool["search_result"] and tool["require_search"]
-        assert "PN-1" in tool["search_query"]
+        assert "PN-123456" in tool["search_query"]
         return reply(
             completion(
                 "https://fabricated.example/",
@@ -57,7 +57,7 @@ def test_glm_search_uses_provider_sources_not_urls_written_by_model():
         )
 
     result = asyncio.run(
-        HTTPResearch(settings(), transport=httpx.MockTransport(handler)).search("PN-1")
+        HTTPResearch(settings(), transport=httpx.MockTransport(handler)).search("PN-123456")
     )
     assert [str(item.url) for item in result.evidence] == [SOURCE]
     assert result.tokens == 17
@@ -85,9 +85,45 @@ def test_qwen_uses_native_dashscope_and_structured_search_results():
         settings(search_model_provider="qwen", search_model_name="qwen-plus"),
         transport=httpx.MockTransport(handler),
     )
-    result = asyncio.run(adapter.search("PN-1"))
-    assert result.evidence[0].snippet == "检索摘要"
+    result = asyncio.run(adapter.search("PN-123456"))
+    assert result.evidence[0].snippet == ""
     assert result.tokens == 9
+
+
+def test_search_query_includes_full_identity_and_product_context_without_marketplace_noise():
+    def handler(request):
+        query = json.loads(request.content)["messages"][0]["content"]
+        assert '"DEMO-123456-R2"' in query
+        assert "DDR4" in query and "Samsung" in query
+        assert "闲鱼" not in query
+        return reply(
+            completion(
+                web_search=[
+                    {"title": "Samsung DEMO-123456-R2 DDR4", "link": SOURCE, "content": "资料"}
+                ]
+            )
+        )
+
+    adapter = HTTPResearch(settings(), transport=httpx.MockTransport(handler)).with_context(
+        {"fields": {"manufacturer": "Samsung", "summary": "DDR4 16GB 内存"}}
+    )
+    assert len(asyncio.run(adapter.search("DEMO-123456-R2")).evidence) == 1
+
+
+def test_qwen_model_answer_does_not_make_unrelated_source_relevant():
+    data = {
+        "output": {
+            **completion("PN-123456 是目标产品"),
+            "search_info": {
+                "search_results": [{"url": "https://unrelated.example/", "title": "首页"}]
+            },
+        }
+    }
+    adapter = HTTPResearch(
+        settings(search_model_provider="qwen", search_model_name="qwen-plus"),
+        transport=httpx.MockTransport(lambda request: reply(data)),
+    )
+    assert asyncio.run(adapter.search("PN-123456")).evidence == []
 
 
 ANTHROPIC_SEARCH = {
@@ -101,7 +137,7 @@ ANTHROPIC_SEARCH = {
             "type": "server_tool_use",
             "id": "call-1",
             "name": "web_search_prime",
-            "input": {"location": "cn", "search_query": "PN-1"},
+            "input": {"location": "cn", "search_query": "PN-123456"},
         },
         {
             "type": "tool_result",
@@ -111,7 +147,7 @@ ANTHROPIC_SEARCH = {
                 "'content': '规格', 'refer': 'ref_1'}]}]"
             ),
         },
-        {"type": "text", "text": "PN-1 是某厂商的产品。来源：产品"},
+        {"type": "text", "text": "PN-123456 是某厂商的产品。来源：产品"},
     ],
     "usage": {"input_tokens": 100, "output_tokens": 50},
 }
@@ -130,7 +166,7 @@ ANTHROPIC_SEARCH_HYBRID = {
             "content": (
                 "[{'text': [{'title': '产品页', 'link': '" + SOURCE + "', "
                 "'content': '规格说明', 'refer': 'ref_1'}, "
-                '{"title": "资料页", "link": "https://example.com/pn-2", '
+                '{"title": "资料页", "link": "https://example.com/pn-123456/specs", '
                 '"content": "被截断的长摘要1000\xa0...'
             ),
         },
@@ -144,11 +180,11 @@ def test_glm_anthropic_search_tolerates_hybrid_quotes_and_truncation():
         HTTPResearch(
             settings(search_model_base_url="https://open.bigmodel.cn/api/anthropic"),
             transport=httpx.MockTransport(lambda request: reply(ANTHROPIC_SEARCH_HYBRID)),
-        ).search("PN-1")
+        ).search("PN-123456")
     )
     assert [str(item.url) for item in result.evidence] == [
         SOURCE,
-        "https://example.com/pn-2",
+        "https://example.com/pn-123456/specs",
     ]
     assert result.evidence[0].snippet == "规格说明"
     assert result.evidence[1].snippet == ""
@@ -165,7 +201,7 @@ def test_glm_anthropic_search_uses_server_tool_and_parses_literal_sources():
         assert body["tools"] == [
             {"type": "web_search_20250305", "name": "web_search", "max_uses": 2}
         ]
-        assert "PN-1" in body["messages"][0]["content"]
+        assert "PN-123456" in body["messages"][0]["content"]
         return reply(ANTHROPIC_SEARCH)
 
     result = asyncio.run(
@@ -175,12 +211,133 @@ def test_glm_anthropic_search_uses_server_tool_and_parses_literal_sources():
                 search_model_base_url="https://open.bigmodel.cn/api/anthropic",
             ),
             transport=httpx.MockTransport(handler),
-        ).search("PN-1")
+        ).search("PN-123456")
     )
     assert [str(item.url) for item in result.evidence] == [SOURCE]
     assert result.evidence[0].snippet == "规格"
     assert result.provider == "glm" and result.model == "glm-5.3-flash"
     assert result.tokens == 150
+
+
+# 真实 DeepSeek Messages 搜索响应形状；商品与域名均替换为脱敏夹具。
+DEEPSEEK_SEARCH = {
+    "type": "message",
+    "role": "assistant",
+    "stop_reason": "end_turn",
+    "content": [
+        {
+            "type": "server_tool_use",
+            "id": "call-1",
+            "name": "web_search",
+            "input": {"query": "PN-123456-R2"},
+        },
+        {
+            "type": "web_search_tool_result",
+            "tool_use_id": "call-1",
+            "content": [
+                {
+                    "type": "web_search_result",
+                    "title": "PN-123456-R2 4GB DDR3 RDIMM",
+                    "url": "https://example.com/products/item-42?ref=source#details",
+                    "encrypted_content": "opaque-provider-data",
+                    "page_age": None,
+                },
+                {
+                    "type": "web_search_result",
+                    "title": "PN-123456-R2 store homepage",
+                    "url": "https://store.example/",
+                    "encrypted_content": "opaque",
+                },
+                {
+                    "type": "web_search_result",
+                    "title": "PN-123456-R1",
+                    "url": "https://store.example/other-suffix",
+                },
+            ],
+        },
+        {
+            "type": "text",
+            "text": "Invented https://fake.example/PN-123456-R2",
+            "citations": [
+                {
+                    "url": "https://example.com/products/item-42?ref=source#details",
+                    "cited_text": "4GB DDR3 ECC Registered",
+                },
+                {"url": "https://fake.example/PN-123456-R2", "cited_text": "unsupported"},
+            ],
+        },
+    ],
+    "usage": {
+        "input_tokens": 100,
+        "output_tokens": 50,
+        "server_tool_use": {"web_search_requests": 1},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "",
+        "https://api.deepseek.com",
+        "https://api.deepseek.com/anthropic",
+        "https://api.deepseek.com/anthropic/v1",
+    ],
+)
+def test_deepseek_native_search_keeps_structured_full_urls_and_real_excerpts(base):
+    def handler(request):
+        assert str(request.url) == "https://api.deepseek.com/anthropic/v1/messages"
+        assert request.headers["x-api-key"] == "search-secret"
+        body = json.loads(request.content)
+        assert body["model"] == "deepseek-flash"
+        assert body["output_config"] == {"effort": "low"}
+        assert body["tools"] == [
+            {"type": "web_search_20250305", "name": "web_search", "max_uses": 2}
+        ]
+        return reply(DEEPSEEK_SEARCH)
+
+    result = asyncio.run(
+        HTTPResearch(
+            settings(
+                search_model_provider="deepseek",
+                search_model_name="deepseek-flash",
+                search_model_base_url=base,
+            ),
+            transport=httpx.MockTransport(handler),
+        ).search("PN-123456-R2")
+    )
+    assert [str(item.url) for item in result.evidence] == [
+        "https://example.com/products/item-42?ref=source#details"
+    ]
+    assert result.evidence[0].snippet == "4GB DDR3 ECC Registered"
+    assert {item.reason for item in result.rejected_evidence} == {
+        "homepage_or_listing",
+        "pn_not_matched",
+    }
+    assert result.provider == "deepseek" and result.tokens == 150
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        [{"type": "text", "text": "https://example.com/PN-123456-R2"}],
+        [
+            {
+                "type": "web_search_tool_result",
+                "content": {"type": "web_search_tool_result_error", "error_code": "unavailable"},
+            }
+        ],
+        [{"type": "web_search_tool_result", "content": []}],
+    ],
+)
+def test_deepseek_rejects_missing_or_failed_structured_search_results(content):
+    data = {**DEEPSEEK_SEARCH, "content": content}
+    adapter = HTTPResearch(
+        settings(search_model_provider="deepseek"),
+        transport=httpx.MockTransport(lambda request: reply(data)),
+    )
+    with pytest.raises(ResearchError, match="可验证的来源结构"):
+        asyncio.run(adapter.search("PN-123456-R2"))
 
 
 @pytest.mark.parametrize(
@@ -202,14 +359,14 @@ def test_glm_anthropic_search_rejects_truncated_or_sourceless(mutate):
             HTTPResearch(
                 settings(search_model_base_url="https://open.bigmodel.cn/api/anthropic"),
                 transport=httpx.MockTransport(lambda request: reply(data)),
-            ).search("PN-1")
+            ).search("PN-123456")
         )
 
 
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"search_model_provider": "deepseek"},
+        {"search_model_provider": "unsupported"},
         {"search_model_api_key": ""},
         {
             "search_model_provider": "qwen",
@@ -225,7 +382,7 @@ def test_unsupported_search_fails_without_network(overrides):
     with pytest.raises(ResearchError):
         asyncio.run(
             HTTPResearch(settings(**overrides), transport=httpx.MockTransport(handler)).search(
-                "PN-1"
+                "PN-123456"
             )
         )
 
@@ -257,10 +414,26 @@ def test_text_role_uses_its_own_provider_and_validates_write_allowlist():
 
     result = asyncio.run(
         HTTPResearch(settings(), transport=httpx.MockTransport(handler)).analyze(
-            "PN-1", [Evidence(title="资料", url=SOURCE)]
+            "PN-123456", [Evidence(title="资料", url=SOURCE)]
         )
     )
     assert result.provider == "deepseek" and result.fields[0].field == "brand"
+
+
+def test_glm_53_text_limits_default_thinking_without_unsupported_disable():
+    def handler(request):
+        body = json.loads(request.content)
+        assert body["reasoning_effort"] == "low"
+        assert body["max_tokens"] == 4096
+        assert "thinking" not in body
+        return reply(completion('{"fields":[],"images":[]}'))
+
+    asyncio.run(
+        HTTPResearch(
+            settings(text_model_provider="glm", text_model_name="glm-5.3-flash"),
+            transport=httpx.MockTransport(handler),
+        ).analyze("PN-123456", [])
+    )
 
 
 @pytest.mark.parametrize(
@@ -277,7 +450,7 @@ def test_malformed_or_privileged_model_output_rejected(content):
         asyncio.run(
             HTTPResearch(
                 settings(), transport=httpx.MockTransport(lambda r: reply(completion(content)))
-            ).analyze("PN-1", [])
+            ).analyze("PN-123456", [])
         )
 
 
@@ -292,7 +465,7 @@ def test_upstream_error_never_leaks_key_body_or_redirects():
         with pytest.raises(ResearchError) as error:
             asyncio.run(
                 HTTPResearch(settings(), transport=httpx.MockTransport(lambda r: response)).search(
-                    "PN-1"
+                    "PN-123456"
                 )
             )
         assert "secret-key" not in str(error.value)
@@ -306,7 +479,7 @@ def test_large_slow_or_truncated_response_rejected():
                 transport=httpx.MockTransport(
                     lambda r: httpx.Response(200, stream=httpx.ByteStream(b"x" * (512 * 1024 + 1)))
                 ),
-            ).search("PN-1")
+            ).search("PN-123456")
         )
     truncated = completion()
     truncated["choices"][0]["finish_reason"] = "length"
@@ -314,7 +487,7 @@ def test_large_slow_or_truncated_response_rejected():
         asyncio.run(
             HTTPResearch(
                 settings(), transport=httpx.MockTransport(lambda r: reply(truncated))
-            ).search("PN-1")
+            ).search("PN-123456")
         )
 
 

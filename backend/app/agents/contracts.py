@@ -13,8 +13,15 @@ class Evidence(BaseModel):
     image_urls: list[HttpUrl] = Field(default_factory=list, max_length=20)
 
 
+class RejectedEvidence(BaseModel):
+    title: str = Field(max_length=500)
+    url: HttpUrl
+    reason: Literal["homepage_or_listing", "pn_not_matched", "short_pn_context_missing"]
+
+
 class SearchResult(BaseModel):
     evidence: list[Evidence] = Field(default_factory=list, max_length=30)
+    rejected_evidence: list[RejectedEvidence] = Field(default_factory=list, max_length=30)
     provider: str = Field(default="", max_length=64)
     model: str = Field(default="", max_length=200)
     tokens: int = Field(default=0, ge=0)

@@ -1,12 +1,14 @@
 """节点可独立验证，整个流程由 LangGraph 编排。"""
 
 import asyncio
+import re
 from typing import Any, TypedDict
 from urllib.parse import urlsplit
 
 from langgraph.graph import END, START, StateGraph
 
-from app.agents.contracts import AnalysisResult, ResearchAdapter, ResearchError, SearchResult
+from app.agents.contracts import ResearchAdapter, ResearchError, SearchResult
+from app.agents.relevance import product_image_url, product_page
 
 
 class ResearchState(TypedDict, total=False):
@@ -74,7 +76,10 @@ class ResearchNodes:
                 async with semaphore:
                     images = await self.discoverer.discover_images(entry["url"])
                 # 这里只接受云端实际提取的 URL，后面模型输出必须再与此集合求交。
-                return {"source_url": entry["url"], "images": images[:20]}
+                return {
+                    "source_url": entry["url"],
+                    "images": [url for url in images if product_image_url(url)][:20],
+                }
             except Exception as error:
                 message = (
                     str(error)
@@ -84,7 +89,8 @@ class ResearchNodes:
                 return {"source_url": entry["url"], "images": [], "error": message}
 
         entries = state["search"]["evidence"]
-        results = await asyncio.gather(*(discover(entry) for entry in entries[:10]))
+        pages = [entry for entry in entries if product_page(entry["url"])]
+        results = await asyncio.gather(*(discover(entry) for entry in pages[:10]))
         discovered = {item["source_url"]: item["images"] for item in results}
         evidence = [{**entry, "image_urls": discovered.get(entry["url"], [])} for entry in entries]
         return {
@@ -95,8 +101,10 @@ class ResearchNodes:
 
     async def classify(self, state: ResearchState) -> dict:
         evidence = SearchResult.model_validate(state["search"]).evidence
+        if not evidence:
+            raise ResearchError("检索来源未包含可追溯的对应商品页面，未调用资料补全")
         # 没有证据时不让模型凭参数记忆编造产品资料。
-        result = await self.adapter.analyze(state["pn"], evidence) if evidence else AnalysisResult()
+        result = await self.adapter.analyze(state["pn"], evidence)
         data = result.model_dump(mode="json")
         return {
             "analysis": data,
@@ -127,23 +135,17 @@ class ResearchNodes:
         }
         seen: set[str] = set()
         images = []
-        for item in state["analysis"]["images"]:
-            if item["url"] not in seen and (item["url"], item["source_url"]) in allowed:
+        for item in sorted(state["analysis"]["images"], key=lambda item: -item["confidence"]):
+            if (
+                item["confidence"] > 0
+                and item["url"] not in seen
+                and (item["url"], item["source_url"]) in allowed
+                and product_page(item["source_url"])
+                and product_image_url(item["url"])
+            ):
                 seen.add(item["url"])
                 images.append(item)
-        # 模型不确定的实际网页图片仍保留为候选，绝不拿编造的地址发下载请求。
-        for entry in state["search"]["evidence"]:
-            for url in entry.get("image_urls", []):
-                if url not in seen:
-                    seen.add(url)
-                    images.append(
-                        {
-                            "url": url,
-                            "source_url": entry["url"],
-                            "confidence": 0,
-                            "has_foreign_watermark": False,
-                        }
-                    )
+        # 未被模型明确识别为商品图的网页资源不进入抓取队列，避免用站标填满预算。
         images = images[:20]
         return {"images": images, "steps": append_step(state, "find_images", images)}
 
@@ -157,15 +159,35 @@ class ResearchNodes:
                 in {"www.goofish.com", "goofish.com", "2.taobao.com"}
                 for url in item["source_urls"]
             )
-            cited = bool(item["source_urls"]) and set(item["source_urls"]) <= evidence_urls
+            cited = (
+                bool(item["source_urls"])
+                and set(item["source_urls"]) <= evidence_urls
+                and all(product_page(url) for url in item["source_urls"])
+            )
             confidence = round(max(0, item["confidence"] - (0.1 if marketplace_only else 0)), 10)
+            sales_policy = item["field"] in {
+                "good_title",
+                "good_description",
+                "bad_title",
+                "bad_description",
+            } and bool(
+                re.search(
+                    r"保修|质保|退换|退款|退货|\bwarrant(?:y|ies)\b|\brefunds?\b|\breturns?\b",
+                    str(item["value"]),
+                    re.I,
+                )
+            )
             fields.append(
                 {
                     **item,
                     "model_confidence": item["confidence"],
                     "confidence": confidence,
-                    "adjustments": ["仅闲鱼来源减 0.1"] if marketplace_only else [],
-                    "eligible": cited and bool(item["value"]) and confidence > state["threshold"],
+                    "adjustments": (["仅闲鱼来源减 0.1"] if marketplace_only else [])
+                    + (["包含未授权售后政策"] if sales_policy else []),
+                    "eligible": cited
+                    and bool(item["value"])
+                    and not sales_policy
+                    and confidence > state["threshold"],
                 }
             )
         images = [

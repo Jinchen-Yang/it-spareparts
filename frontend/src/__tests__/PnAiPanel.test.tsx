@@ -31,7 +31,7 @@ it("按实际生效状态区分已写入、人工资料保留和待核对，不�
   vi.stubGlobal("fetch", mock); const state = view();
   await screen.findByText(/可信度严格大于 80%/);
   fireEvent.click(screen.getByText(/第 1 次 · 已完成/));
-  await screen.findByText("本次阈值：严格大于 70% · 用量：123 tokens");
+  await screen.findByText("本次阈值：严格大于 70% · 用量：123 词元");
   expect(screen.getAllByText("待人工核对").length).toBeGreaterThan(0);
   expect(screen.getByText("保留现有资料")).toBeTruthy();
   expect(screen.getByText("已写入商品")).toBeTruthy();
