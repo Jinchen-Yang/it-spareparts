@@ -4,14 +4,22 @@ from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID, uuid4
 
+from fastapi import HTTPException
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import PN, AgentJob, AgentRun, PnMergeReservation, now_utc
 from app.services.alias_guard import assert_pn_writable
+from app.services.catalog import (
+    CATALOG_FIELDS,
+    flatten,
+    refresh_catalog,
+    refresh_search_text,
+    research_context,
+)
 
 LEASE_SECONDS = 180
-FIELDS = ("brand", "category_major", "category_minor", "summary", "specs")
+FIELDS = (*CATALOG_FIELDS, "specs")
 
 
 def record_manual_fields(pn: PN, fields: list[str]) -> None:
@@ -34,18 +42,22 @@ def snapshot(pn: PN) -> dict:
         "manual_revisions": dict(pn.ai_field_revisions),
         "gallery_revision": pn.gallery_revision,
         "has_image": pn.has_image,
+        "catalog": research_context(pn),
     }
 
 
 def enqueue_research(session: Session, pn: PN, *, now=None) -> tuple[AgentJob, bool]:
     """调用方必须持 PN 锁（新 PN 先 flush）；创建与入队在同一事务。"""
     assert_pn_writable(session, pn)
+    if pn.catalog_active is False:
+        raise HTTPException(409, "该编号仅作为下单 PN 留档，请打开对应实收商品")
     now = now or now_utc()
     job = session.scalar(
         select(AgentJob)
         .where(
             AgentJob.pn_id == pn.id,
             AgentJob.kind == "research",
+            AgentJob.status != "cancelled",
             or_(
                 AgentJob.created_at > now - timedelta(hours=24),
                 AgentJob.status.in_(["queued", "running"]),
@@ -71,7 +83,9 @@ class ResearchClaim:
     attempt: int
 
 
-def claim_research(session: Session, threshold: float, *, now=None) -> ResearchClaim | None:
+def claim_research(
+    session: Session, threshold: float, *, now=None, pn_ids=None
+) -> ResearchClaim | None:
     now = now or now_utc()
     due = or_(
         and_(AgentJob.status == "queued", AgentJob.available_at <= now),
@@ -88,6 +102,8 @@ def claim_research(session: Session, threshold: float, *, now=None) -> ResearchC
                 AgentJob.kind == "research",
                 due,
                 PN.merged_into_id.is_(None),
+                PN.catalog_active.is_(True),
+                PN.id.in_(pn_ids) if pn_ids is not None else True,
                 ~PN.id.in_(select(PnMergeReservation.pn_id)),
             )
             .order_by(AgentJob.available_at, AgentJob.created_at, AgentJob.id)
@@ -149,6 +165,7 @@ def owned_research(session: Session, claim: ResearchClaim, *, now=None):
     )
     if (
         pn is None
+        or not pn.catalog_active
         or pn.merged_into_id is not None
         or session.get(PnMergeReservation, pn.id) is not None
     ):
@@ -199,31 +216,102 @@ def fail_research(session: Session, claim: ResearchClaim, message: str, *, now=N
     return True
 
 
+def _catalog_changed_during_run(pn: PN, run: AgentRun) -> bool:
+    """文案依赖全部参数；本次补全自己的字段不算外部变更。"""
+    before = flatten(run.snapshot.get("catalog", {}).get("fields", {}))
+    after = flatten({**{key: getattr(pn, key) for key in CATALOG_FIELDS}, "specs": pn.specs})
+    for key in before.keys() | after.keys():
+        if before.get(key) == after.get(key):
+            continue
+        source = pn.field_sources.get(key, {})
+        if source.get("source") == "ai" and source.get("run_id") == str(run.id):
+            continue
+        return True
+    return False
+
+
 def apply_fields(session: Session, claim: ResearchClaim, result: dict, *, complete: bool = True):
     owned = owned_research(session, claim)
     if owned is None:
         return False
     pn, job, run = owned
+    refresh_catalog(session, pn)
     applied, skipped = [], []
     confidences = []
     skus = {sku.grade: sku for sku in pn.skus}
+    changed_catalog = _catalog_changed_during_run(pn, run)
     for item in result.get("fields", []):
         name = item["field"]
-        # 人工确认优先，包括新建 PN 时提供的非空字段，其他空字段仍可单独补全。
-        if pn.ai_field_revisions.get(name, 0) or not item["eligible"]:
+        if not item["eligible"]:
             skipped.append(name)
             continue
         if name in FIELDS:
-            setattr(pn, name, item["value"])
+            current = flatten(
+                {**{key: getattr(pn, key) for key in CATALOG_FIELDS}, "specs": pn.specs}
+            )
+            proposed = flatten({name: item["value"]})
+            accepted = {}
+            for key, value in proposed.items():
+                # 提交时再检查最新人工锁、上游/Excel值及未决冲突；AI仅补缺。
+                if (
+                    pn.ai_field_revisions.get(key, 0)
+                    or pn.field_sources.get(key, {}).get("source") == "manual"
+                    or (isinstance(value, str) and not value.strip())
+                    or (key.startswith("specs.") and pn.ai_field_revisions.get("specs", 0))
+                    or key in pn.source_conflicts
+                    or current.get(key) not in (None, "", {}, [])
+                ):
+                    continue
+                accepted[key] = value
+            if accepted:
+                ai = {**pn.ai_catalog}
+                specs = {**ai.get("specs", {})}
+                evidence = {**ai.get("_sources", {})}
+                for key, value in accepted.items():
+                    evidence[key] = {
+                        "source_urls": item.get("source_urls", []),
+                        "confidence": item["confidence"],
+                        "run_id": str(run.id),
+                    }
+                    if key.startswith("specs."):
+                        specs[key[6:]] = value
+                    else:
+                        ai[key] = value
+                if specs:
+                    ai["specs"] = specs
+                ai["_sources"] = evidence
+                pn.ai_catalog = ai
+                refresh_catalog(session, pn)
+            elif name in run.result.get("applied_fields", []):
+                # 文字阶段已经提交；图片阶段回写不得把成功字段改为“跳过”。
+                applied.append(name)
+                confidences.append(item["confidence"])
+                continue
+            else:
+                skipped.append(name)
+                continue
         else:
+            # 模型运行时人工或上游改变了参数，不提交仍引用旧参数的衍生文案。
+            if changed_catalog:
+                skipped.append(name)
+                continue
             grade, key = name.split("_", 1)
+            if pn.ai_field_revisions.get(name, 0) or getattr(skus[grade], key) not in (None, ""):
+                if name in run.result.get("applied_fields", []):
+                    applied.append(name)
+                    confidences.append(item["confidence"])
+                else:
+                    skipped.append(name)
+                continue
             setattr(skus[grade], key, item["value"])
             skus[grade].desc_status = "ai_filled"
             skus[grade].desc_confidence = item["confidence"]
         applied.append(name)
         confidences.append(item["confidence"])
+    refresh_search_text(pn)
     review = (
-        not result.get("fields")
+        bool(pn.source_conflicts)
+        or not result.get("fields")
         or any(not item["eligible"] for item in result.get("fields", []))
         or any(not item["eligible"] for item in result.get("images", []))
         or any(item.get("status") == "failed" for item in result.get("image_results", []))

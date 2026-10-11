@@ -60,14 +60,19 @@ class Settings(BaseSettings):
     price_reference_url: AnyHttpUrl | None = None
     price_reference_token: SecretStr = SecretStr("")
 
+    itsp_catalog_url: AnyHttpUrl | None = None
+    itsp_catalog_token: SecretStr = SecretStr("")
+    itsp_catalog_refresh_hours: int = Field(default=24, ge=1, le=168)
+    ai_paused: bool = False
+
     ai_confidence_threshold: float = Field(default=0.7, ge=0, le=1)
 
-    @field_validator("price_reference_url", mode="before")
+    @field_validator("price_reference_url", "itsp_catalog_url", mode="before")
     @classmethod
     def empty_price_url(cls, value):
         return None if isinstance(value, str) and not value.strip() else value
 
-    @field_validator("price_reference_url")
+    @field_validator("price_reference_url", "itsp_catalog_url")
     @classmethod
     def validate_price_url(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
         return validate_price_reference_endpoint(value) if value is not None else None

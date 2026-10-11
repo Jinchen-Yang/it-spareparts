@@ -28,8 +28,6 @@ PRIVATE_VALUES = (
     "PRIVATE-SKIP-SN",
     "PRIVATE-SKIP-BATCH",
     "PRIVATE-SKIP-CATEGORY",
-    "PRIVATE-SKIP-DESCRIPTION",
-    "PRIVATE-SKIP-PHYSICAL-PN",
     "PRIVATE-SKIP-INSPECTOR",
 )
 
@@ -40,10 +38,10 @@ def ledger_row(*, pn="ACCEPTANCE-PN", grade="好件", sn="PRIVATE-SKIP-SN", date
         "PRIVATE-SKIP-BATCH",
         "PRIVATE-SKIP-CATEGORY",
         pn,
-        "PRIVATE-SKIP-DESCRIPTION",
+        "测试商品描述",
         grade,
         sn,
-        "PRIVATE-SKIP-PHYSICAL-PN",
+        "",
         "脱敏处理说明",
         "PRIVATE-SKIP-INSPECTOR",
         "脱敏检测说明",
@@ -164,7 +162,7 @@ def test_mixed_skips_survive_preview_confirm_revert_and_reopening(
     content, expected = mixed_ledger
     configuration = client.get("/api/imports/config")
     assert configuration.status_code == 200
-    assert configuration.json()["adapter_version"] == "project-ledger-v2"
+    assert configuration.json()["adapter_version"] == "project-ledger-v3"
 
     response = preview(client, content)
     assert response.status_code == 201, response.text
@@ -172,9 +170,9 @@ def test_mixed_skips_survive_preview_confirm_revert_and_reopening(
     batch = response.json()
     batch_id = batch["id"]
     assert_counts(batch, valid=3, skipped=25, status="previewed")
-    assert batch["adapter_version"] == "project-ledger-v2"
+    assert batch["adapter_version"] == "project-ledger-v3"
     assert batch["file_sha256"] == hashlib.sha256(content).hexdigest()
-    assert batch["summary"] == [
+    assert [{key: row[key] for key in ("pn", "grade", "quantity")} for row in batch["summary"]] == [
         {"pn": "ACCEPTANCE-PN", "grade": "bad", "quantity": 1},
         {"pn": "ACCEPTANCE-PN", "grade": "good", "quantity": 2},
     ]
@@ -253,7 +251,9 @@ def test_all_skipped_batch_keeps_report_but_cannot_change_inventory(
     assert_private_absent(response)
     batch = response.json()
     assert_counts(batch, valid=0, skipped=3, status="previewed")
-    assert batch["summary"] == []
+    assert [
+        {key: row[key] for key in ("pn", "grade", "quantity")} for row in batch["summary"]
+    ] == []
     for _ in range(2):
         rejected = client.post(f"/api/imports/{batch['id']}/confirm")
         assert rejected.status_code == 409, rejected.text

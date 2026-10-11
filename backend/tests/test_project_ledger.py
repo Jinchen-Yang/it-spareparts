@@ -31,7 +31,7 @@ def workbook_bytes(rows=None, configure=None):
     return stream.getvalue()
 
 
-def detail(pn="DEMO-PN", grade="好件", sn=None):
+def detail(pn="DEMO-PN", grade="好件", sn=None, received_pn=""):
     return [
         datetime(2026, 10, 11, 9, 30),
         "测试批次",
@@ -40,7 +40,7 @@ def detail(pn="DEMO-PN", grade="好件", sn=None):
         "测试描述",
         grade,
         sn,
-        "PHYSICAL-DEMO",
+        received_pn,
         None,
         None,
         None,
@@ -95,7 +95,8 @@ def test_rows_preserve_duplicate_and_blank_sn_and_ignore_summary_and_processing(
     assert [row.sn for row in rows] == ["SN-A", "SN-A", None, None]
     assert all(row.source_company == row.source_location == "" for row in rows)
     first = rows[0]
-    assert first.physical_pn == "PHYSICAL-DEMO"
+    assert first.physical_pn == first.received_pn == ""
+    assert first.ordered_pn == "demo‑pn"
     assert first.source_batch == "测试批次" and first.source_category == "测试类别"
     assert first.description == "测试描述"
     assert first.occurred_at.utcoffset() == timedelta(hours=8)
@@ -174,7 +175,7 @@ def test_missing_row_does_not_consume_or_expose_unused_fields(pn, grade):
     skipped[1] = "=PRIVATE()"
     skipped[2] = "#VALUE!"
     skipped[4] = "=PRIVATE()"
-    skipped[7] = 1_000_000_000_000_000
+    skipped[7] = 1_000_000_000_000_000 if grade is None else None
     result = parse_result(workbook_bytes([skipped, detail()]))
     assert len(result.rows) == len(result.skipped_rows) == 1
     assert "PRIVATE" not in result.model_dump_json()
@@ -589,3 +590,24 @@ def test_parser_lock_has_bounded_wait(monkeypatch):
     monkeypatch.setattr(project_ledger, "PARSE_SECONDS", 0.01)
     with project_ledger.PARSE_LOCK, pytest.raises(InvalidImportFile, match="解析繁忙"):
         parse(content)
+
+
+def test_receipt_direction_uses_received_then_ordered_without_transitive_merge():
+    rows = parse(
+        workbook_bytes(
+            [
+                detail("A", received_pn="B"),
+                detail("C", received_pn="B"),
+                detail("B", received_pn="A"),
+                detail("D"),
+                detail(None, received_pn="E"),
+            ]
+        )
+    )
+    assert [(row.ordered_pn, row.received_pn, row.pn) for row in rows] == [
+        ("A", "B", "B"),
+        ("C", "B", "B"),
+        ("B", "A", "A"),
+        ("D", "", "D"),
+        ("", "E", "E"),
+    ]

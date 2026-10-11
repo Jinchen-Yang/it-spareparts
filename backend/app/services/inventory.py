@@ -21,6 +21,7 @@ from app.inventory_schemas import (
 from app.models import PN, SKU, AuditLog, ImportBatch, ImportRow, StockTxn, now_utc
 from app.services.alias_guard import assert_pn_writable, lock_writable_pns, resolve_pn
 from app.services.import_adapter import ImportAdapter, InvalidImportFile
+from app.services.workbook_archive import parse_workbook_archive, save_workbook_archive
 
 
 def audit(database: Session, actor_id: UUID, action: str, entity_id: UUID, detail: dict) -> None:
@@ -29,6 +30,50 @@ def audit(database: Session, actor_id: UUID, action: str, entity_id: UUID, detai
             actor_id=actor_id, action=action, entity="inventory", entity_id=entity_id, detail=detail
         )
     )
+
+
+def build_import_summary(rows, canonical_names: dict[str, str] | None = None) -> list[dict]:
+    canonical_names = canonical_names or {}
+    groups = {}
+    for row in rows:
+        pn = row.pn if hasattr(row, "pn") else row.pn_norm
+        key = (canonical_names.get(pn, pn), row.grade)
+        group = groups.setdefault(
+            key,
+            {
+                "quantity": 0,
+                "descriptions": set(),
+                "ordered_pns": set(),
+                "missing_received_count": 0,
+            },
+        )
+        group["quantity"] += 1
+        if row.description.strip():
+            group["descriptions"].add(row.description.strip())
+        if row.ordered_pn:
+            group["ordered_pns"].add(row.ordered_pn)
+        if not row.received_pn:
+            group["missing_received_count"] += 1
+    return [
+        {
+            "pn": pn,
+            "grade": grade,
+            "quantity": group["quantity"],
+            "description": sorted(group["descriptions"])[0] if group["descriptions"] else "",
+            "ordered_pns": sorted(group["ordered_pns"]),
+            "missing_received_count": group["missing_received_count"],
+            "conflicts": sorted(group["descriptions"]) if len(group["descriptions"]) > 1 else [],
+        }
+        for (pn, grade), group in sorted(groups.items())
+    ]
+
+
+def refresh_import_catalog(database: Session, pns) -> None:
+    from app.services.catalog import refresh_catalog
+
+    database.flush()
+    for pn in pns:
+        refresh_catalog(database, pn)
 
 
 def preview_import(
@@ -41,6 +86,14 @@ def preview_import(
             409, {"message": "相同内容的文件已导入或预览，请打开原批次", "batch_id": str(existing)}
         )
     database.rollback()  # 文件解析不占用数据库连接或锁。
+    archive = None
+    if adapter.version.startswith("project-ledger-"):
+        # 先只读验证容器结构，再单独提交私有档案；业务模板错误不会丢失原件。
+        raw = parse_workbook_archive(content, filename)
+        archive = save_workbook_archive(
+            database, content=content, filename=filename, actor_id=actor_id, parsed=raw
+        )
+        database.commit()
     try:
         parsed = adapter.parse(content, filename)
         # 老适配器集中兼容；重新校验模型实例，避免被修改后的实例绕过规范行校验。
@@ -55,8 +108,16 @@ def preview_import(
         elif isinstance(parsed, ImportParseResult):
             parsed = parsed.model_dump(warnings=False)
         result = ImportParseResult.model_validate(parsed)
-    except ValidationError:
-        raise InvalidImportFile("模板解析的规范行无效，请检查列映射") from None
+    except (ValidationError, InvalidImportFile) as error:
+        message = (
+            "模板解析的规范行无效，请检查列映射"
+            if isinstance(error, ValidationError)
+            else str(error)
+        )
+        if archive is not None:
+            archive.status, archive.error = "rejected", message
+            database.commit()
+        raise InvalidImportFile(message) from None
     rows, skipped_rows = result.rows, result.skipped_rows
     total_rows = len(rows) + len(skipped_rows)
     if not 1 <= total_rows <= MAX_IMPORT_ROWS:
@@ -70,7 +131,6 @@ def preview_import(
         else []
     )
     canonical_names = {pn.pn_norm: resolve_pn(database, pn.id).pn_norm for pn in existing_pns}
-    totals = Counter((canonical_names.get(row.pn, row.pn), row.grade) for row in rows)
     batch = ImportBatch(
         file_name=filename,
         file_sha256=digest,
@@ -80,14 +140,13 @@ def preview_import(
             row.model_dump() for row in sorted(skipped_rows, key=lambda row: row.row_number)
         ],
         created_by=actor_id,
-        summary=[
-            {"pn": pn, "grade": grade, "quantity": qty}
-            for (pn, grade), qty in sorted(totals.items())
-        ],
+        summary=build_import_summary(rows, canonical_names),
     )
     database.add(batch)
     try:
         database.flush()
+        if archive is not None:
+            archive.batch_id, archive.status, archive.error = batch.id, "accepted", ""
         if rows:
             database.execute(
                 insert(ImportRow),
@@ -96,6 +155,9 @@ def preview_import(
                         batch_id=batch.id,
                         row_number=row.row_number,
                         pn_norm=row.pn,
+                        ordered_pn=row.ordered_pn,
+                        received_pn=row.received_pn,
+                        source_sheet=row.source_sheet,
                         grade=row.grade,
                         sn=row.sn,
                         description=row.description,
@@ -205,8 +267,10 @@ def confirm_import(
         if resolve_pn(database, original.id).id != resolved[original.pn_norm].id:
             raise HTTPException(409, "PN 合并关系已变化，请刷新后重新确认")
     pns = list(roots.values())
+    reactivated_ids = {pn.id for pn in pns if not pn.catalog_active}
     for pn in pns:
         assert_pn_writable(database, pn)
+        pn.catalog_active = True
     database.execute(
         pg_insert(SKU).on_conflict_do_nothing(index_elements=[SKU.pn_id, SKU.grade]),
         [
@@ -260,9 +324,10 @@ def confirm_import(
     )
     # 整合 AI 模块时注入 enqueue_research；只处理真正新建 PN，同事务提交，
     # 不在尚未接入 AI 的分支中创建不可执行的占位任务。
+    refresh_import_catalog(database, pns)
     if on_pn_created is not None:
         for pn in pns:
-            if pn.id in new_pn_ids:
+            if pn.id in new_pn_ids or pn.id in reactivated_ids:
                 on_pn_created(database, pn)
     database.commit()
     return batch
@@ -307,6 +372,10 @@ def revert_import(database: Session, *, batch_id: UUID, actor_id: UUID, reason: 
             "skipped_count": batch.skipped_count,
             "total_rows": batch.total_rows,
         },
+    )
+    refresh_import_catalog(
+        database,
+        database.scalars(select(PN).where(PN.id.in_({sku.pn_id for sku in skus.values()}))).all(),
     )
     database.commit()
     return batch

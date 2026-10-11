@@ -65,7 +65,7 @@ def test_import_each_row_counts_including_empty_or_repeated_sn(
 ):
     client = login_client("staff")
     batch = preview(client, test_app)
-    assert batch["summary"] == [
+    assert [{key: row[key] for key in ("pn", "grade", "quantity")} for row in batch["summary"]] == [
         dict(pn="DEMO-PN", grade="bad", quantity=1),
         dict(pn="DEMO-PN", grade="good", quantity=3),
     ]
@@ -529,7 +529,7 @@ def test_confirm_api_queues_only_new_pn_once_and_keeps_source_notes(
         job = database.scalar(select(AgentJob).where(AgentJob.pn_id == pn.id))
         assert job.kind == "research" and job.status == "queued"
         assert len(pn.skus) == 2 and sum(sku.qty_on_hand for sku in pn.skus) == 2
-        assert pn.summary == "" and all(sku.description == "" for sku in pn.skus)
+        assert pn.summary == "仅为源表附记" and all(sku.description == "" for sku in pn.skus)
         assert database.get(PN, UUID(existing["id"])).ai_field_revisions["brand"] > 0
         notes = database.scalars(select(ImportRow.description)).all()
         assert "仅为源表附记" in notes

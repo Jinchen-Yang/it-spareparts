@@ -1,0 +1,305 @@
+"""it-spareparts 的两个专用只读 POST 查询；无数据库连接、无任何上游写接口。"""
+
+import argparse
+from datetime import datetime, timedelta
+from uuid import UUID
+
+import httpx
+from pydantic import AnyHttpUrl
+from sqlalchemy import select
+
+from app.config import Settings, get_settings, validate_price_reference_endpoint
+from app.db import Database
+from app.models import PN, now_utc
+from app.services.catalog import refresh_catalog
+from app.services.description_parser import parse_description
+from app.services.pn import normalize_pn
+
+_LIMIT = 4 * 1024 * 1024
+
+
+class CatalogUnavailable(Exception):
+    pass
+
+
+class ItspCatalog:
+    def __init__(self, url: str, token: str, *, transport=None):
+        self.url = str(validate_price_reference_endpoint(AnyHttpUrl(url))).rstrip("/")
+        self.token, self.transport = token, transport
+
+    def _query(self, endpoint: str, body: dict) -> list[dict]:
+        if endpoint not in {"resolve", "snapshots"}:
+            raise ValueError("只能调用商品主数据只读查询")
+        try:
+            with httpx.Client(
+                transport=self.transport, timeout=15, follow_redirects=False
+            ) as client:
+                with client.stream(
+                    "POST",
+                    f"{self.url}/{endpoint}",
+                    json=body,
+                    headers={
+                        "Authorization": f"Bearer {self.token}",
+                        "Accept-Encoding": "identity",
+                    },
+                ) as response:
+                    if (
+                        response.status_code != 200
+                        or response.headers.get("content-encoding", "identity") != "identity"
+                    ):
+                        raise ValueError
+                    chunks = bytearray()
+                    for chunk in response.iter_bytes():
+                        chunks.extend(chunk)
+                        if len(chunks) > _LIMIT:
+                            raise ValueError
+            import json
+
+            data = json.loads(chunks)
+            if (
+                data.get("schemaVersion") != 1
+                or not isinstance(data.get("items"), list)
+                or len(data["items"]) > 100
+            ):
+                raise ValueError
+            if not all(isinstance(item, dict) for item in data["items"]):
+                raise ValueError
+            return data["items"]
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            raise CatalogUnavailable("上游商品只读查询暂不可用") from None
+
+    def fetch(self, items: dict[str, str]) -> dict[str, dict]:
+        try:
+            return self._fetch(items)
+        except (TypeError, ValueError, AttributeError, KeyError):
+            raise CatalogUnavailable("上游商品只读查询返回格式无效") from None
+
+    def _fetch(self, items: dict[str, str]) -> dict[str, dict]:
+        if not items or len(items) > 100:
+            raise ValueError("每批只读查询需要 1 至 100 个 PN")
+        resolved = self._query(
+            "resolve", {"items": [{"sourceKey": key, "pnRaw": pn} for key, pn in items.items()]}
+        )
+        by_key = {item.get("sourceKey"): item for item in resolved}
+        if len(by_key) != len(items) or set(by_key) != set(items):
+            raise CatalogUnavailable("上游商品只读查询返回项目不完整")
+        accepted, results = {}, {}
+        for key, item in by_key.items():
+            status = item.get("status")
+            if status == "exact" and normalize_pn(item.get("pnStd")) != normalize_pn(items[key]):
+                status = "mismatch"
+            part_id = item.get("partId")
+            if status == "exact" and (type(part_id) is not int or part_id < 1):
+                raise CatalogUnavailable("上游商品只读查询返回身份无效")
+            results[key] = {
+                "status": status
+                if status in {"exact", "alias", "merged", "ambiguous", "not_found", "mismatch"}
+                else "ambiguous",
+                "fields": {},
+            }
+            if status == "exact":
+                accepted[key] = part_id
+        if accepted:
+            raw = self._query("snapshots", {"partIds": sorted(set(accepted.values()))})
+            snapshots = {item.get("requestedPartId"): item for item in raw}
+            if len(snapshots) != len(set(accepted.values())) or set(snapshots) != set(
+                accepted.values()
+            ):
+                raise CatalogUnavailable("上游商品快照返回项目不完整")
+            for key, part_id in accepted.items():
+                snapshot = snapshots[part_id]
+                if snapshot.get("partId") != part_id or normalize_pn(
+                    snapshot.get("pnStd")
+                ) != normalize_pn(items[key]):
+                    results[key]["status"] = "mismatch"
+                elif snapshot.get("status") != "active" or snapshot.get("isExcluded"):
+                    results[key]["status"] = "inactive"
+                else:
+                    results[key] = map_snapshot(snapshot)
+        checked = now_utc().isoformat()
+        return {
+            key: {**value, "checked_at": checked, "attempted_at": checked}
+            for key, value in results.items()
+        }
+
+
+def map_snapshot(snapshot: dict) -> dict:
+    mapping = {
+        "description": "summary",
+        "brand": "brand",
+        "categoryMajor": "category_major",
+        "categoryMinor": "category_minor",
+    }
+    fields = {}
+    for source, target in mapping.items():
+        value = snapshot.get(source)
+        if isinstance(value, str) and value.strip():
+            fields[target] = value.strip()[: 20000 if target == "summary" else 100]
+    # 主数据本身的商品描述可补出未单列的制造商；不从客户/订单字段推断。
+    parsed = parse_description(fields.get("summary", ""))["fields"]
+    if parsed.get("manufacturer"):
+        fields["manufacturer"] = parsed["manufacturer"]
+    specs, details = {}, {}
+    spec_names = {
+        "capacity": "容量",
+        "interface": "接口",
+        "form_factor": "尺寸",
+        "rpm": "转速",
+        "generation": "内存代际",
+        "frequency": "频率",
+        "rank": "Rank",
+        "cache": "缓存",
+        "part_type": "部件类型",
+        "speed": "速度等级"
+        if parsed.get("category_major") == "内存"
+        or "内存" in str(fields.get("category_major", "")) + str(fields.get("category_minor", ""))
+        else "速率",
+    }
+    for item in snapshot.get("specs", [])[:100]:
+        if not isinstance(item, dict) or not isinstance(item.get("key"), str):
+            continue
+        raw_key = item["key"].strip()[:100]
+        key, value = spec_names.get(raw_key, raw_key), item.get("value")
+        if not key or value is None or str(value).strip() == "":
+            continue
+        unit = str(item.get("unit") or "")[:100]
+        value = str(value).strip()[:2000]
+        specs[key] = f"{value} {unit}".strip() if unit and not value.endswith(unit) else value
+        details[key] = {
+            "raw_key": raw_key,
+            "raw_value": value,
+            "unit": unit,
+            "upstream_source": str(item.get("source") or "")[:100],
+        }
+    if specs:
+        fields["specs"] = specs
+    return {
+        "status": "exact",
+        "part_id": snapshot["partId"],
+        "pn": snapshot["pnStd"],
+        "upstream_updated_at": snapshot.get("updatedAt"),
+        "needs_review": bool(snapshot.get("needsReview")),
+        "fields": fields,
+        "spec_details": details,
+    }
+
+
+def _due(snapshot, hours, now):
+    stamp = snapshot.get("attempted_at") or snapshot.get("checked_at")
+    if not stamp:
+        return True
+    try:
+        interval = timedelta(hours=1 if snapshot.get("error") else hours)
+        return datetime.fromisoformat(stamp) + interval <= now
+    except (ValueError, TypeError):
+        return True
+
+
+def sync_catalog(
+    sessions, settings: Settings, *, pn_ids=None, force=False, limit=100, provider=None
+) -> dict:
+    """网络查询在事务外；更新时锁 PN 并重新投影，人工并发修改不会被覆盖。"""
+    if provider is None and (
+        not settings.itsp_catalog_url or not settings.itsp_catalog_token.get_secret_value()
+    ):
+        return {"status": "unconfigured", "checked": 0, "exact": 0}
+    now = now_utc()
+    with sessions() as session:
+        query = (
+            select(PN.id, PN.pn_display, PN.itsp_snapshot)
+            .where(PN.catalog_active.is_(True), PN.merged_into_id.is_(None))
+            .order_by(PN.created_at, PN.id)
+        )
+        if pn_ids is not None:
+            query = query.where(PN.id.in_(pn_ids))
+        candidates = [
+            row
+            for row in session.execute(query)
+            if force or _due(row.itsp_snapshot, settings.itsp_catalog_refresh_hours, now)
+        ][: min(limit, 100)]
+    if not candidates:
+        return {"status": "current", "checked": 0, "exact": 0}
+    provider = provider or ItspCatalog(
+        str(settings.itsp_catalog_url), settings.itsp_catalog_token.get_secret_value()
+    )
+    error = None
+    try:
+        snapshots = provider.fetch({str(row.id): row.pn_display for row in candidates})
+    except CatalogUnavailable as failure:
+        error, snapshots = str(failure), {}
+    exact = 0
+    for row in candidates:
+        with sessions.begin() as session:
+            pn = session.scalar(select(PN).where(PN.id == row.id).with_for_update())
+            if (
+                pn is None
+                or not pn.catalog_active
+                or pn.merged_into_id is not None
+                or pn.pn_display != row.pn_display
+            ):
+                continue
+            # 较早发起的慢请求不能覆盖更新一轮同步已经提交的快照。
+            previous_start = (pn.itsp_snapshot or {}).get("fetch_started_at")
+            try:
+                if previous_start and datetime.fromisoformat(previous_start) > now:
+                    continue
+            except (ValueError, TypeError):
+                pass
+            if error:
+                pn.itsp_snapshot = {
+                    **pn.itsp_snapshot,
+                    "error": error,
+                    "attempted_at": now.isoformat(),
+                    "fetch_started_at": now.isoformat(),
+                }
+            else:
+                pn.itsp_snapshot = {**snapshots[str(row.id)], "fetch_started_at": now.isoformat()}
+                exact += pn.itsp_snapshot["status"] == "exact"
+                refresh_catalog(session, pn)
+    return {"status": "unavailable" if error else "ok", "checked": len(candidates), "exact": exact}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="同步只读商品主数据到本地快照")
+    parser.add_argument("--pn-id", action="append", type=UUID)
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--all", action="store_true")
+    parser.add_argument("--limit", type=int, default=100)
+    args = parser.parse_args()
+    settings = get_settings()
+    database = Database(settings)
+    try:
+        if args.all:
+            with database.sessions() as session:
+                ids = list(
+                    session.scalars(
+                        select(PN.id)
+                        .where(PN.catalog_active.is_(True), PN.merged_into_id.is_(None))
+                        .order_by(PN.id)
+                    )
+                )
+            for start in range(0, len(ids), 100):
+                print(
+                    sync_catalog(
+                        database.sessions,
+                        settings,
+                        pn_ids=ids[start : start + 100],
+                        force=args.force,
+                    )
+                )
+        else:
+            print(
+                sync_catalog(
+                    database.sessions,
+                    settings,
+                    pn_ids=args.pn_id,
+                    force=args.force,
+                    limit=args.limit,
+                )
+            )
+    finally:
+        database.dispose()
+
+
+if __name__ == "__main__":
+    main()
