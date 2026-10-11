@@ -9,9 +9,8 @@ from uuid import uuid4
 
 import pytest
 from PIL import Image as PillowImage
-from sqlalchemy import event, func, select, text
+from sqlalchemy import func, select
 
-from app.db import Base, Database
 from app.models import PN, SKU, AuditLog, Image, StockTxn, User
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,42 +22,26 @@ from deploy.migrate_legacy.source import (  # noqa: E402
     SourceImage,
     SourcePN,
 )
-from deploy.migrate_legacy.target import apply_snapshot  # noqa: E402
+from deploy.migrate_legacy.target import apply_snapshot, review_target, upsert_pns  # noqa: E402
 
 
 @pytest.fixture
-def target_database(postgres_settings):
-    # 创建当前模型的隔离schema；Alembic往返由图库/库存各自的迁移测试覆盖。
-    administration = Database(postgres_settings)
-    database = Database(postgres_settings)
-    schema = f"legacy_target_{uuid4().hex}"
-
-    @event.listens_for(database.engine, "do_connect")
-    def schema_connection(dialect, record, args, parameters):
-        parameters["options"] = parameters.get("options", "") + f" -c search_path={schema}"
-
-    with administration.engine.begin() as connection:
-        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-    try:
-        Base.metadata.create_all(database.engine)
-        actor = uuid4()
-        with database.sessions.begin() as session:
-            session.add(
-                User(
-                    id=actor,
-                    username="migration",
-                    password_hash="unused",
-                    display_name="迁移测试",
-                    role="admin",
-                    active=True,
-                )
+def target_database(postgres_database):
+    # 使用Alembic升到head的随机schema，验证最终AI/库存/别名迁移后的真实目标表。
+    database = postgres_database
+    actor = uuid4()
+    with database.sessions.begin() as session:
+        session.add(
+            User(
+                id=actor,
+                username="migration",
+                password_hash="unused",
+                display_name="迁移测试",
+                role="admin",
+                active=True,
             )
-        yield database, actor
-    finally:
-        database.dispose()
-        with administration.engine.begin() as connection:
-            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
-        administration.dispose()
+        )
+    return database, actor
 
 
 class FakeOSS:
@@ -219,7 +202,6 @@ def test_dry_run_review_blocks_candidate_or_overflow_without_writes(
     target_database, migration_input
 ):
     from app.inventory_schemas import MAX_QUANTITY
-    from deploy.migrate_legacy.target import review_target
 
     database, actor = target_database
     snapshot, root = migration_input
@@ -304,7 +286,6 @@ def create_alias_state(database, actor, pn_id, *, merged):
 def test_migration_dry_run_refuses_merged_or_reserved_targets(
     target_database, migration_input, merged
 ):
-    from deploy.migrate_legacy.target import review_target
 
     database, actor = target_database
     snapshot, root = migration_input
@@ -350,7 +331,6 @@ def test_research_enqueue_failure_rolls_back_new_pn_and_skus(
 ):
     from app.agents import jobs
     from app.models import AgentJob
-    from deploy.migrate_legacy.target import upsert_pns
 
     database, actor = target_database
     snapshot, _ = migration_input

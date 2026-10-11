@@ -27,6 +27,7 @@ from deploy.migrate_legacy.source import (  # noqa: E402
     read_snapshot,
     validate_files,
 )
+from deploy.migrate_legacy.storage import OSSMigrationStorage  # noqa: E402
 from deploy.preflight import validate  # noqa: E402
 
 
@@ -297,8 +298,6 @@ def test_migration_oss_uses_v4_and_rejects_existing_mismatched_content(monkeypat
 
     import oss2
     from pydantic import SecretStr
-
-    from deploy.migrate_legacy.storage import OSSMigrationStorage
 
     recorded = {}
 
