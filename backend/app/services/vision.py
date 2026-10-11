@@ -1,7 +1,6 @@
 """视觉模型仅提供候选；PN 匹配和员工确认由业务接口负责。"""
 
 import asyncio
-import base64
 import json
 from dataclasses import dataclass
 from threading import BoundedSemaphore
@@ -12,7 +11,6 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StringConstraints, ValidationError
 
 from app.config import Settings
-from app.services.image_processing import prepare_vision_image
 
 _RESPONSE_LIMIT = 256 * 1024
 _VISION_SLOTS = BoundedSemaphore(2)
@@ -71,7 +69,7 @@ class VisionResult:
 
 
 class VisionAdapter(Protocol):
-    async def recognize_pn(self, data: bytes, content_type: str) -> VisionResult: ...
+    async def recognize_pn(self, image_url: str, content_type: str) -> VisionResult: ...
 
 
 class _Candidate(BaseModel):
@@ -102,25 +100,6 @@ def _invalid_constant(value: str):
 
 def _load_json(value: bytes | str):
     return json.loads(value, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
-
-
-async def _prepare_image(data: bytes, content_type: str) -> bytes:
-    # 取消 await 不会终止 Pillow 线程；线程退出后才归还并发槽，避免取消请求堆积解码。
-    task = asyncio.create_task(asyncio.to_thread(prepare_vision_image, data, content_type))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                continue
-            except Exception:
-                break
-        # 取出后台异常，取消的调用仍只向调用者报告取消。
-        if not task.cancelled():
-            task.exception()
-        raise
 
 
 def _parse_result(data: bytes, provider: str, model: str) -> VisionResult:
@@ -205,10 +184,7 @@ class _HTTPVisionAdapter:
         return provider, model, api_key, f"{base_url}/chat/completions"
 
     @staticmethod
-    def _payload(provider: str, model: str, jpeg: bytes) -> dict:
-        encoded = base64.b64encode(jpeg).decode("ascii")
-        # GLM 官方示例使用裸 Base64；另两家使用包含 MIME 的 data URL。
-        image_url = encoded if provider == "glm" else f"data:image/jpeg;base64,{encoded}"
+    def _payload(provider: str, model: str, image_url: str) -> dict:
         payload = {
             "model": model,
             "stream": False,
@@ -264,13 +240,26 @@ class _HTTPVisionAdapter:
                 data.extend(chunk)
             return bytes(data)
 
-    async def recognize_pn(self, data: bytes, content_type: str) -> VisionResult:
+    async def recognize_pn(self, image_url: str, content_type: str) -> VisionResult:
         provider, model, api_key, url = self._configuration()
         if not _VISION_SLOTS.acquire(blocking=False):
             raise VisionBusy()
         try:
-            jpeg = await _prepare_image(data, content_type)
-            payload = self._payload(provider, model, jpeg)
+            try:
+                parsed = urlsplit(image_url)
+                if (
+                    parsed.scheme != "https"
+                    or not parsed.hostname
+                    or parsed.username
+                    or parsed.password
+                    or parsed.fragment
+                ):
+                    raise ValueError
+                if any(ord(char) <= 32 or ord(char) == 127 for char in image_url):
+                    raise ValueError
+            except (ValueError, TypeError):
+                raise VisionInvalidResponse() from None
+            payload = self._payload(provider, model, image_url)
             try:
                 # timeout 包括建连、完整响应流及关闭；逐次读超时不足以限制慢流。
                 async with asyncio.timeout(self._settings.vision_model_timeout_seconds):

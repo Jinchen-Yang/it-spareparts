@@ -3,7 +3,7 @@
 from datetime import timedelta
 from uuid import uuid4
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 
 from app.auth import AuthDep, SessionDep
@@ -50,11 +50,14 @@ def match_filenames(payload: UploadMatchInput, database: SessionDep, auth: AuthD
 
 @router.post("/sign", response_model=UploadSignResponse)
 def sign_upload(payload: UploadSignInput, database: SessionDep, auth: AuthDep, storage: StorageDep):
+    if payload.pn_id is not None and database.get(PN, payload.pn_id) is None:
+        raise HTTPException(404, "PN 不存在")
     upload_id = uuid4()
     key = f"uploads/{auth.user.id}/{upload_id}"
     expires_at = now_utc() + timedelta(minutes=10)
     form = storage.sign_upload(key, payload.bytes, payload.content_type, expires_at)
     ticket = UploadSession(
+        target_pn_id=payload.pn_id,
         id=upload_id,
         user_id=auth.user.id,
         staging_key=key,

@@ -60,7 +60,7 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-    # PostgreSQL 任务队列；无需 Redis，领取任务后在事务外处理图片。
+    # PostgreSQL 任务队列；无需 Redis，领取任务后只调用独立云端服务，不在本机读图。
 
   frontend:
     build: ./frontend

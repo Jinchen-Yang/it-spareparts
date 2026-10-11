@@ -71,6 +71,7 @@ class PN(Base):
     specs: Mapped[dict] = mapped_column(JSONB, default=dict)
     summary: Mapped[str] = mapped_column(Text, default="")
     has_image: Mapped[bool] = mapped_column(Boolean, default=False)
+    next_image_no: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     gallery_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
@@ -115,7 +116,9 @@ class Image(Base):
     __tablename__ = "image"
     __table_args__ = (
         UniqueConstraint("pn_id", "sha256"),
-        CheckConstraint("status IN ('gallery','candidate','deleted')", name="status"),
+        UniqueConstraint("pn_id", "file_no", name="uq_image_pn_file_no"),
+        CheckConstraint("file_no > 0", name="file_no"),
+        CheckConstraint("status IN ('processing','gallery','candidate','deleted')", name="status"),
         CheckConstraint("source IN ('phone','upload','crawl','legacy')", name="source"),
         CheckConstraint(
             "thumbnail_status IN ('pending','ready','failed')", name="thumbnail_status"
@@ -126,6 +129,9 @@ class Image(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     pn_id: Mapped[UUID] = mapped_column(ForeignKey("pn.id", ondelete="CASCADE"), index=True)
+    file_no: Mapped[int] = mapped_column(Integer)
+    filename: Mapped[str] = mapped_column(String(255))
+    original_filename: Mapped[str] = mapped_column(String(255), default="")
     oss_key: Mapped[str] = mapped_column(String(512), unique=True)
     thumb_key: Mapped[str | None] = mapped_column(String(512))
     width: Mapped[int] = mapped_column(Integer)
@@ -152,6 +158,7 @@ class UploadSession(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    target_pn_id: Mapped[UUID | None] = mapped_column(ForeignKey("pn.id"))
     staging_key: Mapped[str] = mapped_column(String(512), unique=True)
     filename: Mapped[str] = mapped_column(String(255))
     bytes: Mapped[int] = mapped_column(Integer)
@@ -160,6 +167,26 @@ class UploadSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     consumed_image_id: Mapped[UUID | None] = mapped_column(ForeignKey("image.id"))
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UploadIntent(Base):
+    """先提交意图再执行云端复制；中断后按同一编号恢复，不产生无主对象。"""
+
+    __tablename__ = "upload_intent"
+    __table_args__ = (
+        CheckConstraint("status IN ('prepared','done')", name="status"),
+        CheckConstraint("attempts >= 0", name="attempts"),
+    )
+
+    upload_id: Mapped[UUID] = mapped_column(ForeignKey("upload_session.id"), primary_key=True)
+    image_id: Mapped[UUID] = mapped_column(ForeignKey("image.id"), index=True)
+    source_etag: Mapped[str] = mapped_column(String(256))
+    status: Mapped[str] = mapped_column(String(16), default="prepared", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(String(500))
 
 
 class AgentJob(Base):
