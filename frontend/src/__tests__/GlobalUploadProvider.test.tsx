@@ -37,12 +37,15 @@ it("A/B/C跨路由共用队列，展开/折叠不遮挡页面，任一文件可�
   expect(within(panel).getAllByRole("listitem")).toHaveLength(3); expect(screen.queryByRole("dialog")).toBeNull();
   fireEvent.click(within(panel).getByRole("button", { name: "暂停 PN-A A.jpg" }));
   await waitFor(() => expect(outputs[0].options.signal?.aborted).toBe(true));
+  expect(within(panel).getByText("预计剩余：暂停中")).toBeTruthy();
   fireEvent.click(within(panel).getByRole("button", { name: "继续 PN-A A.jpg" }));
   await waitFor(() => expect(outputs).toHaveLength(4)); expect(outputs[3].options.pnId).toBe("A");
   expect(outputs[3].options.state?.clientRequestId).toBe(outputs[0].options.state?.clientRequestId);
   fireEvent.click(within(panel).getByRole("button", { name: /待完成 3 张/ })); expect(within(panel).queryByRole("list")).toBeNull();
   await act(async () => { outputs.slice(1).forEach(({ finish }) => finish()); });
   fireEvent.click(within(panel).getByRole("button", { name: /上传已完成/ }));
+  expect(within(panel).getByText("已完成")).toBeTruthy();
+  expect(within(panel).queryByText("预计剩余：计算中")).toBeNull();
   fireEvent.click(within(panel).getByRole("button", { name: "清理已完成" })); expect(screen.queryByLabelText("全局上传面板")).toBeNull();
 });
 it("切换认证用户即中止旧请求并隐藏旧用户文件", async () => {
