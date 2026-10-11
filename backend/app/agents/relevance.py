@@ -53,6 +53,21 @@ def _short_pn_context(text: str, context: dict) -> bool:
     )
 
 
+def _compatibility_reference(title: str, pn: str) -> bool:
+    # “替代某 PN”中的完整编号是兼容对象，不能因此把第三方替代件认作原件。
+    # 原件标题先给出自身 PN、随后说明兼容系统时仍允许使用该来源。
+    markers = re.finditer(
+        r"\b(?:replacement|substitute)\s+for\b|\bcompatible\s+with\b|"
+        r"(?:替代|替换|代用|兼容|适用于|适配)",
+        title,
+        re.I,
+    )
+    return any(
+        mentions_pn(title[match.end() :], pn) and not mentions_pn(title[: match.start()], pn)
+        for match in markers
+    )
+
+
 def partition_evidence(evidence, pn: str, context: dict):
     short = len(re.sub(r"[^A-Z0-9]", "", normalize_pn(pn))) < 6 or normalize_pn(pn).isdigit()
     ranked, rejected = [], []
@@ -63,6 +78,9 @@ def partition_evidence(evidence, pn: str, context: dict):
 
         if not product_page(str(entry.url)):
             reject("homepage_or_listing")
+            continue
+        if _compatibility_reference(entry.title, pn):
+            reject("compatibility_reference")
             continue
         title_hit = mentions_pn(entry.title, pn)
         url_hit = _url_mentions_pn(str(entry.url), pn)
