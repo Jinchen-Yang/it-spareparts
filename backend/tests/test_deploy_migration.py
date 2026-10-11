@@ -1,0 +1,396 @@
+"""迁移只使用合成 PN、图片和临时 PostgreSQL schema，禁止外网。"""
+
+import hashlib
+import importlib
+import json
+import sys
+from dataclasses import replace
+from io import BytesIO
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+import yaml
+from PIL import Image as PillowImage
+from sqlalchemy import event, text
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from deploy.migrate_legacy.source import (  # noqa: E402
+    MigrationError,
+    Snapshot,
+    SourceAccount,
+    SourceImage,
+    SourcePN,
+    build_snapshot,
+    read_image,
+    read_snapshot,
+    validate_files,
+)
+from deploy.migrate_legacy.storage import OSSMigrationStorage  # noqa: E402
+from deploy.preflight import validate  # noqa: E402
+
+
+@pytest.fixture
+def picture(tmp_path):
+    output = BytesIO()
+    PillowImage.new("RGB", (32, 20), "green").save(output, format="JPEG")
+    data = output.getvalue()
+    (tmp_path / "image.jpg").write_bytes(data)
+    row = SourceImage(
+        str(uuid4()),
+        "TEST-PN",
+        "image.jpg",
+        "原图.jpg",
+        "image/jpeg",
+        hashlib.sha256(data).hexdigest(),
+        len(data),
+        "local",
+        "photo_main",
+        0,
+    )
+    return tmp_path, row, data
+
+
+def test_read_image_and_duplicate_counts(picture):
+    root, row, data = picture
+    actual, info = read_image(root, row, provider="local")
+    assert actual == data
+    assert (info.width, info.height) == (32, 20)
+    snapshot = Snapshot(
+        (SourcePN("TEST-PN", "TEST-PN"),),
+        (row, replace(row, source_id=str(uuid4()))),
+        (SourceAccount(str(uuid4()), "TEST-PN", "去敏合同", 5, ""),),
+    )
+    report = validate_files(snapshot, root, "local")
+    assert report["source_images"] == 2
+    assert report["unique_pn_images"] == 1
+    assert report["opening_bad_quantity"] == 5
+    assert report["opening_good_quantity"] == 0
+
+
+@pytest.mark.parametrize("key", ["../image.jpg", "/image.jpg", "x/../image.jpg", "x\\image.jpg"])
+def test_unsafe_old_paths_rejected(picture, key):
+    root, row, _ = picture
+    with pytest.raises(MigrationError, match="路径"):
+        read_image(root, replace(row, object_key=key), provider="local")
+
+
+def test_symlink_hash_size_provider_rejected(picture):
+    root, row, _ = picture
+    (root / "link.jpg").symlink_to(root / "image.jpg")
+    for changed, provider in (
+        (replace(row, object_key="link.jpg"), "local"),
+        (replace(row, sha256="0" * 64), "local"),
+        (replace(row, size=row.size + 1), "local"),
+        (row, "s3"),
+    ):
+        with pytest.raises(MigrationError):
+            read_image(root, changed, provider=provider)
+
+
+def test_normalization_collision_unknown_grade_negative_balance_rejected():
+    with pytest.raises(MigrationError, match="归一"):
+        build_snapshot([{"pn_norm": "ab–c"}, {"pn_norm": "AB-C"}], [], [], [])
+    for grade, quantity in (("good", 1), ("bad", -1)):
+        with pytest.raises(MigrationError, match="负余额"):
+            build_snapshot(
+                [], [], [], [{"pn_norm": "TEST", "condition": grade, "quantity": quantity}]
+            )
+
+
+def test_pn_only_metadata_and_quantity_zero_are_retained():
+    snapshot = build_snapshot(
+        [],
+        [{"pn_norm": "pn-1", "description": "共同描述"}],
+        [],
+        [
+            {
+                "account_id": uuid4(),
+                "pn_norm": "pn-2",
+                "head": "来源甲",
+                "condition": "bad",
+                "quantity": 0,
+                "description": "零库存",
+            }
+        ],
+    )
+    assert [pn.pn_norm for pn in snapshot.pns] == ["PN-1", "PN-2"]
+    assert snapshot.pns[0].description == "共同描述"
+    assert snapshot.accounts[0].quantity == 0
+
+
+@pytest.fixture
+def old_database(postgres_database, picture):
+    root, row, data = picture
+    file_id = uuid4()
+    with postgres_database.engine.begin() as connection:
+        connection.execute(text("UPDATE alembic_version SET version_num='0009_part_accounts'"))
+        for statement in (
+            "CREATE TABLE catalog_part (pn_norm text, pn_display text, brand text, "
+            "category_major text, category_minor text, description text)",
+            "CREATE TABLE merch_part_media_meta (pn_norm text, description text)",
+            "CREATE TABLE platform_stored_file (file_id uuid, object_key text, original_name text, "
+            "mime_type text, sha256 text, size_bytes bigint, storage_provider text)",
+            "CREATE TABLE merch_part_media (media_id uuid, pn_norm text, kind text, position int, "
+            "file_id uuid, uploaded_at timestamptz, removed_at timestamptz)",
+            "CREATE TABLE dossier_part_account (account_id uuid, head text, pn_norm text, "
+            "condition text, description text, file_quantity int, manual_delta int)",
+        ):
+            connection.execute(text(statement))
+        connection.execute(
+            text("INSERT INTO catalog_part VALUES ('TEST-PN','TEST-PN','', '', '', '')")
+        )
+        connection.execute(
+            text(
+                "INSERT INTO platform_stored_file VALUES "
+                "(:id,'image.jpg','原图.jpg','image/jpeg',:sha,:size,'local')"
+            ),
+            {"id": file_id, "sha": row.sha256, "size": len(data)},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO merch_part_media VALUES "
+                "(:id,'TEST-PN','photo_main',0,:file,now(),NULL)"
+            ),
+            {"id": row.source_id, "file": file_id},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO merch_part_media VALUES "
+                "(:id,'TEST-PN','photo_detail',1,:file,now(),now())"
+            ),
+            {"id": uuid4(), "file": file_id},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO dossier_part_account VALUES (:id,'去敏合同','TEST-PN','bad','',4,-1)"
+            ),
+            {"id": uuid4()},
+        )
+    return postgres_database, root
+
+
+def test_source_real_postgres_is_repeatable_read_readonly(old_database):
+    database, _ = old_database
+    observed = []
+
+    def observe(connection, cursor, statement, parameters, context, many):
+        observed.append(statement)
+        if statement.startswith("SELECT pn_norm"):
+            cursor.execute("SHOW transaction_read_only")
+            assert cursor.fetchone()[0] == "on"
+            cursor.execute("SHOW transaction_isolation")
+            assert cursor.fetchone()[0] == "repeatable read"
+
+    event.listen(database.engine, "before_cursor_execute", observe)
+    try:
+        snapshot = read_snapshot(database.engine)
+    finally:
+        event.remove(database.engine, "before_cursor_execute", observe)
+    assert len(snapshot.images) == 1  # 软删除 PN 素材未迁入
+    assert snapshot.accounts[0].quantity == 3
+    assert all(sql.startswith(("SELECT", "SET")) for sql in observed)
+    assert all("dossier_unit" not in sql for sql in observed)
+
+
+def test_dry_run_never_constructs_oss_or_writes_target(old_database, monkeypatch, tmp_path):
+    cli = importlib.import_module("deploy.migrate_legacy.__main__")
+    database, files = old_database
+    calls = []
+    monkeypatch.setattr(cli, "urls_from_environment", lambda: ("old", "new"))
+    monkeypatch.setattr(cli, "Settings", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "create_engine", lambda *args, **kwargs: database.engine)
+    monkeypatch.setattr(cli, "Database", lambda settings: database)
+    monkeypatch.setattr(cli, "require_target", lambda *args: None)
+    monkeypatch.setattr(cli, "review_target", lambda *args: {})
+    monkeypatch.setattr(cli, "apply_snapshot", lambda *args, **kwargs: calls.append("apply"))
+    monkeypatch.setattr(cli, "OSSMigrationStorage", lambda *args: calls.append("oss"))
+    report = tmp_path / "report.json"
+    result = cli.main(
+        [
+            "--source-id",
+            "fixture",
+            "--actor-id",
+            str(uuid4()),
+            "--files-root",
+            str(files),
+            "--legacy-provider",
+            "local",
+            "--report",
+            str(report),
+        ]
+    )
+    assert result == 0
+    assert calls == []
+    assert json.loads(report.read_text())["opening_bad_quantity"] == 3
+    assert report.stat().st_mode & 0o777 == 0o600
+
+
+def test_apply_requires_reviewed_snapshot_before_any_connection(tmp_path):
+    cli = importlib.import_module("deploy.migrate_legacy.__main__")
+    with pytest.raises(SystemExit) as error:
+        cli.main(
+            [
+                "--source-id",
+                "fixture",
+                "--actor-id",
+                str(uuid4()),
+                "--files-root",
+                str(tmp_path),
+                "--legacy-provider",
+                "local",
+                "--report",
+                str(tmp_path / "report"),
+                "--apply",
+            ]
+        )
+    assert error.value.code == 2
+
+
+def production_values():
+    return {
+        "APP_ENV": "production",
+        "SHOP_RELEASE": "a" * 40,
+        "SHOP_RUNTIME_ENV_FILE": "/root/IT-shop/private/next.env",
+        "SHOP_PUBLIC_ORIGIN": "https://acceptance.example.invalid",
+        "SHOP_FRONTEND_PORT": "28088",
+        "POSTGRES_DB": "shop_next",
+        "POSTGRES_USER": "shop_next",
+        "POSTGRES_PASSWORD": "test-long-password",
+        "CONTAINER_DATABASE_URL": "postgresql+psycopg://shop_next:test-long-password@db/shop_next",
+        "OSS_REGION": "cn-hangzhou",
+        "OSS_ENDPOINT": "https://oss-cn-hangzhou.aliyuncs.com",
+        "OSS_BUCKET": "unit-test",
+        "OSS_ACCESS_KEY_ID": "fake",
+        "OSS_ACCESS_KEY_SECRET": "fake",
+        "CLOUD_IMAGES_URL": "https://function.example.invalid",
+        "CLOUD_IMAGES_SECRET": "x" * 32,
+    }
+
+
+def test_production_preflight_and_isolation():
+    assert validate(production_values()) == []
+    invalid = {
+        **production_values(),
+        "SHOP_PUBLIC_ORIGIN": "http://example.invalid",
+        "SHOP_FRONTEND_PORT": "80",
+        "POSTGRES_DB": "itshop_prod",
+        "SHOP_RELEASE": "latest",
+    }
+    assert len(validate(invalid)) >= 4
+    compose = yaml.safe_load((ROOT / "deploy/prod.compose.yml").read_text())
+    assert compose["name"] == "it-shop-next"
+    for name, service in compose["services"].items():
+        assert service["container_name"] == f"it-shop-next-{name}"
+        if name != "frontend":
+            assert not service.get("ports")
+    assert all(not network.get("external") for network in compose["networks"].values())
+    assert compose["services"]["migrate"]["profiles"] == ["migration"]
+    assert "alembic" not in str(compose["services"]["backend"]["command"])
+    assert "cloud" not in " ".join(compose["services"])
+    nginx = (ROOT / "deploy/nginx.production.conf").read_text()
+    assert "proxy_read_timeout 300s;" in nginx  # 多步云登记/识别不能被生产代理提前截断。
+
+
+def test_migration_oss_uses_v4_and_rejects_existing_mismatched_content(monkeypatch):
+    from types import SimpleNamespace
+
+    import oss2
+    from pydantic import SecretStr
+
+    recorded = {}
+
+    class Bucket:
+        def __init__(self, auth, endpoint, bucket, **kwargs):
+            recorded.update(auth=auth, region=kwargs["region"])
+
+        def put_object(self, key, data, headers):
+            recorded["headers"] = headers
+
+        def head_object(self, key):
+            return SimpleNamespace(
+                content_length=3,
+                headers={"Content-Type": "image/png", "x-oss-meta-sha256": "wrong-content"},
+            )
+
+    monkeypatch.setattr(oss2, "Bucket", Bucket)
+    storage = OSSMigrationStorage(
+        SimpleNamespace(
+            oss_region="cn-hangzhou",
+            oss_bucket="unit-test",
+            oss_endpoint="https://oss-cn-hangzhou.aliyuncs.com",
+            oss_access_key_id=SecretStr("fake-id"),
+            oss_access_key_secret=SecretStr("fake-secret"),
+        )
+    )
+    with pytest.raises(MigrationError, match="拒绝覆盖"):
+        storage.put_verified("img/fake/PN_1.png", b"abc", "image/png")
+    assert isinstance(recorded["auth"], oss2.ProviderAuthV4)
+    assert recorded["region"] == "cn-hangzhou"
+    assert recorded["headers"]["x-oss-forbid-overwrite"] == "true"
+    assert recorded["headers"]["x-oss-meta-sha256"] == hashlib.sha256(b"abc").hexdigest()
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("CLOUD_IMAGES_TIMEOUT_SECONDS", "91"),
+        ("CLOUD_BUNDLE_TIMEOUT_SECONDS", "29"),
+        ("CLOUD_BUNDLE_TIMEOUT_SECONDS", "901"),
+        ("BUNDLE_JOB_TIMEOUT_SECONDS", "59"),
+        ("BUNDLE_JOB_TIMEOUT_SECONDS", "1.5"),
+        ("VISION_MODEL_TIMEOUT_SECONDS", "46"),
+        ("RESEARCH_TIMEOUT_SECONDS", "121"),
+        ("AI_CONFIDENCE_THRESHOLD", "nan"),
+        ("AI_CONFIDENCE_THRESHOLD", "inf"),
+    ],
+)
+def test_production_preflight_rejects_bad_runtime_budget(name, value):
+    errors = validate({**production_values(), name: value})
+    assert any(name in error for error in errors)
+
+
+def test_production_zip_watermark_and_model_boundaries():
+    config = {
+        **production_values(),
+        "CLOUD_BUNDLE_TIMEOUT_SECONDS": "300",
+        "BUNDLE_JOB_TIMEOUT_SECONDS": "900",
+        "WATERMARK_TEXT": "公司名称",
+    }
+    assert validate(config) == []
+    assert any(
+        "CLOUD_BUNDLE_FONT_PATH" in error
+        for error in validate({**config, "CLOUD_BUNDLE_FONT_PATH": "/test/font.otf"})
+    )
+    assert any("四项" in error for error in validate({**config, "VISION_MODEL_PROVIDER": "glm"}))
+    assert any(
+        "原生" in error
+        for error in validate(
+            {
+                **config,
+                "SEARCH_MODEL_PROVIDER": "qwen",
+                "SEARCH_MODEL_NAME": "qwen-model",
+                "SEARCH_MODEL_API_KEY": "offline-key",
+                "SEARCH_MODEL_BASE_URL": "https://example.invalid/compatible-mode/v1",
+            }
+        )
+    )
+
+
+def test_production_template_covers_application_settings():
+    from dotenv import dotenv_values
+
+    from app.config import Settings
+
+    values = dotenv_values(ROOT / "deploy/prod.env.example", interpolate=False)
+    # 数据库URL由compose environment注入；字体只属于独立云运行端。
+    runtime_only = {"DATABASE_URL", "CLOUD_BUNDLE_FONT_PATH"}
+    assert {name.upper() for name in Settings.model_fields} - runtime_only <= values.keys()
+    assert "CLOUD_BUNDLE_FONT_PATH" not in values
+    assert (
+        "CLOUD_BUNDLE_FONT_PATH"
+        not in yaml.safe_load((ROOT / "deploy/prod.compose.yml").read_text())["x-runtime"][
+            "environment"
+        ]
+    )
