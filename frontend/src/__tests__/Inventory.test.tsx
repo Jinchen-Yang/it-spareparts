@@ -10,6 +10,7 @@ import { ApiError, adjustStock, confirmImport, exportInventory, getImport, getIm
 vi.mock("../api", async (importOriginal) => ({ ...await importOriginal<typeof import("../api")>(), getImportConfiguration: vi.fn(), listImports: vi.fn(), getImport: vi.fn(), previewImport: vi.fn(), confirmImport: vi.fn(), revertImport: vi.fn(), adjustStock: vi.fn(), exportInventory: vi.fn(), getStockLedger: vi.fn(), getPriceReference: vi.fn() }));
 const batch: ImportBatch = { id: "batch", file_name: "实物.xlsx", rows: 5, summary: [{ pn: "PN-1", grade: "bad", quantity: 5 }], status: "previewed", adapter_version: "fixture", file_sha256: "a".repeat(64), created_at: "2026-10-11T00:00:00Z", applied_at: null, reverted_at: null };
 const sku: Sku = { id: "sku", pn_id: "pn", grade: "bad", title: "", description: "", qty_on_hand: 7, stock_revision: 3, desc_status: "pending", desc_confidence: null };
+const configured = { configured: true, adapter_version: "project-recovery", message: "已支持项目回收台账，仅支持 .xlsx；维保订单号模板暂不支持。", max_file_bytes: 10 * 1024 ** 2, max_rows: 5000 };
 function view(component: React.ReactNode) { return <ConfigProvider theme={{ token: { motion: false } }}>{component}</ConfigProvider>; }
 beforeEach(() => {
   configure({ asyncUtilTimeout: 10_000 });
@@ -28,6 +29,65 @@ it("没有真实模板时停留在待样例状态，不能用隐藏文件控件�
   expect((screen.getByRole("button", { name: "选择 Excel 并预览" }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText("选择库存 Excel 文件"), { target: { files: [new File(["fake"], "test.xlsx")] } });
   expect(previewImport).not.toHaveBeenCalled();
+}, 60_000);
+it("已配置时说明回收台账口径，xlsx 上传只生成预览", async () => {
+  vi.mocked(getImportConfiguration).mockResolvedValue(configured);
+  vi.mocked(previewImport).mockResolvedValue(batch);
+  render(view(<ImportPage />));
+  await screen.findByText("已支持项目回收台账（.xlsx），可先上传预览。");
+  expect(screen.getByText(configured.message)).toBeTruthy();
+  expect(screen.getByText(/每条实物明细计 1 件，按 PN 归集/)).toBeTruthy();
+  expect(screen.getByText(/SN 空白不影响计数；「台账」工作表的汇总数量不参与计数/)).toBeTruthy();
+  expect(screen.getByText(/不会跳过错误行生成预览/)).toBeTruthy();
+  expect((screen.getByRole("button", { name: "选择 Excel 并预览" }) as HTMLButtonElement).disabled).toBe(false);
+  const input = screen.getByLabelText("选择库存 Excel 文件") as HTMLInputElement;
+  expect(input.accept).toBe(".xlsx");
+  const file = new File(["excel-binary"], "回收台账.XLSX");
+  fireEvent.change(input, { target: { files: [file] } });
+  await waitFor(() => expect(previewImport).toHaveBeenCalledExactlyOnceWith(file, expect.any(AbortSignal)));
+  await screen.findByText("+5");
+  expect(confirmImport).not.toHaveBeenCalled();
+}, 60_000);
+it.each(["回收台账.xls", "回收台账.XLS", "回收台账.xlsx.csv"])("上传前拒绝不支持的文件 %s", async (fileName) => {
+  vi.mocked(getImportConfiguration).mockResolvedValue(configured);
+  render(view(<ImportPage />));
+  await screen.findByText(configured.message);
+  fireEvent.change(screen.getByLabelText("选择库存 Excel 文件"), { target: { files: [new File(["excel-binary"], fileName)] } });
+  await screen.findByText("仅支持 .xlsx 文件；.xls 文件请先另存为 .xlsx 后再上传。");
+  expect(previewImport).not.toHaveBeenCalled();
+  expect(confirmImport).not.toHaveBeenCalled();
+}, 60_000);
+it("xlsx 内容仍由服务端校验，明细错误原样显示且允许修正后重传", async () => {
+  vi.mocked(getImportConfiguration).mockResolvedValue(configured);
+  const detail = "备件明细第 12 行缺少 PN，请修正后重新上传。";
+  vi.mocked(previewImport).mockRejectedValueOnce(new ApiError(422, detail)).mockResolvedValueOnce(batch);
+  render(view(<ImportPage />));
+  await screen.findByText(configured.message);
+  const input = screen.getByLabelText("选择库存 Excel 文件") as HTMLInputElement;
+  fireEvent.change(input, { target: { files: [new File(["invalid-excel"], "回收台账.xlsx")] } });
+  await screen.findByText(detail);
+  expect(getImport).not.toHaveBeenCalled();
+  expect(confirmImport).not.toHaveBeenCalled();
+  expect(input.value).toBe("");
+  fireEvent.change(input, { target: { files: [new File(["corrected-excel"], "回收台账.xlsx")] } });
+  await screen.findByText("+5");
+  expect(previewImport).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(detail)).toBeNull();
+  expect(confirmImport).not.toHaveBeenCalled();
+}, 60_000);
+it("退出页面后取消台账上传，旧预览不会再读取批次", async () => {
+  vi.mocked(getImportConfiguration).mockResolvedValue(configured);
+  const pending = deferred<ImportBatch>(); vi.mocked(previewImport).mockReturnValue(pending.promise);
+  const { unmount } = render(view(<ImportPage />));
+  await screen.findByText(configured.message);
+  fireEvent.change(screen.getByLabelText("选择库存 Excel 文件"), { target: { files: [new File(["excel-binary"], "回收台账.xlsx")] } });
+  await waitFor(() => expect(previewImport).toHaveBeenCalledTimes(1));
+  const signal = vi.mocked(previewImport).mock.calls[0][1];
+  const reads = vi.mocked(listImports).mock.calls.length;
+  unmount(); expect(signal?.aborted).toBe(true);
+  await act(async () => pending.resolve(batch));
+  expect(listImports).toHaveBeenCalledTimes(reads);
+  expect(getImport).not.toHaveBeenCalled();
 }, 60_000);
 it("查看预览不直接增加数量，必须明确确认整批入库", async () => {
   vi.mocked(confirmImport).mockResolvedValue({ ...batch, status: "applied" });

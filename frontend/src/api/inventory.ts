@@ -11,7 +11,7 @@ export interface PriceReference { pn: string; prices: ReferencePrice[]; referenc
 export type ExportKind = "stock" | "products" | "pending-pn";
 
 export const getImportConfiguration = endpoint(
-  { method: "GET", path: "/api/imports/config", summary: "读取 Excel 模板配置状态", pages: ["库存导入"], response: "ImportConfiguration", notes: "未收到真实模板时 configured=false，禁止提交文件，不猜测表头。" },
+  { method: "GET", path: "/api/imports/config", summary: "读取 Excel 模板配置状态", pages: ["库存导入"], response: "ImportConfiguration", notes: "默认支持项目回收台账 .xlsx 的「备件明细」；含维保订单号的模板暂不支持。停用适配器时 configured=false，禁止提交。" },
   (signal?: AbortSignal) => request<ImportConfiguration>("/api/imports/config", { signal }),
 );
 export const listImports = endpoint(
@@ -23,7 +23,7 @@ export const getImport = endpoint(
   (id: string, signal?: AbortSignal) => request<ImportBatch>(`/api/imports/${encodeURIComponent(id)}`, { signal }),
 );
 export const previewImport = endpoint(
-  { method: "POST", path: "/api/imports/preview", summary: "上传 Excel 并预览各 PN 增加数量", pages: ["库存导入"], request: "query: filename；body: 原始文件字节 application/octet-stream", response: "201，ImportBatch", notes: "最多 10 MiB、5000 个实物行；每个有效行 +1，SN 可空。相同文件 SHA256 返回 409，预览不增加库存。" },
+  { method: "POST", path: "/api/imports/preview", summary: "上传 Excel 并预览各 PN 增加数量", pages: ["库存导入"], request: "query: filename；body: 原始文件字节 application/octet-stream", response: "201，ImportBatch", notes: "仅 .xlsx 项目回收台账「备件明细」，最多 10 MiB、5000 个实物行；每行 +1，SN 可空。台账汇总不计数；非法行整批返回 422，不保留部分预览。相同文件 SHA256 返回 409，预览不增加库存。" },
   (file: File, signal?: AbortSignal) => request<ImportBatch>(`/api/imports/preview?filename=${encodeURIComponent(file.name)}`, { method: "POST", rawBody: file, signal, timeoutMs: 60_000 }),
 );
 export const confirmImport = endpoint(

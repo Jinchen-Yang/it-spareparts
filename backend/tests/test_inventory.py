@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 
 from app.inventory_schemas import NormalizedImportRow
 from app.models import SKU, ImportBatch, ImportRow, StockTxn
-from app.services.import_adapter import get_import_adapter
+from app.services.import_adapter import UnconfiguredImportAdapter, get_import_adapter
 from app.services.inventory import adjust_stock, apply_opening, confirm_import
 
 
@@ -49,7 +49,8 @@ def sku_for(client, grade="good"):
     return next(s for s in response.json()["skus"] if s["grade"] == grade)
 
 
-def test_unconfigured_excel_cannot_preview_or_write(login_client, postgres_database):
+def test_unconfigured_excel_cannot_preview_or_write(login_client, postgres_database, test_app):
+    test_app.dependency_overrides[get_import_adapter] = UnconfiguredImportAdapter
     client = login_client("staff")
     assert client.get("/api/imports/config").json()["configured"] is False
     response = client.post("/api/imports/preview?filename=sample.xlsx", content=b"anything")

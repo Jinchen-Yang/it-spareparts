@@ -53,6 +53,7 @@ export default function ImportPage() {
   async function preview(file: File) {
     if (!config?.configured || busy || upload.current || mutation.current) return;
     setNotice(null);
+    if (!/\.xlsx$/i.test(file.name)) { setNotice("仅支持 .xlsx 文件；.xls 文件请先另存为 .xlsx 后再上传。"); return; }
     if (!file.size || file.size > config.max_file_bytes) { setNotice(`文件不能为空，且不能超过 ${Math.floor(config.max_file_bytes / 1024 / 1024)} MiB。`); return; }
     const controller = new AbortController(); upload.current = controller; setBusy(true);
     try { const result = await previewImport(file, controller.signal); if (!controller.signal.aborted) { setPage(1); setAttempt((value) => value + 1); setSelectedId(result.id); } }
@@ -82,9 +83,11 @@ export default function ImportPage() {
     {notice && <Alert className="form-alert" message={notice} type="info" showIcon closable onClose={() => setNotice(null)} />}
     <Card title="Excel 导入" className="form-alert">
       {configError && <Alert className="form-alert" message={configError} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
-      {config && <Alert className="form-alert" message={config.configured ? "模板已配置，可以先上传预览。" : "等待 Excel 样例"} description={config.message} type={config.configured ? "success" : "info"} showIcon />}
+      {config && <Alert className="form-alert" message={config.configured ? "已支持项目回收台账（.xlsx），可先上传预览。" : "等待 Excel 样例"} description={config.message} type={config.configured ? "success" : "info"} showIcon />}
+      <Typography.Paragraph>读取「备件明细」工作表，每条实物明细计 1 件，按 PN 归集，并按「好/坏」列拆分。SN 空白不影响计数；「台账」工作表的汇总数量不参与计数。</Typography.Paragraph>
+      <Typography.Paragraph>明细校验未通过时会指出错误行号，请修正后重新上传；不会跳过错误行生成预览。</Typography.Paragraph>
       <Typography.Paragraph>预览列出每个 PN 的好件、坏件增加数量，确认后才入库。相同文件不能重复导入；已入库的批次可填写原因整批撤销。</Typography.Paragraph>
-      <input ref={input} type="file" accept=".xlsx,.xls" aria-label="选择库存 Excel 文件" style={{ display: "none" }} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void preview(file); }} />
+      <input ref={input} type="file" accept=".xlsx" aria-label="选择库存 Excel 文件" style={{ display: "none" }} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void preview(file); }} />
       <Button type="primary" disabled={!config?.configured || busy} loading={busy && !selectedId} onClick={() => input.current?.click()}>选择 Excel 并预览</Button>
     </Card>
     <Card title="数据导出" className="form-alert"><Space wrap>{([["stock", "库存数量"], ["products", "商品资料"], ["pending-pn", "待填与待修改 PN"]] as [ExportKind, string][]).map(([kind, label]) => <Button key={kind} disabled={exporting !== null} loading={exporting === kind} onClick={() => void download(kind)}>导出{label}</Button>)}</Space><Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>商品资料包含临时有效的主图链接；过期后请重新导出。</Typography.Paragraph></Card>
