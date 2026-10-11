@@ -1,9 +1,10 @@
 import { ApiError } from "../api/client";
 import { IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, registerImage, signUpload, uploadToOss, type UploadTicket } from "../api/images";
 import { matchUploadFilenames, type MatchedPn } from "../api/uploads";
+import { PnUploadQueue, type PnUploadItem } from "./PnUploadQueue";
 import type { SelectedFile } from "./collectFiles";
 
-export type BulkStage = "matching" | "unmatched" | "queued" | "signing" | "uploading" | "registering" | "done" | "duplicate" | "failed";
+export type BulkStage = "matching" | "unmatched" | "queued" | "signing" | "uploading" | "registering" | "done" | "duplicate" | "failed" | "paused" | "cancelled";
 
 export interface BulkUploadItem {
   id: number;
@@ -31,8 +32,26 @@ export class BulkUploadQueue {
   private nextId = 1;
   private running = false;
   private alive = true;
+  private readonly sharedIds = new Map<number, number>();
+  private unsubscribe?: () => void;
 
-  constructor(onChange: (items: BulkUploadItem[]) => void) { this.onChange = onChange; }
+  constructor(onChange: (items: BulkUploadItem[]) => void, private readonly sharedQueue?: PnUploadQueue) {
+    this.onChange = onChange;
+    this.unsubscribe = sharedQueue?.subscribe((items) => this.syncShared(items));
+  }
+
+  private syncShared(items: PnUploadItem[]) {
+    if (!this.alive) return;
+    for (const item of this.items.values()) {
+      const uploaded = items.find((entry) => entry.id === this.sharedIds.get(item.id));
+      if (!uploaded) continue;
+      item.stage = uploaded.stage === "preparing" ? "signing" : uploaded.stage;
+      item.error = uploaded.error; item.retryable = uploaded.retryable;
+      item.uploaded = uploaded.uploaded; item.restored = uploaded.restored;
+      item.failureStep = uploaded.stage === "failed" ? "upload" : undefined;
+    }
+    this.publish();
+  }
 
   add({ file, relativePath }: SelectedFile): number {
     const id = this.nextId++;
@@ -95,6 +114,8 @@ export class BulkUploadQueue {
   retry(id: number) {
     const item = this.items.get(id);
     if (!this.alive || !item || item.stage !== "failed" || !item.retryable) return;
+    const sharedId = this.sharedIds.get(id);
+    if (sharedId !== undefined && this.sharedQueue) { this.sharedQueue.retry(sharedId); return; }
     item.error = undefined;
     item.retryable = false;
     if (item.failureStep === "match") {
@@ -121,6 +142,7 @@ export class BulkUploadQueue {
   dispose() {
     this.alive = false;
     this.controller.abort();
+    this.unsubscribe?.();
     for (const item of this.items.values()) this.releasePreview(item);
     this.files.clear();
     this.tickets.clear();
@@ -145,7 +167,13 @@ export class BulkUploadQueue {
     item.error = undefined;
     item.failureStep = undefined;
     item.retryable = false;
-    this.pending.push(item.id);
+    if (this.sharedQueue) {
+      const file = this.files.get(item.id);
+      if (!file) return;
+      const [sharedId] = this.sharedQueue.add(pn, [{ file, relativePath: item.relativePath }]);
+      this.sharedIds.set(item.id, sharedId); this.files.delete(item.id);
+      this.syncShared(this.sharedQueue.snapshot());
+    } else this.pending.push(item.id);
   }
 
   private publish() {
@@ -153,7 +181,7 @@ export class BulkUploadQueue {
   }
 
   private async process() {
-    if (this.running || !this.alive) return;
+    if (this.sharedQueue || this.running || !this.alive) return;
     this.running = true;
     try {
       while (this.pending.length && this.alive) {

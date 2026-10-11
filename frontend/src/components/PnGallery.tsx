@@ -175,7 +175,7 @@ export default function PnGallery({ pn, onPnChange, grade: selectedGrade, onGrad
     </DndContext>
     <div className="gallery-upload">
       {grade === "bad" && <Checkbox className="defect-upload-choice" checked={uploadDefect} disabled={uploading} onChange={(event) => setUploadDefect(event.target.checked)}>本次上传为坏件瑕疵图</Checkbox>}
-      <ImageUploader key={pn.id} pnId={pn.id} isDefect={grade === "bad" && uploadDefect} disabled={mutating} onRegistered={registered} onBusyChange={setUploading} />
+      <ImageUploader key={pn.id} pnId={pn.id} pn={pn} isDefect={grade === "bad" && uploadDefect} disabled={mutating} onRegistered={registered} onBusyChange={setUploading} />
     </div>
     <div className="candidate-section"><Typography.Title level={3} className="section-title">候选图（{visibleCandidates.length}）</Typography.Title><Typography.Paragraph type="secondary">选中的候选图会追加到图集。</Typography.Paragraph>{visibleCandidates.length ? <ul className="gallery-grid" aria-label="候选图片">{visibleCandidates.map((image, index) => card(image, index, true))}</ul> : <Typography.Text type="secondary">暂无候选图</Typography.Text>}</div>
     <Modal title="查看原图" open={!!preview} footer={null} width={900} destroyOnHidden onCancel={() => setPreview(null)}>

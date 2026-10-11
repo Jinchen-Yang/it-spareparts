@@ -21,6 +21,7 @@ from app.models import (
     Image,
     ImportRow,
     PnMergeReservation,
+    ResumableUpload,
     StockTxn,
     UploadIntent,
     UploadSession,
@@ -87,6 +88,12 @@ def _active_work(database: Session, ids) -> bool:
                     UploadSession.target_pn_id.in_(ids),
                     UploadSession.consumed_image_id.is_(None),
                     UploadSession.expires_at > now_utc(),
+                    ~select(ResumableUpload.upload_id)
+                    .where(
+                        ResumableUpload.upload_id == UploadSession.id,
+                        ResumableUpload.status.in_(["cancelled", "expired", "cancelling"]),
+                    )
+                    .exists(),
                 )
                 .limit(1)
             ),

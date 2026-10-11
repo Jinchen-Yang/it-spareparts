@@ -68,6 +68,34 @@ class UploadSignResponse(BaseModel):
     max_bytes: int = MAX_UPLOAD_BYTES
 
 
+class ResumableUploadInput(UploadSignInput):
+    client_request_id: UUID
+
+
+class UploadedPart(BaseModel):
+    part_number: int
+    etag: str
+    size_bytes: int
+
+
+class ResumableUploadResponse(BaseModel):
+    upload_id: UUID
+    status: Literal["uploading", "completing", "completed", "cancelled", "expired"]
+    part_size: int
+    parts: list[UploadedPart]
+    expires_at: datetime
+    bytes: int
+    filename: str
+    content_type: ImageMime
+    pn_id: UUID | None
+
+
+class UploadPartSignResponse(BaseModel):
+    url: str
+    headers: dict[str, str]
+    expires_at: datetime
+
+
 class RegisterImageInput(StrictInput):
     upload_id: UUID
     pn_id: UUID

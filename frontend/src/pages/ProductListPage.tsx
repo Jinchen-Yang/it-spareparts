@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, Checkbox, Empty, Form, Input, Modal, Pagination, Radio, Select, Space, Spin, Tag, Typography } from "antd";
 import { PlusOutlined, SearchOutlined } from "@ant-design/icons";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -8,12 +8,14 @@ import { categoryLabel, shortSpecs } from "../components/productValues";
 import PnStatus, { fillStatusLabels } from "../components/PnStatus";
 import RequestError from "../components/RequestError";
 import ImageThumbnail from "../components/ImageThumbnail";
-import PnDropUpload, { PnUploadStrip, type UploadActions } from "../components/PnDropUpload";
-import { isUploading, PnUploadQueue, type PnUploadItem } from "../uploads/PnUploadQueue";
+import PnDropUpload, { type UploadActions } from "../components/PnDropUpload";
+import { UploadBoundary, useUploads } from "../uploads/GlobalUploadProvider";
 
 type Filters = { q?: string; category?: string; fill_status?: FillStatus; missing_image?: boolean };
 
-export default function ProductListPage({ mobile = false }: { mobile?: boolean }) {
+export default function ProductListPage(props: { mobile?: boolean }) { return <UploadBoundary><ProductListContent {...props} /></UploadBoundary>; }
+
+function ProductListContent({ mobile = false }: { mobile?: boolean }) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const grade = params.get("grade") === "bad" ? "bad" : "good";
@@ -27,31 +29,19 @@ export default function ProductListPage({ mobile = false }: { mobile?: boolean }
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  const [uploads, setUploads] = useState<PnUploadItem[]>([]);
+  const { queue: uploadQueue, items: uploads } = useUploads();
   const [thumbnailWaiting, setThumbnailWaiting] = useState(false);
   const [thumbnailAttempt, setThumbnailAttempt] = useState(0);
-  const uploadQueue = useRef<PnUploadQueue | null>(null);
-  const hasUnfinishedUploads = uploads.some((item) => isUploading(item) || (item.stage === "failed" && item.retryable));
-  const pendingThumbnails = Array.from(new Set(uploads.filter((item) => item.image?.thumbnail_status === "pending").map((item) => item.pn.id))).sort().join(",");
+  const pendingThumbnails = Array.from(new Set(uploads.filter((item) => item.image?.thumbnail_status === "pending" && data?.items.some((pn) => pn.id === item.pn.id)).map((item) => item.pn.id))).sort().join(",");
   const uploadActions: UploadActions = {
-    retry: (id) => uploadQueue.current?.retry(id), cancel: (id) => uploadQueue.current?.cancel(id),
-    remove: (id) => uploadQueue.current?.remove(id), previewLoaded: (id) => uploadQueue.current?.previewLoaded(id),
+    pause: (id) => uploadQueue?.pause(id), resume: (id) => uploadQueue?.resume(id),
+    retry: (id) => uploadQueue?.retry(id), cancel: (id) => uploadQueue?.cancel(id),
+    remove: (id) => uploadQueue?.remove(id), previewLoaded: (id) => uploadQueue?.previewLoaded(id),
   };
 
-  useEffect(() => {
-    const queue = new PnUploadQueue(setUploads, (pn, result) => {
-      setData((previous) => previous && ({ ...previous, items: previous.items.map((item) => item.id === pn.id ? { ...item, has_image: true, main_image: item.main_image || result.image } : item) }));
-    });
-    uploadQueue.current = queue;
-    return () => { queue.dispose(); if (uploadQueue.current === queue) uploadQueue.current = null; };
-  }, []);
-
-  useEffect(() => {
-    if (!hasUnfinishedUploads) return;
-    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [hasUnfinishedUploads]);
+  useEffect(() => uploadQueue?.subscribeRegistered((pn, result) => {
+    setData((previous) => previous && ({ ...previous, items: previous.items.map((item) => item.id === pn.id ? { ...item, has_image: true, main_image: item.main_image || result.image } : item) }));
+  }), [uploadQueue]);
 
   useEffect(() => {
     setThumbnailWaiting(false);
@@ -67,7 +57,7 @@ export default function ProductListPage({ mobile = false }: { mobile?: boolean }
         try {
           const pn = await getPn(id, controller.signal);
           if (!controller.signal.aborted) {
-            uploadQueue.current?.refreshImages(id, pn.images || []);
+            uploadQueue?.refreshImages(id, pn.images || []);
             setData((previous) => previous && ({ ...previous, items: previous.items.map((item) => item.id === id ? pn : item) }));
           }
         } catch { /* 原图已成功归档，查询暂时失败时继续显示本地预览。 */ }
@@ -79,7 +69,7 @@ export default function ProductListPage({ mobile = false }: { mobile?: boolean }
     }
     timer = setTimeout(() => void refresh(), 3_000);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [pendingThumbnails, thumbnailAttempt]);
+  }, [pendingThumbnails, thumbnailAttempt, uploadQueue]);
 
   const query = useMemo<PnQuery>(() => {
     const status = params.get("fill_status");
@@ -155,7 +145,6 @@ export default function ProductListPage({ mobile = false }: { mobile?: boolean }
         </Form>
       </Card>
       <div className="pn-upload-guidance"><span>JPEG、PNG、WebP · 单张不超过 20 MB · 每次最多 10 张，可分次追加</span>{!mobile && <Link to="/upload">混合文件按名称归类</Link>}</div>
-      {hasUnfinishedUploads && <Alert className="form-alert" type="info" showIcon message="照片正在本页处理，筛选和翻页不影响上传。离开本页后，未完成的照片需要重新选择。" />}
       {thumbnailWaiting && <Alert className="form-alert" type="info" showIcon message="图片已经归档，部分缩略图仍在处理中。" action={<Button size="small" onClick={() => setThumbnailAttempt((value) => value + 1)}>刷新缩略图状态</Button>} />}
       {error && <RequestError message={error} retry={() => setAttempt((value) => value + 1)} />}
       <div aria-busy={loading} className="product-results">
@@ -170,7 +159,7 @@ export default function ProductListPage({ mobile = false }: { mobile?: boolean }
                 {!mobile && <div className="product-list-columns" aria-hidden="true"><span>商品 PN / 描述</span><span>品类</span><span>补全状态</span><span>好件库存</span><span>坏件库存</span></div>}
                 <ul>
                   {data.items.map((pn) => (
-                    <PnDropUpload key={pn.id} pn={pn} enabled={pn.catalog_active !== false} mobile={mobile} items={uploads.filter((item) => item.pn.id === pn.id)} actions={uploadActions} add={(target, files) => uploadQueue.current?.add(target, files)}>
+                    <PnDropUpload key={pn.id} pn={pn} enabled={pn.catalog_active !== false} mobile={mobile} items={uploads.filter((item) => item.pn.id === pn.id).slice(-10)} actions={uploadActions} add={(target, files) => uploadQueue?.add(target, files)}>
                       <div className="product-row">
                         <div className="product-identity"><div className="product-thumbnail"><ImageThumbnail image={pn.main_image} alt={`${pn.pn_display} 通用主图`} emptyLabel={pn.has_image ? "暂无通用图" : "暂无图片"} /></div><div className="product-identity-text"><Link to={`${productPath}/${pn.id}${mobile ? `?grade=${grade}` : ""}`} className="pn-text" aria-label={`查看 ${pn.pn_display}`} draggable={false}><strong>{pn.pn_display}</strong></Link><span className="product-summary">{pn.display_summary || pn.summary || "描述待补充"}</span><span>{[pn.brand || "品牌待填", shortSpecs(pn.specs)].filter(Boolean).join(" · ")}</span>{!!pn.ordered_pns?.length && <span className="product-ordered-pns">下单 PN：{pn.ordered_pns.join("、")}</span>}{!!pn.matched_ordered_pns?.length && <span>匹配下单 PN：{pn.matched_ordered_pns.join("、")}</span>}</div></div>
                         <span className="product-category">{[pn.category_major, pn.category_minor].map(categoryLabel).filter(Boolean).join(" / ") || "品类待填"}</span>
@@ -187,7 +176,6 @@ export default function ProductListPage({ mobile = false }: { mobile?: boolean }
           </>
         )}
       </div>
-      {uploads.some((item) => !data?.items.some((pn) => pn.id === item.pn.id)) && <Card className="pn-offscreen-uploads" title="其他 PN 的本次上传"><p className="sub">筛选或翻页后，上传仍继续进行。</p>{Array.from(new Map(uploads.filter((item) => !data?.items.some((pn) => pn.id === item.pn.id)).map((item) => [item.pn.id, item.pn])).values()).map((pn) => <section key={pn.id} aria-label={`${pn.pn_display} 上传进度`}><h3 className="pn-text">{pn.pn_display}</h3><PnUploadStrip items={uploads.filter((item) => item.pn.id === pn.id)} actions={uploadActions} /></section>)}</Card>}
       <Modal title="新建 PN" open={creating} onCancel={() => { setCreating(false); createForm.resetFields(); }} footer={null} destroyOnHidden closable={!saving} maskClosable={!saving}>
         <Typography.Paragraph type="secondary">请确认 PN 编号。新建后标记为「待填」，好件与坏件的初始库存均为 0。</Typography.Paragraph>
         {createError && <Alert type="error" showIcon message={createError} className="form-alert" />}

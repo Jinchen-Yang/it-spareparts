@@ -3,11 +3,13 @@ import { Button, Space } from "antd";
 import { UploadOutlined } from "@ant-design/icons";
 import type { MatchedPn } from "../api/uploads";
 import { collectDroppedFiles, type SelectedFile } from "../uploads/collectFiles";
-import { canCancelUpload, isUploading, type PnUploadItem } from "../uploads/PnUploadQueue";
+import { canCancelUpload, canPauseUpload, isUploading, type PnUploadItem } from "../uploads/PnUploadQueue";
 import { IMAGE_SELECTION_LIMIT_MESSAGE, MAX_IMAGES_PER_SELECTION } from "../uploads/uploadLimits";
 
 export interface UploadActions {
   retry: (id: number) => void;
+  pause?: (id: number) => void;
+  resume?: (id: number) => void;
   cancel: (id: number) => void;
   remove: (id: number) => void;
   previewLoaded: (id: number) => void;
@@ -16,6 +18,8 @@ export interface UploadActions {
 function statusLabel(item: PnUploadItem) {
   switch (item.stage) {
     case "queued": return item.uploaded ? "等待确认" : "等待上传";
+    case "preparing": return "处理照片中";
+    case "paused": return "已暂停";
     case "signing": return "准备上传";
     case "uploading": return `上传中 ${item.progress}%`;
     case "registering": return "已上传，正在确认归档";
@@ -42,8 +46,10 @@ export function PnUploadStrip({ items, actions }: { items: PnUploadItem[]; actio
     {item.error && <span className="pn-upload-error" role="alert">{item.error}</span>}
     <Space size={4} wrap>
       {item.stage === "failed" && item.retryable && <Button size="small" onClick={() => actions.retry(item.id)} aria-label={`重试 ${item.pn.pn_display} ${item.name}`}>重试</Button>}
+      {canPauseUpload(item) && actions.pause && <Button size="small" onClick={() => actions.pause?.(item.id)}>暂停</Button>}
+      {item.stage === "paused" && actions.resume && <Button size="small" onClick={() => actions.resume?.(item.id)}>继续</Button>}
       {canCancelUpload(item) && <Button size="small" onClick={() => actions.cancel(item.id)} aria-label={`取消 ${item.pn.pn_display} ${item.name}`}>取消</Button>}
-      {!isUploading(item) && <Button size="small" type="text" onClick={() => actions.remove(item.id)} aria-label={`收起 ${item.pn.pn_display} ${item.name}`}>收起</Button>}
+      {!isUploading(item) && item.stage !== "paused" && <Button size="small" type="text" onClick={() => actions.remove(item.id)} aria-label={`收起 ${item.pn.pn_display} ${item.name}`}>收起</Button>}
     </Space>
   </li>)}</ul>;
 }

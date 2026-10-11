@@ -90,6 +90,21 @@ def test_manual_summary_and_explicit_clear_are_preserved_in_display(summary):
     assert "32核" in catalog_search_text(pn)  # 其他有效参数依旧可以独立检索。
 
 
+def test_search_projection_is_stable_across_json_key_orders():
+    pn = product(
+        pn_norm="DEMO",
+        pn_display="DEMO",
+        ordered_pns=[],
+        excel_descriptions=[],
+        specs={"容量": {"value": 64, "unit": "GB"}, "接口": "SAS"},
+    )
+    refresh_search_text(pn)
+    original = pn.search_text
+    pn.specs = {"接口": "SAS", "容量": {"unit": "GB", "value": 64}}
+    refresh_search_text(pn)
+    assert pn.search_text == original
+
+
 def test_chinese_search_includes_unit_objects_and_compact_capacity():
     pn = product(
         summary="中文原始描述",

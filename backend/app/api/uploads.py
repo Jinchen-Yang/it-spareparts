@@ -1,26 +1,60 @@
 """浏览器只获得临时对象的直传凭证，最终图库 key 仅由服务端写入。"""
 
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from sqlalchemy import select
 
 from app.auth import AuthDep, SessionDep
 from app.image_schemas import (
     FilenameMatch,
     MatchedPn,
+    ResumableUploadInput,
+    ResumableUploadResponse,
     UploadMatchInput,
     UploadMatchResponse,
+    UploadPartSignResponse,
     UploadSignInput,
     UploadSignResponse,
 )
 from app.models import PN, UploadSession, now_utc
+from app.services import resumable
 from app.services.alias_guard import lock_writable_pns, resolve_pn
 from app.services.gallery import StorageDep
 from app.services.pn import pn_from_filename
 
 router = APIRouter(prefix="/uploads", tags=["图片上传"])
+
+
+@router.post("/resumable", response_model=ResumableUploadResponse)
+def initialize_resumable(
+    payload: ResumableUploadInput, database: SessionDep, auth: AuthDep, storage: StorageDep
+):
+    return resumable.initialize(database, auth.user.id, payload, storage)
+
+
+@router.get("/{upload_id}/resumable", response_model=ResumableUploadResponse)
+def resumable_status(upload_id: UUID, database: SessionDep, auth: AuthDep, storage: StorageDep):
+    return resumable.status(database, upload_id, auth.user.id, storage)
+
+
+@router.post("/{upload_id}/parts/{number}/sign", response_model=UploadPartSignResponse)
+def sign_resumable_part(
+    upload_id: UUID, number: int, database: SessionDep, auth: AuthDep, storage: StorageDep
+):
+    return resumable.sign_part(database, upload_id, auth.user.id, number, storage)
+
+
+@router.post("/{upload_id}/complete", response_model=ResumableUploadResponse)
+def complete_resumable(upload_id: UUID, database: SessionDep, auth: AuthDep, storage: StorageDep):
+    return resumable.complete(database, upload_id, auth.user.id, storage)
+
+
+@router.delete("/{upload_id}/resumable", status_code=204)
+def cancel_resumable(upload_id: UUID, database: SessionDep, auth: AuthDep, storage: StorageDep):
+    resumable.cancel(database, upload_id, auth.user.id, storage)
+    return Response(status_code=204)
 
 
 @router.post("/match", response_model=UploadMatchResponse)

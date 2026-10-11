@@ -4,6 +4,7 @@ import { FolderOpenOutlined, InboxOutlined, UploadOutlined } from "@ant-design/i
 import { Link } from "react-router-dom";
 import { listPn } from "../api";
 import type { MatchedPn } from "../api/uploads";
+import { UploadBoundary, useUploads } from "../uploads/GlobalUploadProvider";
 import { BulkUploadQueue, type BulkUploadItem } from "../uploads/BulkUploadQueue";
 import { collectDroppedFiles, collectSelectedFiles, type CollectionIssue, type CollectionOptions, type CollectionSummary } from "../uploads/collectFiles";
 
@@ -17,6 +18,8 @@ function statusLabel(item: BulkUploadItem): string {
     case "signing": return "1/3 准备上传";
     case "uploading": return "2/3 直传图片";
     case "registering": return "3/3 登记到 PN";
+    case "paused": return "已暂停，请在全局面板继续";
+    case "cancelled": return "已取消";
     case "done": return item.restored ? "完成，已恢复图片" : "上传完成";
     case "duplicate": return "重复，此 PN 已有同图";
     case "failed": return item.failureStep === "match" ? "匹配失败，待重试" : item.uploaded ? "登记失败" : "上传失败";
@@ -25,7 +28,10 @@ function statusLabel(item: BulkUploadItem): string {
 
 function canClassify(item: BulkUploadItem) { return item.stage === "unmatched" || (item.stage === "failed" && item.failureStep === "match"); }
 
-export default function BulkUploadPage() {
+export default function BulkUploadPage() { return <UploadBoundary><BulkUploadContent /></UploadBoundary>; }
+
+function BulkUploadContent() {
+  const { queue: globalQueue } = useUploads();
   const [items, setItems] = useState<BulkUploadItem[]>([]);
   const [collecting, setCollecting] = useState(false);
   const [issues, setIssues] = useState<CollectionIssue[]>([]);
@@ -49,7 +55,8 @@ export default function BulkUploadPage() {
 
   useEffect(() => {
     alive.current = true;
-    queue.current = new BulkUploadQueue(setItems);
+    if (!globalQueue) return;
+    queue.current = new BulkUploadQueue(setItems, globalQueue);
     return () => {
       alive.current = false;
       collectionController.current?.abort();
@@ -59,7 +66,7 @@ export default function BulkUploadPage() {
       if (fileInput.current) fileInput.current.value = "";
       if (folderInput.current) folderInput.current.value = "";
     };
-  }, []);
+  }, [globalQueue]);
 
   const unclassified = items.filter(canClassify);
   const unclassifiedIds = unclassified.map((item) => item.id);
@@ -154,7 +161,7 @@ export default function BulkUploadPage() {
       </div>
       <input ref={fileInput} type="file" multiple accept="image/jpeg,image/png,image/webp" aria-label="选择批量图片" hidden onChange={(event) => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ""; void collect((options) => collectSelectedFiles(files, options)); }} />
       <input ref={folderInput} type="file" multiple {...{ webkitdirectory: "" }} aria-label="选择图片文件夹" hidden onChange={(event) => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ""; void collect((options) => collectSelectedFiles(files, options)); }} />
-      <Typography.Paragraph className="bulk-local-note" type="secondary">待归类和未完成的文件仅保留在本页，离开后需重新选择。已经上传完成的图片会保存在对应 PN 图集中。</Typography.Paragraph>
+      <Typography.Paragraph className="bulk-local-note" type="secondary">待归类文件仅保留在本页；确认 PN 后进入全局上传队列，切换页面仍继续，可在右下角暂停、继续或重试。</Typography.Paragraph>
     </Card>
     {notice && <Alert className="bulk-notice" type="info" showIcon message={notice} closable onClose={() => setNotice(null)} />}
     {issues.length > 0 && <Alert className="bulk-notice" type="warning" showIcon message="部分文件未能读取，其余文件继续处理" description={<ul className="collection-issues">{issues.map((issue, index) => <li key={index}>{issue.relativePath}：{issue.message}</li>)}</ul>} />}

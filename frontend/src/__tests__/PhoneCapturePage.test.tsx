@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { webcrypto } from "node:crypto";
+import type { ResumableSession } from "../api/resumable";
 import { cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import { ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
@@ -61,6 +63,12 @@ function choosePhoto(label: string, name: string) {
 beforeEach(() => {
   configure({ asyncUtilTimeout: 10_000 });
   setCsrfToken("offline-phone-csrf");
+  vi.stubGlobal("crypto", webcrypto);
+  Object.defineProperty(File.prototype, "arrayBuffer", { configurable: true, value: function () {
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader(); reader.onload = () => resolve(reader.result as ArrayBuffer); reader.onerror = reject; reader.readAsArrayBuffer(this);
+    });
+  } });
   vi.mocked(compressPhonePhoto).mockClear();
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
     matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(),
@@ -87,9 +95,39 @@ describe("手机拍照建档页面", () => {
   it("核对已有 PN 后才登记贴码照，单张相机输入可连续拍两面，拍另一个 PN 清除旧确认", async () => {
     let signed = 0;
     const registrations: RegistrationInput[] = [];
+    const sessions = new Map<string, ResumableSession>();
+    const sentParts: { id: string; bytes: number }[] = [];
+    class MultipartXhr {
+      url = ""; status = 200; responseURL = ""; withCredentials = true; timeout = 0;
+      upload: { onprogress?: (value: { loaded: number }) => void } = {};
+      onload?: () => void; onerror?: () => void; onabort?: () => void; ontimeout?: () => void;
+      open(_method: string, url: string) { this.url = url; }
+      setRequestHeader() {}
+      abort() { this.onabort?.(); }
+      send(body: Blob) {
+        const url = new URL(this.url); const id = url.pathname.slice(1); const part = Number(url.searchParams.get("partNumber"));
+        expect(this.withCredentials).toBe(false);
+        sentParts.push({ id, bytes: body.size });
+        sessions.get(id)!.parts.push({ part_number: part, etag: `etag-${part}`, size_bytes: body.size });
+        queueMicrotask(() => { this.upload.onprogress?.({ loaded: body.size }); this.onload?.(); });
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", MultipartXhr);
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
       if (path === "/api/uploads/sign" && init?.method === "POST") return json(uploadTicket(++signed));
+      if (path === "/api/uploads/resumable" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)); const id = `phone-upload-${++signed}`;
+        const session: ResumableSession = { upload_id: id, status: "uploading", part_size: 1024 * 1024, parts: [], expires_at: "2099-01-01T00:00:00Z", bytes: body.bytes, filename: body.filename, content_type: body.content_type, pn_id: body.pn_id };
+        sessions.set(id, session); return json(session);
+      }
+      const multipart = path.match(/^\/api\/uploads\/(phone-upload-\d+)\/(resumable|complete|parts\/(\d+)\/sign)$/);
+      if (multipart) {
+        const [, id, action, part] = multipart; const session = sessions.get(id)!;
+        if (part) return json({ url: `https://multipart.invalid/${id}?partNumber=${part}`, headers: { "Content-Type": "application/octet-stream" }, expires_at: "2099-01-01T00:00:00Z" });
+        if (action === "complete") session.status = "completed";
+        return json(session);
+      }
       if (path.startsWith("https://uploads.invalid/") && init?.method === "POST") return new Response(null, { status: 204 });
       if (path === "/api/recognize" && init?.method === "POST") return json({ candidates: [{ raw_pn: "H3C-PN-001", pn_norm: "H3C-PN-001", confidence: 0.98, pn: existingPn }] });
       if (path === "/api/pn/pn-existing" && init?.method === "GET") return json(existingPn);
@@ -133,11 +171,13 @@ describe("手机拍照建档页面", () => {
       { upload_id: "phone-upload-2", pn_id: "pn-existing", source: "phone" },
       { upload_id: "phone-upload-3", pn_id: "pn-existing", source: "phone" },
     ]);
-    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/uploads/sign")).toHaveLength(3);
-    expect(fetchMock.mock.calls.filter(([path]) => String(path).startsWith("https://uploads.invalid/"))).toHaveLength(3);
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/uploads/sign")).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/uploads/resumable")).toHaveLength(2);
+    expect(sentParts.map(({ id }) => id)).toEqual(["phone-upload-2", "phone-upload-3"]);
+    expect(fetchMock.mock.calls.filter(([path]) => String(path).startsWith("https://uploads.invalid/"))).toHaveLength(1);
     expect(fetchMock.mock.calls.filter(([path]) => path === "/api/recognize")).toHaveLength(1);
     expect(compressPhonePhoto).toHaveBeenCalledTimes(3);
-    for (const [path, init] of fetchMock.mock.calls.filter(([path]) => path === "/api/images" || path === "/api/uploads/sign")) {
+    for (const [path, init] of fetchMock.mock.calls.filter(([path]) => path === "/api/images" || path === "/api/uploads/sign" || path === "/api/uploads/resumable")) {
       expect(new Headers(init?.headers).get("X-CSRF-Token"), String(path)).toBe("offline-phone-csrf");
     }
 

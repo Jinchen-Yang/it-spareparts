@@ -159,7 +159,7 @@ def refresh_catalog(session: Session, pn: PN) -> None:
     }
     selected, sources = {}, {}
     keys = set(CATALOG_FIELDS) | set(existing) | set(manual) | set(upstream) | set(excel) | set(ai)
-    for key in keys:
+    for key in sorted(keys):
         candidates = (
             ("manual", manual),
             ("itsp", upstream),
@@ -202,7 +202,15 @@ def refresh_search_text(pn: PN) -> None:
     """只纳入商品白名单，原始工作簿及人员、合同、来源附记不进入检索。"""
     fragments = [pn.pn_display, pn.pn_norm, *(pn.ordered_pns or [])]
     fragments.extend(str(getattr(pn, key) or "") for key in CATALOG_FIELDS)
-    fragments.extend(f"{key} {value}" for key, value in (pn.specs or {}).items())
+    fragments.extend(
+        f"{key} "
+        + (
+            json.dumps(value, ensure_ascii=False, sort_keys=True)
+            if isinstance(value, (dict, list))
+            else str(value)
+        )
+        for key, value in sorted((pn.specs or {}).items())
+    )
     fragments.append(catalog_search_text(pn))
     fragments.extend(item["description"] for item in (pn.excel_descriptions or []))
     pn.search_text = " ".join(fragments)

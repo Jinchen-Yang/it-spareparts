@@ -7,9 +7,14 @@ import ImageUploader from "../components/ImageUploader";
 import { categoryLabel, shortSpecs } from "../components/productValues";
 import { compressPhonePhoto } from "../capture/compressPhonePhoto";
 import { usePhoneCapture } from "../capture/usePhoneCapture";
+import { UploadBoundary, useUploads } from "../uploads/GlobalUploadProvider";
 
 export default function PhoneCapturePage() {
-  const capture = usePhoneCapture();
+  return <UploadBoundary><PhoneCaptureContent /></UploadBoundary>;
+}
+function PhoneCaptureContent() {
+  const { queue } = useUploads();
+  const capture = usePhoneCapture({ acquireUploadSlot: (signal) => queue ? queue.acquireUploadSlot(signal) : Promise.reject(new Error("上传队列正在准备，请重试。")) });
   const [manualPn, setManualPn] = useState("");
   const [appendBusy, setAppendBusy] = useState(false);
   const [appendCount, setAppendCount] = useState(0);
@@ -35,7 +40,7 @@ export default function PhoneCapturePage() {
     {capture.phase === "complete" && capture.selected ? <>
       <Card title="正在拍摄这个 PN" className="capture-current-pn"><Typography.Title level={2} className="pn-text">{capture.selected.pn_display}</Typography.Title><Typography.Paragraph>{[capture.selected.brand, categoryLabel(capture.selected.category_major), categoryLabel(capture.selected.category_minor)].filter(Boolean).join(" · ") || "产品资料待补全"}</Typography.Paragraph><Link to={`/pn/${capture.selected.id}`}>查看 PN 图集</Link></Card>
       <Card title="继续拍其他面" className="capture-next-card"><Typography.Paragraph type="secondary">正面、背面、接口等照片都会追加到上方 PN。切换零件前请点「拍另一个 PN」。</Typography.Paragraph>
-        <ImageUploader key={capture.selected.id} pnId={capture.selected.id} source="phone" prepareFile={compressPhonePhoto} camera onBusyChange={setAppendBusy} onRegistered={() => setAppendCount((value) => value + 1)} />
+        <ImageUploader key={capture.selected.id} pnId={capture.selected.id} pn={capture.selected} source="phone" prepareFile={compressPhonePhoto} camera onBusyChange={setAppendBusy} onRegistered={() => setAppendCount((value) => value + 1)} />
         {!!appendCount && <Typography.Paragraph className="capture-count" aria-live="polite">已完成 {appendCount} 次追加。</Typography.Paragraph>}
       </Card>
       <Button size="large" block disabled={appendBusy} onClick={takeAnotherPn}>拍另一个 PN</Button>

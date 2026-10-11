@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 47 个接口，涉及 11 个页面。
+共 52 个接口，涉及 12 个页面。
 
 ## 按接口
 
@@ -13,6 +13,11 @@
 | PATCH | `/api/images/{id}` | 排序、选择通用主图、标记瑕疵或移入图集 | { expected_revision, sort_order?, is_defect?, status?: gallery } | ImageUpdateResult { image, gallery_revision } | sort_order 是含瑕疵图的完整图库的零起始位置；非瑕疵图移到 0 即通用主图。候选图转入时只传 status。409 后重新读取 PN 详情，不自动重放修改。 | PN 详情 |
 | DELETE | `/api/images/{id}` | 软删除 PN 图片或候选图 | header If-Match: "&lt;gallery_revision&gt;" | 204，无响应体；ETag 为新版本 | 缺失版本为 428，版本冲突为 409；前端成功或冲突后刷新 PN 详情。 | PN 详情 |
 | POST | `/api/uploads/match` | 批量按图片文件名精确匹配已有 PN | { filenames: string[] }，1–200 个不含目录的文件名 | { items: [{ filename, raw_pn, pn_norm, pn: { id, pn_display, pn_norm, brand, category_major } \| null }] } | 保留输入顺序与重复文件名；仅去最后一个图片扩展名，再按 PN 规则归一并整值匹配。不拆编号或固件后缀，不按目录归类，不自动新建 PN。 | 批量上传 |
+| POST | `/api/uploads/resumable` | 幂等创建图片分片上传会话 | { client_request_id, filename, bytes, content_type, pn_id? } | ResumableSession { upload_id, status, part_size, parts, expires_at, bytes, filename, content_type, pn_id } | 相同 client_request_id 和内容元数据返回同一会话；每片 1 MiB，图片最多 20 MiB。原图分片直传 OSS。 | 全局上传队列 |
+| GET | `/api/uploads/{id}/resumable` | 核对 OSS 已上传分片与会话状态 | — | ResumableSession，parts 来自 OSS ListParts | 暂停后恢复以服务端分片列表为准，仅续传缺片；失效会话需要明确重新上传。 | 全局上传队列 |
+| POST | `/api/uploads/{id}/parts/{number}/sign` | 签发单片 OSS PUT 地址 | — | { url, headers, expires_at } | 签名绑定分片序号和大小；过期重签前先核对 OSS 已完成片，不携带应用 cookie 或 CSRF。 | 全局上传队列 |
+| POST | `/api/uploads/{id}/complete` | 幂等合并 OSS 图片分片 | — | ResumableSession | 无请求体；服务端核对真实分片后合并。结果未知时查询会话并以原 upload_id 重试，不重传整图。 | 全局上传队列 |
+| DELETE | `/api/uploads/{id}/resumable` | 取消分片会话并清理未完成分片 | — | 204，无响应体 | 仅明确取消时调用；暂停只 abort 当前请求，不删除已上传分片。 | 全局上传队列 |
 | POST | `/api/recognize` | 识别已临时上传的贴码照片中的 PN 候选 | { upload_id } | { candidates: [{ raw_pn, pn_norm, confidence, pn: MatchedPn \| null }] } | 最多 10 条，归一去重、已有 PN 优先；不消费票据、不自动新建或登记。识别失败可手动输入 PN，过期需重新上传。含云端图片校验，前端最长等待 240 秒，离开页面中断。 | 手机拍照建档 |
 | GET | `/api/pn/{id}/bundle` | 读取当前好坏件的图片导出数量、资源限制与水印可用性 | query: grade=good\|bad | BundleOptions { pn_id, grade, gallery_revision, image_count, total_bytes, watermark_available, limits } | 数量限制只针对一次任务，不限制图库总张数。好件不含瑕疵，坏件含瑕疵；不导出候选或已删除图片。 | 手机商品 |
 | POST | `/api/pn/{id}/bundle` | 创建图片 ZIP 导出任务 | { grade, expected_revision, watermark, image_ids?: UUID[] } | 202，ImageBundle | 省略 image_ids 表示该视图全部图片；可选子集分批导出。409 需刷新图集后重新选择。水印仅作用于导出副本，默认关闭。 | 手机商品 |
@@ -106,6 +111,14 @@
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
 - `POST /api/pn` — 确认新建 PN
 - `GET /api/pn/lookup` — 按完整 PN 精确查找已有资料
+
+### 全局上传队列
+
+- `POST /api/uploads/resumable` — 幂等创建图片分片上传会话
+- `GET /api/uploads/{id}/resumable` — 核对 OSS 已上传分片与会话状态
+- `POST /api/uploads/{id}/parts/{number}/sign` — 签发单片 OSS PUT 地址
+- `POST /api/uploads/{id}/complete` — 幂等合并 OSS 图片分片
+- `DELETE /api/uploads/{id}/resumable` — 取消分片会话并清理未完成分片
 
 ### 手机商品
 

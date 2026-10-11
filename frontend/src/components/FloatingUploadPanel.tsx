@@ -1,0 +1,60 @@
+import { useState } from "react";
+import { Button, Progress, Space } from "antd";
+import { DownOutlined, UpOutlined, CloudUploadOutlined } from "@ant-design/icons";
+import { canCancelUpload, canPauseUpload, isUnfinished, isUploading, type PnUploadItem, type PnUploadQueue } from "../uploads/PnUploadQueue";
+
+export const formatBytes = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${Math.round(bytes)} B`;
+export const formatEta = (seconds: number | null) => seconds === null ? "计算中" : seconds < 60 ? `${Math.ceil(seconds)} 秒` : `${Math.ceil(seconds / 60)} 分钟`;
+const labels = { queued: "等待上传", preparing: "处理照片", signing: "准备续传", uploading: "上传中", registering: "确认归档", paused: "已暂停", done: "已完成", duplicate: "已有同图", failed: "上传失败", cancelled: "已取消" };
+
+export function uploadTotals(items: PnUploadItem[]) {
+  const effective = items.filter((item) => item.stage !== "cancelled");
+  const total = effective.reduce((sum, item) => sum + (item.totalBytes || 0), 0);
+  const loaded = effective.reduce((sum, item) => sum + Math.min(item.bytes || 0, item.totalBytes || 0), 0);
+  const speed = effective.reduce((sum, item) => sum + (isUploading(item) ? item.speed || 0 : 0), 0);
+  return { total, loaded, speed, progress: total ? Math.round(loaded / total * 100) : 0, remaining: effective.filter(isUnfinished).length,
+    eta: speed && !effective.some((item) => item.stage === "paused" || item.stage === "failed") ? Math.max(0, total - loaded) / speed : null };
+}
+
+export default function FloatingUploadPanel({ queue, items, storageNotice, restoring }: { queue: PnUploadQueue; items: PnUploadItem[]; storageNotice: string | null; restoring: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const [page, setPage] = useState(0);
+  if (!items.length) return null;
+  const totals = uploadTotals(items);
+  const currentPage = Math.min(page, Math.floor((items.length - 1) / 100));
+  const visible = [...items.filter(isUnfinished), ...items.filter((item) => !isUnfinished(item))].slice(currentPage * 100, (currentPage + 1) * 100);
+  return <aside className={`global-upload-panel${expanded ? " is-expanded" : ""}`} aria-label="全局上传面板">
+    <button className="global-upload-bar" type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} aria-controls="global-upload-details">
+      <CloudUploadOutlined aria-hidden="true" /><span><strong>{totals.remaining ? `待完成 ${totals.remaining} 张` : "上传已完成"}</strong><small>{totals.progress}% · {formatBytes(totals.speed)}/秒</small></span>{expanded ? <DownOutlined aria-hidden="true" /> : <UpOutlined aria-hidden="true" />}
+    </button>
+    {storageNotice && <p className="global-upload-storage-warning pn-upload-error" role="alert">{storageNotice}</p>}
+    {expanded && <div id="global-upload-details" className="global-upload-details">
+      <div className="global-upload-summary"><span>{formatBytes(totals.loaded)} / {formatBytes(totals.total)}</span><span>预计剩余：{formatEta(totals.eta)}</span></div>
+      <Progress percent={totals.progress} showInfo={false} strokeColor="var(--c-success)" size="small" />
+      {restoring && <p role="status">正在恢复本账户的上传任务…</p>}
+      {!storageNotice && <p className="global-upload-note">切换页面继续上传。刷新后可恢复已保存任务；暂停保留已完成分片。</p>}
+      <Space wrap size={4} className="global-upload-actions">
+        <Button size="small" disabled={!items.some(canPauseUpload)} onClick={() => queue.pauseAll()}>全部暂停</Button>
+        <Button size="small" disabled={!items.some((item) => item.stage === "paused")} onClick={() => queue.resumeAll()}>全部继续</Button>
+        <Button size="small" disabled={!items.some((item) => item.stage === "failed" && item.retryable)} onClick={() => queue.retryAll()}>重试失败</Button>
+        <Button size="small" disabled={!items.some((item) => !isUnfinished(item))} onClick={() => queue.clearFinished()}>清理已完成</Button>
+      </Space>
+      <ul className="global-upload-files" aria-label="全局上传任务">{visible.map((item) => <li key={item.id}>
+        {item.previewUrl && <img src={item.previewUrl} alt={`${item.pn.pn_display}：${item.name}`} loading="lazy" />}
+        <div className="global-upload-file"><strong className="pn-text">{item.pn.pn_display}</strong><span className="global-upload-name" title={item.name}>{item.name}</span>
+          <span role="status">{labels[item.stage]} · {item.progress}%</span>
+          {item.stage === "uploading" && <><progress max={100} value={item.progress} aria-label={`${item.name} 上传进度`} /><small>{formatBytes(item.speed || 0)}/秒 · 剩余 {formatEta(item.eta ?? null)}</small></>}
+          {item.error && <span role="alert" className="pn-upload-error">{item.error}</span>}
+          <Space wrap size={4}>
+            {canPauseUpload(item) && <Button size="small" onClick={() => queue.pause(item.id)} aria-label={`暂停 ${item.pn.pn_display} ${item.name}`}>暂停</Button>}
+            {item.stage === "paused" && <Button size="small" onClick={() => queue.resume(item.id)} aria-label={`继续 ${item.pn.pn_display} ${item.name}`}>继续</Button>}
+            {item.stage === "failed" && item.retryable && <Button size="small" onClick={() => queue.retry(item.id)} aria-label={`重试 ${item.pn.pn_display} ${item.name}`}>重试</Button>}
+            {item.stage === "failed" && item.restartRequired && <Button size="small" onClick={() => queue.restart(item.id)}>重新上传</Button>}
+            {canCancelUpload(item) && <Button size="small" type="text" onClick={() => queue.cancel(item.id)} aria-label={`取消 ${item.pn.pn_display} ${item.name}`}>取消</Button>}
+          </Space>
+        </div>
+      </li>)}</ul>
+      {items.length > 100 && <Space><Button size="small" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>上一页</Button><small>第 {currentPage + 1} 页 · 共 {items.length} 项</small><Button size="small" disabled={(currentPage + 1) * 100 >= items.length} onClick={() => setPage(currentPage + 1)}>下一页</Button></Space>}
+    </div>}
+  </aside>;
+}

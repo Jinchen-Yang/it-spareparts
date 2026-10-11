@@ -6,6 +6,7 @@ export { ApiError, onUnauthorized, setCsrfToken } from "./client.ts";
 export type * from "./types.ts";
 export * from "./images.ts";
 export * from "./uploads.ts";
+export * from "./resumable.ts";
 export * from "./recognize.ts";
 export * from "./bundles.ts";
 export * from "./agents.ts";
