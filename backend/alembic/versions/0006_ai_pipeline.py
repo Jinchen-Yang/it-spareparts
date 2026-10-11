@@ -5,7 +5,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "0006_ai_pipeline"
-down_revision = "0003_images_queue"
+down_revision = "0004_cloud_image_intents"
 branch_labels = None
 depends_on = None
 

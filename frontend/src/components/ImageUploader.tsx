@@ -105,7 +105,7 @@ function UploadQueue({ pnId, onRegistered, disabled = false, isDefect = false, o
         }
         item.stage = "signing";
         publish();
-        ticket = await signUpload({ filename: file.name, bytes: file.size, content_type: file.type }, signal);
+        ticket = await signUpload({ filename: file.name, bytes: file.size, content_type: file.type, pn_id: pnId }, signal);
         if (signal.aborted || !alive.current) return;
         item.stage = "uploading";
         publish();

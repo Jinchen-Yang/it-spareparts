@@ -5,7 +5,9 @@ import hashlib
 import hmac
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 
 import oss2
 import pytest
@@ -16,6 +18,7 @@ from app.services import storage as storage_module
 from app.services.storage import (
     MemoryStorage,
     ObjectConflict,
+    ObjectMetadata,
     ObjectNotFound,
     ObjectTooLarge,
     OSSStorage,
@@ -62,6 +65,7 @@ def oss_settings():
     return Settings(
         oss_endpoint="https://oss-cn-hangzhou.aliyuncs.com",
         oss_bucket="offline-images",
+        oss_region="cn-hangzhou",
         oss_access_key_id=ACCESS_KEY_ID,
         oss_access_key_secret=SECRET,
     )
@@ -70,7 +74,9 @@ def oss_settings():
 @pytest.fixture
 def oss(oss_settings):
     result = OSSStorage(oss_settings)
-    result._bucket = Mock(spec=["get_object", "put_object", "sign_url", "delete_object"])
+    result._bucket = Mock(
+        spec=["get_object", "put_object", "sign_url", "delete_object", "head_object", "copy_object"]
+    )
     return result
 
 
@@ -127,6 +133,10 @@ def test_upload_policy_limits_exact_key_type_size_and_expiry(request, adapter, e
             ["content-length-range", 1, 1234],
             {"success_action_status": "204"},
             {"x-oss-forbid-overwrite": "true"},
+            {"bucket": "offline-images"},
+            {"x-oss-signature-version": "OSS4-HMAC-SHA256"},
+            {"x-oss-credential": form.fields["x-oss-credential"]},
+            {"x-oss-date": "20261011T120000Z"},
         ],
     }
     assert form.fields["key"] == STAGING_KEY
@@ -136,13 +146,21 @@ def test_upload_policy_limits_exact_key_type_size_and_expiry(request, adapter, e
     assert SECRET not in repr(form)
 
 
-def test_oss_upload_form_uses_real_postobject_hmac_sha1(oss, expires_at):
+def test_oss_upload_form_uses_postobject_v4_compatible_with_official_sdk(oss, expires_at):
     form = oss.sign_upload(STAGING_KEY, 100, "image/jpeg", expires_at)
-    expected = base64.b64encode(
-        hmac.new(SECRET.encode(), form.fields["policy"].encode(), hashlib.sha1).digest()
-    ).decode()
-    assert form.fields["signature"] == expected
-    assert form.fields["OSSAccessKeyId"] == ACCESS_KEY_ID
+    # 用已安装的官方 SDK 派生密钥交叉核验，避免两个自写签名实现互证。
+    auth = oss2.AuthV4(ACCESS_KEY_ID, SECRET)
+    request = SimpleNamespace(region="cn-hangzhou", cloudbox_id=None, product="oss")
+    signing_key = auth._ProviderAuthV4__get_signing_key(
+        request, auth.credentials_provider.get_credentials(), "20261011T120000Z"
+    )
+    expected = hmac.new(signing_key, form.fields["policy"].encode(), hashlib.sha256).hexdigest()
+    assert form.fields["x-oss-signature"] == expected
+    assert form.fields["x-oss-credential"] == (
+        f"{ACCESS_KEY_ID}/20261011/cn-hangzhou/oss/aliyun_v4_request"
+    )
+    assert "OSSAccessKeyId" not in form.fields
+    assert "signature" not in form.fields
     assert form.url == "https://offline-images.oss-cn-hangzhou.aliyuncs.com"
     assert not oss._bucket.mock_calls
 
@@ -189,7 +207,11 @@ def test_memory_upload_keeps_real_bytes_and_cannot_be_overwritten(memory, expire
         ("Content-Type", "image/webp"),
         ("x-oss-forbid-overwrite", "false"),
         ("success_action_status", "200"),
-        ("signature", "forged-signature"),
+        ("x-oss-signature", "forged-signature"),
+        ("x-oss-date", "20261012T120000Z"),
+        ("x-oss-credential", "offline-test-key/20261011/cn-beijing/oss/aliyun_v4_request"),
+        ("x-oss-signature-version", "OSS4-HMAC-SHA1"),
+        ("bucket", "another-bucket"),
         ("policy", "not-valid-base64"),
     ],
 )
@@ -420,3 +442,181 @@ def test_oss_cleanup_failure_is_sanitized(oss):
     with pytest.raises(StorageUnavailable) as caught:
         oss.delete_staging(STAGING_KEY)
     assert_public_error(caught.value)
+
+
+def test_real_sdk_client_uses_v4_and_explicit_region_without_network(oss_settings):
+    storage = OSSStorage(oss_settings)
+    client = storage._client()
+    assert isinstance(client.auth, oss2.AuthV4)
+    assert client.region == "cn-hangzhou"
+    query = parse_qs(urlsplit(storage.signed_get(CANONICAL_KEY)).query)
+    assert query["x-oss-signature-version"] == ["OSS4-HMAC-SHA256"]
+    assert "/cn-hangzhou/oss/aliyun_v4_request" in query["x-oss-credential"][0]
+    assert "Signature" not in query
+
+
+@pytest.mark.parametrize("region", ["", "cn/hangzhou", "cn-hangzhou\r\nOther: x"])
+def test_region_is_required_and_validated(oss_settings, region, expires_at):
+    storage = OSSStorage(oss_settings.model_copy(update={"oss_region": region}))
+    with pytest.raises(StorageNotConfigured):
+        storage.sign_upload(STAGING_KEY, 10, "image/png", expires_at)
+
+
+def test_oss_head_reads_only_metadata(oss):
+    digest = hashlib.sha256(b"photo").hexdigest()
+    oss._bucket.head_object.return_value = SimpleNamespace(
+        etag="oss-etag",
+        content_length=5,
+        content_type="image/png",
+        headers={"x-oss-meta-sha256": digest},
+    )
+    assert oss.head(STAGING_KEY) == ObjectMetadata("oss-etag", 5, "image/png", digest)
+    oss._bucket.head_object.assert_called_once_with(STAGING_KEY)
+    oss._bucket.get_object.assert_not_called()
+
+
+@pytest.mark.parametrize("digest", [None, "not-a-hash", "a" * 63, "a" * 65])
+def test_oss_head_does_not_treat_invalid_custom_metadata_as_hash(oss, digest):
+    oss._bucket.head_object.return_value = SimpleNamespace(
+        etag="oss-etag",
+        content_length=0,
+        content_type=None,
+        headers={"x-oss-meta-sha256": digest},
+    )
+    assert oss.head(STAGING_KEY) == ObjectMetadata("oss-etag", 0, "application/octet-stream", None)
+
+
+@pytest.mark.parametrize(("etag", "size"), [("", 1), ("etag", None), ("etag", -1)])
+def test_oss_head_rejects_unusable_metadata(oss, etag, size):
+    oss._bucket.head_object.return_value = SimpleNamespace(etag=etag, content_length=size)
+    with pytest.raises(StorageUnavailable, match="无效的文件信息"):
+        oss.head(STAGING_KEY)
+
+
+@pytest.mark.parametrize("operation", ["head_object", "copy_object"])
+def test_metadata_and_copy_missing_key_errors_are_sanitized(oss, operation):
+    getattr(oss._bucket, operation).side_effect = server_error(
+        404, "NoSuchKey", oss2.exceptions.NoSuchKey
+    )
+    with pytest.raises(ObjectNotFound) as caught:
+        if operation == "head_object":
+            oss.head(STAGING_KEY)
+        else:
+            oss.copy_if_absent(STAGING_KEY, CANONICAL_KEY, "etag", "image/png", "a" * 64)
+    assert_public_error(caught.value)
+
+
+def test_oss_head_handles_sdk_empty_body_not_found(oss):
+    # HEAD 的 404 通常没有 XML body，官方 SDK 此时抛 NotFound 而非 NoSuchKey。
+    oss._bucket.head_object.side_effect = server_error(404, "", oss2.exceptions.NotFound)
+    with pytest.raises(ObjectNotFound) as caught:
+        oss.head(STAGING_KEY)
+    assert_public_error(caught.value)
+
+
+@pytest.mark.parametrize("operation", ["head_object", "copy_object"])
+@pytest.mark.parametrize("error", [server_error(), requests.ConnectionError(PRIVATE_URL)])
+def test_metadata_and_copy_network_errors_are_sanitized(oss, operation, error):
+    getattr(oss._bucket, operation).side_effect = error
+    with pytest.raises(StorageUnavailable) as caught:
+        if operation == "head_object":
+            oss.head(STAGING_KEY)
+        else:
+            oss.copy_if_absent(STAGING_KEY, CANONICAL_KEY, "etag", "image/png", "a" * 64)
+    assert_public_error(caught.value)
+
+
+def test_oss_copy_pins_source_and_replaces_metadata_without_image_transfer(oss):
+    assert oss.copy_if_absent(STAGING_KEY, CANONICAL_KEY, "etag", "image/png", "a" * 64)
+    oss._bucket.copy_object.assert_called_once_with(
+        "offline-images",
+        STAGING_KEY,
+        CANONICAL_KEY,
+        headers={
+            "x-oss-copy-source-if-match": "etag",
+            "x-oss-forbid-overwrite": "true",
+            "x-oss-metadata-directive": "REPLACE",
+            "Content-Type": "image/png",
+            "x-oss-meta-sha256": "a" * 64,
+        },
+    )
+    oss._bucket.get_object.assert_not_called()
+    oss._bucket.put_object.assert_not_called()
+    oss._bucket.delete_object.assert_not_called()
+
+
+def test_oss_copy_existing_target_is_not_overwritten(oss):
+    oss._bucket.copy_object.side_effect = server_error(409, "FileAlreadyExists")
+    assert not oss.copy_if_absent(STAGING_KEY, CANONICAL_KEY, "etag", "image/png", "a" * 64)
+    oss._bucket.delete_object.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["copy", "read"])
+def test_oss_changed_source_is_conflict(oss, operation):
+    error = server_error(412, "PreconditionFailed")
+    with pytest.raises(ObjectConflict) as caught:
+        if operation == "copy":
+            oss._bucket.copy_object.side_effect = error
+            oss.copy_if_absent(STAGING_KEY, CANONICAL_KEY, "etag", "image/png", "a" * 64)
+        else:
+            oss._bucket.get_object.side_effect = error
+            oss.read_limited(STAGING_KEY, 10, source_etag="etag")
+    assert_public_error(caught.value)
+
+
+def test_oss_cloud_runtime_read_uses_if_match(oss):
+    stream = ObjectStream(b"photo", content_length=5)
+    oss._bucket.get_object.return_value = stream
+    assert oss.read_limited(STAGING_KEY, 5, source_etag="source-etag") == b"photo"
+    oss._bucket.get_object.assert_called_once_with(STAGING_KEY, headers={"If-Match": "source-etag"})
+    assert stream.closed
+
+
+def test_memory_metadata_and_copy_contract_and_changed_source(memory):
+    data = b"photo"
+    digest = hashlib.sha256(data).hexdigest()
+    memory.put_if_absent(STAGING_KEY, data, "image/png")
+    meta = memory.head(STAGING_KEY)
+    assert meta == ObjectMetadata(digest, 5, "image/png", digest)
+    assert memory.read_limited(STAGING_KEY, 5, source_etag=meta.etag) == data
+    assert memory.copy_if_absent(STAGING_KEY, CANONICAL_KEY, meta.etag, "image/png", digest)
+    assert memory.head(CANONICAL_KEY) == meta
+    assert not memory.copy_if_absent(STAGING_KEY, CANONICAL_KEY, meta.etag, "image/jpeg", "b" * 64)
+    assert memory.head(CANONICAL_KEY) == meta
+    memory.objects[STAGING_KEY] = b"changed"
+    with pytest.raises(ObjectConflict):
+        memory.read_limited(STAGING_KEY, 100, source_etag=meta.etag)
+    with pytest.raises(ObjectConflict):
+        memory.copy_if_absent(STAGING_KEY, "img/another.png", meta.etag, "image/png", digest)
+    assert "img/another.png" not in memory.objects
+
+
+@pytest.mark.parametrize("adapter", ["memory", "oss"])
+def test_copy_cannot_replace_source_metadata(request, adapter):
+    with pytest.raises(ObjectConflict):
+        request.getfixturevalue(adapter).copy_if_absent(
+            STAGING_KEY, STAGING_KEY, "etag", "image/png", "a" * 64
+        )
+
+
+@pytest.mark.parametrize(("etag", "digest"), [("", "a" * 64), ("a\r\nb", "a" * 64), ("x", "bad")])
+def test_copy_rejects_invalid_validation_parameters(oss, etag, digest):
+    with pytest.raises(StorageError, match="校验信息"):
+        oss.copy_if_absent(STAGING_KEY, CANONICAL_KEY, etag, "image/png", digest)
+    oss._bucket.copy_object.assert_not_called()
+
+
+@pytest.mark.parametrize("adapter", ["memory", "oss"])
+def test_download_filename_handles_chinese_paths_and_header_characters(request, adapter):
+    storage = request.getfixturevalue(adapter)
+    url = storage.signed_get(CANONICAL_KEY, 60, download_filename='料号/PN_1"\r\n.zip')
+    if adapter == "memory":
+        disposition = parse_qs(urlsplit(url).query)["response-content-disposition"][0]
+    else:
+        disposition = storage._bucket.sign_url.call_args.kwargs["params"][
+            "response-content-disposition"
+        ]
+    assert disposition.startswith('attachment; filename="___PN_1_.zip";')
+    assert "filename*=UTF-8''%E6%96%99%E5%8F%B7_PN_1%22.zip" in disposition
+    assert "\r" not in disposition and "\n" not in disposition
+    assert "/" not in disposition
