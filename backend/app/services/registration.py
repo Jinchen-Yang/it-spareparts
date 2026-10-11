@@ -126,8 +126,11 @@ def publish_remote_image(
 def prepare_intent(
     database: Session, actor_id: UUID, payload: RegisterImageInput, cloud: CloudImages
 ):
+    from app.services.resumable import assert_ready
+
     ticket = owned_ticket(database, payload.upload_id, actor_id)
     _bound_pn(ticket, payload.pn_id)
+    assert_ready(database, ticket)
     if ticket.consumed_image_id is not None or database.get(UploadIntent, ticket.id) is not None:
         database.commit()
         return
@@ -160,6 +163,7 @@ def prepare_intent(
         raise HTTPException(422, "图片实际大小与申请上传时不一致")
     ticket = owned_ticket(database, payload.upload_id, actor_id, lock=True)
     _bound_pn(ticket, payload.pn_id)
+    assert_ready(database, ticket)
     if ticket.consumed_image_id is not None or database.get(UploadIntent, ticket.id) is not None:
         database.commit()
         return

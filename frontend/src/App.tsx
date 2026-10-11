@@ -1,6 +1,7 @@
 import { Button, Card, Layout, Result, Space, Spin, Typography } from "antd";
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
+import { GlobalUploadProvider } from "./uploads/GlobalUploadProvider";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import LoginPage from "./pages/LoginPage";
 import ProductListPage from "./pages/ProductListPage";
@@ -39,7 +40,7 @@ function AppContent() {
         {(auth.status === "checking" || auth.status === "logging_out") && <div className="loading-panel auth-loading" role="status"><Spin /><span>{auth.status === "checking" ? "正在恢复登录状态…" : "正在退出登录…"}</span></div>}
         {auth.status === "anonymous" && <LoginPage />}
         {(auth.status === "error" || auth.status === "logout_error") && <div className="page"><Card><Result status="warning" title={auth.status === "logout_error" ? "退出尚未完成" : "暂时无法连接服务"} subTitle={auth.notice} extra={<Button type="primary" onClick={auth.status === "logout_error" ? () => void auth.signOut() : auth.retry}>{auth.status === "logout_error" ? "重试退出" : "重新连接"}</Button>} /></Card></div>}
-        {auth.status === "authenticated" && auth.user && <div className="page product-page" key={auth.user.id}>
+        {auth.status === "authenticated" && auth.user && <GlobalUploadProvider key={auth.user.id} userId={auth.user.id}><div className="page product-page">
           <Routes>
             <Route path="/pn" element={<ProductRoute />} />
             <Route path="/pn/:id" element={<ProductRoute detail />} />
@@ -54,7 +55,7 @@ function AppContent() {
             <Route path="/accounts" element={auth.user.role === "admin" ? <AccountsPage currentUser={auth.user} onCurrentUserChanged={auth.updateCurrentUser} onCurrentUserPasswordReset={() => auth.expireSession("密码已更新，请重新登录。")} /> : <Navigate to="/pn" replace />} />
             <Route path="*" element={<Navigate to="/pn" replace />} />
           </Routes>
-        </div>}
+        </div></GlobalUploadProvider>}
       </Layout.Content>
     </Layout>
   );

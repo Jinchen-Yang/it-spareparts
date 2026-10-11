@@ -16,6 +16,7 @@ from app.services.cloud_images import CloudImages, create_cloud_images
 from app.services.image_processing import ImageValidationError
 from app.services.queue import claim_job, complete_job, fail_job, renew_lease
 from app.services.registration import recover_one
+from app.services.resumable import cleanup_one
 from app.services.storage import Storage, StorageError, create_storage
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,8 @@ def run_once(
     settings: Settings | None = None,
 ) -> bool:
     """可注入同一个真实或 fake 存储，处理一笔任务；无任务时返回 False。"""
+    if cleanup_one(sessions, storage):
+        return True
     if process_one_merge(sessions, storage, cloud):
         return True
     if recover_one(sessions, cloud, storage):

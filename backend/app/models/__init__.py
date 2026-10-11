@@ -197,6 +197,32 @@ class UploadSession(Base):
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ResumableUpload(Base):
+    """只保存分片元数据；文件字节始终由浏览器直接上传 OSS。"""
+
+    __tablename__ = "resumable_upload"
+    __table_args__ = (
+        UniqueConstraint("user_id", "client_request_id"),
+        CheckConstraint(
+            "status IN ('initializing','uploading','completing','completed',"
+            "'cancelling','cancelled','expired')",
+            name="status",
+        ),
+        CheckConstraint("part_size = 1048576", name="part_size"),
+    )
+
+    upload_id: Mapped[UUID] = mapped_column(ForeignKey("upload_session.id"), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
+    client_request_id: Mapped[UUID] = mapped_column()
+    storage_upload_id: Mapped[str | None] = mapped_column(String(512))
+    status: Mapped[str] = mapped_column(String(16), default="initializing", index=True)
+    part_size: Mapped[int] = mapped_column(Integer, default=1048576)
+    parts: Mapped[list] = mapped_column(JSONB, default=list)
+    operation_token: Mapped[UUID | None] = mapped_column()
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cleaned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class UploadIntent(Base):
     """先提交意图再执行云端复制；中断后按同一编号恢复，不产生无主对象。"""
 

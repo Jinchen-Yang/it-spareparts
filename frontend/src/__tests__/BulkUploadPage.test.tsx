@@ -5,12 +5,16 @@ import { ConfigProvider } from "antd";
 import { MemoryRouter } from "react-router-dom";
 import BulkUploadPage from "../pages/BulkUploadPage";
 import { setCsrfToken } from "../api/client";
+import { uploadResumable } from "../api/resumable";
+vi.mock("../api/resumable", async (original) => ({ ...await original<typeof import("../api/resumable")>(), uploadResumable: vi.fn(), cancelResumable: vi.fn() }));
 
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 const pn = { id: "pn-selected", pn_display: "KNOWN-PN", pn_norm: "KNOWN-PN", brand: "品牌甲", category_major: null };
 function renderPage() { return render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter><BulkUploadPage /></MemoryRouter></ConfigProvider>); }
 
 beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(uploadResumable).mockResolvedValue({ image: { id: "image-1", pn_id: pn.id } as never, duplicate: false, restored: false, gallery_revision: 1 });
   setCsrfToken("offline-csrf");
   vi.stubGlobal("URL", class extends URL { static createObjectURL = vi.fn(() => "blob:offline-image"); static revokeObjectURL = vi.fn(); });
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() })));
@@ -22,9 +26,6 @@ it("待归类照片支持搜索 PN 并勾选归档，不自动创建 PN", async 
     const path = String(input);
     if (path === "/api/uploads/match") return json({ items: [{ filename: "背面.jpg", raw_pn: "背面", pn_norm: "背面", pn: null }] });
     if (path.startsWith("/api/pn?")) return json({ items: [pn], total: 1, page: 1, page_size: 20 });
-    if (path === "/api/uploads/sign") return json({ upload_id: "ticket-one", method: "POST", url: "https://offline.example/oss", fields: {}, headers: {}, max_bytes: 20971520 });
-    if (path === "https://offline.example/oss") return new Response(null, { status: 204 });
-    if (path === "/api/images") return json({ duplicate: false, restored: false }, 201);
     throw new Error(`未登记的请求 ${path} ${init?.method}`);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -41,8 +42,7 @@ it("待归类照片支持搜索 PN 并勾选归档，不自动创建 PN", async 
   fireEvent.click(screen.getByRole("button", { name: "归档已选 1 张" }));
   await screen.findByText("上传完成");
   expect(screen.queryByRole("list", { name: "待归类图片" })).toBeNull();
-  const registration = fetchMock.mock.calls.find(([path]) => path === "/api/images");
-  expect(JSON.parse(String(registration?.[1]?.body))).toEqual({ upload_id: "ticket-one", pn_id: pn.id, source: "upload" });
+  expect(vi.mocked(uploadResumable).mock.calls[0][1]).toMatchObject({ pnId: pn.id, source: "upload" });
   expect(fetchMock.mock.calls.some(([path, init]) => path === "/api/pn" && init?.method === "POST")).toBe(false);
   expect(URL.revokeObjectURL).toHaveBeenCalledOnce();
 }, 15_000);

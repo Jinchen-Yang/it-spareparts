@@ -6,7 +6,7 @@ import { compressPhonePhoto } from "./compressPhonePhoto";
 
 export type CapturePhase = "start" | "preparing" | "uploading" | "recognizing" | "review" | "saving" | "complete";
 
-export function usePhoneCapture() {
+export function usePhoneCapture({ acquireUploadSlot }: { acquireUploadSlot?: (signal: AbortSignal) => Promise<() => void> } = {}) {
   const [phase, setPhase] = useState<CapturePhase>("start");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<PnCandidate[]>([]);
@@ -98,10 +98,14 @@ export function usePhoneCapture() {
     if (!file) return;
     setPhase("uploading"); setError(null); setNotice(null);
     ticket.current = null; setTicketReady(false);
+    let releaseSlot: (() => void) | undefined;
     try {
+      releaseSlot = await acquireUploadSlot?.(signal);
+      if (!active(signal)) return;
       const nextTicket = await signUpload({ filename: file.name, bytes: file.size, content_type: file.type }, signal);
       if (!active(signal)) return;
       await uploadToOss(file, nextTicket, signal);
+      releaseSlot?.(); releaseSlot = undefined;
       if (!active(signal)) return;
       ticket.current = nextTicket; setTicketReady(true);
       if (fixedPn.current) await save(fixedPn.current, signal);
@@ -109,7 +113,7 @@ export function usePhoneCapture() {
     } catch (reason) {
       if (!active(signal)) return;
       setError(message(reason)); setPhase("review");
-    }
+    } finally { releaseSlot?.(); }
   }
 
   async function choosePhoto(file: File) {

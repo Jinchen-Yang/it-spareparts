@@ -43,6 +43,20 @@ class ObjectConflict(StorageError):
 
 
 @dataclass(frozen=True)
+class MultipartPart:
+    part_number: int
+    etag: str
+    size_bytes: int
+
+
+@dataclass(frozen=True)
+class PartSignature:
+    url: str
+    headers: dict[str, str]
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
 class UploadForm:
     method: str
     url: str
@@ -62,6 +76,18 @@ class ObjectMetadata:
 
 
 class Storage(Protocol):
+    def start_multipart(self, key: str, content_type: str, fingerprint: str) -> str: ...
+
+    def sign_part(
+        self, key: str, upload_id: str, number: int, size: int, expires_at: datetime
+    ) -> PartSignature: ...
+
+    def list_parts(self, key: str, upload_id: str) -> list[MultipartPart]: ...
+
+    def complete_multipart(self, key: str, upload_id: str, parts: list[MultipartPart]) -> None: ...
+
+    def abort_multipart(self, key: str, upload_id: str | None) -> None: ...
+
     def sign_upload(
         self, key: str, expected_size: int, content_type: str, expires_at: datetime
     ) -> UploadForm: ...
@@ -278,6 +304,105 @@ class OSSStorage:
             self._settings.oss_region,
         )
 
+    def start_multipart(self, key: str, content_type: str, fingerprint: str) -> str:
+        _staging_key(key)
+        import oss2
+
+        client = self._client()
+        try:
+            # 随机 key 只属于当前会话；初始化响应丢失时恢复同一个 OSS uploadId。
+            for pending in oss2.MultipartUploadIterator(client, prefix=key):
+                if pending.key == key:
+                    return pending.upload_id
+            return client.init_multipart_upload(
+                key,
+                headers={
+                    "Content-Type": content_type,
+                    "x-oss-meta-request-fingerprint": fingerprint,
+                },
+            ).upload_id
+        except (oss2.exceptions.OssError, requests.RequestException):
+            raise StorageUnavailable("暂时无法初始化分片上传，请使用同一请求重试") from None
+
+    def sign_part(self, key, upload_id, number, size, expires_at):
+        _staging_key(key)
+        seconds = int((expires_at - datetime.now(UTC)).total_seconds())
+        if seconds <= 0 or not 1 <= number <= 20 or not 0 < size <= 1024 * 1024:
+            raise StorageError("分片参数或有效期无效")
+        import oss2
+
+        headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size)}
+        try:
+            url = self._client().sign_url(
+                "PUT",
+                key,
+                seconds,
+                headers=headers,
+                params={"uploadId": upload_id, "partNumber": str(number)},
+                additional_headers={"content-length"},
+            )
+            # 浏览器禁止脚本设置 Content-Length，但发送 Blob 时自动带精确长度。
+            return PartSignature(url, {"Content-Type": headers["Content-Type"]}, expires_at)
+        except (oss2.exceptions.OssError, requests.RequestException):
+            raise StorageUnavailable("暂时无法签发分片上传链接") from None
+
+    def list_parts(self, key, upload_id):
+        _staging_key(key)
+        import oss2
+
+        try:
+            result = self._client().list_parts(key, upload_id, max_parts=21)
+            if result.is_truncated or len(result.parts) > 20:
+                raise ObjectConflict("分片数量超出允许范围")
+            return [
+                MultipartPart(item.part_number, item.etag.strip('"'), item.size)
+                for item in result.parts
+            ]
+        except oss2.exceptions.NoSuchUpload:
+            raise ObjectNotFound("分片上传会话已不存在") from None
+        except (oss2.exceptions.OssError, requests.RequestException):
+            raise StorageUnavailable("暂时无法读取已上传分片") from None
+
+    def complete_multipart(self, key, upload_id, parts):
+        _staging_key(key)
+        import oss2
+
+        try:
+            self._client().complete_multipart_upload(
+                key,
+                upload_id,
+                [
+                    oss2.models.PartInfo(part.part_number, part.etag, size=part.size_bytes)
+                    for part in parts
+                ],
+                headers={"x-oss-forbid-overwrite": "true"},
+            )
+        except oss2.exceptions.NoSuchUpload:
+            raise ObjectNotFound("分片上传会话已完成或不存在") from None
+        except (oss2.exceptions.OssError, requests.RequestException):
+            raise StorageUnavailable("合并结果暂未确认，请查询上传状态后重试") from None
+
+    def abort_multipart(self, key, upload_id):
+        _staging_key(key)
+        import oss2
+
+        client = self._client()
+        try:
+            # 也覆盖初始化响应丢失、数据库尚未记录 uploadId 的孤立分片。
+            identifiers = {upload_id} if upload_id else set()
+            identifiers.update(
+                item.upload_id
+                for item in oss2.MultipartUploadIterator(client, prefix=key)
+                if item.key == key
+            )
+            for identifier in identifiers:
+                try:
+                    client.abort_multipart_upload(key, identifier)
+                except oss2.exceptions.NoSuchUpload:
+                    pass
+        except (oss2.exceptions.OssError, requests.RequestException):
+            raise StorageUnavailable("暂时无法取消分片上传，请重试") from None
+
     def read_limited(
         self,
         key: str,
@@ -491,6 +616,78 @@ class MemoryStorage:
         self._fingerprints: dict[str, str] = {}
         self._secret = secrets.token_hex(32)
         self._lock = RLock()
+        self.multipart = {}
+
+    def start_multipart(self, key, content_type, fingerprint):
+        _staging_key(key)
+        with self._lock:
+            for upload_id, item in self.multipart.items():
+                if item["key"] == key:
+                    return upload_id
+            upload_id = secrets.token_hex(16)
+            self.multipart[upload_id] = {
+                "key": key,
+                "type": content_type,
+                "fingerprint": fingerprint,
+                "parts": {},
+            }
+            return upload_id
+
+    def sign_part(self, key, upload_id, number, size, expires_at):
+        data = json.dumps(
+            [key, upload_id, number, size, expires_at.isoformat()], separators=(",", ":")
+        )
+        token = base64.urlsafe_b64encode(data.encode()).decode()
+        signature = hmac.new(self._secret.encode(), token.encode(), hashlib.sha256).hexdigest()
+        return PartSignature(
+            f"{self.base_url}/part?partNumber={number}&token={quote(token)}&signature={signature}",
+            {"Content-Type": "application/octet-stream"},
+            expires_at,
+        )
+
+    def accept_part(self, token, signature, data):
+        if not hmac.compare_digest(
+            signature, hmac.new(self._secret.encode(), token.encode(), hashlib.sha256).hexdigest()
+        ):
+            raise StorageError("分片签名无效")
+        key, upload_id, number, size, expires = json.loads(base64.urlsafe_b64decode(token))
+        if datetime.fromisoformat(expires) <= datetime.now(UTC) or len(data) != size:
+            raise StorageError("分片签名已过期或大小不符")
+        with self._lock:
+            item = self.multipart.get(upload_id)
+            if item is None or item["key"] != key:
+                raise ObjectNotFound("分片上传会话不存在")
+            item["parts"][number] = bytes(data)
+
+    def list_parts(self, key, upload_id):
+        with self._lock:
+            item = self.multipart.get(upload_id)
+            if item is None or item["key"] != key:
+                raise ObjectNotFound("分片上传会话不存在")
+            return [
+                MultipartPart(
+                    number, hashlib.md5(data, usedforsecurity=False).hexdigest(), len(data)
+                )
+                for number, data in sorted(item["parts"].items())
+            ]
+
+    def complete_multipart(self, key, upload_id, parts):
+        with self._lock:
+            if self.list_parts(key, upload_id) != parts:
+                raise ObjectConflict("分片内容已变化")
+            item = self.multipart[upload_id]
+            if not self.put_if_absent(
+                key, b"".join(item["parts"][part.part_number] for part in parts), item["type"]
+            ):
+                raise ObjectConflict("上传对象已经存在")
+            self._fingerprints[key] = item["fingerprint"]
+            del self.multipart[upload_id]
+
+    def abort_multipart(self, key, upload_id):
+        with self._lock:
+            for identifier, item in list(self.multipart.items()):
+                if item["key"] == key:
+                    del self.multipart[identifier]
 
     def sign_upload(
         self, key: str, expected_size: int, content_type: str, expires_at: datetime
@@ -652,6 +849,7 @@ class MemoryStorage:
             self.objects.pop(key, None)
             self.content_types.pop(key, None)
             self._hashes.pop(key, None)
+            self._fingerprints.pop(key, None)
 
 
 def create_storage(settings: Settings) -> Storage:
