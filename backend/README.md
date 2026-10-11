@@ -139,3 +139,32 @@ TEST_DATABASE_URL=postgresql+psycopg://shop:shop@localhost:5432/shop_test uv run
 文字模型和内置联网搜索分别配置；GLM 与 Qwen 纯文本 Generation 已适配搜索来源，DeepSeek 仅用于独立文字/视觉角色。每字段严格数值置信度大于阈值才可能应用，只有闲鱼引用时该字段减 0.1。模型返回布尔/字符串评分一律拒绝。迁移前人工值与运行中人工变更均受保护；AI 不修改库存。
 
 云端从真实来源网页提取图片地址，模型不能凭空指定抓图地址。抓图、完整解码、压缩和受控水印修补在独立云端完成；应用只接元数据，视觉模型读取短时 OSS URL 复核 PN、清晰度和水印。仅小面积边缘叠加水印可尝试修补，产品铭牌和不确定区域不处理；先保留原图，派生图与原图复核合格后才可自动进图库，其余留候选。文字可独立保存，抓图失败记录后按有限次数重试。真实模型效果与来源可访问性需配置及样例后验收。
+## 数量账与 Excel 模板插槽
+
+库存按 `PN + 好坏件` 汇总。模板适配器的每个有效实物行固定入库 1 件，SN 可空、重复 SN 不会吞掉实物行；SN、来源与源表描述只保存在后台导入明细，不进入商品、流水响应或导出。
+
+- `GET /api/imports/config` 查询模板状态。当前内置适配器始终为未配置，`POST /api/imports/preview?filename=...` 返回 503；业务方给出样例后，在 `app/services/import_adapter.py` 接入具体列映射并补样例回归。没有假模板或隐式猜列入口。
+- 预览接收原始文件字节（`application/octet-stream`），上限 10 MiB、5000 个实物行，服务端按文件内容 SHA256 防重。`NormalizedImportRow` 只是服务端适配协议，不是浏览器可直接入账的接口。预览仅存批次和规范行，确认时才建待填 PN、两个 SKU 并逐行入账。
+- `POST /api/imports/{id}/confirm` 重试幂等；`POST /api/imports/{id}/revert` 必须写原因，任何一个 SKU 余额不足就整批失败，不部分撤销。同内容文件在撤销后也不能重新导入；保留原批次追溯。
+- `POST /api/sku/{id}/adjust` 接收 `quantity`、`expected_revision` 和 `reason`。所有登录员工可盘点，过期版本返回 409，必须刷新数量再确认。读取 `/api/sku/{id}/ledger` 可见数量变更、余额、原因、操作人和时间。
+- `/api/exports/stock.csv`、`products.csv`、`pending-pn.csv` 输出带 BOM 的 CSV，避免 Excel 公式注入；不含 SN。商品导出包含临时签名主图链接；链接过期可重新导出。单次超过 10000 个 PN 明确拒绝，不静默截断。
+- `app.services.inventory.apply_opening` 是旧库迁移期初入口：相同 `external_reference` 幂等，允许 0、拒绝负数，只增量添加不覆盖现有数量；函数只 flush，由调用方提交同一事务。批量调用者须固定来源、SKU 顺序，所有来源必须包含旧库身份。
+
+参考价适配器只有 GET 读取能力，配置 `PRICE_REFERENCE_URL`、`PRICE_REFERENCE_TOKEN` 后使用明确 JSON 协议；默认未配置返回 503。URL 必须为 HTTPS，不能含嵌入凭据、查询串或片段；令牌只放请求头。完整请求限时 5 秒，只接收未压缩原始响应且限制为 256 KiB，拒绝重定向。该 URL 是经确认的只读接口，不猜测 it-spareparts 的数据库表或写接口；返回历史售价和采购价始终标记 `reference_only=true`，不写商品定价。实际只读账号与接口尚待业务方提供。
+
+`confirm_import(..., on_pn_created=...)` 已接入同事务的新 PN 补全回调：数据库 `INSERT ... RETURNING` 精确区分本批新建 PN，幂等确认和已有 PN 不重复触发。确认接口保护非空人工字段后调用 `app.agents.jobs.enqueue_research(database, pn)`，入队失败与入库一起回滚。原表描述仍作为后台导入附记，不擅自覆盖商品描述。
+
+## PN 别名合并
+
+已实现人工预览、后台云复制和最后原子发布。`POST /api/alias-merges/preview` 接收源 PN 与主 PN，返回双方描述、好坏件数量、图片、预计结果和版本令牌；员工确认后用 `POST /api/alias-merges` 提交相同 PN、令牌及 UUID 幂等键。`GET /api/alias-merges` 查看持久任务列表，`GET /api/alias-merges/{id}` 查询进度，`POST /{id}/retry` 重试失败任务，`POST /{id}/cancel` 取消尚未发布任务。
+
+- 准备事务依次锁 PN、任务、SKU，双 PN 预留防止 A→B 与 B→C 同时发生；有上传、图片处理、AI 或打包任务时拒绝开始。预留期间双方不能改商品、图片或数量。
+- POST 合并预览/准备会在 PN 锁内回收失败 AI 遗留的未发布预留：仅限 `source=crawl`、`status=processing`，双方无活跃任务或待完成上传意图，且该图片没有任何上传意图、已消费上传凭证或图片任务引用。只删除未发布数据库行并记下旧 ID、对象键、SHA256 的审计，绝不删 OSS 对象或回收编号；人工已接管及仍在处理的图片继续阻止合并。
+- `process_one_merge` 每轮处理一张图片，先持久化源 ETag、目标编号与复制清单，调用 `CloudImages.copy` 在云端复制成主 PN 的文件名。应用只读取 HEAD 元数据，不接收图片字节。租约令牌阻止旧 worker 在重试或取消后发布；失败三次停止自动重试，员工可重试或取消。
+- 所有副本准备好后，一笔事务发布图库、增加目标数量、将源数量归零、双方留下合并流水，并把历史导入明细关联到目标 SKU，保证以后整批撤销仍正确。描述保留目标版本，源描述留在合并快照。
+- 同 SHA 保留目标图片身份；目标曾删除的图不复活，源已删除图不搬入图库。其余重复图只要任一方已在图库，就保留图库身份；目标原为候选时追加至图库尾部。重复图的瑕疵标记取双方较保守值，预览明确展示。新图片追加，不覆盖目标主图或顺序。
+- 源 PN 永久保留为只读跳转；精确查询、文件名匹配和后续导入沿合并链归集到主 PN，主列表及导出隐藏源行。复制失败、取消和服务崩溃都不部分迁移数量。取消后未发布副本保留在任务清单中，只有确认无引用后才能回收；不能用通用生命周期直接删除 `img/`。
+
+AI 入队、领取和结果发布、打包创建与结果发布均检查合并预留和已合并状态；合并期间不接收新任务或旧 worker 写入。迁移链依次为 `0006_ai_pipeline` → `0007_inventory` → `0008_alias_merges`。
+
+新增写模块必须在持有 PN 行锁后调用 `app.services.alias_guard.assert_pn_writable`；AI 入队/结果发布、打包创建也适用。`pn_merge` 与 `pn_merge_reservation` 是实际模型，不使用只打标签、不合并图库的替代实现。原库存迁移为 `0007_inventory`，合并迁移为 `0008_alias_merges`。

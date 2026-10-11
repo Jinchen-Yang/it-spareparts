@@ -15,6 +15,7 @@ from app.auth import AuthDep, SessionDep
 from app.image_schemas import MatchedPn
 from app.models import PN, UploadSession, now_utc
 from app.recognize_schemas import RecognizedCandidate, RecognizeInput, RecognizeResponse
+from app.services.alias_guard import resolve_pn
 from app.services.cloud_images import CloudImages, get_cloud_images
 from app.services.gallery import StorageDep
 from app.services.image_processing import ImageValidationError
@@ -123,18 +124,32 @@ def _match_candidates(
 ) -> RecognizeResponse:
     _ticket_snapshot(database, upload_id, actor_id)
     if candidates:
-        rows = database.execute(
-            select(PN.id, PN.pn_display, PN.pn_norm, PN.brand, PN.category_major).where(
-                PN.pn_norm.in_([candidate.pn_norm for candidate in candidates])
+        rows = database.scalars(
+            select(PN).where(PN.pn_norm.in_([candidate.pn_norm for candidate in candidates]))
+        ).all()
+        existing = {}
+        for original in rows:
+            pn = resolve_pn(database, original.id) if original.merged_into_id else original
+            existing[original.pn_norm] = MatchedPn(
+                id=pn.id,
+                pn_display=pn.pn_display,
+                pn_norm=pn.pn_norm,
+                brand=pn.brand,
+                category_major=pn.category_major,
             )
-        ).mappings()
-        existing = {row["pn_norm"]: MatchedPn.model_validate(dict(row)) for row in rows}
         for candidate in candidates:
             candidate.pn = existing.get(candidate.pn_norm)
     # Python 稳定排序保留同置信度候选原有顺序；已有 PN 始终排在新 PN 之前。
     candidates.sort(key=lambda candidate: (candidate.pn is None, -candidate.confidence))
+    unique = []
+    seen = set()
+    for candidate in candidates:
+        key = ("known", candidate.pn.id) if candidate.pn else ("new", candidate.pn_norm)
+        if key not in seen:
+            seen.add(key)
+            unique.append(candidate)
     database.commit()
-    return RecognizeResponse(candidates=candidates)
+    return RecognizeResponse(candidates=unique)
 
 
 @router.post("", response_model=RecognizeResponse)

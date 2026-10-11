@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.image_schemas import ImageResponse
 from app.models import PN, AuditLog, Image, now_utc
+from app.services.alias_guard import assert_pn_writable
 from app.services.storage import Storage
 
 
@@ -50,6 +51,7 @@ def lock_pn(database: Session, pn_id) -> PN:
     )
     if pn is None:
         raise HTTPException(404, "PN 不存在")
+    assert_pn_writable(database, pn)
     return pn
 
 

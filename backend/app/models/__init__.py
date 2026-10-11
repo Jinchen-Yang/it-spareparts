@@ -75,6 +75,7 @@ class PN(Base):
     has_image: Mapped[bool] = mapped_column(Boolean, default=False)
     ai_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     ai_field_revisions: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    merged_into_id: Mapped[UUID | None] = mapped_column(ForeignKey("pn.id"), index=True)
     next_image_no: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     gallery_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
@@ -111,6 +112,7 @@ class SKU(Base):
     title: Mapped[str] = mapped_column(String(200), default="")
     description: Mapped[str] = mapped_column(Text, default="")
     qty_on_hand: Mapped[int] = mapped_column(Integer, default=0)
+    stock_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     desc_status: Mapped[str] = mapped_column(String(24), default="pending")
     desc_confidence: Mapped[float | None]
     pn: Mapped[PN] = relationship(back_populates="skus")
@@ -288,3 +290,8 @@ class AgentRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# 独立模块避免图片、数量账的模型相互混杂。
+from app.alias_models import AliasMerge, PnMergeReservation  # noqa: E402, F401
+from app.inventory_models import ImportBatch, ImportRow, StockTxn  # noqa: E402, F401
