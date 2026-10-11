@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 18 个接口，涉及 6 个页面。
+共 21 个接口，涉及 8 个页面。
 
 ## 按接口
 
@@ -14,11 +14,14 @@
 | DELETE | `/api/images/{id}` | 软删除 PN 图片或候选图 | header If-Match: "&lt;gallery_revision&gt;" | 204，无响应体；ETag 为新版本 | 缺失版本为 428，版本冲突为 409；前端成功或冲突后刷新 PN 详情。 | PN 详情 |
 | POST | `/api/uploads/match` | 批量按图片文件名精确匹配已有 PN | { filenames: string[] }，1–200 个不含目录的文件名 | { items: [{ filename, raw_pn, pn_norm, pn: { id, pn_display, pn_norm, brand, category_major } \| null }] } | 保留输入顺序与重复文件名；仅去最后一个图片扩展名，再按 PN 规则归一并整值匹配。不拆编号或固件后缀，不按目录归类，不自动新建 PN。 | 批量上传 |
 | POST | `/api/recognize` | 识别已临时上传的贴码照片中的 PN 候选 | { upload_id } | { candidates: [{ raw_pn, pn_norm, confidence, pn: MatchedPn \| null }] } | 最多 10 条，归一去重、已有 PN 优先；不消费票据、不自动新建或登记。识别失败可手动输入 PN，过期需重新上传。含云端图片校验，前端最长等待 240 秒，离开页面中断。 | 手机拍照建档 |
+| GET | `/api/pn/{id}/bundle` | 读取当前好坏件的图片导出数量、资源限制与水印可用性 | query: grade=good\|bad | BundleOptions { pn_id, grade, gallery_revision, image_count, total_bytes, watermark_available, limits } | 数量限制只针对一次任务，不限制图库总张数。好件不含瑕疵，坏件含瑕疵；不导出候选或已删除图片。 | 手机商品 |
+| POST | `/api/pn/{id}/bundle` | 创建图片 ZIP 导出任务 | { grade, expected_revision, watermark, image_ids?: UUID[] } | 202，ImageBundle | 省略 image_ids 表示该视图全部图片；可选子集分批导出。409 需刷新图集后重新选择。水印仅作用于导出副本，默认关闭。 | 手机商品 |
+| GET | `/api/bundles/{id}` | 查询本人的图片导出进度和分包下载链接 | — | ImageBundle { id, status, grade, gallery_revision, image_count, total_bytes, archives, error, expires_at } | 完成后逐包直接打开临时 OSS 签名地址，不把 ZIP 读入前端内存；过期 410 后可重新生成。 | 手机商品 |
 | POST | `/api/auth/login` | 账号密码登录 | { username, password } | Session { user, csrf_token } | 服务端设置 HttpOnly 会话 cookie；密码和令牌不写入浏览器持久存储。 | 登录 |
 | GET | `/api/auth/me` | 恢复当前登录状态 | — | Session { user, csrf_token } | 401 时清除前端用户数据和 CSRF 令牌，返回登录页。 | 登录、商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | POST | `/api/auth/logout` | 注销当前会话 | — | 204，无响应体 | 写请求携带 X-CSRF-Token；服务端清除会话 cookie。 | 商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
-| GET | `/api/pn` | 查询 PN 商品列表 | query: q, category, missing_image, fill_status, page, page_size | PageResult&lt;Pn&gt;，含 main_image 和 gallery_revision | category 为大类；默认包含零库存 PN。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。 | 商品列表、批量上传 |
-| GET | `/api/pn/{id}` | 读取 PN 详情、图库、候选图与好坏件描述 | — | Pn，含两个 SKU、images、candidates、main_image、gallery_revision | 图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。 | PN 详情、手机拍照建档 |
+| GET | `/api/pn` | 查询 PN 商品列表 | query: q, category, missing_image, fill_status, page, page_size | PageResult&lt;Pn&gt;，含 main_image 和 gallery_revision | category 为大类；默认包含零库存 PN。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。 | 商品列表、批量上传、手机商品 |
+| GET | `/api/pn/{id}` | 读取 PN 详情、图库、候选图与好坏件描述 | — | Pn，含两个 SKU、images、candidates、main_image、gallery_revision | 图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。 | PN 详情、手机拍照建档、手机商品、手机原图 |
 | POST | `/api/pn` | 确认新建 PN | { pn_display } | 201，Pn | 归一后精确去重；新建状态为待填，好坏件各一份零库存 SKU。 | 商品列表、手机拍照建档 |
 | GET | `/api/pn/lookup` | 按完整 PN 精确查找已有资料 | query: raw | Pn，未找到为 404 | 用于手动确认 PN 和并发新建冲突恢复。未找到才提供明确新建按钮；网络失败不会被当作新 PN。 | 手机拍照建档 |
 | PATCH | `/api/pn/{id}` | 人工修改 PN 参数和好坏件描述 | PnUpdate { brand?, category_major?, category_minor?, summary?, specs?, skus?: [{ grade, title, description }] } | Pn | 修改后补全状态为已确认；不在此调整库存。 | PN 详情 |
@@ -69,6 +72,14 @@
 - `POST /api/pn` — 确认新建 PN
 - `GET /api/pn/lookup` — 按完整 PN 精确查找已有资料
 
+### 手机商品
+
+- `GET /api/pn/{id}/bundle` — 读取当前好坏件的图片导出数量、资源限制与水印可用性
+- `POST /api/pn/{id}/bundle` — 创建图片 ZIP 导出任务
+- `GET /api/bundles/{id}` — 查询本人的图片导出进度和分包下载链接
+- `GET /api/pn` — 查询 PN 商品列表
+- `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
+
 ### 登录
 
 - `POST /api/auth/login` — 账号密码登录
@@ -82,6 +93,10 @@
 - `POST /api/users` — 管理员创建账号
 - `PATCH /api/users/{id}` — 修改账号显示名、角色和启停状态
 - `POST /api/users/{id}/reset-password` — 管理员重置账号密码
+
+### 手机原图
+
+- `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
 
 ## 响应类型
 

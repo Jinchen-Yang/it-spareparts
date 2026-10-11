@@ -123,3 +123,11 @@ TEST_DATABASE_URL=postgresql+psycopg://shop:shop@localhost:5432/shop_test uv run
 不要把生产数据库连接串用于测试。
 
 当前步骤不连接 it-spareparts，不访问线上旧库；部署和切换由业务方另行执行。
+
+## 手机图片打包
+
+`GET /api/pn/{id}/bundle?grade=good|bad` 获取数量、大小和水印可用状态；`POST` 同地址携带 `grade`、`expected_revision`、`watermark` 与可选 `image_ids`，返回 202 任务；`GET /api/bundles/{id}` 仅允许创建人读取状态与下载链接。好件排除瑕疵图，快照保存当前顺序和 PN 文件名；重复创建相同快照会复用已有任务。
+
+每次最多 1000 张 / 1 GiB，超限需选子集；每包最多 100 张 / 128 MiB。同一账号最多 2 个活跃任务，全局 100 个。应用 worker 只编排元数据和每 30 秒续租，云端逐图核对真实 SHA256 与大小，生成 ZIP 后直接上传 OSS。所有分包完成且租约有效才发布链接。固定目标名与指纹允许失败重试，整任务 `BUNDLE_JOB_TIMEOUT_SECONDS` 默认 900 秒，从首次执行起跨重试保留。
+
+`WATERMARK_TEXT` 留空时禁用水印；字体只在云端检查，缺字不输出方框。单包云处理默认 300 秒，独立于普通图片 60 秒超时。签名下载链接最多 15 分钟，导出记录/对象按一天到期；链接过期可重新读取，文件过期需重新生成。应用服务器不读取图片或 ZIP 字节。云配置见 `deploy/cloud-images/README.md`。

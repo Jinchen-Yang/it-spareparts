@@ -620,3 +620,85 @@ def test_download_filename_handles_chinese_paths_and_header_characters(request, 
     assert "filename*=UTF-8''%E6%96%99%E5%8F%B7_PN_1%22.zip" in disposition
     assert "\r" not in disposition and "\n" not in disposition
     assert "/" not in disposition
+
+
+def test_file_put_streams_and_restores_position_with_trusted_metadata(oss):
+    from io import BytesIO
+
+    file = BytesIO(b"x" * 150_000)
+    file.seek(33)
+    fingerprint = "a" * 64
+
+    def consume(key, stream, *, headers):
+        assert stream is file and stream.tell() == 0
+        assert headers == {
+            "Content-Type": "application/zip",
+            "Content-Length": "150000",
+            "x-oss-forbid-overwrite": "true",
+            "x-oss-meta-sha256": hashlib.sha256(b"x" * 150_000).hexdigest(),
+            "x-oss-meta-request-fingerprint": fingerprint,
+        }
+        chunks = []
+        while chunk := stream.read(65536):
+            chunks.append(chunk)
+        assert b"".join(chunks) == b"x" * 150_000
+
+    oss._bucket.put_object.side_effect = consume
+    assert oss.put_file_if_absent(
+        "bundle/request/part-1.zip", file, "application/zip", request_fingerprint=fingerprint
+    )
+    assert file.tell() == 33 and not file.closed
+
+
+def test_memory_file_put_preserves_first_result_and_fingerprint(memory):
+    from io import BytesIO
+
+    file = BytesIO(b"archive")
+    file.seek(2)
+    assert memory.put_file_if_absent(
+        "bundle/request/part-1.zip", file, "application/zip", request_fingerprint="a" * 64
+    )
+    assert not memory.put_file_if_absent(
+        "bundle/request/part-1.zip",
+        BytesIO(b"other"),
+        "application/zip",
+        request_fingerprint="b" * 64,
+    )
+    assert file.tell() == 2
+    metadata = memory.head("bundle/request/part-1.zip")
+    assert metadata.request_fingerprint == "a" * 64
+    assert metadata.sha256 == hashlib.sha256(b"archive").hexdigest()
+
+
+@pytest.mark.parametrize("code", ["FileAlreadyExists", "InternalError"])
+def test_stream_file_put_error_restores_offset_without_leaking_secrets(oss, code):
+    from io import BytesIO
+
+    file = BytesIO(b"archive")
+    file.seek(3)
+    oss._bucket.put_object.side_effect = server_error(
+        409 if code == "FileAlreadyExists" else 500, code
+    )
+    if code == "FileAlreadyExists":
+        assert oss.put_file_if_absent("bundle/request/part-1.zip", file, "application/zip") is False
+    else:
+        with pytest.raises(StorageUnavailable) as caught:
+            oss.put_file_if_absent("bundle/request/part-1.zip", file, "application/zip")
+        assert_public_error(caught.value)
+    assert file.tell() == 3 and not file.closed
+
+
+def test_stream_reads_recheck_cloud_deadline_and_close(oss):
+    stream = ObjectStream(b"a" * 150000)
+    oss._bucket.get_object.return_value = stream
+    calls = 0
+
+    def check():
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise TimeoutError("deadline")
+
+    with pytest.raises(TimeoutError):
+        oss.read_limited(CANONICAL_KEY, 150000, check=check)
+    assert stream.closed and stream.offset == 65536

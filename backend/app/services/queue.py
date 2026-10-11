@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from app.models import PN, AgentJob, Image, now_utc
+from app.models import PN, AgentJob, BundleRequest, Image, now_utc
 
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 120
@@ -17,9 +17,10 @@ LEASE_SECONDS = 120
 class ClaimedJob:
     id: UUID
     pn_id: UUID
-    image_id: UUID
+    image_id: UUID | None
     lease_token: UUID
     attempts: int
+    kind: str = "thumbnail"
 
 
 def enqueue_thumbnail(session: Session, image: Image) -> AgentJob:
@@ -46,7 +47,7 @@ def enqueue_thumbnail(session: Session, image: Image) -> AgentJob:
 
 
 def _failed_image(session: Session, job: AgentJob) -> None:
-    image = session.get(Image, job.image_id)
+    image = session.get(Image, job.image_id) if job.kind == "thumbnail" and job.image_id else None
     if image is not None and image.status != "deleted":
         image.thumbnail_status = "failed"
 
@@ -54,7 +55,7 @@ def _failed_image(session: Session, job: AgentJob) -> None:
 def claim_job(
     session: Session, *, now: datetime | None = None, lease_seconds: int = LEASE_SECONDS
 ) -> ClaimedJob | None:
-    """在调用方的短事务中领取一个缩略图任务；未知 kind 留给后续处理器。"""
+    """在调用方的短事务中领取一个已支持的图片任务；未知 kind 留给后续处理器。"""
     now = now or now_utc()
     if lease_seconds <= 0:
         raise ValueError("任务租约时间必须大于零")
@@ -71,7 +72,7 @@ def claim_job(
         job = session.scalar(
             select(AgentJob)
             .join(PN, PN.id == AgentJob.pn_id)
-            .where(AgentJob.kind == "thumbnail", due)
+            .where(AgentJob.kind.in_(("thumbnail", "bundle")), due)
             .order_by(AgentJob.available_at, AgentJob.created_at, AgentJob.id)
             .with_for_update(skip_locked=True, of=[PN, AgentJob])
             .limit(1)
@@ -81,7 +82,11 @@ def claim_job(
         if job.attempts >= MAX_ATTEMPTS:
             # 第三次处理崩溃也会到达终态，不能永久留在 running。
             job.status = "failed"
-            job.error = "任务多次失败或租约过期，已停止自动重试"
+            job.error = (
+                "bundle_failed"
+                if job.kind == "bundle"
+                else "任务多次失败或租约过期，已停止自动重试"
+            )
             job.finished_at = now
             job.updated_at = now
             job.lease_token = None
@@ -89,8 +94,8 @@ def claim_job(
             _failed_image(session, job)
             session.flush()
             continue
-        image = session.get(Image, job.image_id)
-        if image is None or image.status == "deleted":
+        image = session.get(Image, job.image_id) if job.kind == "thumbnail" else None
+        if job.kind == "thumbnail" and (image is None or image.status == "deleted"):
             job.status = "done"
             job.error = None
             job.finished_at = now
@@ -107,9 +112,10 @@ def claim_job(
         job.updated_at = now
         job.finished_at = None
         job.error = None
-        image.thumbnail_status = "pending"
+        if image is not None:
+            image.thumbnail_status = "pending"
         session.flush()
-        return ClaimedJob(job.id, job.pn_id, job.image_id, job.lease_token, job.attempts)
+        return ClaimedJob(job.id, job.pn_id, job.image_id, job.lease_token, job.attempts, job.kind)
 
 
 def _owned_job(session: Session, claim: ClaimedJob, now: datetime | None) -> AgentJob | None:
@@ -196,6 +202,7 @@ def fail_job(
     error: str,
     *,
     now: datetime | None = None,
+    permanent: bool = False,
 ) -> bool:
     job = _owned_job(session, claim, now)
     if job is None:
@@ -205,16 +212,47 @@ def fail_job(
     job.updated_at = now
     job.lease_token = None
     job.locked_until = None
-    image = session.get(Image, claim.image_id)
-    if image is None or image.status == "deleted":
+    image = session.get(Image, claim.image_id) if job.kind == "thumbnail" else None
+    if job.kind == "thumbnail" and (image is None or image.status == "deleted"):
         job.status = "done"
         job.finished_at = now
-    elif job.attempts >= MAX_ATTEMPTS:
+    elif permanent or job.attempts >= MAX_ATTEMPTS:
         job.status = "failed"
         job.finished_at = now
         _failed_image(session, job)
     else:
         job.status = "queued"
         job.available_at = now + timedelta(seconds=5 * 2 ** (job.attempts - 1))
-        image.thumbnail_status = "pending"
+        if image is not None:
+            image.thumbnail_status = "pending"
+    return True
+
+
+def complete_bundle(
+    session: Session,
+    claim: ClaimedJob,
+    bundle_id: UUID,
+    archives: list[dict],
+    *,
+    now: datetime | None = None,
+) -> bool:
+    job = _owned_job(session, claim, now)
+    if job is None or job.kind != "bundle":
+        return False
+    bundle = session.get(BundleRequest, bundle_id)
+    if bundle is None or bundle.job_id != job.id:
+        return False
+    now = now or now_utc()
+    if bundle.created_at + timedelta(days=1) <= now:
+        job.status = "failed"
+        job.error = "bundle_expired"
+    else:
+        bundle.archives = archives
+        bundle.expires_at = bundle.created_at + timedelta(days=1)
+        job.status = "done"
+        job.error = None
+    job.finished_at = now
+    job.updated_at = now
+    job.lease_token = None
+    job.locked_until = None
     return True

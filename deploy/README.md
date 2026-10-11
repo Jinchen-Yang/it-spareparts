@@ -51,7 +51,7 @@ compose 项目为 `it-shop-next`，四个容器均为 `it-shop-next-*`。数据�
 
 bucket CORS 允许实际使用的前端 Origin 执行 `POST`、`GET`、`HEAD`，允许 `Content-Type` 请求头；不要启用跨域 Cookie。开发时可单独添加 `http://localhost:28080`。生产和验收 Origin 需采用业务方最终确认的 HTTPS 地址，此处不预选域名。
 
-为 `uploads/`、`vision/` 和后续 `bundle/` 分别配置 1 天过期清理；不要对 `img/`、`thumb/` 配置相同规则。图片软删除只改数据库状态，原图继续保留。当前支持静态 JPEG、PNG、WebP，默认单张最大 20 MiB；HEIC、SVG 和动画图片会明确拒绝，需先转换格式。
+为 `uploads/`、`vision/` 和 `bundle/` 分别配置 1 天过期清理；不要对 `img/`、`thumb/` 配置相同规则。图片软删除只改数据库状态，原图继续保留。当前支持静态 JPEG、PNG、WebP，默认单张最大 20 MiB；HEIC、SVG 和动画图片会明确拒绝，需先转换格式。
 
 云环境验证使用显式注入的内存存储替身，运行实际图片解码和缩略图处理，不请求真实 OSS。真实 bucket 的权限、CORS、生命周期与直传连通性需在业务方环境配置后验收。
 

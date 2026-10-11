@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -215,6 +216,35 @@ class AgentJob(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=now_utc, onupdate=now_utc
     )
+
+
+class BundleRequest(Base):
+    __tablename__ = "bundle_request"
+    __table_args__ = (
+        CheckConstraint("grade IN ('good','bad')", name="grade"),
+        CheckConstraint("gallery_revision >= 0", name="gallery_revision"),
+        CheckConstraint("image_count > 0 AND total_bytes > 0", name="dimensions"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    job_id: Mapped[UUID] = mapped_column(
+        ForeignKey("agent_job.id", ondelete="CASCADE"), unique=True
+    )
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    pn_id: Mapped[UUID] = mapped_column(ForeignKey("pn.id", ondelete="CASCADE"), index=True)
+    pn_display: Mapped[str] = mapped_column(String(256))
+    grade: Mapped[str] = mapped_column(String(8))
+    gallery_revision: Mapped[int] = mapped_column(Integer)
+    watermark: Mapped[bool] = mapped_column(Boolean, default=False)
+    watermark_text: Mapped[str] = mapped_column(Text, default="")
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fingerprint: Mapped[str] = mapped_column(String(64), index=True)
+    image_count: Mapped[int] = mapped_column(Integer)
+    total_bytes: Mapped[int] = mapped_column(BigInteger)
+    images: Mapped[list[dict]] = mapped_column(JSONB)
+    archives: Mapped[list[dict]] = mapped_column(JSONB, default=list)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
 class AuditLog(Base):

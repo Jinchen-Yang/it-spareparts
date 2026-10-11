@@ -6,10 +6,11 @@ import hmac
 import json
 import re
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import RLock
-from typing import Protocol
+from typing import BinaryIO, Protocol
 from urllib.parse import quote, urlencode, urlsplit
 
 import requests
@@ -57,6 +58,7 @@ class ObjectMetadata:
     content_type: str
     # 这是对象元数据，不代表上传者声明的哈希可信；正式对象仅由云端校验后写入。
     sha256: str | None
+    request_fingerprint: str | None = None
 
 
 class Storage(Protocol):
@@ -65,10 +67,24 @@ class Storage(Protocol):
     ) -> UploadForm: ...
 
     def read_limited(
-        self, key: str, max_bytes: int, *, source_etag: str | None = None
+        self,
+        key: str,
+        max_bytes: int,
+        *,
+        source_etag: str | None = None,
+        check: Callable[[], None] | None = None,
     ) -> bytes: ...
 
     def put_if_absent(self, key: str, data: bytes, content_type: str) -> bool: ...
+
+    def put_file_if_absent(
+        self,
+        key: str,
+        file: BinaryIO,
+        content_type: str,
+        *,
+        request_fingerprint: str | None = None,
+    ) -> bool: ...
 
     def head(self, key: str) -> ObjectMetadata: ...
 
@@ -81,6 +97,20 @@ class Storage(Protocol):
     ) -> str: ...
 
     def delete_staging(self, key: str) -> None: ...
+
+
+def file_digest(file: BinaryIO) -> tuple[int, str]:
+    """分块计算完整可定位文件，保留调用者偏移，不关闭文件。"""
+    position = file.tell()
+    try:
+        file.seek(0)
+        digest, size = hashlib.sha256(), 0
+        while chunk := file.read(65536):
+            digest.update(chunk)
+            size += len(chunk)
+        return size, digest.hexdigest()
+    finally:
+        file.seek(position)
 
 
 def _staging_key(key: str) -> None:
@@ -248,12 +278,21 @@ class OSSStorage:
             self._settings.oss_region,
         )
 
-    def read_limited(self, key: str, max_bytes: int, *, source_etag: str | None = None) -> bytes:
+    def read_limited(
+        self,
+        key: str,
+        max_bytes: int,
+        *,
+        source_etag: str | None = None,
+        check: Callable[[], None] | None = None,
+    ) -> bytes:
         client = self._client()
         import oss2
 
         result = None
         try:
+            if check is not None:
+                check()
             result = (
                 client.get_object(key, headers={"If-Match": source_etag})
                 if source_etag is not None
@@ -264,6 +303,8 @@ class OSSStorage:
             parts = []
             total = 0
             while True:
+                if check is not None:
+                    check()
                 chunk = result.read(min(65536, max_bytes + 1 - total))
                 if not chunk:
                     break
@@ -310,6 +351,45 @@ class OSSStorage:
         except (oss2.exceptions.OssError, requests.RequestException):
             raise StorageUnavailable("暂时无法保存图片，请稍后重试") from None
 
+    def put_file_if_absent(
+        self,
+        key: str,
+        file: BinaryIO,
+        content_type: str,
+        *,
+        request_fingerprint: str | None = None,
+    ) -> bool:
+        """只供云运行端上传临时文件；SDK流式读取，ZIP不整体进入内存。"""
+        if request_fingerprint is not None and not re.fullmatch(
+            r"[0-9a-f]{64}", request_fingerprint
+        ):
+            raise StorageError("下载包请求指纹无效")
+        client = self._client()
+        import oss2
+
+        position = file.tell()
+        try:
+            size, digest = file_digest(file)
+            headers = {
+                "Content-Type": content_type,
+                "Content-Length": str(size),
+                "x-oss-forbid-overwrite": "true",
+                "x-oss-meta-sha256": digest,
+            }
+            if request_fingerprint is not None:
+                headers["x-oss-meta-request-fingerprint"] = request_fingerprint
+            file.seek(0)
+            client.put_object(key, file, headers=headers)
+            return True
+        except oss2.exceptions.ServerError as error:
+            if error.status == 409 and error.code == "FileAlreadyExists":
+                return False
+            raise StorageUnavailable("暂时无法保存下载包，请稍后重试") from None
+        except (oss2.exceptions.OssError, requests.RequestException, OSError):
+            raise StorageUnavailable("暂时无法保存下载包，请稍后重试") from None
+        finally:
+            file.seek(position)
+
     def head(self, key: str) -> ObjectMetadata:
         """只读取 OSS 响应头，应用服务器不接收图片字节。"""
         client = self._client()
@@ -325,6 +405,7 @@ class OSSStorage:
                 size_bytes=result.content_length,
                 content_type=result.content_type or "application/octet-stream",
                 sha256=digest if digest and re.fullmatch(r"[0-9a-f]{64}", digest) else None,
+                request_fingerprint=result.headers.get("x-oss-meta-request-fingerprint"),
             )
         except oss2.exceptions.NotFound:
             raise ObjectNotFound("上传文件尚不存在，请完成上传后再试") from None
@@ -407,6 +488,7 @@ class MemoryStorage:
         self.objects: dict[str, bytes] = {}
         self.content_types: dict[str, str] = {}
         self._hashes: dict[str, str] = {}
+        self._fingerprints: dict[str, str] = {}
         self._secret = secrets.token_hex(32)
         self._lock = RLock()
 
@@ -473,7 +555,16 @@ class MemoryStorage:
         if not self.put_if_absent(key, data, content_type):
             raise ObjectConflict("上传凭证已使用，临时图片不可覆盖")
 
-    def read_limited(self, key: str, max_bytes: int, *, source_etag: str | None = None) -> bytes:
+    def read_limited(
+        self,
+        key: str,
+        max_bytes: int,
+        *,
+        source_etag: str | None = None,
+        check: Callable[[], None] | None = None,
+    ) -> bytes:
+        if check is not None:
+            check()
         with self._lock:
             if key not in self.objects:
                 raise ObjectNotFound("上传文件尚不存在，请完成上传后再试")
@@ -493,6 +584,32 @@ class MemoryStorage:
             self._hashes[key] = hashlib.sha256(data).hexdigest()
             return True
 
+    def put_file_if_absent(
+        self,
+        key: str,
+        file: BinaryIO,
+        content_type: str,
+        *,
+        request_fingerprint: str | None = None,
+    ) -> bool:
+        if request_fingerprint is not None and not re.fullmatch(
+            r"[0-9a-f]{64}", request_fingerprint
+        ):
+            raise StorageError("下载包请求指纹无效")
+        position = file.tell()
+        try:
+            file.seek(0)
+            chunks = []
+            while chunk := file.read(65536):
+                chunks.append(chunk)
+            with self._lock:
+                saved = self.put_if_absent(key, b"".join(chunks), content_type)
+                if saved and request_fingerprint is not None:
+                    self._fingerprints[key] = request_fingerprint
+                return saved
+        finally:
+            file.seek(position)
+
     def head(self, key: str) -> ObjectMetadata:
         with self._lock:
             if key not in self.objects:
@@ -503,6 +620,7 @@ class MemoryStorage:
                 size_bytes=len(data),
                 content_type=self.content_types.get(key, "application/octet-stream"),
                 sha256=self._hashes.get(key),
+                request_fingerprint=self._fingerprints.get(key),
             )
 
     def copy_if_absent(

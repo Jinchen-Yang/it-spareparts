@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import math
 import re
 import time
 import uuid
@@ -15,7 +16,7 @@ import httpx
 from fastapi import Request
 
 from app.config import Settings
-from app.services.image_processing import ImageValidationError
+from app.services.image_processing import ImageValidationError, WatermarkUnavailable
 from app.services.storage import (
     ObjectConflict,
     ObjectNotFound,
@@ -26,6 +27,9 @@ from app.services.storage import (
 )
 
 MAX_REQUEST_BYTES = 16 * 1024
+MAX_BUNDLE_REQUEST_BYTES = 256 * 1024
+MAX_BUNDLE_CONTENT_BYTES = 128 * 1024 * 1024
+MAX_BUNDLE_ARCHIVE_BYTES = MAX_BUNDLE_CONTENT_BYTES + 1024 * 1024
 MAX_RESPONSE_BYTES = 64 * 1024
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
@@ -48,6 +52,22 @@ class RemoteRecognitionImage:
     key: str
     content_type: str
     size_bytes: int
+
+
+@dataclass(frozen=True)
+class CloudBundleFile:
+    key: str
+    sha256: str
+    size_bytes: int
+    filename: str
+
+
+@dataclass(frozen=True)
+class CloudBundleArchive:
+    key: str
+    size_bytes: int
+    sha256: str
+    filename: str
 
 
 class CloudImages(Protocol):
@@ -89,6 +109,16 @@ class CloudImages(Protocol):
         max_pixels: int = MAX_IMAGE_PIXELS,
     ) -> RemoteRecognitionImage: ...
 
+    def bundle(
+        self,
+        bundle_id: str,
+        part_number: int,
+        files: list[CloudBundleFile],
+        *,
+        watermark_text: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> CloudBundleArchive: ...
+
 
 def object_key(value: object, prefixes: tuple[str, ...]) -> str:
     if (
@@ -122,9 +152,16 @@ def canonical_body(operation: str, arguments: dict) -> bytes:
     ).encode("utf-8")
 
 
-def request_signature(secret: str, timestamp: str, request_id: str, body: bytes) -> str:
+def request_signature(
+    secret: str,
+    timestamp: str,
+    request_id: str,
+    body: bytes,
+    *,
+    path: str = "/v1/process",
+) -> str:
     digest = hashlib.sha256(body).hexdigest()
-    message = f"POST\n/v1/process\n{timestamp}\n{request_id}\n{digest}".encode()
+    message = f"POST\n{path}\n{timestamp}\n{request_id}\n{digest}".encode()
     return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
 
 
@@ -159,8 +196,15 @@ class HTTPCloudImages:
 
     async def _request(self, operation: str, arguments: dict) -> dict:
         url, secret, timeout = self._configuration()
+        path = "/v1/bundle" if operation == "bundle" else "/v1/process"
+        if operation == "bundle":
+            url = url.removesuffix("/v1/process") + path
+            timeout = (
+                arguments.get("timeout_seconds") or self._settings.cloud_bundle_timeout_seconds
+            )
         body = canonical_body(operation, arguments)
-        if len(body) > MAX_REQUEST_BYTES:
+        limit = MAX_BUNDLE_REQUEST_BYTES if operation == "bundle" else MAX_REQUEST_BYTES
+        if len(body) > limit:
             raise ImageValidationError("图片处理请求过大")
         timestamp, request_id = str(int(time.time())), uuid.uuid4().hex
         headers = {
@@ -168,7 +212,7 @@ class HTTPCloudImages:
             "Accept-Encoding": "identity",
             "X-Cloud-Timestamp": timestamp,
             "X-Cloud-Request-Id": request_id,
-            "X-Cloud-Signature": request_signature(secret, timestamp, request_id, body),
+            "X-Cloud-Signature": request_signature(secret, timestamp, request_id, body, path=path),
         }
         try:
             async with asyncio.timeout(timeout):
@@ -201,6 +245,8 @@ class HTTPCloudImages:
                                 raise ObjectNotFound("上传文件尚不存在，请完成上传后再试")
                             if error == "too_large":
                                 raise ObjectTooLarge("图片文件超过允许大小")
+                            if error == "watermark_unavailable":
+                                raise WatermarkUnavailable("水印字体尚未正确配置，请选择原图下载")
                             if error == "invalid_image":
                                 raise ImageValidationError("图片格式、尺寸或内容不符合要求")
                             if error == "conflict":
@@ -335,6 +381,50 @@ class HTTPCloudImages:
         except (TypeError, ValueError):
             raise StorageUnavailable("云端识别副本结果无效") from None
 
+    def bundle(
+        self,
+        bundle_id: str,
+        part_number: int,
+        files: list[CloudBundleFile],
+        *,
+        watermark_text: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> CloudBundleArchive:
+        if timeout_seconds is not None and (
+            type(timeout_seconds) not in {int, float}
+            or not math.isfinite(timeout_seconds)
+            or not 1 <= timeout_seconds <= self._settings.cloud_bundle_timeout_seconds
+        ):
+            raise ImageValidationError("下载包执行时间限制无效")
+        result = self._call(
+            "bundle",
+            {
+                "timeout_seconds": timeout_seconds,
+                "bundle_id": bundle_id,
+                "part_number": part_number,
+                "files": [asdict(item) for item in files],
+                "watermark_text": watermark_text,
+            },
+        )
+        try:
+            archive = CloudBundleArchive(**result)
+            expected_key = f"bundle/{uuid.UUID(bundle_id)}/part-{part_number}.zip"
+            if (
+                archive.key != expected_key
+                or type(archive.size_bytes) is not int
+                or not 1 <= archive.size_bytes <= MAX_BUNDLE_ARCHIVE_BYTES
+                or not isinstance(archive.sha256, str)
+                or not _HASH.fullmatch(archive.sha256)
+                or not isinstance(archive.filename, str)
+                or not archive.filename.endswith(".zip")
+                or len(archive.filename) > 256
+                or any(ord(c) < 32 or c in "/\\" for c in archive.filename)
+            ):
+                raise ValueError
+            return archive
+        except (TypeError, ValueError, AttributeError):
+            raise StorageUnavailable("云端打包结果无效") from None
+
 
 def create_cloud_images(settings: Settings, storage: Storage | None = None) -> CloudImages:
     # storage 参数便于工厂注入，绝不据其类型自动启用本地执行。
@@ -348,10 +438,10 @@ def get_cloud_images(request: Request) -> CloudImages:
 class FakeCloudImages:
     """显式测试替身；延迟导入，应用生产路径不加载图像解码运行端。"""
 
-    def __init__(self, storage: Storage):
+    def __init__(self, storage: Storage, settings: Settings | None = None):
         from app.cloud_worker import LocalCloudImages
 
-        self._runtime = LocalCloudImages(storage)
+        self._runtime = LocalCloudImages(storage, settings=settings)
 
     def inspect(self, *args, **kwargs) -> RemoteImage:
         return self._runtime.inspect(*args, **kwargs)
@@ -364,6 +454,9 @@ class FakeCloudImages:
 
     def recognition(self, *args, **kwargs) -> RemoteRecognitionImage:
         return self._runtime.recognition(*args, **kwargs)
+
+    def bundle(self, *args, **kwargs) -> CloudBundleArchive:
+        return self._runtime.bundle(*args, **kwargs)
 
     def dispatch(self, operation: str, arguments: dict) -> dict:
         result = getattr(self, operation)(**arguments)

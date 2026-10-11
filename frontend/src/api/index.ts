@@ -7,6 +7,7 @@ export type * from "./types.ts";
 export * from "./images.ts";
 export * from "./uploads.ts";
 export * from "./recognize.ts";
+export * from "./bundles.ts";
 export { CONTRACT, type EndpointSpec } from "./registry.ts";
 
 export const login = endpoint(
@@ -25,7 +26,7 @@ export const logout = endpoint(
 );
 
 export const listPn = endpoint(
-  { method: "GET", path: "/api/pn", summary: "查询 PN 商品列表", pages: ["商品列表", "批量上传"], request: "query: q, category, missing_image, fill_status, page, page_size", response: "PageResult<Pn>，含 main_image 和 gallery_revision", notes: "category 为大类；默认包含零库存 PN。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。" },
+  { method: "GET", path: "/api/pn", summary: "查询 PN 商品列表", pages: ["商品列表", "批量上传", "手机商品"], request: "query: q, category, missing_image, fill_status, page, page_size", response: "PageResult<Pn>，含 main_image 和 gallery_revision", notes: "category 为大类；默认包含零库存 PN。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。" },
   (query: PnQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) {
@@ -36,7 +37,7 @@ export const listPn = endpoint(
 );
 
 export const getPn = endpoint(
-  { method: "GET", path: "/api/pn/{id}", summary: "读取 PN 详情、图库、候选图与好坏件描述", pages: ["PN 详情", "手机拍照建档"], response: "Pn，含两个 SKU、images、candidates、main_image、gallery_revision", notes: "图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。" },
+  { method: "GET", path: "/api/pn/{id}", summary: "读取 PN 详情、图库、候选图与好坏件描述", pages: ["PN 详情", "手机拍照建档", "手机商品", "手机原图"], response: "Pn，含两个 SKU、images、candidates、main_image、gallery_revision", notes: "图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。" },
   (id: string, signal?: AbortSignal) => request<Pn>(`/api/pn/${encodeURIComponent(id)}`, { signal }),
 );
 

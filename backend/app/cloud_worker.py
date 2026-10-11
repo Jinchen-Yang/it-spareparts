@@ -14,9 +14,12 @@ from fastapi.responses import JSONResponse
 
 from app.config import Settings
 from app.services.cloud_images import (
+    MAX_BUNDLE_REQUEST_BYTES,
     MAX_IMAGE_BYTES,
     MAX_IMAGE_PIXELS,
     MAX_REQUEST_BYTES,
+    CloudBundleArchive,
+    CloudBundleFile,
     RemoteImage,
     RemoteRecognitionImage,
     _limits,
@@ -25,6 +28,7 @@ from app.services.cloud_images import (
 )
 from app.services.image_processing import (
     ImageValidationError,
+    WatermarkUnavailable,
     generate_thumbnail,
     inspect_image,
     prepare_vision_image,
@@ -42,8 +46,9 @@ from app.services.storage import (
 class LocalCloudImages:
     """只有独立云进程使用的执行器。所有正式对象保持不可变，派生操作可重复执行。"""
 
-    def __init__(self, storage: Storage):
+    def __init__(self, storage: Storage, settings: Settings | None = None):
         self.storage = storage
+        self.settings = settings or Settings()
 
     def _read(self, key: str, max_bytes: int) -> tuple[bytes, str]:
         metadata = self.storage.head(key)
@@ -165,8 +170,29 @@ class LocalCloudImages:
         self._put_derived(key, jpeg, "image/jpeg")
         return RemoteRecognitionImage(key=key, content_type="image/jpeg", size_bytes=len(jpeg))
 
+    def bundle(
+        self,
+        bundle_id: str,
+        part_number: int,
+        files: list[CloudBundleFile] | list[dict],
+        *,
+        watermark_text: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> CloudBundleArchive:
+        from app.services.cloud_bundles import create_bundle
+
+        return create_bundle(
+            self.storage,
+            self.settings,
+            bundle_id,
+            part_number,
+            files,
+            watermark_text=watermark_text,
+            timeout_seconds=timeout_seconds,
+        )
+
     def dispatch(self, operation: str, arguments: dict) -> dict:
-        if operation not in {"inspect", "copy", "thumbnail", "recognition"}:
+        if operation not in {"inspect", "copy", "thumbnail", "recognition", "bundle"}:
             raise ImageValidationError("图片处理操作无效")
         try:
             result = getattr(self, operation)(**arguments)
@@ -190,7 +216,7 @@ def create_cloud_app(
 ) -> FastAPI:
     """自定义运行时入口，提供硬请求上限、短期验签、并发限额与进程内重复请求合并。"""
     settings = settings or Settings()
-    runtime = runtime or LocalCloudImages(storage or create_storage(settings))
+    runtime = runtime or LocalCloudImages(storage or create_storage(settings), settings=settings)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     slots = BoundedSemaphore(2)
     cache_lock = Lock()
@@ -207,6 +233,8 @@ def create_cloud_app(
                 result = (404, {"error": "not_found"})
             except ObjectTooLarge:
                 result = (413, {"error": "too_large"})
+            except WatermarkUnavailable:
+                result = (422, {"error": "watermark_unavailable"})
             except ImageValidationError:
                 result = (422, {"error": "invalid_image"})
             except ObjectConflict:
@@ -224,6 +252,7 @@ def create_cloud_app(
             slots.release()
 
     @app.post("/v1/process")
+    @app.post("/v1/bundle")
     async def process(request: Request):
         secret = settings.cloud_images_secret.get_secret_value()
         if len(secret) < 32:
@@ -232,10 +261,13 @@ def create_cloud_app(
             return JSONResponse({"error": "invalid_request"}, status_code=415)
         if request.headers.get("content-encoding", "identity") != "identity":
             return JSONResponse({"error": "invalid_request"}, status_code=415)
+        path = request.url.path
+        is_bundle = path == "/v1/bundle"
+        body_limit = MAX_BUNDLE_REQUEST_BYTES if is_bundle else MAX_REQUEST_BYTES
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
-            if len(body) > MAX_REQUEST_BYTES:
+            if len(body) > body_limit:
                 return JSONResponse({"error": "request_too_large"}, status_code=413)
         timestamp = request.headers.get("x-cloud-timestamp", "")
         request_id = request.headers.get("x-cloud-request-id", "")
@@ -247,7 +279,7 @@ def create_cloud_app(
             and bool(re.fullmatch(r"[0-9a-f]{64}", signature))
         )
         if not valid or not hmac.compare_digest(
-            signature, request_signature(secret, timestamp, request_id, bytes(body))
+            signature, request_signature(secret, timestamp, request_id, bytes(body), path=path)
         ):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
@@ -255,12 +287,26 @@ def create_cloud_app(
             if (
                 not isinstance(payload, dict)
                 or set(payload) != {"operation", "arguments"}
-                or payload["operation"] not in {"inspect", "copy", "thumbnail", "recognition"}
+                or payload["operation"]
+                not in (
+                    {"bundle"} if is_bundle else {"inspect", "copy", "thumbnail", "recognition"}
+                )
                 or not isinstance(payload["arguments"], dict)
             ):
                 raise ValueError
         except (ValueError, TypeError, RecursionError):
             return JSONResponse({"error": "invalid_request"}, status_code=422)
+        operation_timeout = app.state.operation_timeout_seconds
+        if is_bundle:
+            requested_timeout = payload["arguments"].get("timeout_seconds")
+            configured_timeout = settings.cloud_bundle_timeout_seconds
+            if requested_timeout is not None and (
+                type(requested_timeout) not in {int, float}
+                or not 1 <= requested_timeout <= configured_timeout
+            ):
+                return JSONResponse({"error": "invalid_request"}, status_code=422)
+            budget = requested_timeout if requested_timeout is not None else configured_timeout
+            operation_timeout = budget - min(5, budget * 0.02)
         fingerprint = hashlib.sha256(body).hexdigest()
         with cache_lock:
             now = time.monotonic()
@@ -298,7 +344,7 @@ def create_cloud_app(
         try:
             status, value = await asyncio.wait_for(
                 asyncio.shield(task),
-                timeout=app.state.operation_timeout_seconds,
+                timeout=operation_timeout,
             )
             return JSONResponse(value, status_code=status)
         except TimeoutError:

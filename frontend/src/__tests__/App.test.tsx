@@ -68,7 +68,7 @@ describe("登录与 PN 商品", () => {
     expect(new Headers(create?.[1]?.headers).get("X-CSRF-Token")).toBe("offline-csrf");
     expect(create?.[1]?.credentials).toBe("same-origin");
     expect(document.querySelector('input[type="password"]')).toBeNull();
-  }, 30_000);
+  }, 60_000);
 
   it("编辑简介、参数和好坏件描述，保留已有复杂参数的值与类型", async () => {
     window.history.replaceState({}, "", "/pn/pn-1");

@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Card, Descriptions, Form, Input, Modal, Space, Spin, Tabs, Typography } from "antd";
+import { Alert, Button, Card, Descriptions, Form, Input, Modal, Radio, Space, Spin, Tabs, Typography } from "antd";
 import { ArrowLeftOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
-import { Link, useParams } from "react-router-dom";
-import { getPn, updatePn, type Pn } from "../api";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { getPn, updatePn, type Grade, type Pn } from "../api";
 import PnStatus from "../components/PnStatus";
 import RequestError from "../components/RequestError";
 import { changedSkuDescriptions } from "./productDetailForm";
 import PnGallery from "../components/PnGallery";
+import MobileCopyText from "../components/MobileCopyText";
+import ImageBundleDownload from "../components/ImageBundleDownload";
 
 interface EditValues {
   brand: string;
@@ -44,8 +46,10 @@ function editValues(pn: Pn): EditValues {
   };
 }
 
-export default function ProductDetailPage() {
+export default function ProductDetailPage({ mobile = false }: { mobile?: boolean }) {
   const { id = "" } = useParams();
+  const [params, setParams] = useSearchParams();
+  const grade: Grade = params.get("grade") === "bad" ? "bad" : "good";
   const [pn, setPn] = useState<Pn | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -116,7 +120,7 @@ export default function ProductDetailPage() {
 
   return (
     <section aria-labelledby="product-detail-heading">
-      <Link to="/pn" className="back-link"><ArrowLeftOutlined aria-hidden="true" /> 商品列表</Link>
+      <Link to={mobile ? `/m/pn?grade=${grade}` : "/pn"} className="back-link"><ArrowLeftOutlined aria-hidden="true" /> 商品列表</Link>
       {loading && <div className="loading-panel" role="status"><Spin /><span>正在加载商品…</span></div>}
       {error && <RequestError message={error} retry={() => setAttempt((value) => value + 1)} />}
       {pn && (
@@ -126,6 +130,8 @@ export default function ProductDetailPage() {
             <Space wrap><PnStatus status={pn.fill_status} /><Button type="primary" icon={<EditOutlined aria-hidden="true" />} onClick={() => { setSaveError(null); setEditing(true); }}>编辑商品资料</Button></Space>
           </div>
           {saved && <Alert type="success" showIcon message="商品资料已保存，状态为已确认。" className="form-alert" closable onClose={() => setSaved(false)} />}
+          {mobile && <Radio.Group size="large" aria-label="商品好坏件视图" value={grade} onChange={(event) => { const next = new URLSearchParams(params); next.set("grade", event.target.value); setParams(next); }}><Radio.Button value="good">好件</Radio.Button><Radio.Button value="bad">坏件</Radio.Button></Radio.Group>}
+          {mobile && <Card title={`保存${grade === "good" ? "好件" : "坏件"}资料`} className="mobile-product-actions"><MobileCopyText key={`${pn.id}:${grade}`} title={pn.skus.find((sku) => sku.grade === grade)?.title} description={pn.skus.find((sku) => sku.grade === grade)?.description} /><div className="mobile-export-actions"><ImageBundleDownload key={`${pn.id}:${grade}`} pn={pn} grade={grade} onPnChange={updateGallery} /><Link className="original-preview-link" to={`/m/pn/${pn.id}/photos?grade=${grade}`}>逐张查看原图并长按保存</Link></div></Card>}
           <div className="detail-grid">
             <Card title="商品资料">
               <Descriptions column={1} size="small" items={[
@@ -140,10 +146,10 @@ export default function ProductDetailPage() {
               <Typography.Title level={2} className="section-title">参数</Typography.Title>
               {Object.keys(pn.specs).length ? <Descriptions column={1} size="small" items={Object.entries(pn.specs).map(([key, value]) => ({ key, label: key, children: <span className="description-text">{displayValue(value)}</span> }))} /> : <Typography.Text type="secondary">暂无参数，可编辑补充。</Typography.Text>}
             </Card>
-            <PnGallery key={pn.id} pn={pn} onPnChange={updateGallery} />
+            <PnGallery key={pn.id} pn={pn} onPnChange={updateGallery} grade={mobile ? grade : undefined} hideGradeControl={mobile} />
           </div>
           <div className="grade-grid">
-            {(["good", "bad"] as const).map((grade) => {
+            {(mobile ? [grade] : ["good", "bad"] as Grade[]).map((grade) => {
               const sku = pn.skus.find((item) => item.grade === grade);
               return <Card key={grade} title={grade === "good" ? "好件" : "坏件"} extra={<span>在库 <strong>{sku?.qty_on_hand ?? 0}</strong> 件</span>}>
                 <Typography.Title level={2} className="section-title">{sku?.title || "标题待填"}</Typography.Title>

@@ -46,8 +46,9 @@ function GalleryImageCard({ image, position, isMain, disabled, previous, next, p
   </li>;
 }
 
-export default function PnGallery({ pn, onPnChange }: { pn: Pn; onPnChange: (value: Pn) => void }) {
-  const [grade, setGrade] = useState<Grade>("good");
+export default function PnGallery({ pn, onPnChange, grade: selectedGrade, onGradeChange, hideGradeControl = false }: { pn: Pn; onPnChange: (value: Pn) => void; grade?: Grade; onGradeChange?: (value: Grade) => void; hideGradeControl?: boolean }) {
+  const [localGrade, setLocalGrade] = useState<Grade>("good");
+  const grade = selectedGrade ?? localGrade;
   const [uploadDefect, setUploadDefect] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [mutating, setMutating] = useState(false);
@@ -72,6 +73,8 @@ export default function PnGallery({ pn, onPnChange }: { pn: Pn; onPnChange: (val
     useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
+
+  useEffect(() => { setPreview(null); }, [grade]);
 
   useEffect(() => {
     mounted.current = true;
@@ -160,7 +163,7 @@ export default function PnGallery({ pn, onPnChange }: { pn: Pn; onPnChange: (val
 
   return <Card title="PN 图集" className="pn-gallery" extra={<Button size="small" icon={<ReloadOutlined aria-hidden="true" />} loading={refreshing} disabled={busy} onClick={() => { setPollAttempt((value) => value + 1); void refresh(true); }}>刷新图集</Button>}>
     <Typography.Paragraph type="secondary">通用图片按 PN 共用，瑕疵图仅在坏件视图显示。拖动手柄排序，也可以使用上移、下移按钮。</Typography.Paragraph>
-    <Radio.Group aria-label="图片视图" className="gallery-grade" value={grade} onChange={(event) => { setGrade(event.target.value); setPreview(null); }}><Radio.Button value="good">好件图片</Radio.Button><Radio.Button value="bad">坏件图片</Radio.Button></Radio.Group>
+    {!hideGradeControl && <Radio.Group aria-label="图片视图" className="gallery-grade" value={grade} onChange={(event) => { setLocalGrade(event.target.value); onGradeChange?.(event.target.value); setPreview(null); }}><Radio.Button value="good">好件图片</Radio.Button><Radio.Button value="bad">坏件图片</Radio.Button></Radio.Group>}
     {error && <Alert type="error" showIcon message={error} className="form-alert" />}
     {notice && <Alert type="warning" showIcon message={notice} className="form-alert" closable onClose={() => setNotice(null)} />}
     {pending && <Alert type="info" showIcon message="部分缩略图正在处理，会短时自动刷新；也可手动刷新查看结果。" className="form-alert" />}
