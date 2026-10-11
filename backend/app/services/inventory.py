@@ -77,6 +77,9 @@ def preview_import(
                     origin={
                         "source_company": row.source_company,
                         "source_location": row.source_location,
+                        "source_batch": row.source_batch,
+                        "source_category": row.source_category,
+                        "physical_pn": row.physical_pn,
                     },
                 )
                 for row in rows

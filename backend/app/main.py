@@ -22,6 +22,8 @@ from app.api.users import router as users_router
 from app.config import Settings, get_settings
 from app.db import Database
 from app.services.cloud_images import CloudImages, create_cloud_images
+from app.services.import_adapter import ImportAdapter
+from app.services.project_ledger import ProjectLedgerImportAdapter
 from app.services.storage import (
     ObjectConflict,
     ObjectNotFound,
@@ -47,6 +49,7 @@ def create_app(
     storage: Storage | None = None,
     vision: VisionAdapter | None = None,
     cloud_images: CloudImages | None = None,
+    import_adapter: ImportAdapter | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
 
@@ -75,6 +78,9 @@ def create_app(
         docs_url="/api/docs" if settings.app_env != "production" else None,
         redoc_url=None,
         openapi_url="/api/openapi.json" if settings.app_env != "production" else None,
+    )
+    application.state.import_adapter = (
+        import_adapter if import_adapter is not None else ProjectLedgerImportAdapter()
     )
 
     @application.exception_handler(RequestValidationError)

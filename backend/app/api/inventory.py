@@ -51,7 +51,7 @@ def import_configuration(auth: AuthDep, adapter: AdapterDep):
     return ImportConfiguration(
         configured=adapter.configured,
         adapter_version=adapter.version if adapter.configured else None,
-        message="模板已配置，可先预览再确认入库"
+        message=getattr(adapter, "message", "模板已配置，可先预览再确认入库")
         if adapter.configured
         else "等待业务方 Excel 样例确认列映射，当前不能入账",
     )

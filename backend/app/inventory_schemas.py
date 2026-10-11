@@ -27,6 +27,9 @@ class NormalizedImportRow(StrictInput):
     occurred_at: datetime | None = None
     source_company: str = Field(default="", max_length=256)
     source_location: str = Field(default="", max_length=256)
+    source_batch: str = Field(default="", max_length=256)
+    source_category: str = Field(default="", max_length=256)
+    physical_pn: str = Field(default="", max_length=256)
 
     @field_validator("pn")
     @classmethod

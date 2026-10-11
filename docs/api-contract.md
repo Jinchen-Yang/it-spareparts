@@ -20,10 +20,10 @@
 | POST | `/api/pn/{id}/refill` | 请求补全 PN 资料并查找图片 | — | 202，{ job: ResearchJob, created, message } | 无请求体；同 PN 24 小时内复用已有任务，不支持强制绕过。新建 PN 会自动排队。 | PN 详情、手机商品 |
 | GET | `/api/pn/{id}/runs` | 查看 PN 最近补全任务及运行记录 | query: limit=20（1–100） | ResearchHistory { latest_job, runs, threshold } | 记录阈值、来源、实际生效和跳过字段、候选图片、节点过程及 token 用量。图片只展示 OSS 图库中的结果，不自动加载来源站图片。 | PN 详情、手机商品 |
 | GET | `/api/agent-runs/{id}` | 读取单次补全运行详情 | — | AgentRun { status, steps, result, models, cost_tokens, threshold, error } | — | PN 详情、手机商品 |
-| GET | `/api/imports/config` | 读取 Excel 模板配置状态 | — | ImportConfiguration | 未收到真实模板时 configured=false，禁止提交文件，不猜测表头。 | 库存导入 |
+| GET | `/api/imports/config` | 读取 Excel 模板配置状态 | — | ImportConfiguration | 默认支持项目回收台账 .xlsx 的「备件明细」；含维保订单号的模板暂不支持。停用适配器时 configured=false，禁止提交。 | 库存导入 |
 | GET | `/api/imports` | 查询导入批次 | query: page, page_size | PageResult&lt;ImportBatch&gt; | 仅汇总数量，不返回 SN 和原表明细。 | 库存导入 |
 | GET | `/api/imports/{id}` | 查看批次预览和当前状态 | — | ImportBatch | — | 库存导入 |
-| POST | `/api/imports/preview` | 上传 Excel 并预览各 PN 增加数量 | query: filename；body: 原始文件字节 application/octet-stream | 201，ImportBatch | 最多 10 MiB、5000 个实物行；每个有效行 +1，SN 可空。相同文件 SHA256 返回 409，预览不增加库存。 | 库存导入 |
+| POST | `/api/imports/preview` | 上传 Excel 并预览各 PN 增加数量 | query: filename；body: 原始文件字节 application/octet-stream | 201，ImportBatch | 仅 .xlsx 项目回收台账「备件明细」，最多 10 MiB、5000 个实物行；每行 +1，SN 可空。台账汇总不计数；非法行整批返回 422，不保留部分预览。相同文件 SHA256 返回 409，预览不增加库存。 | 库存导入 |
 | POST | `/api/imports/{id}/confirm` | 确认整批入库 | — | ImportBatch | 确认重试幂等。新 PN 自动建好坏件 SKU，数量按各行归集。 | 库存导入 |
 | POST | `/api/imports/{id}/revert` | 按原因撤销整批入库 | { reason } | ImportBatch | 任一 SKU 库存不足则整批拒绝，不部分撤销。 | 库存导入 |
 | POST | `/api/sku/{id}/adjust` | 按盘点结果修正数量 | { quantity, expected_revision, reason } | Sku | 所有登录员工可修正，必须写原因。版本冲突后重新读取数量，由员工重新确认。 | PN 详情 |
