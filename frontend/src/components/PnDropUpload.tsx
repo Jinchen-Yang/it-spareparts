@@ -48,7 +48,7 @@ export function PnUploadStrip({ items, actions }: { items: PnUploadItem[]; actio
 }
 
 /** 整条 PN 都是投放目标；选择按钮只作为键盘操作的辅助入口。 */
-export default function PnDropUpload({ pn, children, items, add, actions }: { pn: MatchedPn; children: React.ReactNode; items: PnUploadItem[]; add: (pn: MatchedPn, files: SelectedFile[]) => void; actions: UploadActions }) {
+export default function PnDropUpload({ pn, children, items, add, actions, enabled = true }: { pn: MatchedPn; children: React.ReactNode; items: PnUploadItem[]; add: (pn: MatchedPn, files: SelectedFile[]) => void; actions: UploadActions; enabled?: boolean }) {
   const [active, setActive] = useState(false);
   const [issues, setIssues] = useState<string[]>([]);
   const input = useRef<HTMLInputElement>(null);
@@ -75,6 +75,7 @@ export default function PnDropUpload({ pn, children, items, add, actions }: { pn
     } finally { collecting.current.delete(controller); }
   }
 
+  if (!enabled) return <li className="pn-drop-row">{children}</li>;
   return <li className={`pn-drop-row${active ? " is-drop-active" : ""}`} aria-label={`向 ${pn.pn_display} 拖入图片`}
     onDragEnter={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); dragDepth.current += 1; setActive(true); } }}
     onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }}

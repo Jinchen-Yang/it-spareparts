@@ -10,7 +10,9 @@ RUN uv sync --frozen --no-dev --no-editable
 FROM python:3.12-slim AS runtime
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
-RUN useradd --uid 10001 --create-home shop
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --create-home shop
 COPY --from=builder --chown=shop:shop /app/.venv /app/.venv
 COPY --chown=shop:shop app ./app
 COPY --chown=shop:shop alembic ./alembic

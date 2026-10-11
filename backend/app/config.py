@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     cloud_images_url: str = ""
     cloud_images_secret: SecretStr = SecretStr("")
     cloud_images_timeout_seconds: float = Field(default=60, ge=1, le=90)
+    cloud_bundle_timeout_seconds: float = Field(default=300, ge=30, le=900)
+    cloud_bundle_font_path: str = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+    watermark_text: str = Field(default="", max_length=100)
+    bundle_job_timeout_seconds: int = Field(default=900, ge=60, le=1800)
     oss_access_key_id: SecretStr = SecretStr("")
     oss_access_key_secret: SecretStr = SecretStr("")
 
