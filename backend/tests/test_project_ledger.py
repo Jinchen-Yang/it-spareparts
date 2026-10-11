@@ -60,6 +60,10 @@ def rewrite_xml(content, transform, member="xl/worksheets/sheet1.xml"):
 
 
 def parse(content, filename="脱敏台账.xlsx"):
+    return parse_result(content, filename).rows
+
+
+def parse_result(content, filename="脱敏台账.xlsx"):
     return ProjectLedgerImportAdapter().parse(content, filename)
 
 
@@ -118,9 +122,6 @@ def test_false_dimension_and_trailing_styled_blank_rows_do_not_truncate_or_add_s
 @pytest.mark.parametrize(
     "column,value,field",
     [
-        (4, None, "PN"),
-        (4, "  ", "PN"),
-        (6, None, "好/坏"),
         (6, "待检测", "好/坏"),
         (1, "PRIVATE-DATE", "提货日期"),
         (1, 12345, "提货日期"),
@@ -145,6 +146,74 @@ def test_bad_fields_reject_entire_result_with_safe_row_and_field(column, value, 
         parse(workbook_bytes([detail(), detail()], configure))
     assert f"备件明细第 3 行：{field}" in str(error.value)
     assert "PRIVATE" not in str(error.value) and "#VALUE!" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "pn,grade,reason",
+    [
+        (None, "好件", "missing_pn"),
+        (" \t ", "坏件", "missing_pn"),
+        ("DEMO-PN", None, "missing_grade"),
+        ("DEMO-PN", " \n ", "missing_grade"),
+        (None, None, "missing_pn_and_grade"),
+        (" \t ", " \n ", "missing_pn_and_grade"),
+    ],
+)
+def test_missing_required_fields_are_reported_once_with_original_row(pn, grade, reason):
+    result = parse_result(workbook_bytes([detail(), [], detail(pn=pn, grade=grade), detail()]))
+    assert [row.row_number for row in result.rows] == [2, 5]
+    assert [row.model_dump() for row in result.skipped_rows] == [
+        {"row_number": 4, "reason_code": reason}
+    ]
+
+
+@pytest.mark.parametrize("pn,grade", [(None, "好件"), ("DEMO-PN", None), (None, None)])
+def test_missing_row_does_not_consume_or_expose_unused_fields(pn, grade):
+    skipped = detail(pn=pn, grade=grade, sn="=PRIVATE()")
+    skipped[0] = "PRIVATE-NOT-A-DATE"
+    skipped[1] = "=PRIVATE()"
+    skipped[2] = "#VALUE!"
+    skipped[4] = "=PRIVATE()"
+    skipped[7] = 1_000_000_000_000_000
+    result = parse_result(workbook_bytes([skipped, detail()]))
+    assert len(result.rows) == len(result.skipped_rows) == 1
+    assert "PRIVATE" not in result.model_dump_json()
+    assert "1000000000000000" not in result.model_dump_json()
+
+
+def test_all_missing_rows_return_an_empty_preview_report():
+    result = parse_result(workbook_bytes([detail(pn=None), detail(grade=None)]))
+    assert result.rows == []
+    assert [row.model_dump() for row in result.skipped_rows] == [
+        {"row_number": 2, "reason_code": "missing_pn"},
+        {"row_number": 3, "reason_code": "missing_grade"},
+    ]
+
+
+def test_sample_sized_synthetic_ledger_keeps_counts_and_missing_row():
+    # 只复现已核对的行数与缺失位置；不使用任何原件 PN、SN、批次或描述。
+    source = [
+        [
+            None,
+            "合成批次",
+            None,
+            "SYNTHETIC-PN",
+            None,
+            "好件" if index < 2354 else "坏件",
+            None if index < 3255 else f"SYNTHETIC-SN-{index}",
+        ]
+        for index in range(4354)
+    ]
+    source[4315] = [None, "合成批次", "合成类别"]
+    result = parse_result(workbook_bytes(source))
+    assert len(result.rows) + len(result.skipped_rows) == 4354
+    assert len(result.rows) == 4353
+    assert Counter(row.grade for row in result.rows) == {"good": 2354, "bad": 1999}
+    assert sum(row.sn is None for row in result.rows) == 3255
+    assert [row.model_dump() for row in result.skipped_rows] == [
+        {"row_number": 4317, "reason_code": "missing_pn_and_grade"}
+    ]
+    assert [row.row_number for row in result.rows][-1] == 4355
 
 
 @pytest.mark.parametrize("value", [None, "", "2026-10-11", "2026/10/11", "2026-10-11 09:30:00"])
@@ -224,15 +293,27 @@ def test_blank_rows_only_and_repeat_headers_cannot_become_stock():
         parse(workbook_bytes([[], [None, "  "]]))
     with pytest.raises(InvalidImportFile, match="好/坏"):
         parse(workbook_bytes([detail(), HEADERS]))
-    with pytest.raises(InvalidImportFile, match="PN不能为空"):
-        parse(workbook_bytes([[None] * 9 + ["测试人员"]]))
+    result = parse_result(workbook_bytes([[None] * 9 + ["测试人员"], [None] * 12 + ["测试备注"]]))
+    assert result.rows == []
+    assert [row.model_dump() for row in result.skipped_rows] == [
+        {"row_number": 2, "reason_code": "missing_pn_and_grade"},
+        {"row_number": 3, "reason_code": "missing_pn_and_grade"},
+    ]
 
 
 @pytest.mark.parametrize("count,success", [(5000, True), (5001, False)])
-def test_valid_row_limit_is_separate_from_physical_row_limit(count, success):
-    content = workbook_bytes([[None, None, None, "DEMO", None, "好件"]] * count)
+@pytest.mark.parametrize("kind", ["valid", "mixed", "missing"])
+def test_nonblank_row_limit_includes_skipped_rows(count, success, kind):
+    source = [
+        [None, "测试批次", None, "DEMO", None, "好件"]
+        if kind == "valid" or kind == "mixed" and index % 2 == 0
+        else [None, "测试批次"]
+        for index in range(count)
+    ]
+    content = workbook_bytes(source)
     if success:
-        assert len(parse(content)) == count
+        result = parse_result(content)
+        assert len(result.rows) + len(result.skipped_rows) == count
     else:
         with pytest.raises(InvalidImportFile, match="5000"):
             parse(content)
@@ -424,6 +505,22 @@ def test_openpyxl_cell_warnings_never_leak_values(column, row, other_sheet, caps
     assert str(private_number) not in capsys.readouterr().err
 
 
+def test_missing_row_still_obeys_global_openpyxl_warning_protection(capsys):
+    private_number = 12345678901
+
+    def configure(_book, sheet):
+        sheet.cell(2, 7, private_number).number_format = "yyyy-mm-dd"
+
+    content = workbook_bytes([detail(pn=None)], configure)
+    with warnings.catch_warnings(record=True) as emitted:
+        warnings.simplefilter("always")
+        with pytest.raises(InvalidImportFile) as error:
+            parse_result(content)
+    assert not emitted
+    assert str(private_number) not in str(error.value)
+    assert str(private_number) not in capsys.readouterr().err
+
+
 def test_load_warning_is_safe_and_warning_filters_are_restored(monkeypatch):
     def warning(*args, **kwargs):
         warnings.warn_explicit(
@@ -463,6 +560,28 @@ def test_concurrent_parsers_keep_warning_filter_private():
             results = list(pool.map(attempt, [bad, good] * 4))
         assert not emitted
     assert results == ["invalid", 1] * 4
+
+
+def test_shared_adapter_concurrent_reports_do_not_mix_or_reuse_rows():
+    adapter = ProjectLedgerImportAdapter()
+    first = workbook_bytes([detail(), detail(pn=None)])
+    second = workbook_bytes([[], detail(grade=None), detail()])
+    clean = workbook_bytes([detail()])
+
+    def attempt(content):
+        return adapter.parse(content, "脱敏台账.xlsx")
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(attempt, [first, second, clean] * 3))
+    expected = [
+        ([2], [{"row_number": 3, "reason_code": "missing_pn"}]),
+        ([4], [{"row_number": 3, "reason_code": "missing_grade"}]),
+        ([2], []),
+    ] * 3
+    assert [
+        ([row.row_number for row in result.rows], [row.model_dump() for row in result.skipped_rows])
+        for result in results
+    ] == expected
 
 
 def test_parser_lock_has_bounded_wait(monkeypatch):

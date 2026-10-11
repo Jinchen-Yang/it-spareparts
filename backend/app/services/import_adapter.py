@@ -1,10 +1,10 @@
-"""Excel 列映射插槽：样例确认以前不能把未映射文件记入库存。"""
+"""Excel 适配器协议；未配置模板不能入账，跳过报告使用固定原因码。"""
 
 from typing import Protocol
 
 from fastapi import Request
 
-from app.inventory_schemas import NormalizedImportRow
+from app.inventory_schemas import ImportParseResult, NormalizedImportRow
 
 
 class ImportNotConfigured(Exception):
@@ -19,7 +19,9 @@ class ImportAdapter(Protocol):
     version: str
     configured: bool
 
-    def parse(self, content: bytes, filename: str) -> list[NormalizedImportRow]: ...
+    def parse(
+        self, content: bytes, filename: str
+    ) -> ImportParseResult | list[NormalizedImportRow]: ...
 
 
 class UnconfiguredImportAdapter:

@@ -11,7 +11,7 @@
    - 普通图片 `CLOUD_IMAGES_TIMEOUT_SECONDS=60`；ZIP 单包另设 `CLOUD_BUNDLE_TIMEOUT_SECONDS=300`（允许30–900），应用worker与云端一致，**函数计算及HTTP网关超时至少为该预算+15秒**，默认至少315秒。不能沿用普通图片65秒的函数超时来运行ZIP。
    - `BUNDLE_JOB_TIMEOUT_SECONDS=900`（允许60–1800）是跨重试的整任务预算，worker每30秒续租。ZIP不由浏览器长时间等待同步API；应用创建任务并轮询，worker到云端的独立请求使用ZIP预算，Nginx的普通API超时不代替云网关设置。
    - 水印文字 `WATERMARK_TEXT` 仅配置在应用端，留空不提供选项；默认中文字体路径 `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc` 及可选 `CLOUD_BUNDLE_FONT_PATH` **只配置在云运行端**。不在应用服务器下载图片加水印。
-5. 配置账号实际可用的视觉、文本和内置搜索模型。通义搜索当前只适配纯文本 Generation 接口（例如 `qwen-plus`，原生前缀 `https://dashscope.aliyuncs.com/api/v1`）；Qwen3.5 及后续多模态模型使用另一流式接口，当前未适配，不能只更换模型名称来启用。真实贴码照、Excel 列映射还没有样例，见 [待补材料](pending-samples.md)，不伪造准确率或私自假定 Excel 列。
+5. 配置账号实际可用的视觉、文本和内置搜索模型。通义搜索当前只适配纯文本 Generation 接口（例如 `qwen-plus`，原生前缀 `https://dashscope.aliyuncs.com/api/v1`）；Qwen3.5 及后续多模态模型使用另一流式接口，当前未适配，不能只更换模型名称来启用。真实贴码照仍待提供；项目回收台账 Excel 已按样例完成映射，缺 PN 或好坏件的行会跳过并留报告，维保订单号模板暂不适配。其余材料见 [待补材料](pending-samples.md)，不伪造识别准确率或猜测其他模板列。
 
 ## 新系统独立启动（由业务方执行）
 
