@@ -32,6 +32,7 @@ class RecordedCloud(FakeCloudImages):
         self.color = "red"
         self.after_copy = None
         self.clean_calls = []
+        self.protected_calls = []
 
     def discover_remote_images(self, source_url):
         return [SimpleNamespace(source_url=source_url, url=PHOTO, caption="产品图")]
@@ -44,6 +45,7 @@ class RecordedCloud(FakeCloudImages):
     def clean_remote_image(self, source_key, target_key, regions, **arguments):
         assert source_key.startswith("img/")
         self.clean_calls.append(regions)
+        self.protected_calls.append(arguments.get("protected_regions"))
         self.storage.put_if_absent(target_key, picture("blue"), "image/png")
         return self.inspect(target_key, "image/png")
 
@@ -251,3 +253,15 @@ def test_expired_lease_after_cloud_copy_cannot_publish(login_client, postgres_da
     with postgres_database.sessions() as session:
         assert session.get(PN, pn_id).has_image is False
         assert session.scalar(select(Image)).status == "processing"
+
+
+def test_cleanup_passes_all_product_and_uncertain_regions(login_client, postgres_database):
+    from dataclasses import replace
+
+    label = WatermarkRegion(x=0.5, y=0.5, width=0.1, height=0.1, kind="product_label")
+    uncertain = WatermarkRegion(x=0.7, y=0.7, width=0.1, height=0.1, kind="uncertain")
+    visual = watermarked()
+    visual = replace(visual, regions=(*visual.regions, label, uncertain))
+    _, _, claim, cloud, _, importer = setup(login_client, postgres_database, [visual, clean()])
+    asyncio.run(importer.import_image(claim, item(has_foreign_watermark=True, eligible=False)))
+    assert cloud.protected_calls == [[label.model_dump(), uncertain.model_dump()]]

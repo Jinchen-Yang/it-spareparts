@@ -1,0 +1,120 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { act, cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ConfigProvider } from "antd";
+import PnAiPanel, { safeSourceUrl } from "../components/PnAiPanel";
+import { onUnauthorized, setCsrfToken } from "../api/client";
+import type { AgentRun, ResearchHistory, ResearchJob } from "../api/agents";
+import { json, product } from "./export-fixtures";
+
+const job: ResearchJob = { id: "job-one", pn_id: product.id, status: "done", attempts: 1, error: null, created_at: "2026-10-11T00:00:00Z", started_at: "2026-10-11T00:00:01Z", finished_at: "2026-10-11T00:00:02Z" };
+const run: AgentRun = {
+  id: "run-one", job_id: job.id, pn_id: product.id, attempt: 1, status: "done", threshold: 0.7, pn_revision: 1, cost_tokens: 123,
+  steps: [{ node: "search", input: { pn: product.pn_display }, output: "<img src=x onerror=alert(1)>" }], models: { search: { provider: "stub", model: "offline" } }, error: null,
+  created_at: job.created_at, finished_at: job.finished_at,
+  result: { fields: [
+    { field: "summary", value: "<img src=x onerror=alert(1)>", confidence: 0.7, eligible: false, source_urls: ["javascript:alert(1)", "https://official.example/source"] },
+    { field: "brand", value: "模型品牌", confidence: 0.99, eligible: true, source_urls: ["https://official.example/brand"] },
+    { field: "good_title", value: "补全后的好件标题", confidence: 0.9, eligible: true, source_urls: [] },
+  ], applied_fields: ["good_title"], skipped_fields: ["summary", "brand"], images: [{ url: "https://remote.example/track.jpg", source_url: "https://official.example/source", confidence: 0.9, eligible: false, has_foreign_watermark: true }], image_results: [{ image_id: "candidate-one", status: "candidate", source_url: "https://official.example/source" }], missing_image: true },
+};
+const history: ResearchHistory = { latest_job: job, runs: [run], threshold: 0.8 };
+beforeEach(() => {
+  configure({ asyncUtilTimeout: 5_000 }); setCsrfToken("offline-csrf");
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() })));
+});
+afterEach(() => { cleanup(); setCsrfToken(null); onUnauthorized(null); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+function view(onPnChange = vi.fn()) { return { ...render(<ConfigProvider theme={{ token: { motion: false } }}><PnAiPanel pnId={product.id} onPnChange={onPnChange} /></ConfigProvider>), onPnChange }; }
+
+it("按实际生效状态区分已写入、人工资料保留和待核对，不把阈值边界或高分直接算成功", async () => {
+  const mock = vi.fn(async (path: RequestInfo | URL) => path === "/api/pn/pn-export" ? json(product) : path === "/api/agent-runs/run-one" ? json(run) : json(history));
+  vi.stubGlobal("fetch", mock); const state = view();
+  await screen.findByText(/可信度严格大于 80%/);
+  fireEvent.click(screen.getByText(/第 1 次 · 已完成/));
+  await screen.findByText("本次阈值：严格大于 70% · 用量：123 tokens");
+  expect(screen.getAllByText("待人工核对").length).toBeGreaterThan(0);
+  expect(screen.getByText("保留现有资料")).toBeTruthy();
+  expect(screen.getByText("已写入商品")).toBeTruthy();
+  expect(screen.getByText("待核对候选图")).toBeTruthy();
+  expect(screen.getAllByText("<img src=x onerror=alert(1)>").length).toBeGreaterThan(0);
+  expect(document.querySelector("img")).toBeNull();
+  expect(document.querySelector('a[href^="javascript:"]')).toBeNull();
+  const source = screen.getAllByRole("link", { name: /official.example/ })[0];
+  expect(source.getAttribute("rel")).toBe("noopener noreferrer");
+  expect(source.getAttribute("referrerpolicy")).toBe("no-referrer");
+  await waitFor(() => expect(state.onPnChange).toHaveBeenCalledWith(product));
+  fireEvent.click(screen.getByRole("button", { name: "刷新本次记录" }));
+  await waitFor(() => expect(mock.mock.calls.some(([path]) => path === "/api/agent-runs/run-one")).toBe(true));
+}, 30_000);
+
+it("补全请求携带CSRF，无force或自造阈值，并明确显示24小时复用消息", async () => {
+  const message = "24 小时内已有补全任务，已返回该任务";
+  const mock = vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
+    if (String(path).endsWith("/refill")) return json({ job, created: false, message }, 202);
+    if (path === "/api/pn/pn-export") return json(product);
+    expect(init?.method).toBe("GET"); return json(history);
+  });
+  vi.stubGlobal("fetch", mock); view();
+  await screen.findByText(/第 1 次 · 已完成/);
+  fireEvent.click(screen.getByRole("button", { name: "补全资料并找图" }));
+  await screen.findByText(message);
+  const call = mock.mock.calls.find(([path]) => String(path).endsWith("/refill"))!;
+  expect(call[1]?.method).toBe("POST"); expect(call[1]?.body).toBeUndefined();
+  expect(new Headers(call[1]?.headers).get("X-CSRF-Token")).toBe("offline-csrf");
+}, 20_000);
+
+it("隐藏页面暂停轮询，完成后刷新商品资料，离开页面中断在途记录请求", async () => {
+  let reads = 0;
+  const mock = vi.fn(async (path: RequestInfo | URL) => {
+    if (path === "/api/pn/pn-export") return json(product);
+    return json(++reads === 1 ? { ...history, latest_job: { ...job, status: "queued" }, runs: [] } : history);
+  });
+  vi.stubGlobal("fetch", mock); const state = view(); await screen.findByText("等待处理");
+  vi.useFakeTimers();
+  vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  fireEvent(document, new Event("visibilitychange"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect(reads).toBe(1);
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  fireEvent(document, new Event("visibilitychange"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(reads).toBe(2); expect(state.onPnChange).toHaveBeenCalledWith(product);
+  vi.useRealTimers();
+  let signal: AbortSignal | undefined;
+  vi.stubGlobal("fetch", vi.fn((_path, init?: RequestInit) => { signal = init?.signal as AbortSignal; return new Promise<Response>((_resolve, reject) => signal?.addEventListener("abort", () => reject(new DOMException("取消", "AbortError")))); }));
+  fireEvent.click(screen.getByRole("button", { name: "刷新记录" }));
+  expect(signal).toBeDefined(); state.unmount(); expect(signal?.aborted).toBe(true);
+}, 20_000);
+
+it("未配置或401只显示实际错误，未读取阈值时不能发起请求或伪造完成", async () => {
+  const expired = vi.fn(); onUnauthorized(expired);
+  vi.stubGlobal("fetch", vi.fn(async () => json({ detail: "请重新登录" }, 401)));
+  view(); await screen.findByText("请重新登录");
+  expect(expired).toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "补全资料并找图" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.queryByText("已完成")).toBeNull();
+  expect(screen.queryByText(/严格大于 70%/)).toBeNull();
+}, 20_000);
+
+it("编辑期间暂缓的资料不会被记为已同步，下一次刷新重新读取最新PN", async () => {
+  let productReads = 0;
+  const mock = vi.fn(async (path: RequestInfo | URL) => {
+    if (path === "/api/pn/pn-export") return json({ ...product, summary: `最新资料 ${++productReads}` });
+    return json(history);
+  });
+  vi.stubGlobal("fetch", mock);
+  const accept = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  view(accept);
+  await waitFor(() => expect(accept).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole("button", { name: "刷新记录" }));
+  await waitFor(() => expect(accept).toHaveBeenCalledTimes(2));
+  expect(accept.mock.calls[1][0].summary).toBe("最新资料 2");
+  fireEvent.click(screen.getByRole("button", { name: "刷新记录" }));
+  await waitFor(() => expect(mock.mock.calls.filter(([path]) => String(path).includes("/runs?")).length).toBe(3));
+  expect(productReads).toBe(2);
+}, 20_000);
+
+it("来源地址拒绝脚本、文件、相对地址与带凭据URL", () => {
+  for (const url of ["javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd", "/local", "https://user:pass@example.com"]) expect(safeSourceUrl(url)).toBeNull();
+  expect(safeSourceUrl("https://official.example/source")).toBe("https://official.example/source");
+});

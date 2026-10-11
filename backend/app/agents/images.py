@@ -404,6 +404,11 @@ class CloudResearchImages:
                 expected_sha256=info.sha256,
                 expected_bytes=info.bytes,
                 content_type=info.content_type,
+                protected_regions=[
+                    region.model_dump()
+                    for region in visual.regions
+                    if region.kind != "overlay_watermark"
+                ],
             )
             reviewed, _ = await self._visual(
                 claim, clean_key, cleaned.content_type, pn, reference, original_url=original_url

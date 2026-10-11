@@ -16,6 +16,7 @@
       "Effect": "Allow",
       "Action": ["oss:PutObject"],
       "Resource": [
+        "acs:oss:*:*:REPLACE_WITH_BUCKET/uploads/ai/*",
         "acs:oss:*:*:REPLACE_WITH_BUCKET/img/*",
         "acs:oss:*:*:REPLACE_WITH_BUCKET/thumb/*",
         "acs:oss:*:*:REPLACE_WITH_BUCKET/vision/*",

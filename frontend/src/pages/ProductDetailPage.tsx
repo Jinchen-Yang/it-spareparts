@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Descriptions, Form, Input, Modal, Radio, Space, Spin, Tabs, Typography } from "antd";
 import { ArrowLeftOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { getPn, updatePn, type Grade, type Pn } from "../api";
 import PnStatus from "../components/PnStatus";
 import RequestError from "../components/RequestError";
@@ -9,6 +9,7 @@ import { changedSkuDescriptions } from "./productDetailForm";
 import PnGallery from "../components/PnGallery";
 import MobileCopyText from "../components/MobileCopyText";
 import ImageBundleDownload from "../components/ImageBundleDownload";
+import PnAiPanel from "../components/PnAiPanel";
 
 interface EditValues {
   brand: string;
@@ -48,7 +49,9 @@ function editValues(pn: Pn): EditValues {
 
 export default function ProductDetailPage({ mobile = false }: { mobile?: boolean }) {
   const { id = "" } = useParams();
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
+  const canonicalQuery = useRef(params.toString()); canonicalQuery.current = params.toString();
   const grade: Grade = params.get("grade") === "bad" ? "bad" : "good";
   const [pn, setPn] = useState<Pn | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -59,6 +62,11 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [form] = Form.useForm<EditValues>();
+  const updateAiResult = useCallback((updated: Pn) => {
+    if (editing || saving || updated.id !== id) return false;
+    setPn((current) => current?.id === updated.id ? updated : current);
+    return true;
+  }, [editing, saving, id]);
   const updateGallery = useCallback((updated: Pn) => {
     setPn((current) => current?.id === updated.id ? {
       ...current,
@@ -77,11 +85,18 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
     setPn(null);
     setSaved(false);
     getPn(id, controller.signal)
-      .then((result) => { if (!controller.signal.aborted) setPn(result); })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (result.id !== id) {
+          navigate(`${mobile ? "/m" : ""}/pn/${encodeURIComponent(result.id)}${canonicalQuery.current ? `?${canonicalQuery.current}` : ""}`, { replace: true });
+          return;
+        }
+        setPn(result);
+      })
       .catch((reason: unknown) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "商品详情加载失败"); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [id, attempt]);
+  }, [id, attempt, mobile, navigate]);
 
   async function submit(values: EditValues) {
     if (!pn) return;
@@ -157,6 +172,7 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
               </Card>;
             })}
           </div>
+          <PnAiPanel key={pn.id} pnId={pn.id} onPnChange={updateAiResult} />
           <Modal title="编辑商品资料" open={editing} footer={null} width={760} destroyOnHidden closable={!saving} maskClosable={!saving} onCancel={() => { setEditing(false); form.resetFields(); }}>
             <Typography.Paragraph type="secondary">保存后标记为「已确认」。好件与坏件分别填写标题和描述。</Typography.Paragraph>
             {saveError && <Alert type="error" showIcon message={saveError} className="form-alert" />}

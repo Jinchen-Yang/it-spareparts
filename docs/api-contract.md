@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 21 个接口，涉及 8 个页面。
+共 24 个接口，涉及 8 个页面。
 
 ## 按接口
 
@@ -17,6 +17,9 @@
 | GET | `/api/pn/{id}/bundle` | 读取当前好坏件的图片导出数量、资源限制与水印可用性 | query: grade=good\|bad | BundleOptions { pn_id, grade, gallery_revision, image_count, total_bytes, watermark_available, limits } | 数量限制只针对一次任务，不限制图库总张数。好件不含瑕疵，坏件含瑕疵；不导出候选或已删除图片。 | 手机商品 |
 | POST | `/api/pn/{id}/bundle` | 创建图片 ZIP 导出任务 | { grade, expected_revision, watermark, image_ids?: UUID[] } | 202，ImageBundle | 省略 image_ids 表示该视图全部图片；可选子集分批导出。409 需刷新图集后重新选择。水印仅作用于导出副本，默认关闭。 | 手机商品 |
 | GET | `/api/bundles/{id}` | 查询本人的图片导出进度和分包下载链接 | — | ImageBundle { id, status, grade, gallery_revision, image_count, total_bytes, archives, error, expires_at } | 完成后逐包直接打开临时 OSS 签名地址，不把 ZIP 读入前端内存；过期 410 后可重新生成。 | 手机商品 |
+| POST | `/api/pn/{id}/refill` | 请求补全 PN 资料并查找图片 | — | 202，{ job: ResearchJob, created, message } | 无请求体；同 PN 24 小时内复用已有任务，不支持强制绕过。新建 PN 会自动排队。 | PN 详情、手机商品 |
+| GET | `/api/pn/{id}/runs` | 查看 PN 最近补全任务及运行记录 | query: limit=20（1–100） | ResearchHistory { latest_job, runs, threshold } | 记录阈值、来源、实际生效和跳过字段、候选图片、节点过程及 token 用量。图片只展示 OSS 图库中的结果，不自动加载来源站图片。 | PN 详情、手机商品 |
+| GET | `/api/agent-runs/{id}` | 读取单次补全运行详情 | — | AgentRun { status, steps, result, models, cost_tokens, threshold, error } | — | PN 详情、手机商品 |
 | POST | `/api/auth/login` | 账号密码登录 | { username, password } | Session { user, csrf_token } | 服务端设置 HttpOnly 会话 cookie；密码和令牌不写入浏览器持久存储。 | 登录 |
 | GET | `/api/auth/me` | 恢复当前登录状态 | — | Session { user, csrf_token } | 401 时清除前端用户数据和 CSRF 令牌，返回登录页。 | 登录、商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | POST | `/api/auth/logout` | 注销当前会话 | — | 204，无响应体 | 写请求携带 X-CSRF-Token；服务端清除会话 cookie。 | 商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
@@ -47,6 +50,9 @@
 - `POST /api/images` — OSS 上传完成后登记到 PN 图集
 - `PATCH /api/images/{id}` — 排序、选择通用主图、标记瑕疵或移入图集
 - `DELETE /api/images/{id}` — 软删除 PN 图片或候选图
+- `POST /api/pn/{id}/refill` — 请求补全 PN 资料并查找图片
+- `GET /api/pn/{id}/runs` — 查看 PN 最近补全任务及运行记录
+- `GET /api/agent-runs/{id}` — 读取单次补全运行详情
 - `GET /api/auth/me` — 恢复当前登录状态
 - `POST /api/auth/logout` — 注销当前会话
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
@@ -77,6 +83,9 @@
 - `GET /api/pn/{id}/bundle` — 读取当前好坏件的图片导出数量、资源限制与水印可用性
 - `POST /api/pn/{id}/bundle` — 创建图片 ZIP 导出任务
 - `GET /api/bundles/{id}` — 查询本人的图片导出进度和分包下载链接
+- `POST /api/pn/{id}/refill` — 请求补全 PN 资料并查找图片
+- `GET /api/pn/{id}/runs` — 查看 PN 最近补全任务及运行记录
+- `GET /api/agent-runs/{id}` — 读取单次补全运行详情
 - `GET /api/pn` — 查询 PN 商品列表
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
 

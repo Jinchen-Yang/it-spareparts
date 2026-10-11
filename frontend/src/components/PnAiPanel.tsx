@@ -1,0 +1,131 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, Button, Card, Collapse, Empty, Space, Spin, Tag, Typography } from "antd";
+import { ReloadOutlined, ThunderboltOutlined } from "@ant-design/icons";
+import { getPn, type Pn } from "../api";
+import { getAgentRun, getResearchHistory, refillPn, type AgentRun, type ResearchHistory } from "../api/agents";
+
+const fields: Record<string, string> = { brand: "品牌", category_major: "品类大类", category_minor: "品类小类", summary: "商品简介", specs: "参数", good_title: "好件标题", good_description: "好件描述", bad_title: "坏件标题", bad_description: "坏件描述" };
+const nodes: Record<string, string> = { search: "检索资料", discover_images: "寻找来源网页图片", classify: "核对品牌与参数", reference: "查看参考描述", summarize: "整理商品描述", find_images: "选择图片候选", score: "评估可信度", import_image: "获取图片", visual_check: "核对图片与水印", reserve_image: "准备图片归档", publish_image: "保存图片结果", clean_images: "处理图片副本" };
+const jobLabels = { queued: "等待处理", running: "补全中", done: "已完成", failed: "处理失败" };
+const runLabels = { running: "进行中", done: "已完成", failed: "本次未完成", expired: "本次已中断" };
+const percent = (value: number) => new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 4 }).format(value);
+const time = (value: string) => new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short", hour12: false }).format(new Date(value));
+const text = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? "";
+
+/** 模型内容只作为文字；来源仅允许普通网页链接，不把图片源地址渲染成自动请求。 */
+export function safeSourceUrl(value: string): string | null {
+  try { const url = new URL(value); return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password ? url.href : null; }
+  catch { return null; }
+}
+function Sources({ urls }: { urls: string[] }) {
+  const safe = Array.from(new Set(urls.map(safeSourceUrl).filter((url): url is string => !!url)));
+  return safe.length ? <Space wrap className="ai-sources">{safe.map((url, index) => <a key={url} href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" title={url}>来源 {index + 1} · {new URL(url).hostname}</a>)}</Space> : <Typography.Text type="secondary">无可用网页来源</Typography.Text>;
+}
+
+function RunDetails({ initial }: { initial: AgentRun }) {
+  const [run, setRun] = useState(initial);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => { setRun(initial); }, [initial]);
+  useEffect(() => () => controller.current?.abort(), []);
+  async function refresh() {
+    controller.current?.abort(); const request = new AbortController(); controller.current = request;
+    setRefreshing(true); setError(null);
+    try { const result = await getAgentRun(run.id, request.signal); if (!request.signal.aborted) setRun(result); }
+    catch (reason) { if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : "读取记录失败"); }
+    finally { if (!request.signal.aborted) setRefreshing(false); }
+  }
+  const proposals = run.result.fields || [];
+  return <div className="ai-run-details">
+    <Space wrap><Tag>{runLabels[run.status]}</Tag><Typography.Text type="secondary">本次阈值：严格大于 {percent(run.threshold)} · 用量：{run.cost_tokens} tokens</Typography.Text><Button size="small" loading={refreshing} onClick={() => void refresh()}>刷新本次记录</Button></Space>
+    {run.error && <Alert className="form-alert" type="warning" showIcon message={run.error} />}
+    {error && <Alert className="form-alert" type="error" message={error} />}
+    {run.result.missing_image && <Alert className="form-alert" type="info" message="这个 PN 仍缺少图集图片，可查看候选图或补拍。" />}
+    {proposals.length > 0 && <ul className="ai-field-results" aria-label="补全字段结果">{proposals.map((item) => {
+      const applied = run.result.applied_fields?.includes(item.field);
+      const skipped = run.result.skipped_fields?.includes(item.field);
+      const label = applied ? "已写入商品" : skipped && item.eligible ? "保留现有资料" : "待人工核对";
+      return <li key={item.field}><div><strong>{fields[item.field] || item.field}</strong><Tag color={applied ? "green" : "default"}>{label}</Tag><span>可信度 {percent(item.confidence)}</span></div><pre className="ai-record-text">{text(item.value)}</pre><Sources urls={item.source_urls} /></li>;
+    })}</ul>}
+    {(run.result.image_results?.length || 0) > 0 && <ul className="ai-image-results" aria-label="抓图结果">{run.result.image_results!.map((item, index) => <li key={`${item.image_id || item.source_url}:${index}`}><Tag color={item.status === "gallery" ? "green" : item.status === "failed" ? "red" : "default"}>{item.status === "gallery" ? "已加入图集" : item.status === "candidate" ? "待核对候选图" : item.status === "failed" ? "抓图未完成" : item.status === "deleted" ? "保留此前删除状态" : "图片已处理"}</Tag>{item.duplicate && <span>已有同图</span>}{item.preserved_original_image_id && <span>处理后的副本另存，原图已保留</span>}{item.error && <div className="ai-run-error">{item.error}</div>}<Sources urls={item.source_url ? [item.source_url] : []} /></li>)}</ul>}
+    {(run.result.images?.length || 0) > 0 && <details className="ai-extra"><summary>图片来源与候选建议（{run.result.images!.length}）</summary><ul>{run.result.images!.map((item, index) => <li key={`${item.url}:${index}`}><span>候选 {index + 1} · 可信度 {percent(item.confidence)} · {item.eligible ? "进入图片复核" : "待人工核对"}</span>{item.has_foreign_watermark && <Tag color="orange">含他人水印</Tag>}<Sources urls={[item.source_url]} /></li>)}</ul></details>}
+    <details className="ai-extra"><summary>运行过程（{run.steps.length} 步）与模型</summary><ul className="ai-models">{Object.entries(run.models).map(([role, model]) => <li key={role}>{role === "search" ? "检索" : role === "text" ? "文字" : role === "vision" ? "视觉" : role}：{model.provider || "未记录"} / {model.model || "未记录"}</li>)}</ul><ol className="ai-steps">{run.steps.map((step, index) => <li key={index}><details><summary>{nodes[step.node] || step.node}{step.error ? " · 未完成" : ""}</summary>{step.error && <p className="ai-run-error">{step.error}</p>}{step.input !== undefined && <><strong>输入</strong><pre className="ai-record-text">{text(step.input)}</pre></>}{step.output !== undefined && <><strong>结果</strong><pre className="ai-record-text">{text(step.output)}</pre></>}</details></li>)}</ol></details>
+  </div>;
+}
+
+export default function PnAiPanel({ pnId, onPnChange }: { pnId: string; onPnChange: (pn: Pn) => void | boolean }) {
+  const [history, setHistory] = useState<ResearchHistory | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [pollStopped, setPollStopped] = useState(false);
+  const [pollVersion, setPollVersion] = useState(0);
+  const controller = useRef<AbortController | null>(null);
+  const createController = useRef<AbortController | null>(null);
+  const callback = useRef(onPnChange); callback.current = onPnChange;
+  const lastSynced = useRef("");
+  const active = history?.latest_job?.status === "queued" || history?.latest_job?.status === "running";
+
+  const refresh = useCallback(async (recentOnly = false) => {
+    controller.current?.abort(); const request = new AbortController(); controller.current = request;
+    setError(null);
+    try {
+      const result = await getResearchHistory(pnId, request.signal, recentOnly ? 1 : 20);
+      if (request.signal.aborted) return false;
+      setHistory((previous) => recentOnly && previous ? { ...result, runs: [...result.runs, ...previous.runs.filter((run) => !result.runs.some((latest) => latest.id === run.id))].slice(0, 20) } : result);
+      const latest = result.runs[0];
+      const signature = JSON.stringify([result.latest_job?.id, result.latest_job?.status, latest?.id, latest?.status, latest?.result.applied_fields, latest?.result.image_results?.length]);
+      if (latest && signature !== lastSynced.current && (latest.result.applied_fields?.length || latest.result.image_results?.length || latest.finished_at)) {
+        const pn = await getPn(pnId, request.signal);
+        if (request.signal.aborted) return false;
+        // 编辑中的页面可暂缓接收；保留待同步状态，后续刷新重新读取最新 PN。
+        if (callback.current(pn) !== false) lastSynced.current = signature;
+      }
+      return true;
+    } catch (reason) {
+      if (!request.signal.aborted) { setError(reason instanceof Error ? reason.message : "读取补全记录失败，请重试。"); setPollStopped(true); }
+      return false;
+    } finally { if (!request.signal.aborted) setLoading(false); }
+  }, [pnId]);
+
+  useEffect(() => { setLoading(true); setHistory(null); lastSynced.current = ""; void refresh(); return () => { controller.current?.abort(); createController.current?.abort(); }; }, [refresh]);
+  useEffect(() => {
+    if (!active) return;
+    let stopped = false, count = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (stopped || document.hidden) return;
+      if (count >= 24) { setPollStopped(true); return; }
+      timer = setTimeout(async () => { count += 1; if (await refresh(true)) schedule(); }, 5_000);
+    };
+    setPollStopped(false); schedule(); document.addEventListener("visibilitychange", schedule);
+    return () => { stopped = true; clearTimeout(timer); document.removeEventListener("visibilitychange", schedule); };
+  }, [active, refresh, pollVersion]);
+
+  async function refill() {
+    if (creating || active || !history) return;
+    const request = new AbortController(); createController.current = request;
+    setCreating(true); setError(null); setNotice(null);
+    try {
+      const result = await refillPn(pnId, request.signal);
+      if (request.signal.aborted) return;
+      setNotice(result.message); setHistory((value) => value ? { ...value, latest_job: result.job } : value);
+      setPollVersion((value) => value + 1); await refresh();
+    } catch (reason) { if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : "补全请求失败，请重试。"); }
+    finally { if (!request.signal.aborted) setCreating(false); }
+  }
+
+  return <Card title="智能补全与找图" className="pn-ai-panel" extra={<Button icon={<ReloadOutlined aria-hidden="true" />} size="small" onClick={() => { setPollVersion((value) => value + 1); void refresh(); }}>刷新记录</Button>}>
+    <Typography.Paragraph type="secondary">{history ? `可信度严格大于 ${percent(history.threshold)} 的资料才可自动填入` : "达到配置的可信度要求后，资料才可自动填入"}，人工确认的字段优先保留。图片经复核后进入图集或候选区；同一 PN 24 小时内复用已有任务。</Typography.Paragraph>
+    <Space wrap><Button icon={<ThunderboltOutlined aria-hidden="true" />} loading={creating} disabled={loading || active || !history} onClick={() => void refill()}>补全资料并找图</Button>{history?.latest_job && <Tag color={active ? "processing" : history.latest_job.status === "failed" ? "red" : "default"}>{jobLabels[history.latest_job.status]}</Tag>}</Space>
+    {loading && <div className="ai-loading" role="status"><Spin size="small" /> 正在读取补全记录…</div>}
+    {notice && <Alert className="ai-alert" type="info" showIcon message={notice} />}
+    {error && <Alert className="ai-alert" type="error" showIcon message={error} />}
+    {history?.latest_job?.error && <Alert className="ai-alert" type="warning" showIcon message={history.latest_job.error} />}
+    {active && <Typography.Paragraph className="ai-poll-note" type="secondary">{pollStopped ? "任务仍在后台处理，可手动刷新记录查看进度。" : "任务在后台处理，本页会短时自动刷新。"}</Typography.Paragraph>}
+    {!loading && history && (history.runs.length ? <Collapse className="ai-history" items={history.runs.map((run) => ({ key: run.id, label: <span>{time(run.created_at)} · 第 {run.attempt} 次 · {runLabels[run.status]}</span>, children: <RunDetails initial={run} /> }))} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={active ? "等待开始处理，稍后可查看来源和过程" : "暂无补全记录；新建 PN 会自动排队，也可手动发起"} />)}
+  </Card>;
+}
