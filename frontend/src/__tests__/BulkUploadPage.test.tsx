@@ -16,7 +16,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(uploadResumable).mockResolvedValue({ image: { id: "image-1", pn_id: pn.id } as never, duplicate: false, restored: false, gallery_revision: 1 });
   setCsrfToken("offline-csrf");
-  vi.stubGlobal("URL", class extends URL { static createObjectURL = vi.fn(() => "blob:offline-image"); static revokeObjectURL = vi.fn(); });
+  let previewId = 0;
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = vi.fn(() => `blob:offline-image-${++previewId}`); static revokeObjectURL = vi.fn(); });
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() })));
 });
 afterEach(() => { cleanup(); setCsrfToken(null); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -29,10 +30,11 @@ it("待归类照片支持搜索 PN 并勾选归档，不自动创建 PN", async 
     throw new Error(`未登记的请求 ${path} ${init?.method}`);
   });
   vi.stubGlobal("fetch", fetchMock);
-  renderPage();
+  const { unmount } = renderPage();
   fireEvent.change(screen.getByLabelText("选择批量图片"), { target: { files: [new File(["image"], "背面.jpg", { type: "image/jpeg" })] } });
   const pending = await screen.findByRole("list", { name: "待归类图片" });
-  expect(within(pending).getByAltText("待归类：背面.jpg")).toBeTruthy();
+  expect(within(pending).getByAltText("待归类：背面.jpg").getAttribute("src")).toBe("blob:offline-image-1");
+  expect(URL.revokeObjectURL).not.toHaveBeenCalled();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   fireEvent.click(within(pending).getByRole("checkbox", { name: "选择 背面.jpg" }));
   fireEvent.change(screen.getByRole("searchbox", { name: "搜索归档 PN" }), { target: { value: "KNOWN" } });
@@ -44,7 +46,10 @@ it("待归类照片支持搜索 PN 并勾选归档，不自动创建 PN", async 
   expect(screen.queryByRole("list", { name: "待归类图片" })).toBeNull();
   expect(vi.mocked(uploadResumable).mock.calls[0][1]).toMatchObject({ pnId: pn.id, source: "upload" });
   expect(fetchMock.mock.calls.some(([path, init]) => path === "/api/pn" && init?.method === "POST")).toBe(false);
-  expect(URL.revokeObjectURL).toHaveBeenCalledOnce();
+  // 待归类预览在转交队列时释放；队列的新预览在登记完成时释放。
+  expect(vi.mocked(URL.revokeObjectURL).mock.calls).toEqual([["blob:offline-image-1"], ["blob:offline-image-2"]]);
+  unmount();
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
 }, 15_000);
 
 it("读取文件夹期间再次拖入会明确提示重试，离开后迟到的文件不会触发匹配", async () => {

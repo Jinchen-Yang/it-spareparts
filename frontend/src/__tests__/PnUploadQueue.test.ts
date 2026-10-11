@@ -62,8 +62,22 @@ describe("认证用户级上传队列", () => {
     }
     expect(maxActive).toBe(3); expect(active).toBe(0);
     expect(state.items()).toHaveLength(120); expect(state.items().every((item) => item.stage === "done")).toBe(true);
+    expect(state.items().every((item) => item.previewUrl === undefined)).toBe(true);
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(120);
     expect(vi.mocked(uploadResumable).mock.calls.filter(([, options]) => options.pnId === "A")).toHaveLength(40);
     expect(new Set(vi.mocked(uploadResumable).mock.calls.map(([, options]) => options.state?.clientRequestId)).size).toBe(120);
+  });
+
+  it.each([false, true])("归档成功或已有同图（duplicate=%s）立即释放原图Blob，无需等待缩略图加载", async (duplicate) => {
+    vi.mocked(uploadResumable).mockImplementation(async (_file, options) => ({ ...result("registered", options.pnId), duplicate, image: { ...result("registered", options.pnId).image, thumb_url: null, thumbnail_status: "pending" } }));
+    const state = create(); state.queue.add(pn(), [selected()]);
+    const preview = state.items()[0].previewUrl;
+    expect(preview).toBeTruthy();
+    await waitFor(() => expect(state.items()[0].stage).toBe(duplicate ? "duplicate" : "done"));
+    expect(state.items()[0].previewUrl).toBeUndefined();
+    expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith(preview);
+    state.queue.clearFinished(); state.queue.dispose();
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
   });
 
   it("暂停立刻继续必须等旧传输收尾，不并行启动同一文件且保留原会话", async () => {
@@ -74,7 +88,10 @@ describe("认证用户级上传队列", () => {
     });
     const state = create({}, 1), [id] = state.queue.add(pn(), [selected()]);
     await waitFor(() => expect(state.items()[0].stage).toBe("uploading"));
-    state.queue.pause(id); expect(state.items()[0].stage).toBe("paused"); state.queue.resume(id);
+    const preview = state.items()[0].previewUrl;
+    state.queue.pause(id); expect(state.items()[0].stage).toBe("paused");
+    expect(state.items()[0].previewUrl).toBe(preview); expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    state.queue.resume(id);
     await Promise.resolve(); expect(uploadResumable).toHaveBeenCalledOnce();
     releaseAbort(); await waitFor(() => expect(state.items()[0].stage).toBe("done"));
     expect(vi.mocked(uploadResumable).mock.calls[1][1].state?.uploadId).toBe("same-session");
@@ -107,6 +124,7 @@ describe("认证用户级上传队列", () => {
     vi.mocked(uploadResumable).mockImplementationOnce(async (_file, options) => { await options.onState?.({ ...options.state!, uploadId: "retained" }); throw new ApiError(502, "临时断网"); });
     const state = create(), [id] = state.queue.add(pn(), [selected()]);
     await waitFor(() => expect(state.items()[0].stage).toBe("failed"));
+    expect(state.items()[0].previewUrl).toBeTruthy(); expect(URL.revokeObjectURL).not.toHaveBeenCalled();
     vi.mocked(uploadResumable).mockRejectedValueOnce(new ResumableUploadError("expired", "已过期", true));
     state.queue.retry(id); await waitFor(() => expect(state.items()[0].restartRequired).toBe(true));
     expect(vi.mocked(uploadResumable).mock.calls[1][1].state?.uploadId).toBe("retained");

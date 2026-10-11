@@ -1,6 +1,8 @@
 """图片抓取、修补、压缩都在云端；应用只处理指令、元数据和图库归属。"""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass
 from typing import Literal, Protocol
 from uuid import UUID, uuid4
@@ -197,9 +199,29 @@ class CloudResearchImages:
             storage,
             inspector,
         )
+        # 所有任务线程共用一个 AI 云图片槽；员工上传不经过此调度器。
+        self._cloud_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="ai-cloud-image"
+        )
+
+    async def _cloud_call(self, operation, /, *args, **kwargs):
+        future = self._cloud_executor.submit(copy_context().run, operation, *args, **kwargs)
+        try:
+            return await asyncio.wrap_future(future)
+        except asyncio.CancelledError:
+            # 未开始的调用直接撤销；已开始的调用仍占线程，直到真实调用收尾。
+            future.cancel()
+            raise
+
+    def close(self):
+        self._cloud_executor.shutdown(wait=True, cancel_futures=True)
+
+    def drain(self):
+        # 领取已停止且任务已收尾后，等待被取消等待的真实云调用结束。
+        self._cloud_executor.submit(lambda: None).result()
 
     async def discover_images(self, source_url: str) -> list[str]:
-        candidates = await asyncio.to_thread(self.cloud.discover_remote_images, source_url)
+        candidates = await self._cloud_call(self.cloud.discover_remote_images, source_url)
         return [entry.url for entry in candidates if entry.source_url == source_url][:20]
 
     def _context(self, claim):
@@ -228,7 +250,7 @@ class CloudResearchImages:
 
     async def _visual(self, claim, key, content_type, pn, reference, *, original_url=None):
         try:
-            small = await asyncio.to_thread(self.cloud.recognition, key, content_type)
+            small = await self._cloud_call(self.cloud.recognition, key, content_type)
             url = self.storage.signed_get(small.key, expires_in=300)
             visual = await self.inspector.inspect(
                 url, pn=pn, reference=reference, original_url=original_url
@@ -314,7 +336,7 @@ class CloudResearchImages:
                 },
             ]
         if needs_copy:
-            await asyncio.to_thread(
+            await self._cloud_call(
                 self.cloud.copy,
                 source_key,
                 target_key,
@@ -408,7 +430,7 @@ class CloudResearchImages:
             inputs=item,
             output={"staging_key": staging_key, "status": "requested"},
         )
-        info = await asyncio.to_thread(self.cloud.import_remote_image, item["url"], staging_key)
+        info = await self._cloud_call(self.cloud.import_remote_image, item["url"], staging_key)
         visual, original_url = await self._visual(
             claim, staging_key, info.content_type, pn, reference
         )
@@ -428,7 +450,7 @@ class CloudResearchImages:
             output={"target_key": clean_key, "status": "requested"},
         )
         try:
-            cleaned = await asyncio.to_thread(
+            cleaned = await self._cloud_call(
                 self.cloud.clean_remote_image,
                 source_key,
                 clean_key,

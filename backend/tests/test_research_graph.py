@@ -160,6 +160,94 @@ def test_discovery_failure_does_not_abort_text_fields():
     assert result["images"] == []
 
 
+def test_discovery_budget_keeps_finished_pages_and_cancels_pending_calls(monkeypatch):
+    monkeypatch.setattr("app.agents.graph.DISCOVERY_BUDGET_SECONDS", 0.02)
+    pages = [f"https://example.com/product/{index}" for index in range(6)]
+    called, cancelled = [], []
+
+    class PartialDiscovery:
+        async def discover_images(self, url):
+            called.append(url)
+            if url == pages[0]:
+                return ["https://example.com/finished.jpg"]
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.append(url)
+
+    async def exercise():
+        nodes = ResearchNodes(RecordedResearch(), PartialDiscovery())
+        result = await nodes.discover_images({"search": {"evidence": [{"url": p} for p in pages]}})
+        assert not [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+        return result
+
+    result = asyncio.run(exercise())
+    assert called == pages[:4]  # 一个立即完成，三个等待；剩余页面从未进入调用。
+    assert set(cancelled) == set(pages[1:4])
+    assert result["discovery"][0] == {
+        "source_url": pages[0],
+        "images": ["https://example.com/finished.jpg"],
+    }
+    assert all(
+        item["error_code"] == "discovery_budget_exhausted" and not item["images"]
+        for item in result["discovery"][1:]
+    )
+    assert result["search"]["evidence"][0]["image_urls"] == ["https://example.com/finished.jpg"]
+    assert all(not item["image_urls"] for item in result["search"]["evidence"][1:])
+
+
+def test_discovery_budget_allows_text_classification_to_continue(monkeypatch):
+    monkeypatch.setattr("app.agents.graph.DISCOVERY_BUDGET_SECONDS", 0.02)
+
+    class WaitingDiscovery:
+        async def discover_images(self, url):
+            await asyncio.Event().wait()
+
+    result = asyncio.run(
+        build_graph(RecordedResearch(), WaitingDiscovery()).ainvoke(
+            {"pn": "PN-123", "threshold": 0.7}
+        )
+    )
+    assert result["fields"][0]["eligible"] is True
+    assert result["fields"][0]["value"] == "样例品牌"
+    assert result["images"] == []
+    assert result["discovery"][0]["error_code"] == "discovery_budget_exhausted"
+    assert "classify" in [step["node"] for step in result["steps"]]
+
+
+def test_outer_cancellation_propagates_and_cleans_all_discovery_tasks():
+    async def exercise():
+        called, cancelled = [], []
+        started = asyncio.Event()
+        pages = [f"https://example.com/product/{index}" for index in range(6)]
+
+        class WaitingDiscovery:
+            async def discover_images(self, url):
+                called.append(url)
+                if len(called) == 3:
+                    started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.append(url)
+
+        node = ResearchNodes(RecordedResearch(), WaitingDiscovery())
+        task = asyncio.create_task(
+            node.discover_images({"search": {"evidence": [{"url": p} for p in pages]}})
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert called == pages[:3]
+        assert set(cancelled) == set(called)
+        assert not [
+            pending for pending in asyncio.all_tasks() if pending is not asyncio.current_task()
+        ]
+
+    asyncio.run(exercise())
+
+
 def test_marketplace_deduction_does_not_round_above_exact_threshold():
     source = "https://www.goofish.com/item?id=123"
     result = ResearchNodes(RecordedResearch()).score(
@@ -220,3 +308,121 @@ def test_unrelated_official_result_does_not_remove_marketplace_field_penalty():
 def test_image_score_requires_numeric_json_value(confidence):
     with pytest.raises(ValidationError):
         ImageProposal(url="https://example.com/a.jpg", source_url=SOURCE, confidence=confidence)
+
+
+def score_copy(field, value):
+    return ResearchNodes(RecordedResearch()).score(
+        {
+            "threshold": 0.7,
+            "search": {"evidence": [{"url": SOURCE}]},
+            "fields": [
+                {"field": field, "value": value, "confidence": 0.99, "source_urls": [SOURCE]}
+            ],
+            "images": [],
+        }
+    )["fields"][0]
+
+
+@pytest.mark.parametrize(
+    "field", ["good_title", "good_description", "bad_title", "bad_description"]
+)
+@pytest.mark.parametrize(
+    "value",
+    [
+        "231125-001 HP原装备件，好件。",
+        "447331-001，HP 原装，功能状态以实物为准。",
+        "正品备件",
+        "全新备件",
+        "九成新",
+        "9.5成新",
+        "检测通过",
+        "检测合格",
+        "已测试通过",
+        "功能正常",
+        "功能完全正常",
+        "运行正常",
+        "功能完好",
+        "完好无损",
+        "无故障",
+        "Genuine HP part",
+        "Brand-new part",
+        "Tested working",
+        "非原装",
+        "不是正品",
+        "未检测通过",
+        "非全新，具体成色待核实。",
+        "通过检测",
+        "通过测试",
+        "检测结果合格",
+        "测试结果正常",
+        "测试结果为合格",
+        "HP原厂件",
+        "原厂正品",
+        "成色95新",
+        "HP original part",
+    ],
+)
+def test_verified_product_source_cannot_authorize_physical_item_promises(field, value):
+    result = score_copy(field, value)
+    assert result["confidence"] == 0.99
+    assert result["eligible"] is False
+    assert result["adjustments"] == ["包含未经实物核验的真伪、成色或检测承诺"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "好件，功能状态以实物为准。",
+        "坏件，具体故障与配件情况待核实。",
+        "DDR4-2666P-R，16GB ECC 内存。",
+        "PCIe x4 接口，端口数待确认。",
+        "原厂料号 231125-001，原厂编号仅用于型号识别。",
+        "DDR5新代际内存，功能状态以实物为准。",
+        "是否原装待核实，成色以实物为准。",
+        "原装待确认。",
+        "不保证功能正常，需实物核实。",
+        "功能正常与否待确认。",
+    ],
+)
+def test_neutral_specs_condition_and_unconfirmed_copy_still_apply(value):
+    result = score_copy("good_description", value)
+    assert result["eligible"] is True
+    assert result["adjustments"] == []
+
+
+def test_disclaimer_cannot_hide_later_physical_promise():
+    assert score_copy("good_description", "不保证原装，功能正常。 ")["eligible"] is False
+
+
+@pytest.mark.parametrize("field", ["brand", "manufacturer", "category_minor", "summary", "specs"])
+def test_physical_item_guard_is_limited_to_sku_copy(field):
+    # 本守卫只裁决库存实物的销售文案，不改普通型号资料的判定口径。
+    value = {"型号标准": "原装接口规范"} if field == "specs" else "原装接口规范"
+    assert score_copy(field, value)["eligible"] is True
+
+
+def test_compiled_graph_rejects_observed_authenticity_copy_and_keeps_product_specs():
+    class ObservedCopy(RecordedResearch):
+        async def analyze(self, pn, evidence):
+            return AnalysisResult(
+                fields=[
+                    FieldProposal(
+                        field="good_description",
+                        value=f"{pn}，HP原装备件，好件。",
+                        confidence=0.99,
+                        source_urls=[SOURCE],
+                    ),
+                    FieldProposal(
+                        field="specs",
+                        value={"接口": "PCIe x4"},
+                        confidence=0.99,
+                        source_urls=[SOURCE],
+                    ),
+                ]
+            )
+
+    result = asyncio.run(
+        build_graph(ObservedCopy()).ainvoke({"pn": "231125-001", "threshold": 0.7})
+    )
+    assert [item["eligible"] for item in result["fields"]] == [False, True]
+    assert result["fields"][1]["value"] == {"接口": "PCIe x4"}

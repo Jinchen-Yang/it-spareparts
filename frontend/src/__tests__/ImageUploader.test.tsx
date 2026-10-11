@@ -25,11 +25,13 @@ it("归档失败后重试同一会话，保持固定PN及瑕疵标记", async ()
   await waitFor(() => expect(registered).toHaveBeenCalledOnce());
   expect(vi.mocked(uploadResumable).mock.calls[1][1]).toMatchObject({ pnId: "a", isDefect: true, state: { uploadId: "same-session" } });
 });
-it("11张整批拒绝，10张可以追加且每张都有预览", async () => {
+it("11张整批拒绝，10张可追加，成功后使用已有缩略图", async () => {
+  vi.mocked(uploadResumable).mockImplementation(async (_file, options) => { const registered = result(options); return { ...registered, image: { ...registered.image, thumbnail_status: "ready", thumb_url: "https://offline.example/thumb" } }; });
   const registered = vi.fn(); render(<ImageUploader pnId="a" pn={pn} onRegistered={registered} />);
   select(11); expect(screen.getByRole("alert").textContent).toContain("本次未上传"); expect(uploadResumable).not.toHaveBeenCalled();
   select(10); await waitFor(() => expect(registered).toHaveBeenCalledTimes(10));
   expect(screen.getAllByRole("img")).toHaveLength(10);
+  expect(screen.getAllByRole("img").every((image) => image.getAttribute("src") === "https://offline.example/thumb")).toBe(true);
   select(); await waitFor(() => expect(registered).toHaveBeenCalledTimes(11));
   expect(screen.queryByRole("alert")).toBeNull();
 });
