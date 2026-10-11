@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Form, Input, Modal, Space, Table, Tag, Typography } from "antd";
 import { confirmImport, exportInventory, getImport, getImportConfiguration, listImports, previewImport, revertImport, type ExportKind, type ImportBatch, type ImportConfiguration, type ImportSummary, type PageResult } from "../api";
+import SkippedImportRows from "../components/SkippedImportRows";
 
 const statuses = { previewed: "待确认", applied: "已入库", reverted: "已撤销" };
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
 const message = (reason: unknown) => reason instanceof Error ? reason.message : "操作未完成，请重试";
+const batchStatus = (batch: ImportBatch) => batch.status === "previewed" && batch.rows === 0 ? "无有效行" : statuses[batch.status];
+const counts = (batch: ImportBatch) => `非空明细 ${batch.total_rows ?? batch.rows} 行 · 可入库 ${batch.rows} 件 · 跳过 ${batch.skipped_count ?? 0} 行`;
 
 export default function ImportPage() {
   const [config, setConfig] = useState<ImportConfiguration | null>(null);
@@ -62,6 +65,7 @@ export default function ImportPage() {
   }
   async function apply(reason?: string) {
     if (!selected || busy || mutation.current || upload.current) return;
+    if (reason === undefined && selected.rows === 0) return;
     const batchId = selected.id, current = ++operation.current;
     const controller = new AbortController(); mutation.current = controller;
     const active = () => mounted.current && !controller.signal.aborted && operation.current === current && selectedIdRef.current === batchId;
@@ -85,7 +89,7 @@ export default function ImportPage() {
       {configError && <Alert className="form-alert" message={configError} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
       {config && <Alert className="form-alert" message={config.configured ? "已支持项目回收台账（.xlsx），可先上传预览。" : "等待 Excel 样例"} description={config.message} type={config.configured ? "success" : "info"} showIcon />}
       <Typography.Paragraph>读取「备件明细」工作表，每条实物明细计 1 件，按 PN 归集，并按「好/坏」列拆分。SN 空白不影响计数；「台账」工作表的汇总数量不参与计数。</Typography.Paragraph>
-      <Typography.Paragraph>明细校验未通过时会指出错误行号，请修正后重新上传；不会跳过错误行生成预览。</Typography.Paragraph>
+      <Typography.Paragraph>缺少 PN 或好坏件的行自动跳过，正常行继续生成预览；可查看跳过行号和原因。文件格式或其余明细内容不合法时，会指出问题并停止本次预览。</Typography.Paragraph>
       <Typography.Paragraph>预览列出每个 PN 的好件、坏件增加数量，确认后才入库。相同文件不能重复导入；已入库的批次可填写原因整批撤销。</Typography.Paragraph>
       <input ref={input} type="file" accept=".xlsx" aria-label="选择库存 Excel 文件" style={{ display: "none" }} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void preview(file); }} />
       <Button type="primary" disabled={!config?.configured || busy} loading={busy && !selectedId} onClick={() => input.current?.click()}>选择 Excel 并预览</Button>
@@ -94,16 +98,20 @@ export default function ImportPage() {
     <Card title="导入批次（北京时间）">
       {error && <Alert className="form-alert" message={error} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
       <Table<ImportBatch> rowKey="id" loading={loading} dataSource={batches?.items || []} scroll={{ x: 700 }} pagination={{ current: page, pageSize: 20, total: batches?.total || 0, onChange: setPage, showSizeChanger: false }} locale={{ emptyText: "暂无导入批次" }} columns={[
-        { title: "文件", dataIndex: "file_name" }, { title: "实物行数", dataIndex: "rows" },
-        { title: "状态", dataIndex: "status", render: (status: ImportBatch["status"]) => <Tag color={status === "applied" ? "green" : status === "reverted" ? "default" : "orange"}>{statuses[status]}</Tag> },
+        { title: "文件", dataIndex: "file_name" }, { title: "明细数量", render: (_, batch) => counts(batch) },
+        { title: "状态", dataIndex: "status", render: (status: ImportBatch["status"], batch) => <Tag color={status === "applied" ? "green" : status === "reverted" ? "default" : "orange"}>{batchStatus(batch)}</Tag> },
         { title: "创建时间", dataIndex: "created_at", render: date }, { title: "操作", render: (_, batch) => <Button disabled={busy} onClick={() => setSelectedId(batch.id)}>查看批次</Button> },
       ]} />
     </Card>
     <Modal title="导入批次" open={selectedId !== null} width={780} loading={detailLoading} footer={null} closable={!busy} maskClosable={!busy} keyboard={!busy} onCancel={() => { if (busy) return; setSelectedId(null); setSelected(null); setReverting(false); }} destroyOnHidden>
       {detailError && <Alert className="form-alert" message={detailError} type="error" showIcon action={!selected && <Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
-      {selected && <><Typography.Paragraph><strong>{selected.file_name}</strong> · {selected.rows} 件 · {statuses[selected.status]}</Typography.Paragraph>
-        <Table<ImportSummary> rowKey={(row) => `${row.pn}:${row.grade}`} size="small" dataSource={selected.summary} pagination={{ pageSize: 20, hideOnSinglePage: true }} scroll={{ x: 440 }} columns={[{ title: "PN", dataIndex: "pn" }, { title: "好坏件", dataIndex: "grade", render: (grade: string) => grade === "good" ? "好件" : "坏件" }, { title: "本批数量", dataIndex: "quantity", render: (value: number) => `+${value}` }]} />
-        {selected.status === "previewed" && <><Typography.Paragraph>请核对以上归集结果。确认后各 PN 的库存增加对应数量。</Typography.Paragraph><Button type="primary" loading={busy} onClick={() => void apply()}>确认整批入库</Button></>}
+      {selected && <><Typography.Paragraph><strong>{selected.file_name}</strong> · {batchStatus(selected)}</Typography.Paragraph>
+        <Typography.Paragraph>{counts(selected)}</Typography.Paragraph>
+        {selected.rows === 0 && <Alert className="form-alert" type="warning" showIcon message="没有可入库明细" description="本批明细全部跳过，未增加库存。请按下面的行号补齐 PN 和好坏件后重新上传。" />}
+        {(selected.skipped_count ?? 0) > 0 && selected.rows > 0 && <Alert className="form-alert" type="warning" showIcon message={selected.status === "previewed" ? "缺少 PN 或好坏件的行已跳过，其余明细可正常入库。" : "本批已跳过缺少 PN 或好坏件的行。"} description="补录时只上传此前跳过且已补齐的明细，避免将原正常行重复入账。" />}
+        {selected.rows > 0 && <Table<ImportSummary> rowKey={(row) => `${row.pn}:${row.grade}`} size="small" dataSource={selected.summary} pagination={{ pageSize: 20, hideOnSinglePage: true }} scroll={{ x: 440 }} columns={[{ title: "PN", dataIndex: "pn" }, { title: "好坏件", dataIndex: "grade", render: (grade: string) => grade === "good" ? "好件" : "坏件" }, { title: "本批数量", dataIndex: "quantity", render: (value: number) => `+${value}` }]} />}
+        {(selected.skipped_count ?? 0) > 0 && <SkippedImportRows key={selected.id} batchId={selected.id} total={selected.skipped_count} />}
+        {selected.status === "previewed" && <>{selected.rows > 0 && <Typography.Paragraph>请核对以上归集结果。确认后仅本批有效明细入库，各 PN 的库存增加对应数量。</Typography.Paragraph>}<Button type="primary" disabled={selected.rows === 0} loading={busy} onClick={() => void apply()}>确认整批入库</Button></>}
         {selected.status === "applied" && !reverting && <Button danger disabled={busy} onClick={() => { form.resetFields(); setReverting(true); }}>撤销整批入库</Button>}
         {selected.status === "applied" && reverting && <Form form={form} layout="vertical" onFinish={(values) => void apply(values.reason)} disabled={busy}><Alert className="form-alert" type="warning" message="撤销会扣回本批全部数量。任一商品库存不足时，整批均不会变动。" showIcon /><Form.Item name="reason" label="撤销原因" rules={[{ required: true, whitespace: true, message: "请填写撤销原因" }]}><Input.TextArea rows={3} maxLength={1000} /></Form.Item><Space><Button onClick={() => setReverting(false)}>取消</Button><Button danger type="primary" htmlType="submit" loading={busy}>确认整批撤销</Button></Space></Form>}
         {selected.status === "reverted" && <Alert type="info" showIcon message="本批已撤销。同内容文件仍保留防重记录，不能再次导入。" />}

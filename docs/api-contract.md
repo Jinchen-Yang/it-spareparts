@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 40 个接口，涉及 10 个页面。
+共 41 个接口，涉及 10 个页面。
 
 ## 按接口
 
@@ -21,10 +21,11 @@
 | GET | `/api/pn/{id}/runs` | 查看 PN 最近补全任务及运行记录 | query: limit=20（1–100） | ResearchHistory { latest_job, runs, threshold } | 记录阈值、来源、实际生效和跳过字段、候选图片、节点过程及 token 用量。图片只展示 OSS 图库中的结果，不自动加载来源站图片。 | PN 详情、手机商品 |
 | GET | `/api/agent-runs/{id}` | 读取单次补全运行详情 | — | AgentRun { status, steps, result, models, cost_tokens, threshold, error } | — | PN 详情、手机商品 |
 | GET | `/api/imports/config` | 读取 Excel 模板配置状态 | — | ImportConfiguration | 默认支持项目回收台账 .xlsx 的「备件明细」；含维保订单号的模板暂不支持。停用适配器时 configured=false，禁止提交。 | 库存导入 |
-| GET | `/api/imports` | 查询导入批次 | query: page, page_size | PageResult&lt;ImportBatch&gt; | 仅汇总数量，不返回 SN 和原表明细。 | 库存导入 |
+| GET | `/api/imports` | 查询导入批次 | query: page, page_size | PageResult&lt;ImportBatch&gt; | total_rows 为非空明细总行数，rows 为有效入库行数，skipped_count 为跳过行数；仅汇总数量，不返回 SN、来源和原表明细。 | 库存导入 |
 | GET | `/api/imports/{id}` | 查看批次预览和当前状态 | — | ImportBatch | — | 库存导入 |
-| POST | `/api/imports/preview` | 上传 Excel 并预览各 PN 增加数量 | query: filename；body: 原始文件字节 application/octet-stream | 201，ImportBatch | 仅 .xlsx 项目回收台账「备件明细」，最多 10 MiB、5000 个实物行；每行 +1，SN 可空。台账汇总不计数；非法行整批返回 422，不保留部分预览。相同文件 SHA256 返回 409，预览不增加库存。 | 库存导入 |
-| POST | `/api/imports/{id}/confirm` | 确认整批入库 | — | ImportBatch | 确认重试幂等。新 PN 自动建好坏件 SKU，数量按各行归集。 | 库存导入 |
+| GET | `/api/imports/{id}/skipped-rows` | 分页查看批次跳过行号及原因 | query: page, page_size（默认 20，最大 100） | PageResult&lt;SkippedImportRow&gt; | 仅返回 Excel 原行号 row_number 和固定 reason_code：missing_pn、missing_grade、missing_pn_and_grade；不返回单元格原值、SN 或来源。历史批次仍可查询。 | 库存导入 |
+| POST | `/api/imports/preview` | 上传 Excel 并预览各 PN 增加数量 | query: filename；body: 原始文件字节 application/octet-stream | 201，ImportBatch | 仅 .xlsx 项目回收台账「备件明细」，最多 10 MiB、5000 个非空明细行；有效行每行 +1，SN 可空。缺少 PN 或好坏件的行自动跳过，全部跳过仍建立零入库行预览。台账汇总不计数；文件结构或其余有效行字段非法返回 422，不保留部分预览。相同文件 SHA256 返回 409，预览不增加库存。 | 库存导入 |
+| POST | `/api/imports/{id}/confirm` | 确认整批入库 | — | ImportBatch | 确认重试幂等。只入库有效行，零有效行批次返回 409。新 PN 自动建好坏件 SKU，数量按各行归集。 | 库存导入 |
 | POST | `/api/imports/{id}/revert` | 按原因撤销整批入库 | { reason } | ImportBatch | 任一 SKU 库存不足则整批拒绝，不部分撤销。 | 库存导入 |
 | POST | `/api/sku/{id}/adjust` | 按盘点结果修正数量 | { quantity, expected_revision, reason } | Sku | 所有登录员工可修正，必须写原因。版本冲突后重新读取数量，由员工重新确认。 | PN 详情 |
 | GET | `/api/sku/{id}/ledger` | 读取数量变动流水 | query: page, page_size | PageResult&lt;StockLedgerItem&gt; | 仅数量、原因、操作人和时间，不含 SN。 | PN 详情 |
@@ -113,6 +114,7 @@
 - `GET /api/imports/config` — 读取 Excel 模板配置状态
 - `GET /api/imports` — 查询导入批次
 - `GET /api/imports/{id}` — 查看批次预览和当前状态
+- `GET /api/imports/{id}/skipped-rows` — 分页查看批次跳过行号及原因
 - `POST /api/imports/preview` — 上传 Excel 并预览各 PN 增加数量
 - `POST /api/imports/{id}/confirm` — 确认整批入库
 - `POST /api/imports/{id}/revert` — 按原因撤销整批入库

@@ -16,7 +16,13 @@ from openpyxl import load_workbook
 from openpyxl.utils.cell import range_boundaries
 from pydantic import ValidationError
 
-from app.inventory_schemas import MAX_FILE_BYTES, MAX_IMPORT_ROWS, NormalizedImportRow
+from app.inventory_schemas import (
+    MAX_FILE_BYTES,
+    MAX_IMPORT_ROWS,
+    ImportParseResult,
+    NormalizedImportRow,
+    SkippedImportRow,
+)
 from app.services.import_adapter import InvalidImportFile
 
 SHEET_NAME = "备件明细"
@@ -262,14 +268,15 @@ def _header(value) -> str:
 
 
 class ProjectLedgerImportAdapter:
-    version = "project-ledger-v1"
+    version = "project-ledger-v2"
     configured = True
     message = (
         "已支持回收台账 .xlsx 的“备件明细”工作表；按 PN 列和好件/坏件逐行入库。"
+        "缺 PN 或好/坏的行会跳过，并在预览中列出行号和原因。"
         "台账汇总不计入，含维保订单号的表暂不支持。"
     )
 
-    def parse(self, content: bytes, filename: str) -> list[NormalizedImportRow]:
+    def parse(self, content: bytes, filename: str) -> ImportParseResult:
         # Python 3.12 的 warning filters 是全局状态；串行持有上下文，避免并发恢复错过滤器。
         if not PARSE_LOCK.acquire(timeout=max(PARSE_SECONDS, 0)):
             _invalid("Excel 解析繁忙，请稍后重试")
@@ -281,7 +288,7 @@ class ProjectLedgerImportAdapter:
         finally:
             PARSE_LOCK.release()
 
-    def _parse(self, content: bytes, filename: str) -> list[NormalizedImportRow]:
+    def _parse(self, content: bytes, filename: str) -> ImportParseResult:
         if PurePosixPath(filename).suffix.lower() != ".xlsx":
             _invalid("仅支持 .xlsx 格式的回收台账")
         if not content or len(content) > MAX_FILE_BYTES:
@@ -317,14 +324,27 @@ class ProjectLedgerImportAdapter:
             ) or any(not _blank(cell) for cell in header[12:]):
                 _invalid("备件明细第 1 行表头不匹配，请使用回收台账模板")
             rows = []
+            skipped_rows = []
             for row_number, cells in enumerate(iterator, start=2):
                 _check_deadline(deadline)
                 # 处理/检测/尾部无名备注不映射，但有内容的行不能被当成空白行。
                 if all(_blank(cell) for cell in cells):
                     continue
+                if len(rows) + len(skipped_rows) >= MAX_IMPORT_ROWS:
+                    _invalid("非空实物明细不能超过 5000 行（含跳过行）")
+                missing_pn, missing_grade = _blank(cells[3]), _blank(cells[5])
+                if missing_pn or missing_grade:
+                    reason = (
+                        "missing_pn_and_grade"
+                        if missing_pn and missing_grade
+                        else "missing_pn"
+                        if missing_pn
+                        else "missing_grade"
+                    )
+                    skipped_rows.append(SkippedImportRow(row_number=row_number, reason_code=reason))
+                    # 缺失行不入库，其他附记不再消费；全文件 ZIP/XML 和警告保护仍照常执行。
+                    continue
                 pn = _text(cells[3], row_number, "PN", identifier=True)
-                if not pn:
-                    _field_error(row_number, "PN", "不能为空")
                 grade = _text(cells[5], row_number, "好/坏")
                 if grade not in ("好件", "坏件"):
                     _field_error(row_number, "好/坏", "只能填写好件或坏件")
@@ -344,11 +364,9 @@ class ProjectLedgerImportAdapter:
                     )
                 except ValidationError:
                     _field_error(row_number, "导入字段", "格式无效，请检查后重试")
-                if len(rows) > MAX_IMPORT_ROWS:
-                    _invalid("有效实物明细不能超过 5000 行")
-            if not rows:
+            if not rows and not skipped_rows:
                 _invalid("备件明细没有有效实物行")
-            return rows
+            return ImportParseResult(rows=rows, skipped_rows=skipped_rows)
         except InvalidImportFile:
             raise
         except Exception:

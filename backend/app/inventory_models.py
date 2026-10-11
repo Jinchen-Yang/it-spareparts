@@ -11,9 +11,11 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, column_property, mapped_column
 
 from app.db import Base
 
@@ -26,7 +28,12 @@ class ImportBatch(Base):
     __tablename__ = "import_batch"
     __table_args__ = (
         CheckConstraint("status IN ('previewed','applied','reverted')", name="status"),
-        CheckConstraint("rows > 0", name="rows_positive"),
+        CheckConstraint("rows >= 0", name="rows_nonnegative"),
+        CheckConstraint("jsonb_typeof(skipped_rows) = 'array'", name="skipped_rows_array"),
+        CheckConstraint(
+            "rows > 0 OR (jsonb_array_length(skipped_rows) > 0 AND status = 'previewed')",
+            name="empty_rows_preview_only",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -34,12 +41,20 @@ class ImportBatch(Base):
     file_sha256: Mapped[str] = mapped_column(String(64), unique=True)
     adapter_version: Mapped[str] = mapped_column(String(100))
     rows: Mapped[int] = mapped_column(Integer)
+    skipped_rows: Mapped[list] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), deferred=True
+    )
+    skipped_count: Mapped[int] = column_property(func.jsonb_array_length(skipped_rows))
     summary: Mapped[list] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(String(16), default="previewed")
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reverted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def total_rows(self) -> int:
+        return self.rows + self.skipped_count
 
 
 class ImportRow(Base):

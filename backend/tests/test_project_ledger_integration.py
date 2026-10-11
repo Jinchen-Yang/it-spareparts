@@ -89,7 +89,7 @@ def test_real_xlsx_preview_confirm_and_revert_with_default_adapter(login_client,
     configuration = client.get("/api/imports/config")
     assert configuration.status_code == 200
     assert configuration.json()["configured"] is True
-    assert configuration.json()["adapter_version"] == "project-ledger-v1"
+    assert configuration.json()["adapter_version"] == "project-ledger-v2"
     content = workbook_bytes(
         [
             ledger_row(
@@ -101,6 +101,9 @@ def test_real_xlsx_preview_confirm_and_revert_with_default_adapter(login_client,
             [None] * len(HEADERS),
             ledger_row(sn="  "),
             ledger_row(grade="坏件"),
+            ledger_row(pn=None),
+            ledger_row(grade=None),
+            ledger_row(pn=" \t ", grade=" \n "),
         ]
     )
     preview = client.post(
@@ -113,13 +116,33 @@ def test_real_xlsx_preview_confirm_and_revert_with_default_adapter(login_client,
     assert_private_notes_absent(preview)
     batch = preview.json()
     assert batch["status"] == "previewed"
-    assert batch["adapter_version"] == "project-ledger-v1"
+    assert batch["adapter_version"] == "project-ledger-v2"
     assert batch["file_sha256"] == hashlib.sha256(content).hexdigest()
     assert batch["rows"] == 4
+    assert batch["total_rows"] == 7
+    assert batch["skipped_count"] == 3
+    assert "skipped_rows" not in batch
     assert batch["summary"] == [
         {"pn": "DEMO-PN", "grade": "bad", "quantity": 1},
         {"pn": "DEMO-PN", "grade": "good", "quantity": 3},
     ]
+    expected_skipped = [
+        {"row_number": 7, "reason_code": "missing_pn"},
+        {"row_number": 8, "reason_code": "missing_grade"},
+        {"row_number": 9, "reason_code": "missing_pn_and_grade"},
+    ]
+
+    def check_skipped_report():
+        report = client.get(f"/api/imports/{batch['id']}/skipped-rows")
+        assert_private_notes_absent(report)
+        assert report.json() == {
+            "items": expected_skipped,
+            "total": 3,
+            "page": 1,
+            "page_size": 20,
+        }
+
+    check_skipped_report()
     assert client.get("/api/pn/lookup", params={"raw": "DEMO-PN"}).status_code == 404
     with postgres_database.sessions() as database:
         assert database.scalar(select(func.count()).select_from(StockTxn)) == 0
@@ -140,7 +163,11 @@ def test_real_xlsx_preview_confirm_and_revert_with_default_adapter(login_client,
         confirmed = client.post(f"/api/imports/{batch['id']}/confirm")
         assert confirmed.status_code == 200, confirmed.text
         assert confirmed.json()["status"] == "applied"
+        assert confirmed.json()["rows"] == 4
+        assert confirmed.json()["total_rows"] == 7
+        assert confirmed.json()["skipped_count"] == 3
         assert_private_notes_absent(confirmed)
+    check_skipped_report()
     detail = client.get("/api/pn/lookup", params={"raw": "DEMO-PN"})
     assert_private_notes_absent(detail)
     pn = detail.json()
@@ -180,6 +207,7 @@ def test_real_xlsx_preview_confirm_and_revert_with_default_adapter(login_client,
     assert reverted.status_code == 200, reverted.text
     assert reverted.json()["status"] == "reverted"
     assert_private_notes_absent(reverted)
+    check_skipped_report()
     with postgres_database.sessions() as database:
         assert database.scalar(select(func.sum(SKU.qty_on_hand))) == 0
         assert database.scalar(select(func.count()).select_from(ImportBatch)) == 1
@@ -189,16 +217,14 @@ def test_real_xlsx_preview_confirm_and_revert_with_default_adapter(login_client,
         )
 
 
-@pytest.mark.parametrize("case", ["missing_pn", "unknown_grade", "maintenance_template", "xls"])
+@pytest.mark.parametrize("case", ["unknown_grade", "maintenance_template", "xls"])
 def test_invalid_workbook_rejects_whole_batch_and_does_not_reserve_hash(
     login_client, postgres_database, case
 ):
     client = login_client("staff")
     valid = ledger_row(sn="PRIVATE-SN-001")
     filename = "invalid.xlsx"
-    if case == "missing_pn":
-        content = workbook_bytes([valid, ledger_row(pn=None)])
-    elif case == "unknown_grade":
+    if case == "unknown_grade":
         content = workbook_bytes([valid, ledger_row(grade="未经确认")])
     elif case == "maintenance_template":
         content = workbook_bytes(

@@ -4,7 +4,8 @@ import type { Grade, PageResult, Sku } from "./types.ts";
 
 export interface ImportConfiguration { configured: boolean; adapter_version: string | null; message: string; max_file_bytes: number; max_rows: number }
 export interface ImportSummary { pn: string; grade: Grade; quantity: number }
-export interface ImportBatch { id: string; file_name: string; file_sha256: string; adapter_version: string; rows: number; summary: ImportSummary[]; status: "previewed" | "applied" | "reverted"; created_at: string; applied_at: string | null; reverted_at: string | null }
+export interface SkippedImportRow { row_number: number; reason_code: "missing_pn" | "missing_grade" | "missing_pn_and_grade" }
+export interface ImportBatch { id: string; file_name: string; file_sha256: string; adapter_version: string; rows: number; total_rows: number; skipped_count: number; summary: ImportSummary[]; status: "previewed" | "applied" | "reverted"; created_at: string; applied_at: string | null; reverted_at: string | null }
 export interface StockLedgerItem { id: string; sku_id: string; kind: "in" | "adjust" | "revert" | "opening" | "merge"; qty: number; balance_after: number; reason: string; batch_id: string | null; operator_id: string; created_at: string }
 export interface ReferencePrice { kind: "purchase" | "sale"; amount: string; currency: string; occurred_at: string; source: string }
 export interface PriceReference { pn: string; prices: ReferencePrice[]; reference_only: true }
@@ -15,19 +16,23 @@ export const getImportConfiguration = endpoint(
   (signal?: AbortSignal) => request<ImportConfiguration>("/api/imports/config", { signal }),
 );
 export const listImports = endpoint(
-  { method: "GET", path: "/api/imports", summary: "查询导入批次", pages: ["库存导入"], request: "query: page, page_size", response: "PageResult<ImportBatch>", notes: "仅汇总数量，不返回 SN 和原表明细。" },
+  { method: "GET", path: "/api/imports", summary: "查询导入批次", pages: ["库存导入"], request: "query: page, page_size", response: "PageResult<ImportBatch>", notes: "total_rows 为非空明细总行数，rows 为有效入库行数，skipped_count 为跳过行数；仅汇总数量，不返回 SN、来源和原表明细。" },
   (page = 1, signal?: AbortSignal) => request<PageResult<ImportBatch>>(`/api/imports?page=${page}&page_size=20`, { signal }),
 );
 export const getImport = endpoint(
   { method: "GET", path: "/api/imports/{id}", summary: "查看批次预览和当前状态", pages: ["库存导入"], response: "ImportBatch" },
   (id: string, signal?: AbortSignal) => request<ImportBatch>(`/api/imports/${encodeURIComponent(id)}`, { signal }),
 );
+export const getSkippedImportRows = endpoint(
+  { method: "GET", path: "/api/imports/{id}/skipped-rows", summary: "分页查看批次跳过行号及原因", pages: ["库存导入"], request: "query: page, page_size（默认 20，最大 100）", response: "PageResult<SkippedImportRow>", notes: "仅返回 Excel 原行号 row_number 和固定 reason_code：missing_pn、missing_grade、missing_pn_and_grade；不返回单元格原值、SN 或来源。历史批次仍可查询。" },
+  (id: string, page: number = 1, signal?: AbortSignal) => request<PageResult<SkippedImportRow>>(`/api/imports/${encodeURIComponent(id)}/skipped-rows?page=${page}&page_size=20`, { signal }),
+);
 export const previewImport = endpoint(
-  { method: "POST", path: "/api/imports/preview", summary: "上传 Excel 并预览各 PN 增加数量", pages: ["库存导入"], request: "query: filename；body: 原始文件字节 application/octet-stream", response: "201，ImportBatch", notes: "仅 .xlsx 项目回收台账「备件明细」，最多 10 MiB、5000 个实物行；每行 +1，SN 可空。台账汇总不计数；非法行整批返回 422，不保留部分预览。相同文件 SHA256 返回 409，预览不增加库存。" },
+  { method: "POST", path: "/api/imports/preview", summary: "上传 Excel 并预览各 PN 增加数量", pages: ["库存导入"], request: "query: filename；body: 原始文件字节 application/octet-stream", response: "201，ImportBatch", notes: "仅 .xlsx 项目回收台账「备件明细」，最多 10 MiB、5000 个非空明细行；有效行每行 +1，SN 可空。缺少 PN 或好坏件的行自动跳过，全部跳过仍建立零入库行预览。台账汇总不计数；文件结构或其余有效行字段非法返回 422，不保留部分预览。相同文件 SHA256 返回 409，预览不增加库存。" },
   (file: File, signal?: AbortSignal) => request<ImportBatch>(`/api/imports/preview?filename=${encodeURIComponent(file.name)}`, { method: "POST", rawBody: file, signal, timeoutMs: 60_000 }),
 );
 export const confirmImport = endpoint(
-  { method: "POST", path: "/api/imports/{id}/confirm", summary: "确认整批入库", pages: ["库存导入"], response: "ImportBatch", notes: "确认重试幂等。新 PN 自动建好坏件 SKU，数量按各行归集。" },
+  { method: "POST", path: "/api/imports/{id}/confirm", summary: "确认整批入库", pages: ["库存导入"], response: "ImportBatch", notes: "确认重试幂等。只入库有效行，零有效行批次返回 409。新 PN 自动建好坏件 SKU，数量按各行归集。" },
   (id: string, signal?: AbortSignal) => request<ImportBatch>(`/api/imports/${encodeURIComponent(id)}/confirm`, { method: "POST", timeoutMs: 60_000, signal }),
 );
 export const revertImport = endpoint(

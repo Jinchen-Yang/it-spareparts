@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ConfigProvider } from "antd";
 import ImportPage from "../pages/ImportPage";
 import StockPanel from "../components/StockPanel";
 import PriceReference from "../components/PriceReference";
-import { ApiError, adjustStock, confirmImport, exportInventory, getImport, getImportConfiguration, getPriceReference, listImports, previewImport, revertImport, type ImportBatch, type PriceReference as PriceResult, type Sku } from "../api";
+import { ApiError, adjustStock, confirmImport, exportInventory, getImport, getImportConfiguration, getPriceReference, getSkippedImportRows, listImports, previewImport, revertImport, type ImportBatch, type PageResult, type SkippedImportRow, type PriceReference as PriceResult, type Sku } from "../api";
 
-vi.mock("../api", async (importOriginal) => ({ ...await importOriginal<typeof import("../api")>(), getImportConfiguration: vi.fn(), listImports: vi.fn(), getImport: vi.fn(), previewImport: vi.fn(), confirmImport: vi.fn(), revertImport: vi.fn(), adjustStock: vi.fn(), exportInventory: vi.fn(), getStockLedger: vi.fn(), getPriceReference: vi.fn() }));
-const batch: ImportBatch = { id: "batch", file_name: "实物.xlsx", rows: 5, summary: [{ pn: "PN-1", grade: "bad", quantity: 5 }], status: "previewed", adapter_version: "fixture", file_sha256: "a".repeat(64), created_at: "2026-10-11T00:00:00Z", applied_at: null, reverted_at: null };
+vi.mock("../api", async (importOriginal) => ({ ...await importOriginal<typeof import("../api")>(), getImportConfiguration: vi.fn(), listImports: vi.fn(), getImport: vi.fn(), getSkippedImportRows: vi.fn(), previewImport: vi.fn(), confirmImport: vi.fn(), revertImport: vi.fn(), adjustStock: vi.fn(), exportInventory: vi.fn(), getStockLedger: vi.fn(), getPriceReference: vi.fn() }));
+const batch: ImportBatch = { id: "batch", file_name: "实物.xlsx", rows: 5, total_rows: 5, skipped_count: 0, summary: [{ pn: "PN-1", grade: "bad", quantity: 5 }], status: "previewed", adapter_version: "fixture", file_sha256: "a".repeat(64), created_at: "2026-10-11T00:00:00Z", applied_at: null, reverted_at: null };
 const sku: Sku = { id: "sku", pn_id: "pn", grade: "bad", title: "", description: "", qty_on_hand: 7, stock_revision: 3, desc_status: "pending", desc_confidence: null };
 const configured = { configured: true, adapter_version: "project-recovery", message: "已支持项目回收台账，仅支持 .xlsx；维保订单号模板暂不支持。", max_file_bytes: 10 * 1024 ** 2, max_rows: 5000 };
 function view(component: React.ReactNode) { return <ConfigProvider theme={{ token: { motion: false } }}>{component}</ConfigProvider>; }
@@ -20,6 +20,7 @@ beforeEach(() => {
   vi.mocked(getImportConfiguration).mockResolvedValue({ configured: false, adapter_version: null, message: "等待业务方 Excel 样例确认列映射，当前不能入账", max_file_bytes: 10 * 1024 ** 2, max_rows: 5000 });
   vi.mocked(listImports).mockResolvedValue({ items: [batch], total: 1, page: 1, page_size: 20 });
   vi.mocked(getImport).mockResolvedValue(batch);
+  vi.mocked(getSkippedImportRows).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 });
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -38,7 +39,7 @@ it("已配置时说明回收台账口径，xlsx 上传只生成预览", async ()
   expect(screen.getByText(configured.message)).toBeTruthy();
   expect(screen.getByText(/每条实物明细计 1 件，按 PN 归集/)).toBeTruthy();
   expect(screen.getByText(/SN 空白不影响计数；「台账」工作表的汇总数量不参与计数/)).toBeTruthy();
-  expect(screen.getByText(/不会跳过错误行生成预览/)).toBeTruthy();
+  expect(screen.getByText(/缺少 PN 或好坏件的行自动跳过，正常行继续生成预览/)).toBeTruthy();
   expect((screen.getByRole("button", { name: "选择 Excel 并预览" }) as HTMLButtonElement).disabled).toBe(false);
   const input = screen.getByLabelText("选择库存 Excel 文件") as HTMLInputElement;
   expect(input.accept).toBe(".xlsx");
@@ -57,9 +58,9 @@ it.each(["回收台账.xls", "回收台账.XLS", "回收台账.xlsx.csv"])("上�
   expect(previewImport).not.toHaveBeenCalled();
   expect(confirmImport).not.toHaveBeenCalled();
 }, 60_000);
-it("xlsx 内容仍由服务端校验，明细错误原样显示且允许修正后重传", async () => {
+it("xlsx 内容不合法时显示错误，不创建预览且允许重新上传", async () => {
   vi.mocked(getImportConfiguration).mockResolvedValue(configured);
-  const detail = "备件明细第 12 行缺少 PN，请修正后重新上传。";
+  const detail = "备件明细第 12 行：提货日期格式无效，请使用 Excel 日期或年月日";
   vi.mocked(previewImport).mockRejectedValueOnce(new ApiError(422, detail)).mockResolvedValueOnce(batch);
   render(view(<ImportPage />));
   await screen.findByText(configured.message);
@@ -97,6 +98,102 @@ it("查看预览不直接增加数量，必须明确确认整批入库", async (
   expect(confirmImport).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "确认整批入库" }));
   await waitFor(() => expect(confirmImport).toHaveBeenCalledExactlyOnceWith("batch", expect.any(AbortSignal)));
+}, 60_000);
+it("缺失行预览显示总数及固定原因，不显示原始值且一次确认仅入库正常行", async () => {
+  const partial = { ...batch, total_rows: 8, skipped_count: 3 };
+  vi.mocked(getImport).mockResolvedValue(partial);
+  vi.mocked(confirmImport).mockResolvedValue({ ...partial, status: "applied" });
+  vi.mocked(getSkippedImportRows).mockResolvedValue({ items: [
+    { row_number: 3, reason_code: "missing_pn", sn: "PRIVATE-SN-NEVER-RENDER", source_company: "PRIVATE-SOURCE-NEVER-RENDER" },
+    { row_number: 8, reason_code: "missing_grade" },
+    { row_number: 12, reason_code: "missing_pn_and_grade" },
+  ] as SkippedImportRow[], total: 3, page: 1, page_size: 20 });
+  render(view(<ImportPage />));
+  expect(getSkippedImportRows).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "查看批次" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(await within(dialog).findByText("非空明细 8 行 · 可入库 5 件 · 跳过 3 行")).toBeTruthy();
+  await within(dialog).findByText("第 12 行");
+  expect(within(dialog).getByText("缺少 PN")).toBeTruthy();
+  expect(within(dialog).getByText("缺少好坏件")).toBeTruthy();
+  expect(within(dialog).getByText("缺少 PN 和好坏件")).toBeTruthy();
+  expect(within(dialog).getByText("补录时只上传此前跳过且已补齐的明细，避免将原正常行重复入账。")).toBeTruthy();
+  expect(document.body.textContent).not.toContain("PRIVATE-SN");
+  expect(document.body.textContent).not.toContain("PRIVATE-SOURCE");
+  expect(confirmImport).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "确认整批入库" }));
+  await waitFor(() => expect(confirmImport).toHaveBeenCalledExactlyOnceWith("batch", expect.any(AbortSignal)));
+}, 60_000);
+it("全部缺失时保留零行预览和跳过原因，不能确认入库", async () => {
+  vi.mocked(getImport).mockResolvedValue({ ...batch, rows: 0, summary: [], total_rows: 2, skipped_count: 2 });
+  vi.mocked(getSkippedImportRows).mockResolvedValue({ items: [{ row_number: 2, reason_code: "missing_pn" }, { row_number: 9, reason_code: "missing_pn_and_grade" }], total: 2, page: 1, page_size: 20 });
+  render(view(<ImportPage />));
+  fireEvent.click(await screen.findByRole("button", { name: "查看批次" }));
+  await screen.findByText("没有可入库明细");
+  await screen.findByText("第 9 行");
+  expect(screen.getByText("非空明细 2 行 · 可入库 0 件 · 跳过 2 行")).toBeTruthy();
+  const confirm = screen.getByRole("button", { name: "确认整批入库" }) as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true); fireEvent.click(confirm);
+  expect(confirmImport).not.toHaveBeenCalled();
+  expect(screen.queryByText("+5")).toBeNull();
+}, 60_000);
+it("历史批次兼容旧计数并按需加载撤销批次的跳过行", async () => {
+  const { total_rows: _total, skipped_count: _skipped, ...legacy } = batch;
+  const oldBatch = legacy as ImportBatch;
+  const reverted = { ...batch, id: "reverted", file_name: "已撤销.xlsx", status: "reverted" as const, total_rows: 6, skipped_count: 1 };
+  vi.mocked(listImports).mockResolvedValue({ items: [oldBatch, reverted], total: 2, page: 1, page_size: 20 });
+  vi.mocked(getImport).mockImplementation(async (id) => id === "batch" ? oldBatch : reverted);
+  vi.mocked(getSkippedImportRows).mockResolvedValue({ items: [{ row_number: 18, reason_code: "missing_grade" }], total: 1, page: 1, page_size: 20 });
+  render(view(<ImportPage />));
+  const buttons = await screen.findAllByRole("button", { name: "查看批次" });
+  expect(screen.getByText("非空明细 5 行 · 可入库 5 件 · 跳过 0 行")).toBeTruthy();
+  expect(getSkippedImportRows).not.toHaveBeenCalled();
+  fireEvent.click(buttons[1]);
+  await screen.findByText("第 18 行");
+  expect(getSkippedImportRows).toHaveBeenCalledExactlyOnceWith("reverted", 1, expect.any(AbortSignal));
+  expect(screen.getByText("本批已撤销。同内容文件仍保留防重记录，不能再次导入。")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "确认整批入库" })).toBeNull();
+}, 60_000);
+it("跳过明细翻页后切换批次回到第一页，取消旧请求并忽略迟到结果", async () => {
+  const partial = { ...batch, total_rows: 26, skipped_count: 21 };
+  const other = { ...partial, id: "other", file_name: "另一批.xlsx" };
+  const pending = deferred<PageResult<SkippedImportRow>>();
+  vi.mocked(listImports).mockResolvedValue({ items: [partial, other], total: 2, page: 1, page_size: 20 });
+  vi.mocked(getImport).mockImplementation(async (id) => id === "batch" ? partial : other);
+  vi.mocked(getSkippedImportRows).mockImplementation((id, page) => {
+    if (id === "batch" && page === 2) return pending.promise;
+    return Promise.resolve({ items: [{ row_number: id === "batch" ? 3 : 90, reason_code: "missing_pn" }], total: 21, page: page ?? 1, page_size: 20 });
+  });
+  render(view(<ImportPage />));
+  fireEvent.click((await screen.findAllByRole("button", { name: "查看批次" }))[0]);
+  await screen.findByText("第 3 行");
+  const report = screen.getByRole("region", { name: "跳过明细" });
+  fireEvent.click(within(report).getByTitle("2"));
+  await waitFor(() => expect(getSkippedImportRows).toHaveBeenCalledWith("batch", 2, expect.any(AbortSignal)));
+  const oldSignal = vi.mocked(getSkippedImportRows).mock.calls[1][2];
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(oldSignal?.aborted).toBe(true));
+  fireEvent.click((await screen.findAllByRole("button", { name: "查看批次" }))[1]);
+  await screen.findByText("第 90 行");
+  expect(getSkippedImportRows).toHaveBeenLastCalledWith("other", 1, expect.any(AbortSignal));
+  await act(async () => pending.resolve({ items: [{ row_number: 999, reason_code: "missing_grade" }], total: 21, page: 2, page_size: 20 }));
+  expect(screen.queryByText("第 999 行")).toBeNull();
+  expect(screen.getByText("第 90 行")).toBeTruthy();
+}, 60_000);
+it("跳过明细读取失败可重试，离开页面后取消读取", async () => {
+  const partial = { ...batch, total_rows: 6, skipped_count: 1 };
+  const pending = deferred<PageResult<SkippedImportRow>>();
+  vi.mocked(getImport).mockResolvedValue(partial);
+  vi.mocked(getSkippedImportRows).mockRejectedValueOnce(new ApiError(503, "跳过明细暂不可用")).mockReturnValueOnce(pending.promise);
+  const { unmount } = render(view(<ImportPage />));
+  fireEvent.click(await screen.findByRole("button", { name: "查看批次" }));
+  await screen.findByText("跳过明细暂不可用");
+  fireEvent.click(screen.getByRole("button", { name: "重试跳过明细" }));
+  await waitFor(() => expect(getSkippedImportRows).toHaveBeenCalledTimes(2));
+  const signal = vi.mocked(getSkippedImportRows).mock.calls[1][2];
+  unmount(); expect(signal?.aborted).toBe(true);
+  await act(async () => pending.resolve({ items: [{ row_number: 91, reason_code: "missing_pn" }], total: 1, page: 1, page_size: 20 }));
+  expect(screen.queryByText("第 91 行")).toBeNull();
 }, 60_000);
 it("撤销必须填写原因，库存冲突保持批次与错误可见", async () => {
   vi.mocked(getImport).mockResolvedValue({ ...batch, status: "applied" });

@@ -12,7 +12,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.inventory_schemas import MAX_IMPORT_ROWS, MAX_QUANTITY, NormalizedImportRow
+from app.inventory_schemas import (
+    MAX_IMPORT_ROWS,
+    MAX_QUANTITY,
+    ImportParseResult,
+    NormalizedImportRow,
+)
 from app.models import PN, SKU, AuditLog, ImportBatch, ImportRow, StockTxn, now_utc
 from app.services.alias_guard import assert_pn_writable, lock_writable_pns, resolve_pn
 from app.services.import_adapter import ImportAdapter, InvalidImportFile
@@ -37,16 +42,33 @@ def preview_import(
         )
     database.rollback()  # 文件解析不占用数据库连接或锁。
     try:
-        rows = [NormalizedImportRow.model_validate(row) for row in adapter.parse(content, filename)]
+        parsed = adapter.parse(content, filename)
+        # 老适配器集中兼容；重新校验模型实例，避免被修改后的实例绕过规范行校验。
+        if isinstance(parsed, list):
+            parsed = {
+                "rows": [
+                    row.model_dump(warnings=False) if isinstance(row, NormalizedImportRow) else row
+                    for row in parsed
+                ],
+                "skipped_rows": [],
+            }
+        elif isinstance(parsed, ImportParseResult):
+            parsed = parsed.model_dump(warnings=False)
+        result = ImportParseResult.model_validate(parsed)
     except ValidationError:
         raise InvalidImportFile("模板解析的规范行无效，请检查列映射") from None
-    if not rows or len(rows) > MAX_IMPORT_ROWS:
-        raise InvalidImportFile(f"有效行须为 1 至 {MAX_IMPORT_ROWS} 行")
-    if len({row.row_number for row in rows}) != len(rows):
+    rows, skipped_rows = result.rows, result.skipped_rows
+    total_rows = len(rows) + len(skipped_rows)
+    if not 1 <= total_rows <= MAX_IMPORT_ROWS:
+        raise InvalidImportFile(f"非空实物明细须为 1 至 {MAX_IMPORT_ROWS} 行（含跳过行）")
+    row_numbers = [row.row_number for row in rows] + [row.row_number for row in skipped_rows]
+    if len(set(row_numbers)) != total_rows:
         raise InvalidImportFile("模板解析出现重复行号，请检查列映射")
-    existing_pns = database.scalars(
-        select(PN).where(PN.pn_norm.in_({row.pn for row in rows}))
-    ).all()
+    existing_pns = (
+        database.scalars(select(PN).where(PN.pn_norm.in_({row.pn for row in rows}))).all()
+        if rows
+        else []
+    )
     canonical_names = {pn.pn_norm: resolve_pn(database, pn.id).pn_norm for pn in existing_pns}
     totals = Counter((canonical_names.get(row.pn, row.pn), row.grade) for row in rows)
     batch = ImportBatch(
@@ -54,6 +76,9 @@ def preview_import(
         file_sha256=digest,
         adapter_version=adapter.version,
         rows=len(rows),
+        skipped_rows=[
+            row.model_dump() for row in sorted(skipped_rows, key=lambda row: row.row_number)
+        ],
         created_by=actor_id,
         summary=[
             {"pn": pn, "grade": grade, "quantity": qty}
@@ -63,29 +88,36 @@ def preview_import(
     database.add(batch)
     try:
         database.flush()
-        database.execute(
-            insert(ImportRow),
-            [
-                dict(
-                    batch_id=batch.id,
-                    row_number=row.row_number,
-                    pn_norm=row.pn,
-                    grade=row.grade,
-                    sn=row.sn,
-                    description=row.description,
-                    occurred_at=row.occurred_at,
-                    origin={
-                        "source_company": row.source_company,
-                        "source_location": row.source_location,
-                        "source_batch": row.source_batch,
-                        "source_category": row.source_category,
-                        "physical_pn": row.physical_pn,
-                    },
-                )
-                for row in rows
-            ],
+        if rows:
+            database.execute(
+                insert(ImportRow),
+                [
+                    dict(
+                        batch_id=batch.id,
+                        row_number=row.row_number,
+                        pn_norm=row.pn,
+                        grade=row.grade,
+                        sn=row.sn,
+                        description=row.description,
+                        occurred_at=row.occurred_at,
+                        origin={
+                            "source_company": row.source_company,
+                            "source_location": row.source_location,
+                            "source_batch": row.source_batch,
+                            "source_category": row.source_category,
+                            "physical_pn": row.physical_pn,
+                        },
+                    )
+                    for row in rows
+                ],
+            )
+        audit(
+            database,
+            actor_id,
+            "import.preview",
+            batch.id,
+            {"rows": len(rows), "skipped_count": len(skipped_rows), "total_rows": total_rows},
         )
-        audit(database, actor_id, "import.preview", batch.id, {"rows": len(rows)})
         database.commit()
     except IntegrityError:
         database.rollback()
@@ -144,6 +176,8 @@ def confirm_import(
         return batch
     if batch.status == "reverted":
         raise HTTPException(409, "该批次已撤销，不能再次入账")
+    if batch.rows == 0:
+        raise HTTPException(409, "本批次全部实物行均已跳过，没有可入库的数量")
     rows = database.scalars(
         select(ImportRow).where(ImportRow.batch_id == batch_id).order_by(ImportRow.row_number)
     ).all()
@@ -217,7 +251,13 @@ def confirm_import(
     database.execute(insert(StockTxn), transactions)
     batch.status = "applied"
     batch.applied_at = now_utc()
-    audit(database, actor_id, "import.confirm", batch.id, {"rows": batch.rows})
+    audit(
+        database,
+        actor_id,
+        "import.confirm",
+        batch.id,
+        {"rows": batch.rows, "skipped_count": batch.skipped_count, "total_rows": batch.total_rows},
+    )
     # 整合 AI 模块时注入 enqueue_research；只处理真正新建 PN，同事务提交，
     # 不在尚未接入 AI 的分支中创建不可执行的占位任务。
     if on_pn_created is not None:
@@ -256,7 +296,18 @@ def revert_import(database: Session, *, batch_id: UUID, actor_id: UUID, reason: 
         )
     batch.status = "reverted"
     batch.reverted_at = now_utc()
-    audit(database, actor_id, "import.revert", batch.id, {"reason": reason})
+    audit(
+        database,
+        actor_id,
+        "import.revert",
+        batch.id,
+        {
+            "reason": reason,
+            "rows": batch.rows,
+            "skipped_count": batch.skipped_count,
+            "total_rows": batch.total_rows,
+        },
+    )
     database.commit()
     return batch
 

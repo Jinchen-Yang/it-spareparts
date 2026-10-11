@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.orm import selectinload
 
 from app.agents.jobs import enqueue_research, record_manual_fields, snapshot
@@ -19,6 +19,7 @@ from app.inventory_schemas import (
     ImportConfiguration,
     ImportPage,
     RevertInput,
+    SkippedImportPage,
     StockAdjust,
     StockLedgerPage,
 )
@@ -114,6 +115,38 @@ def get_import(batch_id: UUID, database: SessionDep, auth: AuthDep):
     if batch is None:
         raise HTTPException(404, "导入批次不存在")
     return batch
+
+
+@router.get("/imports/{batch_id}/skipped-rows", response_model=SkippedImportPage)
+def get_skipped_import_rows(
+    batch_id: UUID,
+    database: SessionDep,
+    auth: AuthDep,
+    page: Page = 1,
+    page_size: PageSize = 20,
+):
+    total = database.scalar(select(ImportBatch.skipped_count).where(ImportBatch.id == batch_id))
+    if total is None:
+        raise HTTPException(404, "导入批次不存在")
+    entries = (
+        func.jsonb_array_elements(ImportBatch.skipped_rows)
+        .table_valued("value", with_ordinality="position")
+        .render_derived()
+    )
+    items = (
+        database.scalars(
+            select(entries.c.value)
+            .select_from(ImportBatch)
+            .join(entries, true())
+            .where(ImportBatch.id == batch_id)
+            .order_by(entries.c.position)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+        if total
+        else []
+    )
+    return SkippedImportPage(items=items, total=total, page=page, page_size=page_size)
 
 
 @router.post("/imports/{batch_id}/confirm", response_model=ImportBatchResponse)

@@ -58,6 +58,25 @@ class ImportSummary(BaseModel):
     quantity: int
 
 
+class SkippedImportRow(StrictInput):
+    """只记录定位与固定原因，不把 SN 或来源单元格带到前台。"""
+
+    row_number: int = Field(ge=1, le=1_000_000, strict=True)
+    reason_code: Literal["missing_pn", "missing_grade", "missing_pn_and_grade"]
+
+
+class ImportParseResult(StrictInput):
+    rows: list[NormalizedImportRow] = Field(max_length=MAX_IMPORT_ROWS)
+    skipped_rows: list[SkippedImportRow] = Field(default_factory=list, max_length=MAX_IMPORT_ROWS)
+
+
+class SkippedImportPage(BaseModel):
+    items: list[SkippedImportRow]
+    total: int
+    page: int
+    page_size: int
+
+
 class ImportBatchResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
@@ -65,6 +84,8 @@ class ImportBatchResponse(BaseModel):
     file_sha256: str
     adapter_version: str
     rows: int
+    skipped_count: int
+    total_rows: int
     summary: list[ImportSummary]
     status: Literal["previewed", "applied", "reverted"]
     created_at: datetime
