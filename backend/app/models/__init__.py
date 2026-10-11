@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -52,6 +53,14 @@ class AuthSession(Base):
 class PN(Base):
     __tablename__ = "pn"
     __table_args__ = (
+        Index(
+            "ix_pn_search_trgm",
+            "search_text",
+            postgresql_using="gin",
+            postgresql_ops={"search_text": "public.gin_trgm_ops"},
+            postgresql_where=text("catalog_active AND merged_into_id IS NULL"),
+        ),
+        Index("ix_pn_ordered_pns", "ordered_pns", postgresql_using="gin"),
         CheckConstraint("source IN ('self', 'itsp')", name="source"),
         CheckConstraint(
             "fill_status IN ('pending','ai_filled','confirmed','needs_review')", name="fill_status"

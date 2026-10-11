@@ -1,6 +1,6 @@
 import { request } from "./client.ts";
 import { endpoint } from "./registry.ts";
-import type { PageResult, Pn, PnQuery, PnUpdate, Session, User } from "./types.ts";
+import type { PageResult, Pn, PnQuery, PnUpdate, PnSuggestion, PnSources, PnReceipts, Session, User } from "./types.ts";
 
 export { ApiError, onUnauthorized, setCsrfToken } from "./client.ts";
 export type * from "./types.ts";
@@ -29,7 +29,7 @@ export const logout = endpoint(
 );
 
 export const listPn = endpoint(
-  { method: "GET", path: "/api/pn", summary: "查询 PN 商品列表", pages: ["商品列表", "批量上传", "手机商品", "PN 别名合并"], request: "query: q, category, missing_image, fill_status, page, page_size", response: "PageResult<Pn>，含 main_image 和 gallery_revision", notes: "category 为大类；默认包含零库存 PN。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。" },
+  { method: "GET", path: "/api/pn", summary: "查询 PN 商品列表", pages: ["商品列表", "批量上传", "手机商品", "PN 别名合并"], request: "query: q, category, missing_image, fill_status, page, page_size", response: "PageResult<Pn>，含 main_image 和 gallery_revision", notes: "category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认包含有效零库存商品，隐藏仅作辅助下单编号的历史记录。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。" },
   (query: PnQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) {
@@ -44,6 +44,19 @@ export const getPn = endpoint(
   (id: string, signal?: AbortSignal) => request<Pn>(`/api/pn/${encodeURIComponent(id)}`, { signal }),
 );
 
+export const suggestPn = endpoint(
+  { method: "GET", path: "/api/pn/suggest", summary: "实时联想商品", pages: ["商品列表", "手机商品"], request: "query: q, limit（默认 8）", response: "{ items: PnSuggestion[], query }", notes: "检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。" },
+  (q: string, signal?: AbortSignal) => request<{ items: PnSuggestion[]; query: string }>(`/api/pn/suggest?q=${encodeURIComponent(q)}&limit=8`, { signal }),
+);
+export const getPnSources = endpoint(
+  { method: "GET", path: "/api/pn/{id}/sources", summary: "读取商品字段来源和 Excel 辅助描述", pages: ["PN 详情"], response: "PnSources { field_sources, source_conflicts, excel_descriptions, itsp_snapshot }", notes: "逐字段保留人工、上游、Excel 和 AI 来源；仅包含商品资料。" },
+  (id: string, signal?: AbortSignal) => request<PnSources>(`/api/pn/${encodeURIComponent(id)}/sources`, { signal }),
+);
+export const getPnReceipts = endpoint(
+  { method: "GET", path: "/api/pn/{id}/receipts", summary: "读取下单与实收 PN 的入库方向及独立盘点调整", pages: ["PN 详情"], response: "PnReceipts { items, adjustments, total_quantity }", notes: "按方向、好坏件、批次统计有效入库，实收缺失保持空值；不将下单 PN 作为商品合并依据。" },
+  (id: string, signal?: AbortSignal) => request<PnReceipts>(`/api/pn/${encodeURIComponent(id)}/receipts`, { signal }),
+);
+
 export const createPn = endpoint(
   { method: "POST", path: "/api/pn", summary: "确认新建 PN", pages: ["商品列表", "手机拍照建档"], request: "{ pn_display }", response: "201，Pn", notes: "归一后精确去重；新建状态为待填，好坏件各一份零库存 SKU。" },
   (pn_display: string, signal?: AbortSignal) => request<Pn>("/api/pn", { method: "POST", body: { pn_display }, signal }),
@@ -55,7 +68,7 @@ export const lookupPn = endpoint(
 );
 
 export const updatePn = endpoint(
-  { method: "PATCH", path: "/api/pn/{id}", summary: "人工修改 PN 参数和好坏件描述", pages: ["PN 详情"], request: "PnUpdate { brand?, category_major?, category_minor?, summary?, specs?, skus?: [{ grade, title, description }] }", response: "Pn", notes: "修改后补全状态为已确认；不在此调整库存。" },
+  { method: "PATCH", path: "/api/pn/{id}", summary: "人工修改 PN 参数和好坏件描述", pages: ["PN 详情"], request: "PnUpdate { brand?, manufacturer?, category_major?, category_minor?, summary?, specs_patch?, skus?: [{ grade, title?, description? }] }", response: "Pn", notes: "仅提交实际变更字段；specs_patch 仅含变更键，null 删除参数；SKU 仅含变更的标题/描述，保留并发补全的其他值。人工清空也保留意图。不在此调整库存。" },
   (id: string, input: PnUpdate) => request<Pn>(`/api/pn/${encodeURIComponent(id)}`, { method: "PATCH", body: input }),
 );
 

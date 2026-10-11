@@ -22,7 +22,10 @@ def resolve_pn(database: Session, pn_id: UUID) -> PN:
     raise HTTPException(409, "PN 合并链异常，请联系管理员")
 
 
-def assert_pn_writable(database: Session, pn: PN) -> None:
+def assert_pn_writable(database: Session, pn: PN, *, allow_inactive: bool = False) -> None:
+    # 仅导入/历史回填可绕过停用标志；人工合并和预留屏障始终生效。
+    if not allow_inactive and not pn.catalog_active:
+        raise HTTPException(409, "该编号仅作为下单 PN 保留，请选择实际收到的商品")
     if pn.merged_into_id is not None:
         target = resolve_pn(database, pn.id)
         raise HTTPException(
@@ -39,7 +42,7 @@ def assert_pn_writable(database: Session, pn: PN) -> None:
         )
 
 
-def lock_writable_pns(database: Session, pn_ids) -> list[PN]:
+def lock_writable_pns(database: Session, pn_ids, *, allow_inactive: bool = False) -> list[PN]:
     requested = set(pn_ids)
     rows = database.scalars(
         select(PN)
@@ -51,5 +54,5 @@ def lock_writable_pns(database: Session, pn_ids) -> list[PN]:
     if len(rows) != len(requested):
         raise HTTPException(404, "PN 不存在")
     for pn in rows:
-        assert_pn_writable(database, pn)
+        assert_pn_writable(database, pn, allow_inactive=allow_inactive)
     return list(rows)

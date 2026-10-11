@@ -5,7 +5,9 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { getPn, updatePn, type Grade, type Pn } from "../api";
 import PnStatus from "../components/PnStatus";
 import RequestError from "../components/RequestError";
-import { changedSkuDescriptions } from "./productDetailForm";
+import ProductProvenance from "../components/ProductProvenance";
+import { displayValue } from "../components/productValues";
+import { changedProductFields, changedSkuDescriptions } from "./productDetailForm";
 import PnGallery from "../components/PnGallery";
 import MobileCopyText from "../components/MobileCopyText";
 import ImageBundleDownload from "../components/ImageBundleDownload";
@@ -15,6 +17,7 @@ import PriceReference from "../components/PriceReference";
 
 interface EditValues {
   brand: string;
+  manufacturer: string;
   category_major: string;
   category_minor: string;
   summary: string;
@@ -25,15 +28,6 @@ interface EditValues {
   bad_description: string;
 }
 
-function displayValue(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value === null || value === undefined) return "";
-  if (Array.isArray(value)) return value.map(displayValue).join("、");
-  if (typeof value === "object") return Object.entries(value).map(([key, item]) => `${key}：${displayValue(item)}`).join("；");
-  if (typeof value === "boolean") return value ? "是" : "否";
-  return String(value);
-}
-
 function keepOriginalValue(value: unknown): boolean {
   return value !== null && (typeof value === "object" || typeof value === "boolean");
 }
@@ -42,7 +36,7 @@ function editValues(pn: Pn): EditValues {
   const good = pn.skus.find((sku) => sku.grade === "good");
   const bad = pn.skus.find((sku) => sku.grade === "bad");
   return {
-    brand: pn.brand || "", category_major: pn.category_major || "", category_minor: pn.category_minor || "", summary: pn.summary || "",
+    brand: pn.brand || "", manufacturer: pn.manufacturer || "", category_major: pn.category_major || "", category_minor: pn.category_minor || "", summary: pn.summary || "",
     parameters: Object.entries(pn.specs).map(([name, value]) => ({ name, value: displayValue(value), originalKey: name })),
     good_title: good?.title || "", good_description: good?.description || "",
     bad_title: bad?.title || "", bad_description: bad?.description || "",
@@ -120,10 +114,9 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
     setSaveError(null);
     try {
       const skus = changedSkuDescriptions(pn.skus, values);
-      const updated = await updatePn(pn.id, {
-        brand: values.brand?.trim() || "", category_major: values.category_major?.trim() || "", category_minor: values.category_minor?.trim() || "", summary: values.summary || "", specs,
-        ...(skus.length ? { skus } : {}),
-      });
+      const changes = { ...changedProductFields(pn, { ...values, specs }), ...(skus.length ? { skus } : {}) };
+      if (!Object.keys(changes).length) { setEditing(false); return; }
+      const updated = await updatePn(pn.id, changes);
       setPn(updated);
       setEditing(false);
       form.resetFields();
@@ -140,7 +133,12 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
       <Link to={mobile ? `/m/pn?grade=${grade}` : "/pn"} className="back-link"><ArrowLeftOutlined aria-hidden="true" /> 商品列表</Link>
       {loading && <div className="loading-panel" role="status"><Spin /><span>正在加载商品…</span></div>}
       {error && <RequestError message={error} retry={() => setAttempt((value) => value + 1)} />}
-      {pn && (
+      {pn && pn.catalog_active === false && <>
+        <h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1>
+        <Alert type="info" showIcon message="此编号作为下单 PN 使用" description="对应实物已按实收 PN 归档。请查看关联的实收商品及其库存。" />
+        <Typography.Paragraph style={{ marginTop: 16 }}><Link to={`${mobile ? "/m/pn" : "/pn"}?q=${encodeURIComponent(pn.pn_display)}${mobile ? `&grade=${grade}` : ""}`}>查看关联的实收商品</Link></Typography.Paragraph>
+      </>}
+      {pn && pn.catalog_active !== false && (
         <>
           <div className="page-header">
             <div><h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1><p className="sub">{pn.brand || "品牌待填"}{pn.category_major ? ` · ${pn.category_major}` : ""}{pn.category_minor ? ` / ${pn.category_minor}` : ""}</p></div>
@@ -152,7 +150,9 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
           <div className="detail-grid">
             <Card title="商品资料">
               <Descriptions column={1} size="small" items={[
-                { key: "pn", label: "PN", children: <span className="pn-text">{pn.pn_norm}</span> },
+                { key: "pn", label: "商品 PN", children: <span className="pn-text">{pn.pn_norm}</span> },
+                { key: "ordered", label: "下单 PN", children: pn.ordered_pns?.length ? pn.ordered_pns.join("、") : "暂无记录" },
+                { key: "manufacturer", label: "制造商", children: pn.manufacturer || "待填" },
                 { key: "source", label: "主数据来源", children: pn.source === "itsp" ? "it-spareparts" : "本系统自建" },
                 { key: "brand", label: "品牌", children: pn.brand || "待填" },
                 { key: "category", label: "品类", children: [pn.category_major, pn.category_minor].filter(Boolean).join(" / ") || "待填" },
@@ -165,6 +165,7 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
             </Card>
             <PnGallery key={pn.id} pn={pn} onPnChange={updateGallery} grade={mobile ? grade : undefined} hideGradeControl={mobile} />
           </div>
+          <ProductProvenance key={`sources:${pn.id}`} pnId={pn.id} revision={pn.updated_at} />
           <PriceReference key={`price:${pn.id}`} pnId={pn.id} />
           <div className="grade-grid">
             {(mobile ? [grade] : ["good", "bad"] as Grade[]).map((grade) => {
@@ -178,10 +179,10 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
           </div>
           <PnAiPanel key={`ai:${pn.id}`} pnId={pn.id} onPnChange={updateAiResult} />
           <Modal title="编辑商品资料" open={editing} footer={null} width={760} destroyOnHidden closable={!saving} maskClosable={!saving} onCancel={() => { setEditing(false); form.resetFields(); }}>
-            <Typography.Paragraph type="secondary">保存后标记为「已确认」。好件与坏件分别填写标题和描述。</Typography.Paragraph>
+            <Typography.Paragraph type="secondary">只保护实际修改的字段，人工清空也会保留。好件与坏件分别填写标题和描述。</Typography.Paragraph>
             {saveError && <Alert type="error" showIcon message={saveError} className="form-alert" />}
             <Form form={form} initialValues={editValues(pn)} preserve={false} layout="vertical" onFinish={submit}>
-              <div className="form-grid"><Form.Item name="brand" label="品牌"><Input maxLength={100} /></Form.Item><Form.Item name="category_major" label="品类大类"><Input maxLength={100} /></Form.Item><Form.Item name="category_minor" label="品类小类"><Input maxLength={100} /></Form.Item></div>
+              <div className="form-grid"><Form.Item name="brand" label="品牌"><Input maxLength={100} /></Form.Item><Form.Item name="manufacturer" label="制造商"><Input maxLength={100} /></Form.Item><Form.Item name="category_major" label="品类大类"><Input maxLength={100} /></Form.Item><Form.Item name="category_minor" label="品类小类"><Input maxLength={100} /></Form.Item></div>
               <Form.Item name="summary" label="商品简介"><Input.TextArea rows={3} maxLength={20000} /></Form.Item>
               <Typography.Title level={3} className="section-title">参数</Typography.Title>
               <Form.List name="parameters">{(fields, { add, remove }) => <>

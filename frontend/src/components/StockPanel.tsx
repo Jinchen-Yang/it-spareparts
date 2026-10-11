@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Form, Input, InputNumber, Modal, Space, Table, Typography } from "antd";
 import { ApiError, adjustStock, getStockLedger, type PageResult, type Sku, type StockLedgerItem } from "../api";
 
-const kinds: Record<StockLedgerItem["kind"], string> = { in: "入库", adjust: "盘点", revert: "撤销", opening: "期初", merge: "型号合并" };
+const kinds: Record<StockLedgerItem["kind"], string> = { in: "入库", adjust: "盘点", revert: "撤销", opening: "期初", merge: "型号合并", reassign_out: "实收归属转出", reassign_in: "实收归属转入" };
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
 
 export default function StockPanel({ sku, onChanged, onReload }: { sku: Sku; onChanged: (sku: Sku) => void; onReload: (signal?: AbortSignal) => Promise<void> }) {

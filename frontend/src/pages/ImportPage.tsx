@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Form, Input, Modal, Space, Table, Tag, Typography } from "antd";
 import { confirmImport, exportInventory, getImport, getImportConfiguration, listImports, previewImport, revertImport, type ExportKind, type ImportBatch, type ImportConfiguration, type ImportSummary, type PageResult } from "../api";
@@ -9,7 +10,7 @@ const message = (reason: unknown) => reason instanceof Error ? reason.message : 
 const batchStatus = (batch: ImportBatch) => batch.status === "previewed" && batch.rows === 0 ? "无有效行" : statuses[batch.status];
 const counts = (batch: ImportBatch) => `非空明细 ${batch.total_rows ?? batch.rows} 行 · 可入库 ${batch.rows} 件 · 跳过 ${batch.skipped_count ?? 0} 行`;
 
-export default function ImportPage() {
+export default function ImportPage({ admin = false }: { admin?: boolean }) {
   const [config, setConfig] = useState<ImportConfiguration | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const [batches, setBatches] = useState<PageResult<ImportBatch> | null>(null);
@@ -83,13 +84,13 @@ export default function ImportPage() {
     finally { if (!controller.signal.aborted && mounted.current) setExporting(null); if (exportRequest.current === controller) exportRequest.current = null; }
   }
   return <section aria-labelledby="inventory-heading">
-    <div className="page-header"><div><h1 id="inventory-heading">库存导入与导出</h1><p className="sub">按 PN 汇总数量，一行实物明细入库一件。</p></div><Button onClick={() => setAttempt((value) => value + 1)} disabled={busy}>刷新</Button></div>
+    <div className="page-header"><div><h1 id="inventory-heading">库存导入与导出</h1><p className="sub">按实收 PN 汇总数量，下单 PN 保留作辅助查找，一行实物明细入库一件。</p></div><Space>{admin && <Link to="/import-archives">原始工作簿档案</Link>}<Button onClick={() => setAttempt((value) => value + 1)} disabled={busy}>刷新</Button></Space></div>
     {notice && <Alert className="form-alert" message={notice} type="info" showIcon closable onClose={() => setNotice(null)} />}
     <Card title="Excel 导入" className="form-alert">
       {configError && <Alert className="form-alert" message={configError} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
       {config && <Alert className="form-alert" message={config.configured ? "已支持项目回收台账（.xlsx），可先上传预览。" : "等待 Excel 样例"} description={config.message} type={config.configured ? "success" : "info"} showIcon />}
-      <Typography.Paragraph>读取「备件明细」工作表，每条实物明细计 1 件，按 PN 归集，并按「好/坏」列拆分。SN 空白不影响计数；「台账」工作表的汇总数量不参与计数。</Typography.Paragraph>
-      <Typography.Paragraph>缺少 PN 或好坏件的行自动跳过，正常行继续生成预览；可查看跳过行号和原因。文件格式或其余明细内容不合法时，会指出问题并停止本次预览。</Typography.Paragraph>
+      <Typography.Paragraph>读取「备件明细」工作表，每条实物明细计 1 件，按 PN 归集（实收 PN 优先，空缺时暂用下单 PN），并按「好/坏」列拆分。SN 空白不影响计数；「台账」工作表的汇总数量不参与计数。</Typography.Paragraph>
+      <Typography.Paragraph>缺少 PN 或好坏件的行自动跳过，正常行继续生成预览；可查看跳过行号和原因。文件格式或其余明细内容不合法时，会指出问题并停止本次预览；可读取工作簿的原始资料和错误仍保留在管理员档案中。</Typography.Paragraph>
       <Typography.Paragraph>预览列出每个 PN 的好件、坏件增加数量，确认后才入库。相同文件不能重复导入；已入库的批次可填写原因整批撤销。</Typography.Paragraph>
       <input ref={input} type="file" accept=".xlsx" aria-label="选择库存 Excel 文件" style={{ display: "none" }} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void preview(file); }} />
       <Button type="primary" disabled={!config?.configured || busy} loading={busy && !selectedId} onClick={() => input.current?.click()}>选择 Excel 并预览</Button>
@@ -103,13 +104,14 @@ export default function ImportPage() {
         { title: "创建时间", dataIndex: "created_at", render: date }, { title: "操作", render: (_, batch) => <Button disabled={busy} onClick={() => setSelectedId(batch.id)}>查看批次</Button> },
       ]} />
     </Card>
-    <Modal title="导入批次" open={selectedId !== null} width={780} loading={detailLoading} footer={null} closable={!busy} maskClosable={!busy} keyboard={!busy} onCancel={() => { if (busy) return; setSelectedId(null); setSelected(null); setReverting(false); }} destroyOnHidden>
+    <Modal title="导入批次" open={selectedId !== null} width={1000} loading={detailLoading} footer={null} closable={!busy} maskClosable={!busy} keyboard={!busy} onCancel={() => { if (busy) return; setSelectedId(null); setSelected(null); setReverting(false); }} destroyOnHidden>
       {detailError && <Alert className="form-alert" message={detailError} type="error" showIcon action={!selected && <Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
       {selected && <><Typography.Paragraph><strong>{selected.file_name}</strong> · {batchStatus(selected)}</Typography.Paragraph>
-        <Typography.Paragraph>{counts(selected)}</Typography.Paragraph>
+        <Typography.Paragraph>{counts(selected)}</Typography.Paragraph>{admin && <Typography.Paragraph><Link to={`/import-archives?batch=${encodeURIComponent(selected.id)}`}>查看本批原始工作簿</Link></Typography.Paragraph>}{selected.receipt_backfilled_at && <Alert className="form-alert" type="info" message="本批已按实收 PN 修正归属，原始汇总保留在下方。" />}
         {selected.rows === 0 && <Alert className="form-alert" type="warning" showIcon message="没有可入库明细" description="本批明细全部跳过，未增加库存。请按下面的行号补齐 PN 和好坏件后重新上传。" />}
         {(selected.skipped_count ?? 0) > 0 && selected.rows > 0 && <Alert className="form-alert" type="warning" showIcon message={selected.status === "previewed" ? "缺少 PN 或好坏件的行已跳过，其余明细可正常入库。" : "本批已跳过缺少 PN 或好坏件的行。"} description="补录时只上传此前跳过且已补齐的明细，避免将原正常行重复入账。" />}
-        {selected.rows > 0 && <Table<ImportSummary> rowKey={(row) => `${row.pn}:${row.grade}`} size="small" dataSource={selected.summary} pagination={{ pageSize: 20, hideOnSinglePage: true }} scroll={{ x: 440 }} columns={[{ title: "PN", dataIndex: "pn" }, { title: "好坏件", dataIndex: "grade", render: (grade: string) => grade === "good" ? "好件" : "坏件" }, { title: "本批数量", dataIndex: "quantity", render: (value: number) => `+${value}` }]} />}
+        {selected.rows > 0 && <ImportSummaryTable rows={selected.summary} />}
+        {selected.original_summary && <details className="form-alert"><summary>查看修正前的原始汇总</summary><ImportSummaryTable rows={selected.original_summary} /></details>}
         {(selected.skipped_count ?? 0) > 0 && <SkippedImportRows key={selected.id} batchId={selected.id} total={selected.skipped_count} />}
         {selected.status === "previewed" && <>{selected.rows > 0 && <Typography.Paragraph>请核对以上归集结果。确认后仅本批有效明细入库，各 PN 的库存增加对应数量。</Typography.Paragraph>}<Button type="primary" disabled={selected.rows === 0} loading={busy} onClick={() => void apply()}>确认整批入库</Button></>}
         {selected.status === "applied" && !reverting && <Button danger disabled={busy} onClick={() => { form.resetFields(); setReverting(true); }}>撤销整批入库</Button>}
@@ -118,4 +120,15 @@ export default function ImportPage() {
       </>}
     </Modal>
   </section>;
+}
+
+function ImportSummaryTable({ rows }: { rows: ImportSummary[] }) {
+  return <Table<ImportSummary> rowKey={(row) => `${row.pn}:${row.grade}`} size="small" dataSource={rows} pagination={{ pageSize: 20, hideOnSinglePage: true }} scroll={{ x: 760 }} columns={[
+    { title: "实收 / 归档 PN", dataIndex: "pn" },
+    { title: "商品描述", dataIndex: "description", render: (value) => value || "待补充" },
+    { title: "下单 PN", dataIndex: "ordered_pns", render: (value: string[] | undefined) => value?.join("、") || "—" },
+    { title: "好坏件", dataIndex: "grade", render: (grade: string) => grade === "good" ? "好件" : "坏件" },
+    { title: "本批数量", dataIndex: "quantity", render: (value: number) => `+${value}` },
+    { title: "需核对", render: (_, row) => <>{!!row.missing_received_count && <div>实收 PN 未填写：{row.missing_received_count} 件</div>}{row.conflicts?.map((value) => <div key={value}>{value}</div>)}</> },
+  ]} />;
 }

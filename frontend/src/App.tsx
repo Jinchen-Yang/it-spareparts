@@ -10,6 +10,7 @@ import BulkUploadPage from "./pages/BulkUploadPage";
 import PhoneCapturePage from "./pages/PhoneCapturePage";
 import OriginalPhotosPage from "./pages/OriginalPhotosPage";
 import ImportPage from "./pages/ImportPage";
+import ImportArchivesPage from "./pages/ImportArchivesPage";
 import AliasMergePage from "./pages/AliasMergePage";
 
 function ProductRoute({ detail = false }: { detail?: boolean }) {
@@ -47,7 +48,8 @@ function AppContent() {
             <Route path="/m/pn/:id/photos" element={<OriginalPhotosPage />} />
             <Route path="/upload" element={<BulkUploadPage />} />
             <Route path="/m/capture" element={<PhoneCapturePage />} />
-            <Route path="/imports" element={<ImportPage />} />
+            <Route path="/imports" element={<ImportPage admin={auth.user.role === "admin"} />} />
+            <Route path="/import-archives" element={auth.user.role === "admin" ? <ImportArchivesPage /> : <Navigate to="/imports" replace />} />
             <Route path="/aliases" element={<AliasMergePage />} />
             <Route path="/accounts" element={auth.user.role === "admin" ? <AccountsPage currentUser={auth.user} onCurrentUserChanged={auth.updateCurrentUser} onCurrentUserPasswordReset={() => auth.expireSession("密码已更新，请重新登录。")} /> : <Navigate to="/pn" replace />} />
             <Route path="*" element={<Navigate to="/pn" replace />} />

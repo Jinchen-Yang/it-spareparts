@@ -44,6 +44,10 @@ export interface Pn {
   fill_status: FillStatus;
   confidence: number | null;
   brand: string | null;
+  manufacturer?: string | null;
+  ordered_pns?: string[];
+  matched_ordered_pns?: string[];
+  catalog_active?: boolean;
   category_major: string | null;
   category_minor: string | null;
   summary: string | null;
@@ -69,9 +73,23 @@ export interface PnQuery {
 
 export interface PnUpdate {
   brand?: string;
+  manufacturer?: string;
   category_major?: string;
   category_minor?: string;
   summary?: string;
   specs?: Record<string, unknown>;
-  skus?: { grade: Grade; title: string; description: string }[];
+  specs_patch?: Record<string, unknown | null>;
+  skus?: { grade: Grade; title?: string; description?: string }[];
 }
+
+export type PnSuggestion = Pick<Pn, "id" | "pn_display" | "summary" | "brand" | "manufacturer" | "ordered_pns" | "matched_ordered_pns" | "category_major" | "specs" | "skus">;
+export interface FieldSource { source: string; value: unknown; part_id?: number; checked_at?: string; raw_key?: string; raw_value?: string; unit?: string; upstream_source?: string }
+export interface ExcelDescription { description: string; parsed: { fields: Record<string, unknown>; conflicts: Record<string, unknown>; unparsed: string[] }; sources: { batch_id: string; row_number: number; sheet: string; ordered_pn: string; received_pn: string }[] }
+export interface PnSources {
+  field_sources: Record<string, FieldSource>;
+  source_conflicts: Record<string, { value?: unknown; source: string; count?: number; status?: string }[]>;
+  excel_descriptions: ExcelDescription[];
+  itsp_snapshot: { status?: string; fields?: Record<string, unknown>; part_id?: number; pn?: string; checked_at?: string } | null;
+}
+export interface PnReceipt { ordered_pn: string | null; received_pn: string | null; grade: Grade; quantity: number; batch_id: string; batch_name: string }
+export interface PnReceipts { items: PnReceipt[]; adjustments: { id?: string; grade: Grade; quantity?: number; qty?: number; reason: string; created_at?: string }[]; total_quantity: number }

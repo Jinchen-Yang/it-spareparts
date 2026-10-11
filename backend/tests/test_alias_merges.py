@@ -891,3 +891,56 @@ def test_reclaim_does_not_ignore_live_or_non_crawl_processing_images(
     assert client.post("/api/alias-merges", json=body).status_code == 409
     with postgres_database.sessions() as session:
         assert session.get(Image, image_id).status == "processing"
+
+
+def test_merge_refreshes_received_catalog_and_ordered_pn_search(
+    login_client, test_app, postgres_database, storage, cloud
+):
+    from app.services.catalog_search import query_parts
+
+    client = login_client()
+    source = product(client, "RECEIVED-ALIAS")
+    target = product(client, "RECEIVED-MAIN")
+
+    class Adapter:
+        configured = True
+        version = "test-receipt-catalog-v1"
+
+        def parse(self, content, filename):
+            return [
+                dict(
+                    row_number=2,
+                    pn="RECEIVED-ALIAS",
+                    ordered_pn=" ordered-aux ",
+                    received_pn="RECEIVED-ALIAS",
+                    description="H3C 内存 16GB DDR4 Samsung",
+                    grade="good",
+                ),
+            ]
+
+    test_app.dependency_overrides[get_import_adapter] = lambda: Adapter()
+    batch = client.post("/api/imports/preview?filename=synthetic.xlsx", content=b"catalog-merge")
+    assert batch.status_code == 201, batch.text
+    assert client.post(f"/api/imports/{batch.json()['id']}/confirm").status_code == 200
+    merge = start(client, source, target)
+    run_merge(postgres_database, storage, cloud)
+    assert client.get(f"/api/alias-merges/{merge['id']}").json()["status"] == "applied"
+    with postgres_database.sessions() as session:
+        main = session.get(PN, UUID(target["id"]))
+        old = session.get(PN, UUID(source["id"]))
+        assert main.ordered_pns == ["ORDERED-AUX"]
+        assert main.brand == "H3C" and main.manufacturer == "Samsung"
+        assert main.specs["容量"] == "16 GB"
+        assert main.excel_descriptions[0]["sources"][0]["received_pn"] == "RECEIVED-ALIAS"
+        assert old.ordered_pns == [] and old.excel_descriptions == []
+        for query in ("ORDERED-AUX", "Samsung 16", "RECEIVED-ALIAS"):
+            predicate, rank = query_parts(session, query)
+            found = list(
+                session.scalars(
+                    select(PN.id).where(predicate, PN.merged_into_id.is_(None)).order_by(rank)
+                )
+            )
+            assert found == [main.id]
+    response = client.get("/api/pn/suggest", params={"q": "ORDERED-AUX"})
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["items"]] == [target["id"]]

@@ -1,8 +1,8 @@
 # 后端开发
 
-步骤 0–6 已提供账号密码登录、管理员账号管理、PN 列表与详情、OSS 直传、图库管理、批量文件名匹配、贴码图识别、云端打包与 LangGraph 补全。
-同一 PN 原子创建好件、坏件两个 SKU，图库按 PN 共用；库存流水尚未实现。
-LangGraph 已由独立 AI worker 接入；新 PN 同事务排队，模型缺配置时明确记录未完成。
+已实现账号密码登录、商品图库、数量账、固定 Excel 导入、完整工作簿留档、实收 PN 归属、商品资料来源、实时搜索与 LangGraph 补全。
+同一实收 PN 原子创建好件、坏件两个 SKU，图库按 PN 共用；下单 PN 只作辅助检索和方向追溯，不自动合并商品。
+本轮代码及本地生产快照演练已验证，**生产本轮迁移和 AI 启动尚未执行**。部署前读 [运行手册](../docs/handoff/08-实收PN与商品资料上线.md)。
 
 ```bash
 cd backend
@@ -44,12 +44,20 @@ Cookie 为 HttpOnly、SameSite=Lax，生产环境额外启用 Secure，必须通
 
 ## 商品接口
 
-所有商品接口要求登录。`/api/pn` 支持查询、分页以及品类、缺图、补全状态筛选，默认显示零库存商品。
-`/api/pn/lookup?raw=` 仅按归一后的 PN 整值匹配，列表 `q` 允许搜索。
+所有商品接口要求登录。`/api/pn` 支持查询、分页以及品类、缺图、补全状态筛选，默认显示有效的零库存商品；`catalog_active=false` 的历史下单辅助编号隐藏。
+`GET /api/pn/suggest?q=...&limit=8` 提供下拉建议，`/api/pn?q=...` 使用同一检索规则。输入端约 200 ms 防抖并取消过期请求，兼容中文输入法。
+检索覆盖实收 PN、辅助下单 PN、描述、品牌、制造商、品类及参数，支持跨字段多词和 `*`、`?` 通配；`%`、`_`、反斜线按字面处理。排序为精确实收、精确下单、PN 前缀／包含、描述参数命中，结果附 `matched_ordered_pns`。PostgreSQL 本地索引与 `pg_trgm` 承担包含检索，不依赖外部搜索服务。
+`/api/pn/lookup?raw=` 按归一后的 PN 整值匹配；若编号仅为历史下单辅助编号，返回 409 和实收候选，要求员工选择，避免展示误导性的空库存。
 归一规则为统一 Unicode 连字符、NBSP 与空白、转大写；保留内部空格，不拆固件后缀。
 新建 PN 默认 `source=self`、`fill_status=pending`、`has_image=false`，两个 SKU 库存均为 0。
 人工修改参数或描述后标为 `confirmed`，库存、来源和创建人不能通过商品接口修改。
 接口契约统一由前端登记并生成到 `docs/api-contract.md`。
+
+- `GET /api/pn/{id}/sources`：有效字段来源、Excel 原描述及定位、上游商品快照与冲突候选；不含工作簿的人员、合同、来源附记和 SN。
+- `GET /api/pn/{id}/receipts`：按下单 PN → 实收 PN、好坏件和批次统计有效入库数量；盘点调整单列。实收缺失仍返回原空值，不伪造自环方向。
+- 商品字段优先级为人工 → 上游 → Excel → AI，参数逐键处理。人工清空同样受保护，仅实际修改键登记修订；上游空值可由 Excel 填充，冲突保留候选。
+- Excel 解析使用品类规则、品牌／制造商字典和参数单位，不对 `DDR4-2666P-R` 等型号机械按短横线切碎。完整原文始终保留。
+
 
 `POST /api/uploads/match` 接收 1–200 个图片文件名，只去末尾的 JPG/JPEG/PNG/WebP 扩展名，
 再按同一归一规则精确匹配；不拆编号或固件后缀，不接受目录路径，不自动新建 PN。
@@ -79,7 +87,7 @@ PN 通用主图选图库中第一张非瑕疵图；瑕疵图只在前端坏件�
 
 没有 OSS 或云端处理配置时服务仍可启动，但相应图片操作返回 503；不会使用本地存储或本机处理作为生产替代。
 离线测试显式注入 `MemoryStorage` 和 `FakeCloudImages`。独立云运行端见 `deploy/cloud-images/`，
-真实 Bucket 权限、CORS、HTTPS 与生命周期配置见 `deploy/README.md`；云环境未访问真实 OSS。
+真实 Bucket 权限、CORS、HTTPS 与生命周期配置见 `deploy/README.md`；本地接续阶段已完成真实 OSS/FC 合成图片链路测试，业务贴码准确率另行验收。
 
 ## 手机拍照识别
 
@@ -122,7 +130,7 @@ TEST_DATABASE_URL=postgresql+psycopg://shop:shop@localhost:5432/shop_test uv run
 包含并发创建 PN、并发停用/降级管理员；结束后仅删除这个测试 schema。
 不要把生产数据库连接串用于测试。
 
-当前步骤不连接 it-spareparts，不访问线上旧库；部署和切换由业务方另行执行。
+默认测试不连接 it-spareparts 或线上旧库。真实主数据只通过专用只读查询接入；生产发布和数据变更按运行手册记录备份、差异、回读和回退点。
 
 ## 手机图片打包
 
@@ -134,25 +142,47 @@ TEST_DATABASE_URL=postgresql+psycopg://shop:shop@localhost:5432/shop_test uv run
 
 ## 智能补全与抓图
 
-`python -m app.agents.worker` 独立消费 research 任务，与图片/打包 worker 分开。`POST /api/pn/{id}/refill` 复用 24 小时内已有任务；`GET /api/pn/{id}/runs` 和 `/api/agent-runs/{id}` 返回来源、逐节点输入输出、实际写入/保留字段、token 用量和图片处理结果。最多尝试 3 次，180 秒租约、每 30 秒续约，整次运行预算 600 秒；失租禁止发布。
+`python -m app.agents.worker` 独立消费 research 任务，与图片/打包 worker 分开。`POST /api/pn/{id}/refill` 复用 24 小时内已有有效任务；取消任务不会阻止重新入队；`GET /api/pn/{id}/runs` 和 `/api/agent-runs/{id}` 返回来源、逐节点输入输出、实际写入/保留字段、token 用量和图片处理结果。最多尝试 3 次，180 秒租约、每 30 秒续约，整次运行预算 600 秒；失租禁止发布。
 
-文字模型和内置联网搜索分别配置；GLM 与 Qwen 纯文本 Generation 已适配搜索来源，DeepSeek 仅用于独立文字/视觉角色。每字段严格数值置信度大于阈值才可能应用，只有闲鱼引用时该字段减 0.1。模型返回布尔/字符串评分一律拒绝。迁移前人工值与运行中人工变更均受保护；AI 不修改库存。
+文字模型和内置联网搜索分别配置；GLM 与 Qwen 纯文本 Generation 已适配搜索来源，DeepSeek 仅用于独立文字/视觉角色。每字段严格数值置信度大于阈值才可能应用，只有闲鱼引用时该字段减 0.1。模型返回布尔/字符串评分一律拒绝。迁移前人工值与运行中人工变更均受保护；提交前重查上游和字段来源，冲突字段不擅自裁决。模型上下文只包括实收 PN、辅助 PN、商品资料及缺项，不发送原始工作簿、SN、人员或合同数据。AI 不修改库存。
 
 云端从真实来源网页提取图片地址，模型不能凭空指定抓图地址。抓图、完整解码、压缩和受控水印修补在独立云端完成；应用只接元数据，视觉模型读取短时 OSS URL 复核 PN、清晰度和水印。仅小面积边缘叠加水印可尝试修补，产品铭牌和不确定区域不处理；先保留原图，派生图与原图复核合格后才可自动进图库，其余留候选。文字可独立保存，抓图失败记录后按有限次数重试。真实模型效果与来源可访问性需配置及样例后验收。
-## 数量账与 Excel 模板插槽
+## 数量账、实收 PN 与工作簿留档
 
-库存按 `PN + 好坏件` 汇总。模板适配器的每个有效实物行固定入库 1 件，SN 可空、重复 SN 不会吞掉实物行；SN、来源与源表描述只保存在后台导入明细，不进入商品、流水响应或导出。
+固定模板为项目《回收台账.xlsx》的「备件明细」，适配器版本 `project-ledger-v3`。`PN` 列为下单 PN，`实物PN` 列为实收 PN；归档和库存使用非空实收 PN，否则回退下单 PN并保留缺失标记。A→B、C→B 归 B，B→A 归 A，不据此建立别名或传递合并。一行一件，空或重复 SN 不减少实物数量。
 
-- `GET /api/imports/config` 查询模板状态。当前内置适配器始终为未配置，`POST /api/imports/preview?filename=...` 返回 503；业务方给出样例后，在 `app/services/import_adapter.py` 接入具体列映射并补样例回归。没有假模板或隐式猜列入口。
-- 预览接收原始文件字节（`application/octet-stream`），上限 10 MiB、5000 个实物行，服务端按文件内容 SHA256 防重。`NormalizedImportRow` 只是服务端适配协议，不是浏览器可直接入账的接口。预览仅存批次和规范行，确认时才建待填 PN、两个 SKU 并逐行入账。
-- `POST /api/imports/{id}/confirm` 重试幂等；`POST /api/imports/{id}/revert` 必须写原因，任何一个 SKU 余额不足就整批失败，不部分撤销。同内容文件在撤销后也不能重新导入；保留原批次追溯。
-- `POST /api/sku/{id}/adjust` 接收 `quantity`、`expected_revision` 和 `reason`。所有登录员工可盘点，过期版本返回 409，必须刷新数量再确认。读取 `/api/sku/{id}/ledger` 可见数量变更、余额、原因、操作人和时间。
-- `/api/exports/stock.csv`、`products.csv`、`pending-pn.csv` 输出带 BOM 的 CSV，避免 Excel 公式注入；不含 SN。商品导出包含临时签名主图链接；链接过期可重新导出。单次超过 10000 个 PN 明确拒绝，不静默截断。
-- `app.services.inventory.apply_opening` 是旧库迁移期初入口：相同 `external_reference` 幂等，允许 0、拒绝负数，只增量添加不覆盖现有数量；函数只 flush，由调用方提交同一事务。批量调用者须固定来源、SKU 顺序，所有来源必须包含旧库身份。
+- `GET /api/imports/config` 返回当前模板与大小限制；预览接收原始文件字节（`application/octet-stream`），上限 10 MiB、5000 条非空实物明细。下单和实收均缺失，或缺好坏件时跳过，并保留报告。维保订单模板仍不支持。
+- `POST /api/imports/preview?filename=...` 先校验文件结构并私有留档，再解析业务。`workbook_archive` 保存原文件字节、SHA256、工作表概要及错误；`workbook_archive_row` 保存全部工作表的有值单元格，包括坐标、原始表头、值、类型、数字格式、公式与可用缓存值。无表头列、跳过行、检测处理字段都保留。公式与外部链接不执行；损坏文件拒绝，合法但业务校验失败的文件保留档案。真实文件不进入 Git。
+- 只有「备件明细」有效行生成 `ImportRow` 并贡献库存；「台账」及其他原始字段不重复计数。`ImportRow` 保存 `ordered_pn`、`received_pn`、`pn_norm`、工作表和原行号，`sku_id` 是当前库存归属。预览汇总补充描述、全部下单 PN、实收缺失数量与冲突描述。
+- `GET /api/import-archives`、`GET /api/import-archives/{id}/raw-rows`、`GET /api/imports/{id}/raw-rows` 仅限管理员。原始行接口支持 `sheet_name`、`page`、`page_size`，返回 `cells`；原始业务资料不进入普通商品搜索或 AI 上下文。
+- 同 SHA256 的已预览／已入库文件返回原批次提示，撤销后也不能作为新文件重复入账。`POST /api/imports/{id}/confirm` 幂等，确认时才建商品、两个 SKU 并逐行入账；同事务刷新本地商品资料，新建或恢复有效的 PN 入 AI 队列。
+- `POST /api/imports/{id}/revert` 必须写原因，按明细当前 `sku_id` 整批扣减；任一余额不足就整批拒绝。历史重归属不修改原 `in`，使用成对 `reassign_out/in`，撤销只扣一次；批次保留 `original_summary`、新 `summary` 和 `receipt_backfilled_at`。
+- `POST /api/sku/{id}/adjust` 接收 `quantity`、`expected_revision`、`reason`。所有登录员工可盘点，版本冲突返回 409；`/api/sku/{id}/ledger` 返回流水、余额、原因、操作人和时间，不含 SN。
+- `/api/exports/stock.csv`、`products.csv`、`pending-pn.csv` 导出有效商品，带 BOM 并防公式注入；单次超过 10000 个 PN 明确拒绝。商品导出含临时主图链接，不含 SN。
 
-参考价适配器只有 GET 读取能力，配置 `PRICE_REFERENCE_URL`、`PRICE_REFERENCE_TOKEN` 后使用明确 JSON 协议；默认未配置返回 503。URL 必须为 HTTPS，不能含嵌入凭据、查询串或片段；令牌只放请求头。完整请求限时 5 秒，只接收未压缩原始响应且限制为 256 KiB，拒绝重定向。该 URL 是经确认的只读接口，不猜测 it-spareparts 的数据库表或写接口；返回历史售价和采购价始终标记 `reference_only=true`，不写商品定价。实际只读账号与接口尚待业务方提供。
+历史修正 CLI 默认只读核对；仅 `--apply` 修改并提交。它逐项核对原件指纹、旧行字段和原入库流水，在同一事务内锁定批次、明细及库存并检查好坏件数量各自守恒。详情见运行手册，不用重新导入原文件代替迁移。
 
-`confirm_import(..., on_pn_created=...)` 已接入同事务的新 PN 补全回调：数据库 `INSERT ... RETURNING` 精确区分本批新建 PN，幂等确认和已有 PN 不重复触发。确认接口保护非空人工字段后调用 `app.agents.jobs.enqueue_research(database, pn)`，入队失败与入库一起回滚。原表描述仍作为后台导入附记，不擅自覆盖商品描述。
+```bash
+python -m app.services.receipt_backfill --batch-id <批次UUID> --file <私有原件路径> --actor-id <管理员UUID>
+python -m app.services.receipt_backfill --batch-id <批次UUID> --file <私有原件路径> --actor-id <管理员UUID> --apply
+```
+
+`app.services.inventory.apply_opening` 仍仅用于经确认的旧库期初迁移，相同 `external_reference` 幂等。它不替代本轮重归属，不能将旧期初再次叠加到已导入回收台账。
+
+## 上游只读同步与 AI 试运行控制
+
+`ITSP_CATALOG_URL` 是专用接口根地址（`/api/integrations/resale/parts`），`ITSP_CATALOG_TOKEN` 只放私有环境。请求仅限两个只读 POST 查询 `/resolve` 和 `/snapshots`，每批最多 100 PN；只接受完整 PN 精确匹配，别名、模糊或歧义结果保留为待确认。本系统不持有上游数据库写连接。
+
+`ITSP_CATALOG_REFRESH_HOURS=24` 控制快照过期时间。正常运行的 AI worker 每分钟检查待刷新记录，任务开始前也检查该 PN；上游故障保留上次成功快照并记录状态，一小时后可重试。页面只读本地资料，不等待上游。AI 暂停或未启动时，可独立执行同步 CLI；以下命令不会调用模型：
+
+```bash
+python -m app.services.catalog_sync --all
+python -m app.services.catalog_sync --all --force
+```
+
+参考价仍使用独立的 HTTPS GET `PRICE_REFERENCE_URL`、`PRICE_REFERENCE_TOKEN` 适配器，返回历史售价和采购价，标记 `reference_only=true`，不写商品定价。商品主数据同步不意味着参考价全部字段已验收。
+
+AI worker 默认单进程串行领取。`--pn-id` 可重复以限定名单，`--max-jobs 20` 限定**任务尝试数**，不是成功 PN 数；`--once` 最多尝试一次。`--pause-file <路径>` 在文件存在时停止领取新任务，当前任务收尾；`AI_PAUSED=true` 也停止领取，修改环境后需重建 worker。首次上线使用 20 个不同 PN 的固定名单，只运行一个进程，完成回读后才移除名单及上限。详细命令和验收门槛见运行手册。
 
 ## PN 别名合并
 
@@ -165,6 +195,6 @@ TEST_DATABASE_URL=postgresql+psycopg://shop:shop@localhost:5432/shop_test uv run
 - 同 SHA 保留目标图片身份；目标曾删除的图不复活，源已删除图不搬入图库。其余重复图只要任一方已在图库，就保留图库身份；目标原为候选时追加至图库尾部。重复图的瑕疵标记取双方较保守值，预览明确展示。新图片追加，不覆盖目标主图或顺序。
 - 源 PN 永久保留为只读跳转；精确查询、文件名匹配和后续导入沿合并链归集到主 PN，主列表及导出隐藏源行。复制失败、取消和服务崩溃都不部分迁移数量。取消后未发布副本保留在任务清单中，只有确认无引用后才能回收；不能用通用生命周期直接删除 `img/`。
 
-AI 入队、领取和结果发布、打包创建与结果发布均检查合并预留和已合并状态；合并期间不接收新任务或旧 worker 写入。迁移链依次为 `0006_ai_pipeline` → `0007_inventory` → `0008_alias_merges`。
+AI 入队、领取和结果发布、打包创建与结果发布均检查合并预留和已合并状态；合并期间不接收新任务或旧 worker 写入。当前新增迁移链为 `0009_import_skipped_rows` → `0010_receipt_archive` → `0011_catalog_sources` → `0012_catalog_search`。人工别名合并独立于下单／实收关系，导入不会自动调用它。
 
 新增写模块必须在持有 PN 行锁后调用 `app.services.alias_guard.assert_pn_writable`；AI 入队/结果发布、打包创建也适用。`pn_merge` 与 `pn_merge_reservation` 是实际模型，不使用只打标签、不合并图库的替代实现。原库存迁移为 `0007_inventory`，合并迁移为 `0008_alias_merges`。

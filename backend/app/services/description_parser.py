@@ -2,7 +2,7 @@
 
 import re
 
-_PARSER_VERSION = 1
+_PARSER_VERSION = 3
 _OEMS = (
     ("H3C", r"(?<![A-Z0-9])H3C(?![A-Z0-9])|新华三|华三"),
     ("Huawei", r"HUAWEI|华为"),
@@ -32,6 +32,77 @@ def _matches(text, vocabulary):
     return [label for label, pattern in vocabulary if re.search(pattern, text, re.I)]
 
 
+def _subject_text(raw: str) -> str:
+    """限定分类证据到用途/兼容性修饰之前；原文另行完整保留。"""
+    return re.split(
+        r"(?:用于|适用于|兼容|支持|\bFOR\b|\bSUPPORT(?:ING|S)?\b|\bCOMPATIBLE\b)",
+        raw,
+        maxsplit=1,
+        flags=re.I,
+    )[0]
+
+
+def _primary_component(raw: str) -> tuple[str, str] | None:
+    """按首个部件主语定位；复合部件名在同位置胜过其中的接口/介质词。"""
+    rules = (
+        (
+            "卡",
+            "PCIe扩展卡",
+            r"\bPCI[ -]?E(?:XPRESS)?\s+SWITCH\s+(?:BOARD|CARD)\b",
+        ),
+        (
+            "卡",
+            "存储扩展卡",
+            r"(?:NVME\s+SSD|存储|硬盘|SSD|NVME|SAS)[^,，;；()]{0,80}?(?:扩展卡|扩展模块|\bEXPANDER\b)|\bEXPANDER\s+(?:MODULE|CARD)\b",
+        ),
+        (
+            "主板",
+            "背板",
+            r"(?:NVME\s+)?(?:DISK|HDD|SSD|NVME)\s+(?:BACKPLANE|(?:BKPLN|BCKPLN)\b)|背板|\b(?:BACKPLANE|BKPLN|BCKPLN)\b",
+        ),
+        (
+            "主板",
+            "系统主板",
+            r"(?:CPU|处理器|内存)主板|主板|\bMOTHER\s*BOARD\b|\b(?:SYSTEM|CPU|PROCESSOR|MEMORY)\s+BOARD\b",
+        ),
+        (
+            "网络设备",
+            "网卡",
+            r"网卡|网络适配器|\bNIC\b|(?:\bETHERNET\b|\b\d+GBE\b)[^,，;；()]{0,100}?(?:\bADAPTER\b|\bCARD\b)|\bETH\..*?\bADAPT\b",
+        ),
+        (
+            "网络设备",
+            "交换机",
+            r"交换机(?!电源|风扇)|\b(?:ETHERNET\s+)?SWITCH\b(?!\s+(?:POWER|PSU))",
+        ),
+        ("网络设备", "网络安全设备", r"防火墙|安全网关|异常流量清洗|\bFIREWALL\b"),
+        (
+            "电源",
+            "电源模块",
+            r"(?<!无)(?:电源模块|电源单元|电源供应器|开关电源)|\bPOWER\s+SUPPLY\b|\bPSU\b|(?:^|[-，,\s])电源(?:$|[-，,\s])|\d+(?:W|瓦)\s*电源",
+        ),
+        (
+            "网络设备",
+            "光模块",
+            r"光模块|光收发器|\bTRANSCEIVER\b|\bXCVR\b|\b(?:SFP\+?|QSFP\+?|XFP)\b",
+        ),
+        ("内存", "服务器内存", r"内存|\bDDR[2345]\b|DDR[2345][\s-]|\b(?:[LRU]?DIMM|DRAM)\b"),
+        ("硬盘", "硬盘", r"硬盘|固态|\b(?:HDD|SSD)\b"),
+        ("处理器", "CPU", r"处理器|\b(?:CPU|XEON|EPYC)\b"),
+    )
+    matches = []
+    for order, (major, minor, pattern) in enumerate(rules):
+        match = re.search(pattern, raw, re.I)
+        if match:
+            matches.append((match.start(), order, major, minor))
+    if not matches:
+        return None
+    _, _, major, minor = min(matches)
+    if major == "硬盘" and re.search(r"固态|\bSSD\b", raw, re.I):
+        minor = "固态硬盘"
+    return major, minor
+
+
 def parse_description(raw: str) -> dict:
     """无确定证据的值不填；同字段多值返回 conflicts，不擅自选最后一个。"""
     raw = raw.strip()
@@ -47,10 +118,13 @@ def parse_description(raw: str) -> dict:
         elif len(values) > 1:
             conflicts[key if target is fields else f"specs.{key}"] = values
 
-    put("brand", _matches(raw, _OEMS), fields)
-    put("manufacturer", _matches(raw, _MAKERS), fields)
-    if re.search(r"内存|\bDDR[2345]\b|DDR[2345][\s-]|\b(?:[LRU]?DIMM|DRAM)\b", raw, re.I):
-        fields.update(category_major="内存", category_minor="服务器内存")
+    subject = _subject_text(raw)
+    put("brand", _matches(subject, _OEMS), fields)
+    put("manufacturer", _matches(subject, _MAKERS), fields)
+    primary = _primary_component(subject)
+    if primary:
+        fields.update(category_major=primary[0], category_minor=primary[1])
+    if fields.get("category_major") == "内存":
         put("内存代际", [x.upper() for x in re.findall(r"(?<!\w)(DDR[2345])(?!\d)", raw, re.I)])
         put("Rank", [x.upper() for x in re.findall(r"\b([1248]R[X×][248])\b", raw, re.I)])
         put("模组类型", [x.upper() for x in re.findall(r"\b([LRU]?DIMM)\b", raw, re.I)])
@@ -61,11 +135,7 @@ def parse_description(raw: str) -> dict:
                 for x in re.findall(r"DDR[2345][\s-]+(\d{3,5}[A-Z]*)(?=[-\s,，]|$)", raw, re.I)
             ],
         )
-    elif re.search(r"硬盘|固态|\b(?:HDD|SSD|NVME|SAS|SATA)\b", raw, re.I):
-        fields.update(
-            category_major="硬盘",
-            category_minor="固态硬盘" if re.search(r"固态|\bSSD\b|NVME", raw, re.I) else "硬盘",
-        )
+    elif fields.get("category_major") == "硬盘":
         put("接口", [x.upper() for x in re.findall(r"\b(SAS|SATA|NVME|U\.2)\b", raw, re.I)])
         rpm = [
             f"{int(float(x))} rpm" for x in re.findall(r"(?<!\d)(\d{4,5})\s*(?:RPM|转)", raw, re.I)
@@ -84,14 +154,6 @@ def parse_description(raw: str) -> dict:
                 )
             ],
         )
-    elif re.search(r"电源|电源模块|\bPSU\b", raw, re.I):
-        fields.update(category_major="电源", category_minor="电源模块")
-    elif re.search(r"光模块|\b(?:SFP\+?|QSFP\+?|XFP)\b", raw, re.I):
-        fields.update(category_major="网络设备", category_minor="光模块")
-    elif re.search(r"处理器|\b(?:CPU|XEON|EPYC)\b", raw, re.I):
-        fields.update(category_major="处理器", category_minor="CPU")
-    elif re.search(r"网卡|网络适配器|ETHERNET", raw, re.I):
-        fields.update(category_major="网络设备", category_minor="网卡")
 
     if fields.get("category_major") in {"内存", "硬盘"}:
         capacities = []

@@ -200,10 +200,10 @@ def _batch(database: Session, batch_id: UUID) -> ImportBatch:
     return batch
 
 
-def _lock_skus(database: Session, ids) -> dict[UUID, SKU]:
+def _lock_skus(database: Session, ids, *, allow_inactive: bool = False) -> dict[UUID, SKU]:
     ids = set(ids)
     pn_ids = database.scalars(select(SKU.pn_id).where(SKU.id.in_(ids)).distinct()).all()
-    lock_writable_pns(database, pn_ids)
+    lock_writable_pns(database, pn_ids, allow_inactive=allow_inactive)
     return {
         sku.id: sku
         for sku in database.scalars(
@@ -269,7 +269,8 @@ def confirm_import(
     pns = list(roots.values())
     reactivated_ids = {pn.id for pn in pns if not pn.catalog_active}
     for pn in pns:
-        assert_pn_writable(database, pn)
+        # 规范化后的有效收货行可使历史辅助编号重新成为独立商品。
+        assert_pn_writable(database, pn, allow_inactive=True)
         pn.catalog_active = True
     database.execute(
         pg_insert(SKU).on_conflict_do_nothing(index_elements=[SKU.pn_id, SKU.grade]),

@@ -69,6 +69,7 @@ it("辅助文件选择器支持多图；筛选后未完成任务仍可重试且�
   let attempts = 0;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).startsWith("/api/pn?")) return json({ items: String(input).includes("q=NONE") ? [] : [pn("A")], total: 1 });
+    if (String(input).startsWith("/api/pn/suggest")) return json({ query: "NONE", items: [] });
     if (input === "/api/uploads/sign") return json({ upload_id: "same-ticket", method: "POST", url: "https://offline.example", fields: {}, headers: {}, max_bytes: 20971520 });
     if (input === "/api/images") return ++attempts === 1 ? json({ detail: "云端处理暂时超时" }, 502) : json(registration("A"), 201);
     throw new Error(`意外请求 ${input} ${init?.method}`);
@@ -78,8 +79,7 @@ it("辅助文件选择器支持多图；筛选后未完成任务仍可重试且�
   await screen.findByLabelText("向 PN-A 拖入图片");
   fireEvent.change(screen.getByLabelText("PN-A 图片文件"), { target: { files: transfer("背面.jpg").files } });
   await screen.findByText("已上传，归档待重试");
-  fireEvent.change(screen.getByPlaceholderText("PN、品牌或商品简介"), { target: { value: "NONE" } });
-  fireEvent.click(screen.getByRole("button", { name: "查询" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "搜索商品" }), { target: { value: "NONE" } });
   const elsewhere = await screen.findByLabelText("PN-A 上传进度");
   fireEvent.click(within(elsewhere).getByRole("button", { name: "重试 PN-A 背面.jpg" }));
   await waitFor(() => expect(within(elsewhere).getByText("已加入图集")).toBeTruthy());
