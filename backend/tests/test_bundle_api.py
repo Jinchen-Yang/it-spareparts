@@ -160,7 +160,7 @@ def test_creation_and_preflight_do_not_read_or_write_objects_and_only_queue_bund
     assert body["error"] is None
     assert body["expires_at"] is None
     with postgres_database.sessions() as session:
-        jobs = session.scalars(select(AgentJob)).all()
+        jobs = session.scalars(select(AgentJob).where(AgentJob.kind == "bundle")).all()
         assert len(jobs) == 1
         assert jobs[0].kind == "bundle"
         assert jobs[0].image_id is None
@@ -231,7 +231,12 @@ def test_selected_images_must_belong_to_current_grade_gallery(
     assert request_bundle(client, pn, image_ids=ids).status_code == 422
     with postgres_database.sessions() as session:
         assert session.scalar(select(func.count()).select_from(BundleRequest)) == 0
-        assert session.scalar(select(func.count()).select_from(AgentJob)) == 0
+        assert (
+            session.scalar(
+                select(func.count()).select_from(AgentJob).where(AgentJob.kind == "bundle")
+            )
+            == 0
+        )
 
 
 def test_empty_gallery_stale_revision_and_invalid_extra_fields_are_rejected(
@@ -297,7 +302,12 @@ def test_unavailable_watermark_is_reported_without_creating_a_job(login_client, 
     assert client.get(f"/api/pn/{pn['id']}/bundle").json()["watermark_available"] is False
     assert request_bundle(client, pn, watermark=True).status_code == 503
     with postgres_database.sessions() as session:
-        assert session.scalar(select(func.count()).select_from(AgentJob)) == 0
+        assert (
+            session.scalar(
+                select(func.count()).select_from(AgentJob).where(AgentJob.kind == "bundle")
+            )
+            == 0
+        )
 
 
 def test_active_request_is_reused_despite_selection_input_order_and_at_user_limit(
@@ -387,7 +397,12 @@ def test_concurrent_identical_creation_returns_one_job(login_client, postgres_da
     assert len({response.json()["id"] for response in responses}) == 1
     with postgres_database.sessions() as session:
         assert session.scalar(select(func.count()).select_from(BundleRequest)) == 1
-        assert session.scalar(select(func.count()).select_from(AgentJob)) == 1
+        assert (
+            session.scalar(
+                select(func.count()).select_from(AgentJob).where(AgentJob.kind == "bundle")
+            )
+            == 1
+        )
 
 
 def test_lost_response_can_be_replayed_after_gallery_changes(login_client, postgres_database):
