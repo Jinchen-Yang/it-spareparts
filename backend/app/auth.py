@@ -1,0 +1,115 @@
+"""Argon2id 密码与可撤销的数据库会话；浏览器仅持有随机令牌。"""
+
+import hashlib
+import hmac
+import secrets
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Annotated
+
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
+from fastapi import Depends, HTTPException, Request
+from sqlalchemy import delete, select, text
+from sqlalchemy.orm import Session, joinedload
+
+from app.db import get_session
+from app.models import AuthSession, User, now_utc
+
+SESSION_COOKIE = "it_shop_next_session"
+PASSWORD_HASHER = PasswordHasher()
+_DUMMY_HASH = PASSWORD_HASHER.hash(secrets.token_urlsafe(32))
+ADMIN_LOCK_KEY = 867042810011
+SessionDep = Annotated[Session, Depends(get_session)]
+
+
+def hash_password(password: str) -> str:
+    return PASSWORD_HASHER.hash(password)
+
+
+def verify_password(password_hash: str, password: str) -> bool:
+    try:
+        return PASSWORD_HASHER.verify(password_hash, password)
+    except (VerificationError, InvalidHashError):
+        return False
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def csrf_for_token(token: str) -> str:
+    return hmac.new(token.encode(), b"it-shop-next:csrf:v1", hashlib.sha256).hexdigest()
+
+
+@dataclass
+class AuthContext:
+    user: User
+    session: AuthSession
+    csrf_token: str
+
+
+def require_auth(request: Request, database: SessionDep) -> AuthContext:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        raise HTTPException(401, "请先登录")
+    session = database.scalar(
+        select(AuthSession)
+        .where(AuthSession.token_hash == hash_token(token), AuthSession.expires_at > now_utc())
+        .options(joinedload(AuthSession.user))
+    )
+    if session is None or not session.user.active:
+        raise HTTPException(401, "登录已失效，请重新登录")
+    csrf_token = csrf_for_token(token)
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        supplied = request.headers.get("X-CSRF-Token", "")
+        if not hmac.compare_digest(csrf_token.encode(), supplied.encode()):
+            raise HTTPException(403, "请求校验失败，请刷新后重试")
+    return AuthContext(session.user, session, csrf_token)
+
+
+AuthDep = Annotated[AuthContext, Depends(require_auth)]
+
+
+def require_admin(auth: AuthDep) -> AuthContext:
+    if auth.user.role != "admin":
+        raise HTTPException(403, "需要管理员权限")
+    return auth
+
+
+AdminDep = Annotated[AuthContext, Depends(require_admin)]
+
+
+def lock_admin_changes(database: Session, auth: AuthContext | None = None) -> None:
+    # 最后管理员检查和修改在同一事务串行化，覆盖并发停用、降级和 CLI 初始化。
+    database.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ADMIN_LOCK_KEY})
+    if auth is not None:
+        live_session = database.scalar(
+            select(AuthSession.id).where(
+                AuthSession.id == auth.session.id,
+                AuthSession.expires_at > now_utc(),
+            )
+        )
+        database.refresh(auth.user)
+        if live_session is None or not auth.user.active or auth.user.role != "admin":
+            raise HTTPException(401, "管理员登录已失效，请重新登录")
+
+
+def revoke_sessions(database: Session, user: User) -> None:
+    database.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
+
+
+def create_session(database: Session, user: User, ttl_seconds: int) -> tuple[str, AuthSession]:
+    token = secrets.token_urlsafe(32)
+    session = AuthSession(
+        user_id=user.id,
+        token_hash=hash_token(token),
+        expires_at=now_utc() + timedelta(seconds=ttl_seconds),
+    )
+    database.add(session)
+    return token, session
+
+
+def check_login_password(user: User | None, password: str) -> bool:
+    matched = verify_password(user.password_hash if user else _DUMMY_HASH, password)
+    return bool(matched and user is not None and user.active)

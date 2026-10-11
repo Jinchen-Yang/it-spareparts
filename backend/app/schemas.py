@@ -1,0 +1,167 @@
+"""显式限定请求字段，库存和来源不接受前端覆盖。"""
+
+from datetime import datetime
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+from app.services.pn import normalize_pn
+
+Role = Literal["admin", "user"]
+FillStatus = Literal["pending", "ai_filled", "confirmed", "needs_review"]
+Grade = Literal["good", "bad"]
+Username = Annotated[str, StringConstraints(min_length=3, max_length=64)]
+Password = Annotated[str, StringConstraints(min_length=8, max_length=128)]
+DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+ShortText = Annotated[str, StringConstraints(max_length=100)]
+Description = Annotated[str, StringConstraints(max_length=20000)]
+
+
+class StrictInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+
+class LoginInput(StrictInput):
+    username: Username
+    password: Password
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def normalize_username(cls, value):
+        return value.strip().casefold() if isinstance(value, str) else value
+
+
+class UserCreate(LoginInput):
+    display_name: DisplayName
+    role: Role = "user"
+
+
+class UserUpdate(StrictInput):
+    display_name: DisplayName | None = None
+    role: Role | None = None
+    active: bool | None = None
+
+    @model_validator(mode="after")
+    def require_changes(self):
+        if not self.model_fields_set or any(
+            getattr(self, key) is None for key in self.model_fields_set
+        ):
+            raise ValueError("请提供至少一个非空的账号修改字段")
+        return self
+
+
+class PasswordReset(StrictInput):
+    password: Password
+
+
+class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    username: str
+    display_name: str
+    role: Role
+    active: bool
+    created_at: datetime
+
+
+class AuthResponse(BaseModel):
+    user: UserResponse
+    csrf_token: str
+
+
+class UserPage(BaseModel):
+    items: list[UserResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class PnCreate(StrictInput):
+    pn_display: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
+    ]
+    brand: ShortText = ""
+    category_major: ShortText = ""
+    category_minor: ShortText = ""
+    summary: Description = ""
+    specs: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("pn_display")
+    @classmethod
+    def validate_normalized_pn(cls, value: str) -> str:
+        normalized = normalize_pn(value)
+        if not normalized or len(normalized) > 256:
+            raise ValueError("归一后的 PN 必须为 1 至 256 个字符")
+        return value
+
+
+class SkuUpdate(StrictInput):
+    grade: Grade
+    title: Annotated[str, StringConstraints(max_length=200)]
+    description: Description
+
+
+class PnUpdate(StrictInput):
+    brand: ShortText | None = None
+    category_major: ShortText | None = None
+    category_minor: ShortText | None = None
+    summary: Description | None = None
+    specs: dict[str, Any] | None = None
+    skus: Annotated[list[SkuUpdate], Field(min_length=1, max_length=2)] | None = None
+
+    @model_validator(mode="after")
+    def require_changes(self):
+        if not self.model_fields_set or any(
+            getattr(self, key) is None for key in self.model_fields_set
+        ):
+            raise ValueError("请提供至少一个非空的商品修改字段")
+        if self.skus and len({sku.grade for sku in self.skus}) != len(self.skus):
+            raise ValueError("好件和坏件描述不能重复提交")
+        return self
+
+
+class SkuResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    pn_id: UUID
+    grade: Grade
+    title: str
+    description: str
+    qty_on_hand: int
+    desc_status: FillStatus
+    desc_confidence: float | None
+
+
+class PnResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    pn_norm: str
+    pn_display: str
+    source: Literal["self", "itsp"]
+    fill_status: FillStatus
+    confidence: float | None
+    brand: str
+    category_major: str
+    category_minor: str
+    summary: str
+    specs: dict[str, Any]
+    has_image: bool
+    created_by: UUID
+    created_at: datetime
+    updated_at: datetime
+    skus: list[SkuResponse]
+
+
+class PnPage(BaseModel):
+    items: list[PnResponse]
+    total: int
+    page: int
+    page_size: int
