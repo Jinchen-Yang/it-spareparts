@@ -2,8 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { ApiError } from "../api/client";
-import { uploadResumable, cancelResumable, ResumableUploadError, type ResumableUploadOptions } from "../api/resumable";
+import { uploadResumable, cancelResumable, ResumableUploadError, type ResumableSession, type ResumableUploadOptions } from "../api/resumable";
 import type { ImageRegistration, PnImage } from "../api/images";
+import type { InboxItem } from "../api/inbox";
 import { PnUploadQueue, type PnUploadItem, type QueueOptions } from "../uploads/PnUploadQueue";
 import type { SavedUpload } from "../uploads/uploadPersistence";
 
@@ -125,6 +126,76 @@ describe("认证用户级上传队列", () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith(preview);
     state.queue.clearFinished(); state.queue.dispose();
     expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  it("缩略图仍在处理时队列自身限时回读，就绪后更新条目并停止轮询", async () => {
+    vi.mocked(uploadResumable).mockImplementation(async (_file, options) => ({ ...result("polling", options.pnId), image: { ...result("polling", options.pnId).image, thumb_url: null, thumbnail_status: "pending" } }));
+    let ready = false;
+    const fetchPnImages = vi.fn(async (): Promise<PnImage[]> => [ready
+      ? { ...result("polling", "A").image, thumbnail_status: "ready", thumb_url: "https://offline.example/thumb-ready" }
+      : { ...result("polling", "A").image, thumb_url: null, thumbnail_status: "pending" }]);
+    const state = create({ fetchPnImages, thumbnailPollMs: 20 });
+    state.queue.add(pn("A"), [selected()]);
+    await waitFor(() => expect(state.items()[0].stage).toBe("done"));
+    expect(state.items()[0].image?.thumbnail_status).toBe("pending");
+    expect(state.items()[0].previewUrl).toBeUndefined();
+    await waitFor(() => expect(fetchPnImages.mock.calls.length).toBeGreaterThanOrEqual(2));
+    ready = true;
+    await waitFor(() => expect(state.items()[0].image?.thumb_url).toBe("https://offline.example/thumb-ready"));
+    const calls = fetchPnImages.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fetchPnImages.mock.calls.length).toBeLessThanOrEqual(calls + 1);
+  });
+
+  it("单次回读失败不中止轮询，下一轮就绪即更新", async () => {
+    vi.mocked(uploadResumable).mockImplementation(async (_file, options) => ({ ...result("polling", options.pnId), image: { ...result("polling", options.pnId).image, thumb_url: null, thumbnail_status: "pending" } }));
+    const fetchPnImages = vi.fn((_pnId: string): Promise<PnImage[]> => fetchPnImages.mock.calls.length === 1
+      ? Promise.reject(new Error("暂时无法读取"))
+      : Promise.resolve([{ ...result("polling", "A").image, thumbnail_status: "ready", thumb_url: "https://offline.example/thumb-ready" }]));
+    const state = create({ fetchPnImages, thumbnailPollMs: 5 });
+    state.queue.add(pn("A"), [selected()]);
+    await waitFor(() => expect(state.items()[0].image?.thumb_url).toBe("https://offline.example/thumb-ready"));
+    expect(fetchPnImages).toHaveBeenCalledTimes(2);
+  });
+
+  it("dispose 中止缩略图轮询，不再回读", async () => {
+    vi.mocked(uploadResumable).mockImplementation(async (_file, options) => ({ ...result("polling", options.pnId), image: { ...result("polling", options.pnId).image, thumb_url: null, thumbnail_status: "pending" } }));
+    const fetchPnImages = vi.fn(async (_pnId: string): Promise<PnImage[]> => [{ ...result("polling", "A").image, thumb_url: null, thumbnail_status: "pending" }]);
+    const state = create({ fetchPnImages, thumbnailPollMs: 5 });
+    state.queue.add(pn("A"), [selected()]);
+    await waitFor(() => expect(fetchPnImages.mock.calls.length).toBeGreaterThanOrEqual(1));
+    state.queue.dispose();
+    const calls = fetchPnImages.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(fetchPnImages.mock.calls.length).toBe(calls);
+  });
+
+  it("同一PN多张共享一次缩略图轮询；一直未就绪恰好12轮后放弃", async () => {
+    vi.mocked(uploadResumable).mockImplementation(async (_file, options) => ({ ...result("polling", options.pnId), image: { ...result("polling", options.pnId).image, thumb_url: null, thumbnail_status: "pending" } }));
+    const fetchPnImages = vi.fn(async (_pnId: string): Promise<PnImage[]> => []);
+    const state = create({ fetchPnImages, thumbnailPollMs: 1 });
+    state.queue.add(pn("A"), [selected("a.jpg"), selected("b.jpg")]);
+    await waitFor(() => expect(state.items().every((item) => item.stage === "done")).toBe(true));
+    await waitFor(() => expect(fetchPnImages.mock.calls.length).toBe(12));
+    const calls = fetchPnImages.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchPnImages.mock.calls.length).toBe(calls);
+    expect(fetchPnImages.mock.calls.every(([pnId]) => pnId === "A")).toBe(true);
+    expect(state.items().every((item) => item.stage === "done")).toBe(true);
+  });
+
+  it("共享收件箱收妥但缩略图未生成时，按收据限时回读补齐队列预览", async () => {
+    const receipt = (thumb_url: string | null): InboxItem => ({ id: "inbox-1", upload_id: "u1", group_id: "g1", source: "phone", filename: "贴码.jpg", status: "ready", revision: 1, processing_stage: null, task_status: null, created_at: "2026-10-12", updated_at: "2026-10-12", uploaded_by: { id: "u", username: "拍照员" }, bytes: 100, candidates: [], recognition_status: "pending", thumb_url } as InboxItem);
+    let ready = false;
+    const readInbox = vi.fn(async (): Promise<InboxItem> => receipt(ready ? "https://offline.example/inbox-thumb" : null));
+    const state = create({ intakeTransport: vi.fn(async () => ({ upload_id: "u1" } as ResumableSession)), receive: vi.fn(async () => receipt(null)), readInbox, thumbnailPollMs: 20 });
+    state.queue.add(pn("A"), [selected()], { intake: { groupId: "g1", recognize: false } });
+    await waitFor(() => expect(state.items()[0].stage).toBe("done"));
+    expect(state.items()[0].previewUrl).toBeUndefined();
+    expect(state.items()[0].inbox?.thumb_url ?? null).toBeNull();
+    await waitFor(() => expect(readInbox.mock.calls.length).toBeGreaterThanOrEqual(2));
+    ready = true;
+    await waitFor(() => expect(state.items()[0].inbox?.thumb_url).toBe("https://offline.example/inbox-thumb"));
   });
 
   it("暂停立刻继续必须等旧传输收尾，不并行启动同一文件且保留原会话", async () => {

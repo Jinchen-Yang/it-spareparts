@@ -64,7 +64,7 @@
 | GET | `/api/auth/me` | 恢复当前登录状态 | — | Session { user, csrf_token } | 401 时清除前端用户数据和 CSRF 令牌，返回登录页。 | 登录、商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | POST | `/api/auth/logout` | 注销当前会话 | — | 204，无响应体 | 写请求携带 X-CSRF-Token；服务端清除会话 cookie。 | 商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | GET | `/api/pn` | 查询 PN 商品列表 | query: q, category, missing_image, fill_status, page, page_size | PageResult&lt;Pn&gt;，含 display_summary、main_image 和 gallery_revision | display_summary 是只读派生的中文展示简介，原始 summary 保留；category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认包含有效零库存商品，隐藏仅作辅助下单编号的历史记录。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。 | 商品列表、批量上传、手机商品、PN 别名合并 |
-| GET | `/api/pn/{id}` | 读取 PN 详情、图库、候选图与好坏件描述 | — | Pn，含 display_summary、两个 SKU、images、candidates、main_image、gallery_revision | display_summary 仅用于展示；编辑仍读取原始 summary。图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。 | PN 详情、手机拍照建档、手机商品、手机原图、PN 别名合并 |
+| GET | `/api/pn/{id}` | 读取 PN 详情、图库、候选图与好坏件描述 | — | Pn，含 display_summary、两个 SKU、images、candidates、main_image、gallery_revision | display_summary 仅用于展示；编辑仍读取原始 summary。图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。全局上传队列在登记完成后限时回读缩略图元数据。 | PN 详情、手机拍照建档、手机商品、手机原图、PN 别名合并、全局上传队列 |
 | GET | `/api/pn/suggest` | 实时联想商品 | query: q, limit（默认 8；归档、合并与手机拍摄选择器为 10，范围 1–20） | { items: PnSuggestion[], query } | 检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。 | 商品列表、手机商品、混合批量上传、PN 别名合并、手机拍照建档 |
 | GET | `/api/pn/{id}/sources` | 读取商品字段来源和 Excel 辅助描述 | — | PnSources { field_sources, source_conflicts, excel_descriptions, itsp_snapshot } | 逐字段保留人工、上游、Excel 和 AI 来源；仅包含商品资料。 | PN 详情 |
 | GET | `/api/pn/{id}/receipts` | 读取下单与实收 PN 的入库方向及独立盘点调整 | — | PnReceipts { items, adjustments, total_quantity } | 按方向、好坏件、批次统计有效入库，实收缺失保持空值；不将下单 PN 作为商品合并依据。 | PN 详情 |
@@ -157,6 +157,7 @@
 - `POST /api/uploads/{id}/parts/{number}/sign` — 签发单片 OSS PUT 地址
 - `POST /api/uploads/{id}/complete` — 幂等合并 OSS 图片分片
 - `DELETE /api/uploads/{id}/resumable` — 取消分片会话并清理未完成分片
+- `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
 
 ### PN 别名合并
 

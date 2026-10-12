@@ -30,6 +30,9 @@ export interface QueueOptions {
   cancelTransport?: typeof cancelResumable;
   timeoutMs?: number;
   now?: () => number;
+  fetchPnImages?: (pnId: string, signal: AbortSignal) => Promise<PnImage[]>;
+  /** 缩略图回读轮询间隔，默认 5 秒；仅用于测试缩短等待。 */
+  thumbnailPollMs?: number;
 }
 export const isUploading = (item: PnUploadItem) => ["queued", "preparing", "signing", "uploading", "registering"].includes(item.stage);
 export const isUnfinished = (item: PnUploadItem) => isUploading(item) || item.stage === "paused" || item.stage === "failed" || item.stage === "waiting_cloud" || item.stage === "receiving";
@@ -52,6 +55,7 @@ export class PnUploadQueue {
   private active = 0;
   private polling = false;
   private pollAt = 0;
+  private readonly thumbnailPolls = new Map<string, { rounds: number; controller: AbortController; timer?: ReturnType<typeof setTimeout> }>();
   private readonly receiptController = new AbortController();
   // 标签页在同一毫秒打开也不会从同一序号起步；IDB 另做行级冲突检查。
   private nextId = crypto.getRandomValues(new Uint32Array(1))[0] * 1_000_000;
@@ -212,6 +216,57 @@ export class PnUploadQueue {
     }
     if (changed) this.publish();
   }
+  /** 直传登记成功但缩略图仍在处理时，由队列自身限时回读，不依赖员工停留在商品列表页。 */
+  private scheduleThumbnailPoll(pnId: string) {
+    if (!this.options.fetchPnImages) return;
+    this.boundedPoll(`pn:${pnId}`, async (signal) => {
+      const images = await this.options.fetchPnImages!(pnId, signal);
+      this.refreshImages(pnId, images);
+      return [...this.records.values()].some((item) => item.pn?.id === pnId && item.image?.thumbnail_status === "pending");
+    });
+  }
+  /** 共享收件箱收妥但缩略图未生成时按收据限时回读，手机路径的队列条目也能自动补齐预览。 */
+  private scheduleInboxThumbnailPoll(inboxId: string) {
+    if (!this.options.readInbox) return;
+    this.boundedPoll(`inbox:${inboxId}`, async (signal) => {
+      const receipt = await (this.options.readInbox!)(inboxId, signal);
+      let stillWaiting = false;
+      for (const item of this.records.values()) {
+        if (item.inboxId !== inboxId || !item.inbox) continue;
+        if (receipt.thumb_url && !item.inbox.thumb_url) { item.inbox = { ...item.inbox, thumb_url: receipt.thumb_url }; this.publish(); }
+        if (!item.inbox.thumb_url) stillWaiting = true;
+      }
+      return stillWaiting;
+    });
+  }
+  /** 有界轮询：最多 12 轮（失败轮同样计入，防止持续失败时无限请求），间隔 thumbnailPollMs，dispose 可中止；step 返回 true 才继续。 */
+  private boundedPoll(key: string, step: (signal: AbortSignal) => Promise<boolean>) {
+    if (!this.alive || this.thumbnailPolls.has(key)) return;
+    const poll = { rounds: 0, controller: new AbortController(), timer: undefined as ReturnType<typeof setTimeout> | undefined };
+    this.thumbnailPolls.set(key, poll);
+    void (async () => {
+      try {
+        while (this.alive && this.thumbnailPolls.get(key) === poll && poll.rounds < 12) {
+          poll.rounds += 1;
+          let keepGoing = true;
+          try { keepGoing = await step(poll.controller.signal); } catch { /* 单次失败不中止整个轮询，下一轮继续。 */ }
+          if (this.thumbnailPolls.get(key) !== poll) return;
+          if (!keepGoing || poll.rounds >= 12 || poll.controller.signal.aborted) break;
+          await new Promise<void>((resolve) => {
+            const done = () => resolve();
+            poll.controller.signal.addEventListener("abort", done, { once: true });
+            poll.timer = setTimeout(() => { poll.controller.signal.removeEventListener("abort", done); done(); }, this.options.thumbnailPollMs ?? 5000);
+          });
+        }
+      } finally {
+        if (this.thumbnailPolls.get(key) === poll) {
+          this.thumbnailPolls.delete(key);
+          if (poll.timer) clearTimeout(poll.timer);
+          poll.controller.abort();
+        }
+      }
+    })();
+  }
   tick() {
     if (this.now() >= this.pollAt) { this.pollAt = this.now() + 3000; void this.pollReceipts(); }
     let changed = false;
@@ -222,6 +277,8 @@ export class PnUploadQueue {
   dispose() {
     this.alive = false;
     this.receiptController.abort();
+    for (const poll of this.thumbnailPolls.values()) { if (poll.timer) clearTimeout(poll.timer); poll.controller.abort(); }
+    this.thumbnailPolls.clear();
     clearTimeout(this.progressTimer);
     for (const waiter of this.slotWaiters.splice(0)) { waiter.signal.removeEventListener("abort", waiter.abort); waiter.reject(new DOMException("上传已取消", "AbortError")); }
     for (const controller of this.controllers.values()) controller.abort();
@@ -304,6 +361,7 @@ export class PnUploadQueue {
     if (["ready", "assigning", "assigned"].includes(receipt.status)) {
       item.stage = "done"; item.error = undefined; item.retryable = false; item.progress = 100; item.bytes = item.totalBytes;
       this.files.delete(item.id); this.states.delete(item.id); this.preparations.delete(item.id); this.releasePreview(item);
+      if (!receipt.thumb_url) this.scheduleInboxThumbnailPoll(item.inboxId!);
     } else if (receipt.status === "failed") {
       item.stage = "failed"; item.restartRequired = receipt.error_code === "source_missing"; item.retryable = !item.restartRequired; item.error = item.restartRequired && item.localFileMissing ? "服务端原始文件与本机原文件均不可用，请重新选择图片；原共享任务仍保留追溯。" : receipt.error_message || "服务端接收失败，可从共享收件箱重试。";
     } else if (receipt.status === "deleted") {
@@ -388,6 +446,7 @@ export class PnUploadQueue {
       this.files.delete(item.id); this.states.delete(item.id); this.preparations.delete(item.id);
       // 完成结果只保留元数据；缩略图未就绪也不能继续持有原图 Blob。
       this.releasePreview(item);
+      if (result.image.thumbnail_status === "pending") this.scheduleThumbnailPoll(item.pn!.id);
       this.onRegistered(item.pn!, result); for (const listener of this.registeredListeners) listener(item.pn!, result);
     } catch (error) {
       if (signal.aborted || !this.alive) return;

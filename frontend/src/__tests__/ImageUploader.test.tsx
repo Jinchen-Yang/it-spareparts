@@ -6,6 +6,8 @@ import { uploadResumable, cancelResumable, type ResumableUploadOptions } from ".
 import type { ImageRegistration } from "../api/images";
 
 vi.mock("../api/resumable", async (original) => ({ ...await original<typeof import("../api/resumable")>(), uploadResumable: vi.fn(), cancelResumable: vi.fn() }));
+// 归档结果常为缩略图 pending，队列轮询经 ../api 的 getPn 回读；测试固定为无图，避免打到真实网络层。
+vi.mock("../api", async (original) => ({ ...await original<typeof import("../api")>(), getPn: vi.fn(async () => ({ images: [] })) }));
 const pn = { id: "a", pn_display: "PN-A", pn_norm: "PN-A", brand: null, category_major: null };
 const result = (options: ResumableUploadOptions): ImageRegistration => ({ image: { id: options.state!.clientRequestId, pn_id: options.pnId, filename: "已归档.jpg", thumbnail_status: "pending", thumb_url: null } as ImageRegistration["image"], duplicate: false, restored: false, gallery_revision: 1 });
 const files = (count = 1) => Array.from({ length: count }, (_, i) => new File(["picture"], `照片${i}.jpg`, { type: "image/jpeg" }));
