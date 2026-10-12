@@ -1,0 +1,2852 @@
+{
+  "schema_version": 1,
+  "release": "47ffda9",
+  "full_sha": "47ffda9a3dddfad46ba1deddf9b63edddfdeb8f3",
+  "pull_request": "https://github.com/Jinchen-Yang/spareparts-shop/pull/32",
+  "merge_commit": "d21163b98745db207981302db2be06a7341dc096",
+  "ci": {
+    "url": "https://github.com/Jinchen-Yang/spareparts-shop/actions/runs/38188195918",
+    "conclusion": "success",
+    "frontend_tests_passed": 217,
+    "backend_tests_passed": 1443,
+    "typecheck_build_contract_passed": true
+  },
+  "deployment": [
+    {
+      "at": "2026-10-12T00:36:13.706534+00:00",
+      "phase": "preflight",
+      "run_id": "70760ddc-02af-4b12-9009-448ca1b0679a",
+      "release": "47ffda9",
+      "previous_release": "0b83a79",
+      "target_head": "0015_ai_image_recovery",
+      "image_ids": {
+        "backend": "sha256:c6fb1c98479ed7b6e5e0c8636087bea01454007a380db2f87e94e76db4888072",
+        "frontend": "sha256:5931e2031bc1a6375de671259f6525ed59adf4c7fb1669b8fd41b972c041451b"
+      },
+      "before": {
+        "head": "0015_ai_image_recovery",
+        "stock": {
+          "bad": 1999,
+          "good": 2354
+        },
+        "active_pns": 1429,
+        "running_jobs": 10
+      },
+      "services": [
+        "backend",
+        "worker",
+        "frontend",
+        "agent"
+      ],
+      "ingress": "it-spareparts-ingress",
+      "legacy_count": 4,
+      "ai_paused_preserved": false,
+      "execute": true,
+      "schema_change": false
+    },
+    {
+      "at": "2026-10-12T00:36:15.725278+00:00",
+      "phase": "drain"
+    },
+    {
+      "at": "2026-10-12T00:36:45.758388+00:00",
+      "phase": "draining_workers"
+    },
+    {
+      "at": "2026-10-12T00:37:15.790689+00:00",
+      "phase": "draining_workers"
+    },
+    {
+      "at": "2026-10-12T00:37:35.044324+00:00",
+      "phase": "backup",
+      "path": "/root/IT-shop/backups/next/cloud-resume-priority-70760ddc-02af-4b12-9009-448ca1b0679a",
+      "bytes": 2989730,
+      "restore_list_valid": true,
+      "stock": {
+        "bad": 1999,
+        "good": 2354
+      }
+    },
+    {
+      "at": "2026-10-12T00:37:35.255810+00:00",
+      "phase": "verify_unchanged_schema",
+      "head": "0015_ai_image_recovery",
+      "migration_executed": false
+    },
+    {
+      "at": "2026-10-12T00:37:35.787371+00:00",
+      "phase": "replace_env",
+      "changed_keys": [
+        "SHOP_RELEASE"
+      ],
+      "ai_paused": false
+    },
+    {
+      "at": "2026-10-12T00:37:35.787733+00:00",
+      "phase": "recreate_four_services"
+    },
+    {
+      "at": "2026-10-12T00:37:58.869454+00:00",
+      "phase": "complete",
+      "release": "47ffda9",
+      "head": "0015_ai_image_recovery",
+      "services": [
+        {
+          "service": "backend",
+          "image": "it-shop-next-backend:47ffda9",
+          "state": "running",
+          "health": "healthy"
+        },
+        {
+          "service": "worker",
+          "image": "it-shop-next-backend:47ffda9",
+          "state": "running",
+          "health": null
+        },
+        {
+          "service": "frontend",
+          "image": "it-shop-next-frontend:47ffda9",
+          "state": "running",
+          "health": "healthy"
+        },
+        {
+          "service": "agent",
+          "image": "it-shop-next-backend:47ffda9",
+          "state": "running",
+          "health": null
+        }
+      ],
+      "stock": {
+        "bad": 1999,
+        "good": 2354
+      },
+      "active_pns": 1429,
+      "ingress_restored": true,
+      "legacy_unchanged": true,
+      "runtime_ai_paused": false,
+      "receipt": "/root/IT-shop/private/cloud-resume-priority-deploy-70760ddc-02af-4b12-9009-448ca1b0679a.jsonl",
+      "backup": "/root/IT-shop/backups/next/cloud-resume-priority-70760ddc-02af-4b12-9009-448ca1b0679a"
+    }
+  ],
+  "inventory": {
+    "total": 4353,
+    "good": 2354,
+    "bad": 1999,
+    "active_pns": 1429
+  },
+  "original_nine_resume": {
+    "summary": {
+      "captured_at": "2026-10-12T00:42:39.030734+00:00",
+      "release": "47ffda9",
+      "window_since": "2026-10-12T00:37:35+00:00",
+      "original_runs": 9,
+      "same_run_progress_or_terminal_proven": 9,
+      "original_attempt_preserved": 9,
+      "original_status_counts": {
+        "done": 5,
+        "running": 2,
+        "failed": 2
+      },
+      "no_new_cloud_waits": true,
+      "cloud_state": "ready",
+      "cloud_generation": 2,
+      "stock": {
+        "bad": 1999,
+        "good": 2354
+      },
+      "services_running": true,
+      "restart_count": 0,
+      "expected_service_images_match": true,
+      "queue_resume_acceptance": "passed",
+      "terminal_completion_observation": "5 done, 2 business-image failures returned queued, 2 continued second-image work at final bounded sample; this is not a claim of all 9 done",
+      "limitations": [
+        "This is scheduler and checkpoint continuity verification only, not product text or image content acceptance.",
+        "Image pipeline failure is the recorded application class; this audit does not attribute external-site versus infrastructure root cause.",
+        "After this snapshot ordinary retries or continued image work may change state."
+      ]
+    },
+    "anonymized_runs": [
+      {
+        "sample": 1,
+        "baseline_status": "waiting_cloud",
+        "baseline_attempt": 1,
+        "original_run_attempt": 1,
+        "current_job_attempts": 1,
+        "current_original_run_status": "done",
+        "current_job_status": "done",
+        "resumed_job_started_at": "2026-10-12 00:37:49.699611+00:00",
+        "original_run_finished_at": "2026-10-12 00:37:50.321635+00:00",
+        "wait_count": 1,
+        "new_nodes_after_last_wait": [],
+        "same_run_progress_or_terminal_proven": true,
+        "same_original_attempt_preserved": true,
+        "failure_class": null,
+        "failure_class_observation": null
+      },
+      {
+        "sample": 2,
+        "baseline_status": "waiting_cloud",
+        "baseline_attempt": 1,
+        "original_run_attempt": 1,
+        "current_job_attempts": 1,
+        "current_original_run_status": "done",
+        "current_job_status": "done",
+        "resumed_job_started_at": "2026-10-12 00:37:50.294350+00:00",
+        "original_run_finished_at": "2026-10-12 00:37:50.780813+00:00",
+        "wait_count": 1,
+        "new_nodes_after_last_wait": [],
+        "same_run_progress_or_terminal_proven": true,
+        "same_original_attempt_preserved": true,
+        "failure_class": null,
+        "failure_class_observation": null
+      },
+      {
+        "sample": 3,
+        "baseline_status": "waiting_cloud",
+        "baseline_attempt": 1,
+        "original_run_attempt": 1,
+        "current_job_attempts": 1,
+        "current_original_run_status": "done",
+        "current_job_status": "done",
+        "resumed_job_started_at": "2026-10-12 00:37:49.404226+00:00",
+        "original_run_finished_at": "2026-10-12 00:40:09.851286+00:00",
+        "wait_count": 1,
+        "new_nodes_after_last_wait": [
+          "visual_check",
+          "reserve_image",
+          "publish_image"
+        ],
+        "same_run_progress_or_terminal_proven": true,
+        "same_original_attempt_preserved": true,
+        "failure_class": null,
+        "failure_class_observation": null
+      },
+      {
+        "sample": 4,
+        "baseline_status": "waiting_cloud",
+        "baseline_attempt": 1,
+        "original_run_attempt": 1,
+        "current_job_attempts": 1,
+        "current_original_run_status": "running",
+        "current_job_status": "running",
+        "resumed_job_started_at": "2026-10-12 00:37:49.481491+00:00",
+        "original_run_finished_at": null,
+        "wait_count": 1,
+        "new_nodes_after_last_wait": [
+          "import_image_complete",
+          "visual_check",
+          "reserve_image",
+          "publish_image",
+          "import_image",
+          "import_image_complete"
+        ],
+        "same_run_progress_or_terminal_proven": true,
+        "same_original_attempt_preserved": true,
+        "failure_class": null,
+        "failure_class_observation": null
+      },
+      {
+        "sample": 5,
+        "baseline_status": "waiting_cloud",
+        "baseline_attempt": 1,
+        "original_run_attempt": 1,
+        "current_job_attempts": 1,
+        "current_original_run_status": "done",
+        "current_job_status": "done",
+        "resumed_job_started_at": "2026-10-12 00:37:49.862957+00:00",
+        "original_run_finished_at": "2026-10-12 00:40:47.531126+00:00",
+        "wait_count": 1,
+        "new_nodes_after_last_wait": [
+          "import_image_complete",
+          "visual_check",
+          "reserve_image",
+          "publish_image"
+        ],
+        "same_run_progress_or_terminal_proven": true,
+        "same_original_attempt_preserved": true,
+        "failure_class": null,
+        "failure_class_observation": null
+      },
+      {
+        "sample": 6,
+        "baseline_status": "waiting_cloud",
+        "baseline_attempt": 1,
+        "original_run_attempt": 1,
+        "current_job_attempts": 1,
+        "current_original_run_status": "running",
+        "current_job_status": "running",
+        "resumed_job_started_at": "2026-10-12 00:37:49.989021+00:00",
+        "original_run_finished_at": null,
+        "wait_count": 1,
+        "new_nodes_after_last_wait": [
+          "import_image_complete",
+          "visual_check",
+          "reserve_image",
+          "publish_image",
+          "import_image",
+          "import_image_complete"
+        ],
+        "same_run_progress_or_terminal_proven": true,
+        "same_original_attempt_preserved": true,
+        "failure_class": null,
+        "failure_class_observation": null
+      },
+      {
+        "sample": 7,
+        "baseline_status": "waiting_cloud",
+        "baseline_attempt": 1,
+        "original_run_attempt": 1,
+        "current_job_attempts": 1,
+        "current_original_run_status": "failed",
+        "current_job_status": "queued",
+        "resumed_job_started_at": "2026-10-12 00:37:50.632728+00:00",
+        "original_run_finished_at": "2026-10-12 00:39:01.939880+00:00",
+        "wait_count": 1,
+        "new_nodes_after_last_wait": [
+          "discover_images",
+          "classify",
+          "reference",
+          "summarize",
+          "find_images",
+          "score"
+        ],
+        "same_run_progress_or_terminal_proven": true,
+        "same_original_attempt_preserved": true,
+        "failure_class": "image_pipeline_incomplete",
+        "failure_class_observation": "2026-10-12T00:39:57.175828+00:00"
+      },
+      {
+        "sample": 8,
+        "baseline_status": "waiting_cloud",
+        "baseline_attempt": 1,
+        "original_run_attempt": 1,
+        "current_job_attempts": 1,
+        "current_original_run_status": "done",
+        "current_job_status": "done",
+        "resumed_job_started_at": "2026-10-12 00:37:50.460157+00:00",
+        "original_run_finished_at": "2026-10-12 00:40:25.035899+00:00",
+        "wait_count": 1,
+        "new_nodes_after_last_wait": [
+          "discover_images",
+          "classify",
+          "reference",
+          "summarize",
+          "find_images",
+          "score",
+          "import_image",
+          "import_image_complete",
+          "visual_check",
+          "reserve_image",
+          "publish_image"
+        ],
+        "same_run_progress_or_terminal_proven": true,
+        "same_original_attempt_preserved": true,
+        "failure_class": null,
+        "failure_class_observation": null
+      },
+      {
+        "sample": 9,
+        "baseline_status": "waiting_cloud",
+        "baseline_attempt": 1,
+        "original_run_attempt": 1,
+        "current_job_attempts": 1,
+        "current_original_run_status": "failed",
+        "current_job_status": "queued",
+        "resumed_job_started_at": "2026-10-12 00:37:50.825749+00:00",
+        "original_run_finished_at": "2026-10-12 00:38:56.929286+00:00",
+        "wait_count": 1,
+        "new_nodes_after_last_wait": [
+          "discover_images",
+          "classify",
+          "reference",
+          "summarize",
+          "find_images",
+          "score"
+        ],
+        "same_run_progress_or_terminal_proven": true,
+        "same_original_attempt_preserved": true,
+        "failure_class": "image_pipeline_incomplete",
+        "failure_class_observation": "2026-10-12T00:39:57.175828+00:00"
+      }
+    ],
+    "private_identity_matching": true,
+    "manual_retry_or_queue_writes": false
+  },
+  "production_browser": {
+    "release": "47ffda9",
+    "existing_authenticated_session": true,
+    "original_run_example": {
+      "pn": "725260-001",
+      "original_attempt": 1,
+      "displayed_status": "已完成",
+      "candidate_count": 2,
+      "source_results_visible": true,
+      "manual_and_threshold_boundaries_visible": true
+    },
+    "alias_suggestions": {
+      "source_limit_observed": 10,
+      "target_limit_observed": 10,
+      "keyboard_selection": true,
+      "same_pn_disabled": true,
+      "style": "灰白",
+      "merge_submitted": false
+    },
+    "js_errors": 0,
+    "created_tab_closed": true,
+    "user_original_tab_preserved": true,
+    "screenshots": [
+      ".tools/received-pn/release-47ffda9-screenshots/original-run-completed.png",
+      ".tools/received-pn/release-47ffda9-screenshots/merge-suggestions.png"
+    ],
+    "prior_full_ui_verification_receipt": "2026-10-12-cloud-pause-release.json"
+  },
+  "five_minute_summary": {
+    "started_at": "2026-10-12T00:38:12.587873+00:00",
+    "finished_at": "2026-10-12T00:43:16.189959+00:00",
+    "duration_seconds": 303.602086,
+    "samples": 13,
+    "all_services_running": true,
+    "research_concurrency_observed": [
+      10
+    ],
+    "cloud_states_observed": [
+      "ready"
+    ],
+    "processing_images_initial": 0,
+    "processing_images_peak": 4,
+    "processing_images_final": 3,
+    "new_runs_since_start": {
+      "created": 24,
+      "finished": 17,
+      "last_created_at": "2026-10-12 00:43:13.480480+00:00",
+      "last_finished_at": "2026-10-12 00:43:13.419994+00:00"
+    },
+    "new_run_status_counts": {
+      "failed": 17,
+      "running": 7
+    },
+    "preexisting_runs_finished_since_start": 16,
+    "alerts": [],
+    "probe_errors": []
+  },
+  "five_minute_observation": {
+    "schema_version": 1,
+    "scope": "Cloud pause and original-image recovery release observation",
+    "release": "47ffda9",
+    "logs_and_runs_since": "2026-10-12T00:37:35+00:00",
+    "planned_duration_seconds": 300,
+    "interval_seconds": 25,
+    "planned_sample_attempts": 13,
+    "read_only": true,
+    "database_writes": 0,
+    "raw_logs_saved": false,
+    "secrets_or_urls_saved": false,
+    "status": "completed",
+    "samples": [
+      {
+        "observed_at": "2026-10-12T00:38:13.616399+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 2
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 1
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 0,
+        "sample_lag_seconds": 0.877,
+        "database": {
+          "observed_at": "2026-10-12T00:38:15.957850+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 96,
+            "queued": 1323,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {},
+          "progress_since_start": {
+            "created": 0,
+            "finished": 0,
+            "last_created_at": null,
+            "last_finished_at": null
+          },
+          "node_steps_recorded_since_start": {},
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "gallery": 4,
+            "candidate": 155
+          },
+          "processing_images": 0,
+          "processing_crawl_images": 0,
+          "preexisting_runs_finished_since_start": 3,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      },
+      {
+        "observed_at": "2026-10-12T00:38:38.662214+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 2
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 1
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 25,
+        "sample_lag_seconds": 0.923,
+        "database": {
+          "observed_at": "2026-10-12T00:38:41.040293+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 96,
+            "queued": 1323,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {},
+          "progress_since_start": {
+            "created": 0,
+            "finished": 0,
+            "last_created_at": null,
+            "last_finished_at": null
+          },
+          "node_steps_recorded_since_start": {},
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "gallery": 4,
+            "candidate": 155
+          },
+          "processing_images": 0,
+          "processing_crawl_images": 0,
+          "preexisting_runs_finished_since_start": 3,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      },
+      {
+        "observed_at": "2026-10-12T00:39:03.611185+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 2
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 1,
+              "504": 0,
+              "cloud_warning_total": 1
+            },
+            "cloud_warning_breakdown": [
+              {
+                "operation": "discover_remote_images",
+                "status": 503,
+                "error": "storage_unavailable",
+                "attempt": 1,
+                "count": 1
+              }
+            ],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 7,
+              "503": 1
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 50,
+        "sample_lag_seconds": 0.872,
+        "database": {
+          "observed_at": "2026-10-12T00:39:06.009594+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 97,
+            "queued": 1322,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {},
+          "progress_since_start": {
+            "created": 0,
+            "finished": 0,
+            "last_created_at": null,
+            "last_finished_at": null
+          },
+          "node_steps_recorded_since_start": {},
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "gallery": 4,
+            "candidate": 155
+          },
+          "processing_images": 0,
+          "processing_crawl_images": 0,
+          "preexisting_runs_finished_since_start": 6,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      },
+      {
+        "observed_at": "2026-10-12T00:39:28.677442+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 2
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 1,
+              "504": 0,
+              "cloud_warning_total": 1
+            },
+            "cloud_warning_breakdown": [
+              {
+                "operation": "discover_remote_images",
+                "status": 503,
+                "error": "storage_unavailable",
+                "attempt": 1,
+                "count": 1
+              }
+            ],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 13,
+              "503": 1
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 75,
+        "sample_lag_seconds": 0.941,
+        "database": {
+          "observed_at": "2026-10-12T00:39:31.009854+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 97,
+            "queued": 1322,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {},
+          "progress_since_start": {
+            "created": 0,
+            "finished": 0,
+            "last_created_at": null,
+            "last_finished_at": null
+          },
+          "node_steps_recorded_since_start": {},
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "candidate": 155,
+            "gallery": 4,
+            "processing": 1
+          },
+          "processing_images": 1,
+          "processing_crawl_images": 1,
+          "preexisting_runs_finished_since_start": 6,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      },
+      {
+        "observed_at": "2026-10-12T00:39:54.429175+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 2
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 1,
+              "504": 0,
+              "cloud_warning_total": 1
+            },
+            "cloud_warning_breakdown": [
+              {
+                "operation": "discover_remote_images",
+                "status": 503,
+                "error": "storage_unavailable",
+                "attempt": 1,
+                "count": 1
+              }
+            ],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 13,
+              "503": 1
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 100,
+        "sample_lag_seconds": 1.69,
+        "database": {
+          "observed_at": "2026-10-12T00:39:56.681418+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 97,
+            "queued": 1322,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {},
+          "progress_since_start": {
+            "created": 0,
+            "finished": 0,
+            "last_created_at": null,
+            "last_finished_at": null
+          },
+          "node_steps_recorded_since_start": {},
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "candidate": 155,
+            "gallery": 4,
+            "processing": 1
+          },
+          "processing_images": 1,
+          "processing_crawl_images": 1,
+          "preexisting_runs_finished_since_start": 6,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      },
+      {
+        "observed_at": "2026-10-12T00:40:18.613270+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 4
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 6,
+              "504": 0,
+              "cloud_warning_total": 6
+            },
+            "cloud_warning_breakdown": [
+              {
+                "operation": "discover_remote_images",
+                "status": 503,
+                "error": "storage_unavailable",
+                "attempt": 1,
+                "count": 6
+              }
+            ],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 38,
+              "503": 6
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 125,
+        "sample_lag_seconds": 0.873,
+        "database": {
+          "observed_at": "2026-10-12T00:40:21.002795+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 100,
+            "queued": 1319,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {
+            "failed": 1,
+            "running": 2
+          },
+          "progress_since_start": {
+            "created": 3,
+            "finished": 1,
+            "last_created_at": "2026-10-12 00:40:16.829927+00:00",
+            "last_finished_at": "2026-10-12 00:40:16.772512+00:00"
+          },
+          "node_steps_recorded_since_start": {
+            "classify": 1,
+            "discover_images": 1,
+            "search": 2
+          },
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "candidate": 157,
+            "gallery": 4,
+            "processing": 2
+          },
+          "processing_images": 2,
+          "processing_crawl_images": 2,
+          "preexisting_runs_finished_since_start": 11,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      },
+      {
+        "observed_at": "2026-10-12T00:40:43.840376+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 6
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 13,
+              "504": 0,
+              "cloud_warning_total": 13
+            },
+            "cloud_warning_breakdown": [
+              {
+                "operation": "discover_remote_images",
+                "status": 503,
+                "error": "storage_unavailable",
+                "attempt": 1,
+                "count": 13
+              }
+            ],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 52,
+              "503": 13
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 150,
+        "sample_lag_seconds": 1.102,
+        "database": {
+          "observed_at": "2026-10-12T00:40:46.242167+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 102,
+            "queued": 1317,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {
+            "failed": 4,
+            "running": 4
+          },
+          "progress_since_start": {
+            "created": 8,
+            "finished": 4,
+            "last_created_at": "2026-10-12 00:40:40.855087+00:00",
+            "last_finished_at": "2026-10-12 00:40:40.796400+00:00"
+          },
+          "node_steps_recorded_since_start": {
+            "classify": 4,
+            "discover_images": 4,
+            "search": 7
+          },
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "candidate": 159,
+            "gallery": 4,
+            "processing": 4
+          },
+          "processing_images": 4,
+          "processing_crawl_images": 4,
+          "preexisting_runs_finished_since_start": 13,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      },
+      {
+        "observed_at": "2026-10-12T00:41:08.659100+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 9
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 17,
+              "504": 0,
+              "cloud_warning_total": 17
+            },
+            "cloud_warning_breakdown": [
+              {
+                "operation": "discover_remote_images",
+                "status": 503,
+                "error": "storage_unavailable",
+                "attempt": 1,
+                "count": 17
+              }
+            ],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 65,
+              "503": 17
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 175,
+        "sample_lag_seconds": 0.917,
+        "database": {
+          "observed_at": "2026-10-12T00:41:11.017402+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 103,
+            "queued": 1316,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {
+            "failed": 7,
+            "running": 5
+          },
+          "progress_since_start": {
+            "created": 12,
+            "finished": 7,
+            "last_created_at": "2026-10-12 00:40:58.587625+00:00",
+            "last_finished_at": "2026-10-12 00:40:58.524981+00:00"
+          },
+          "node_steps_recorded_since_start": {
+            "summarize": 1,
+            "find_images": 1,
+            "reference": 1,
+            "score": 1,
+            "classify": 7,
+            "discover_images": 7,
+            "search": 12
+          },
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "candidate": 162,
+            "gallery": 4,
+            "processing": 1
+          },
+          "processing_images": 1,
+          "processing_crawl_images": 1,
+          "preexisting_runs_finished_since_start": 14,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      },
+      {
+        "observed_at": "2026-10-12T00:41:33.841464+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 9
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 17,
+              "504": 0,
+              "cloud_warning_total": 17
+            },
+            "cloud_warning_breakdown": [
+              {
+                "operation": "discover_remote_images",
+                "status": 503,
+                "error": "storage_unavailable",
+                "attempt": 1,
+                "count": 17
+              }
+            ],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 67,
+              "503": 17
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 200,
+        "sample_lag_seconds": 1.102,
+        "database": {
+          "observed_at": "2026-10-12T00:41:36.145158+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 103,
+            "queued": 1316,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {
+            "failed": 9,
+            "running": 5
+          },
+          "progress_since_start": {
+            "created": 14,
+            "finished": 9,
+            "last_created_at": "2026-10-12 00:41:34.622674+00:00",
+            "last_finished_at": "2026-10-12 00:41:34.562422+00:00"
+          },
+          "node_steps_recorded_since_start": {
+            "summarize": 2,
+            "find_images": 2,
+            "reference": 2,
+            "score": 2,
+            "classify": 9,
+            "discover_images": 9,
+            "search": 13
+          },
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "candidate": 162,
+            "gallery": 4,
+            "processing": 1
+          },
+          "processing_images": 1,
+          "processing_crawl_images": 1,
+          "preexisting_runs_finished_since_start": 14,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      },
+      {
+        "observed_at": "2026-10-12T00:41:58.626820+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 10
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 21,
+              "504": 0,
+              "cloud_warning_total": 21
+            },
+            "cloud_warning_breakdown": [
+              {
+                "operation": "discover_remote_images",
+                "status": 503,
+                "error": "storage_unavailable",
+                "attempt": 1,
+                "count": 21
+              }
+            ],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 78,
+              "503": 21
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 225,
+        "sample_lag_seconds": 0.886,
+        "database": {
+          "observed_at": "2026-10-12T00:42:01.000980+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 103,
+            "queued": 1316,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {
+            "failed": 11,
+            "running": 5
+          },
+          "progress_since_start": {
+            "created": 16,
+            "finished": 11,
+            "last_created_at": "2026-10-12 00:41:45.776122+00:00",
+            "last_finished_at": "2026-10-12 00:41:45.694288+00:00"
+          },
+          "node_steps_recorded_since_start": {
+            "summarize": 3,
+            "find_images": 3,
+            "reference": 3,
+            "score": 3,
+            "classify": 10,
+            "discover_images": 11,
+            "search": 16
+          },
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "gallery": 4,
+            "candidate": 163
+          },
+          "processing_images": 0,
+          "processing_crawl_images": 0,
+          "preexisting_runs_finished_since_start": 14,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      },
+      {
+        "observed_at": "2026-10-12T00:42:23.661547+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 10
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 22,
+              "504": 0,
+              "cloud_warning_total": 22
+            },
+            "cloud_warning_breakdown": [
+              {
+                "operation": "discover_remote_images",
+                "status": 503,
+                "error": "storage_unavailable",
+                "attempt": 1,
+                "count": 22
+              }
+            ],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 83,
+              "503": 22
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 250,
+        "sample_lag_seconds": 0.961,
+        "database": {
+          "observed_at": "2026-10-12T00:42:26.027863+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 103,
+            "queued": 1316,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {
+            "failed": 12,
+            "running": 5
+          },
+          "progress_since_start": {
+            "created": 17,
+            "finished": 12,
+            "last_created_at": "2026-10-12 00:42:07.474614+00:00",
+            "last_finished_at": "2026-10-12 00:42:07.413228+00:00"
+          },
+          "node_steps_recorded_since_start": {
+            "summarize": 6,
+            "find_images": 6,
+            "reference": 6,
+            "score": 6,
+            "classify": 13,
+            "import_image": 2,
+            "discover_images": 13,
+            "search": 17
+          },
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "gallery": 4,
+            "candidate": 163
+          },
+          "processing_images": 0,
+          "processing_crawl_images": 0,
+          "preexisting_runs_finished_since_start": 14,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      },
+      {
+        "observed_at": "2026-10-12T00:42:48.656462+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 10
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 23,
+              "504": 0,
+              "cloud_warning_total": 23
+            },
+            "cloud_warning_breakdown": [
+              {
+                "operation": "discover_remote_images",
+                "status": 503,
+                "error": "storage_unavailable",
+                "attempt": 1,
+                "count": 23
+              }
+            ],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 83,
+              "503": 23
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 275,
+        "sample_lag_seconds": 0.918,
+        "database": {
+          "observed_at": "2026-10-12T00:42:51.011693+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 103,
+            "queued": 1316,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {
+            "failed": 12,
+            "running": 5
+          },
+          "progress_since_start": {
+            "created": 17,
+            "finished": 12,
+            "last_created_at": "2026-10-12 00:42:07.474614+00:00",
+            "last_finished_at": "2026-10-12 00:42:07.413228+00:00"
+          },
+          "node_steps_recorded_since_start": {
+            "summarize": 6,
+            "find_images": 6,
+            "reference": 6,
+            "score": 6,
+            "classify": 13,
+            "import_image": 2,
+            "discover_images": 14,
+            "search": 17
+          },
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "gallery": 4,
+            "candidate": 163
+          },
+          "processing_images": 0,
+          "processing_crawl_images": 0,
+          "preexisting_runs_finished_since_start": 14,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      },
+      {
+        "observed_at": "2026-10-12T00:43:13.851122+00:00",
+        "services": {
+          "it-shop-next-backend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:38.974692881Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {}
+          },
+          "it-shop-next-worker": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.27274239Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 0,
+              "504": 0,
+              "cloud_warning_total": 0
+            },
+            "cloud_warning_breakdown": [],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 13
+            }
+          },
+          "it-shop-next-frontend": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.271685584Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy",
+            "expected_release_matches": true,
+            "image": "it-shop-next-frontend:47ffda9"
+          },
+          "it-shop-next-agent": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-12T00:37:45.270519247Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": null,
+            "expected_release_matches": true,
+            "image": "it-shop-next-backend:47ffda9",
+            "runtime_ai_paused": false,
+            "runtime_ai_pause_config_valid": true,
+            "cloud_counts": {
+              "403": 0,
+              "429": 0,
+              "429_busy": 0,
+              "503": 25,
+              "504": 0,
+              "cloud_warning_total": 25
+            },
+            "cloud_warning_breakdown": [
+              {
+                "operation": "discover_remote_images",
+                "status": 503,
+                "error": "storage_unavailable",
+                "attempt": 1,
+                "count": 25
+              }
+            ],
+            "explicit_debt_line_count": 0,
+            "traceback_count": 0,
+            "unscoped_http_status_counts": {
+              "200": 114,
+              "503": 25
+            }
+          },
+          "it-shop-next-db": {
+            "present": true,
+            "status": "running",
+            "running": true,
+            "restarting": false,
+            "restart_count": 0,
+            "oom_killed": false,
+            "started_at": "2026-10-11T17:26:05.204819827Z",
+            "finished_at": null,
+            "exit_code": null,
+            "health": "healthy"
+          }
+        },
+        "diagnostic_errors": [],
+        "scheduled_elapsed_seconds": 300,
+        "sample_lag_seconds": 1.109,
+        "database": {
+          "observed_at": "2026-10-12T00:43:16.252156+00:00",
+          "transaction_read_only": "on",
+          "research_job_status_counts": {
+            "cancelled": 179,
+            "done": 105,
+            "queued": 1314,
+            "running": 10
+          },
+          "research_running": 10,
+          "run_status_counts_since_start": {
+            "failed": 17,
+            "running": 7
+          },
+          "progress_since_start": {
+            "created": 24,
+            "finished": 17,
+            "last_created_at": "2026-10-12 00:43:13.480480+00:00",
+            "last_finished_at": "2026-10-12 00:43:13.419994+00:00"
+          },
+          "node_steps_recorded_since_start": {
+            "find_images": 7,
+            "reference": 7,
+            "score": 7,
+            "classify": 18,
+            "import_image": 2,
+            "discover_images": 19,
+            "search": 23,
+            "import_image_complete": 2,
+            "reserve_image": 1,
+            "visual_check": 1,
+            "summarize": 7
+          },
+          "global_inventory": {
+            "bad": 1999,
+            "good": 2354
+          },
+          "cloud_service": {
+            "state": "ready",
+            "reason_code": null,
+            "paused_at": "2026-10-12 00:26:30.223081+00:00",
+            "next_probe_at": null,
+            "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+            "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+          },
+          "image_recovery_status_counts": {
+            "recovered": 8
+          },
+          "image_status_counts": {
+            "candidate": 166,
+            "gallery": 4,
+            "processing": 3
+          },
+          "processing_images": 3,
+          "processing_crawl_images": 3,
+          "preexisting_runs_finished_since_start": 16,
+          "migration_head": "0015_ai_image_recovery"
+        },
+        "alerts": []
+      }
+    ],
+    "probe_errors": [],
+    "alerts": [],
+    "limitations": [
+      "Snapshots cannot prove every instantaneous running count.",
+      "Cloud warnings are cumulative response attempts, not unique failed jobs.",
+      "503/storage_unavailable alone does not prove external-site versus infrastructure root cause.",
+      "Absence of an explicit debt message does not certify account balance; inspect cloud 403 separately.",
+      "Run progress does not audit generated descriptions, source identity or published images.",
+      "No failure root cause is inferred solely from failed run status or HTTP status.",
+      "Runs created before the marker may resume in this release; their completions are counted separately.",
+      "Recovery/processing counts are global snapshots, not proof that every original image recovered.",
+      "Sampling does not invoke a cloud probe, mutate the gate, start workers or retry tasks.",
+      "Unscoped HTTP status counts may include model providers and must not be treated as FC-only."
+    ],
+    "observation_started_at": "2026-10-12T00:38:12.587873+00:00",
+    "sample_attempts": 13,
+    "frozen": true,
+    "observation_finished_at": "2026-10-12T00:43:16.189959+00:00",
+    "actual_duration_seconds": 303.606,
+    "summary": {
+      "sample_count": 13,
+      "research_running_min": 10,
+      "research_running_max": 10,
+      "new_runs_during_observation": 24,
+      "finished_runs_during_observation": 17,
+      "final_progress_since_start": {
+        "created": 24,
+        "finished": 17,
+        "last_created_at": "2026-10-12 00:43:13.480480+00:00",
+        "last_finished_at": "2026-10-12 00:43:13.419994+00:00"
+      },
+      "final_run_statuses": {
+        "failed": 17,
+        "running": 7
+      },
+      "final_inventory": {
+        "bad": 1999,
+        "good": 2354
+      },
+      "final_cloud_service": {
+        "state": "ready",
+        "reason_code": null,
+        "paused_at": "2026-10-12 00:26:30.223081+00:00",
+        "next_probe_at": null,
+        "last_probe_at": "2026-10-12 00:27:30.395910+00:00",
+        "recovered_at": "2026-10-12 00:27:30.631384+00:00"
+      },
+      "cloud_paused_sample_count": 0,
+      "final_image_recovery_status_counts": {
+        "recovered": 8
+      },
+      "processing_images_initial": 0,
+      "processing_images_final": 3,
+      "processing_images_max": 4,
+      "processing_crawl_images_final": 3,
+      "preexisting_runs_finished_since_start": 16,
+      "probe_error_count": 0,
+      "alert_sample_count": 0
+    }
+  },
+  "limitations": [
+    "真实暂时不可用已触发自动等待和探测恢复；欠费分支用离线注入测试，没有人为制造生产欠费。",
+    "原九项验证的是同run和attempt续跑，不代表九项全部完成或内容质量全部验收；最终抽样5完成、2运行、2图片流程失败。",
+    "新运行与恢复的旧运行分别统计，失败不计成功；503状态本身不能确定源站或云平台根因。",
+    "本次发布无数据库迁移；备份是backend在线期间的事务一致快照，pg_restore列表检查不是完整还原演练。",
+    "本次没有新上传真实照片或提交真实PN合并；此前完整上传验收、故障注入和PR31 UI证据分别保留。",
+    "后台仍在处理历史队列，processing图像可能随正常任务产生；未承诺全部PN已完成文字或图片补全。"
+  ]
+}
