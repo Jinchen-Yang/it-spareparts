@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Descriptions, Form, Input, Modal, Radio, Space, Spin, Tabs, Typography } from "antd";
 import { ArrowLeftOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { getPn, updatePn, ApiError, type Grade, type Pn, type PnUpdate } from "../api";
+import { getPn, updatePn, ApiError, type Grade, type Pn, type PnUpdate, type Sku } from "../api";
 import { getCatalogAudit, type CatalogAudit } from "../api/catalogTasks";
 import PnStatus from "../components/PnStatus";
 import RequestError from "../components/RequestError";
@@ -15,6 +15,8 @@ import ImageBundleDownload from "../components/ImageBundleDownload";
 import PnAiPanel from "../components/PnAiPanel";
 import StockPanel from "../components/StockPanel";
 import PriceReference from "../components/PriceReference";
+import { useQuery } from "@tanstack/react-query";
+import { mergeProductSnapshot, productOptions, rememberProduct, rememberStock, usePageCache } from "../cache/PageCache";
 
 interface EditValues {
   brand: string;
@@ -44,16 +46,22 @@ function editValues(pn: Pn): EditValues {
   };
 }
 
-export default function ProductDetailPage({ mobile = false }: { mobile?: boolean }) {
+export default function ProductDetailPage(props: { mobile?: boolean }) {
+  const { id } = useParams();
+  return <ProductDetailContent key={id} {...props} />;
+}
+
+function ProductDetailContent({ mobile = false }: { mobile?: boolean }) {
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const canonicalQuery = useRef(params.toString()); canonicalQuery.current = params.toString();
   const grade: Grade = params.get("grade") === "bad" ? "bad" : "good";
-  const [pn, setPn] = useState<Pn | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [attempt, setAttempt] = useState(0);
+  const cache = usePageCache();
+  const detail = useQuery(productOptions(id), cache);
+  const [pn, setPn] = useState<Pn | null>(() => detail.data?.id === id ? detail.data : null);
+  const loading = !pn && detail.isPending;
+  const error = detail.error?.message;
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -65,11 +73,13 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
   const [form] = Form.useForm<EditValues>();
   const updateAiResult = useCallback((updated: Pn) => {
     if (editing || saving || updated.id !== id) return false;
-    setPn((current) => current?.id === updated.id ? updated : current);
+    rememberProduct(cache, updated);
+    setPn((current) => current?.id === updated.id ? mergeProductSnapshot(current, updated) : current);
     return true;
-  }, [editing, saving, id]);
+  }, [editing, saving, id, cache]);
   const updateGallery = useCallback((updated: Pn) => {
-    setPn((current) => current?.id === updated.id ? {
+    cache.setQueryData<Pn>(["pn", updated.id], (current) => current && updated.gallery_revision >= current.gallery_revision ? { ...current, images: updated.images, candidates: updated.candidates, main_image: updated.main_image, has_image: updated.has_image, gallery_revision: updated.gallery_revision } : current);
+    setPn((current) => current?.id === updated.id && updated.gallery_revision >= current.gallery_revision ? {
       ...current,
       images: updated.images,
       candidates: updated.candidates,
@@ -77,27 +87,36 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
       has_image: updated.has_image,
       gallery_revision: updated.gallery_revision,
     } : current);
-  }, []);
+  }, [cache]);
+
+  const updateStock = useCallback((updated: Sku) => {
+    rememberStock(cache, updated);
+    setPn((current) => current?.id === updated.pn_id ? { ...current, skus: current.skus.map((sku) =>
+      sku.id === updated.id && updated.stock_revision >= sku.stock_revision ? { ...sku, qty_on_hand: updated.qty_on_hand, stock_revision: updated.stock_revision } : sku) } : current);
+  }, [cache]);
+  const reloadStock = useCallback(async (signal?: AbortSignal) => {
+    const updated = await getPn(id, signal);
+    if (!signal?.aborted) updated.skus.forEach(updateStock);
+  }, [id, updateStock]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-    setPn(null);
-    setSaved(false); setConflict(null); setAudit(null); setEditing(false);
-    getPn(id, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) return;
-        if (result.id !== id) {
-          navigate(`${mobile ? "/m" : ""}/pn/${encodeURIComponent(result.id)}${canonicalQuery.current ? `?${canonicalQuery.current}` : ""}`, { replace: true });
-          return;
-        }
-        setPn(result);
-      })
-      .catch((reason: unknown) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "商品详情加载失败"); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [id, attempt, mobile, navigate]);
+    const result = cache.getQueryData<Pn>(["pn", id]) || detail.data;
+    if (!result) return;
+    if (result.id !== id) {
+      if (!editing && !saving) navigate(`${mobile ? "/m" : ""}/pn/${encodeURIComponent(result.id)}${canonicalQuery.current ? `?${canonicalQuery.current}` : ""}`, { replace: true });
+      return;
+    }
+    setPn((current) => {
+      if (!current) return result;
+      const skus = current.skus.map((sku) => {
+        const fresh = result.skus.find((value) => value.id === sku.id);
+        return fresh && fresh.stock_revision >= sku.stock_revision ? { ...sku, qty_on_hand: fresh.qty_on_hand, stock_revision: fresh.stock_revision } : sku;
+      });
+      // 后台刷新只推进库存；表单所见资料和CAS基线在人工结束编辑前冻结。
+      if (editing || saving) return { ...current, skus };
+      return mergeProductSnapshot(current, result);
+    });
+  }, [detail.data, editing, saving, id, mobile, navigate, cache]);
 
   function draftChanges(values: EditValues): PnUpdate | null {
     if (!pn) return null;
@@ -135,7 +154,8 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
       attemptedPatch = changes;
       const updated = await updatePn(pn.id, { ...changes, expected_catalog_revision: pn.catalog_revision ?? 0 });
       if (currentId.current !== pn.id) return;
-      setPn(updated);
+      rememberProduct(cache, updated);
+      setPn((current) => mergeProductSnapshot(current, updated));
       setEditing(false);
       form.resetFields();
       setSaved(true);
@@ -174,7 +194,8 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
     <section aria-labelledby="product-detail-heading">
       <Link to={mobile ? `/m/pn?grade=${grade}` : "/pn"} className="back-link"><ArrowLeftOutlined aria-hidden="true" /> 商品列表</Link>
       {loading && <div className="loading-panel" role="status"><Spin /><span>正在加载商品…</span></div>}
-      {error && <RequestError message={error} retry={() => setAttempt((value) => value + 1)} />}
+      {error && <RequestError message={error} retry={() => void detail.refetch()} />}
+      {pn && detail.isFetching && <Typography.Text type="secondary" role="status">正在更新库存与商品资料…</Typography.Text>}
       {pn && pn.catalog_active === false && <>
         <h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1>
         <Alert type="info" showIcon message="此编号作为下单 PN 使用" description="对应实物已按实收 PN 归档。请查看关联的实收商品及其库存。" />
@@ -184,7 +205,7 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
         <>
           <div className="page-header">
             <div><h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1><p className="sub">{pn.brand || "品牌待填"}{pn.category_major ? ` · ${categoryLabel(pn.category_major)}` : ""}{pn.category_minor ? ` / ${categoryLabel(pn.category_minor)}` : ""}</p></div>
-            <Space wrap><PnStatus status={pn.fill_status} />{!mobile && <Link to={`/aliases?source=${encodeURIComponent(pn.id)}`}>合并 PN 别名</Link>}<Button type="primary" icon={<EditOutlined aria-hidden="true" />} onClick={() => { setSaveError(null); setConflict(null); setEditing(true); }}>编辑商品资料</Button></Space>
+            <Space wrap><PnStatus status={pn.fill_status} />{!mobile && <Link to={`/aliases?source=${encodeURIComponent(pn.id)}`}>合并 PN 别名</Link>}<Button type="primary" icon={<EditOutlined aria-hidden="true" />} onClick={() => { setSaveError(null); setConflict(null); form.setFieldsValue(editValues(pn)); setEditing(true); }}>编辑商品资料</Button></Space>
           </div>
           {pn.catalog_completeness && <Alert type={pn.catalog_completeness.complete ? "success" : "info"} className="form-alert" showIcon message={pn.catalog_completeness.complete ? "商品资料完整" : `资料待完善：${[...pn.catalog_completeness.missing_fields, ...pn.catalog_completeness.conflicts].map((item) => item.label).join("、")}`} description={<Link to="/catalog-tasks">查看共享资料待办与负责人</Link>} />}
           <Button onClick={() => void readAudit()}>查看人工修改记录</Button>
@@ -220,7 +241,7 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
               return <Card key={grade} title={grade === "good" ? "好件" : "坏件"} extra={<span>在库 <strong>{sku?.qty_on_hand ?? 0}</strong> 件</span>}>
                 <Typography.Title level={2} className="section-title">{sku?.title || "标题待填"}</Typography.Title>
                 <Typography.Paragraph className="description-text" type={sku?.description ? undefined : "secondary"}>{sku?.description || "暂无描述，可编辑补充。"}</Typography.Paragraph>
-                {!mobile && sku && <StockPanel key={sku.id} sku={sku} onChanged={(updated) => setPn((current) => current?.id === updated.pn_id ? { ...current, skus: current.skus.map((value) => value.id === updated.id ? { ...value, qty_on_hand: updated.qty_on_hand, stock_revision: updated.stock_revision } : value) } : current)} onReload={async (signal) => { const updated = await getPn(pn.id, signal); if (!signal?.aborted) setPn((current) => current?.id === updated.id ? { ...current, skus: current.skus.map((value) => { const stock = updated.skus.find((item) => item.id === value.id); return stock ? { ...value, qty_on_hand: stock.qty_on_hand, stock_revision: stock.stock_revision } : value; }) } : current); }} />}
+                {!mobile && sku && <StockPanel key={sku.id} sku={sku} onChanged={updateStock} onReload={reloadStock} />}
               </Card>;
             })}
           </div>

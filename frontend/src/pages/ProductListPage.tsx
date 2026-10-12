@@ -10,6 +10,8 @@ import RequestError from "../components/RequestError";
 import ImageThumbnail from "../components/ImageThumbnail";
 import PnDropUpload, { type UploadActions } from "../components/PnDropUpload";
 import { UploadBoundary, useUploads } from "../uploads/GlobalUploadProvider";
+import { useQuery } from "@tanstack/react-query";
+import { mergeProductSnapshot, prefetchProduct, rememberProduct, usePageCache } from "../cache/PageCache";
 
 type Filters = { q?: string; category?: string; fill_status?: FillStatus; missing_image?: boolean };
 
@@ -22,10 +24,21 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
   const productPath = mobile ? "/m/pn" : "/pn";
   const [form] = Form.useForm<Filters>();
   const [createForm] = Form.useForm<{ pn_display: string }>();
-  const [data, setData] = useState<PageResult<Pn> | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
+  const query = useMemo<PnQuery>(() => {
+    const status = params.get("fill_status");
+    return {
+      q: params.get("q") || undefined,
+      category: params.get("category") || undefined,
+      fill_status: status && Object.keys(fillStatusLabels).includes(status) ? status as FillStatus : undefined,
+      missing_image: params.get("missing_image") === "true" ? true : undefined,
+      page: Math.max(1, Number.parseInt(params.get("page") || "1", 10) || 1),
+      page_size: 20,
+    };
+  }, [params]);
+  const cache = usePageCache();
+  const listing = useQuery({ queryKey: ["products", query], queryFn: ({ signal }) => listPn(query, signal), refetchOnMount: "always", refetchInterval: 15_000 }, cache);
+  const data = listing.data, loading = listing.isPending;
+  const error = listing.error?.message;
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -40,8 +53,8 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
   };
 
   useEffect(() => uploadQueue?.subscribeRegistered((pn, result) => {
-    setData((previous) => previous && ({ ...previous, items: previous.items.map((item) => item.id === pn.id ? { ...item, has_image: true, main_image: item.main_image || result.image } : item) }));
-  }), [uploadQueue]);
+    cache.setQueriesData<PageResult<Pn>>({ queryKey: ["products"] }, (previous) => previous && ({ ...previous, items: previous.items.map((item) => item.id === pn.id ? { ...item, has_image: true, main_image: item.main_image || result.image } : item) }));
+  }), [uploadQueue, cache]);
 
   useEffect(() => {
     setThumbnailWaiting(false);
@@ -58,7 +71,7 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
           const pn = await getPn(id, controller.signal);
           if (!controller.signal.aborted) {
             uploadQueue?.refreshImages(id, pn.images || []);
-            setData((previous) => previous && ({ ...previous, items: previous.items.map((item) => item.id === id ? pn : item) }));
+            cache.setQueriesData<PageResult<Pn>>({ queryKey: ["products"] }, (previous) => previous && ({ ...previous, items: previous.items.map((item) => item.id === id ? mergeProductSnapshot(item, pn) : item) }));
           }
         } catch { /* 原图已成功归档，查询暂时失败时等待缩略图，不重新读取原图。 */ }
       }
@@ -69,36 +82,13 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
     }
     timer = setTimeout(() => void refresh(), 3_000);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [pendingThumbnails, thumbnailAttempt, uploadQueue]);
-
-  const query = useMemo<PnQuery>(() => {
-    const status = params.get("fill_status");
-    return {
-      q: params.get("q") || undefined,
-      category: params.get("category") || undefined,
-      fill_status: status && Object.keys(fillStatusLabels).includes(status) ? status as FillStatus : undefined,
-      missing_image: params.get("missing_image") === "true" ? true : undefined,
-      page: Math.max(1, Number.parseInt(params.get("page") || "1", 10) || 1),
-      page_size: 20,
-    };
-  }, [params]);
+  }, [pendingThumbnails, thumbnailAttempt, uploadQueue, cache]);
 
   useEffect(() => {
     const currentQuery = form.getFieldValue("q") as string | undefined;
     form.setFieldsValue({ q: currentQuery?.trim() === (query.q || "") ? currentQuery : query.q || "", category: query.category || "", fill_status: query.fill_status, missing_image: !!query.missing_image });
   }, [form, query.q, query.category, query.fill_status, query.missing_image]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-    setData(null);
-    listPn(query, controller.signal)
-      .then((result) => { if (!controller.signal.aborted) setData(result); })
-      .catch((reason: unknown) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "商品列表加载失败"); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [query, attempt]);
 
   function search(values: Filters) {
     const next = new URLSearchParams();
@@ -115,6 +105,7 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
     setCreateError(null);
     try {
       const pn = await createPn(values.pn_display.trim());
+      rememberProduct(cache, pn);
       setCreating(false);
       createForm.resetFields();
       navigate(`${productPath}/${pn.id}${mobile ? `?grade=${grade}` : ""}`);
@@ -146,7 +137,8 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
       </Card>
       <div className="pn-upload-guidance"><span>JPEG、PNG、WebP · 单张不超过 20 MB · 每次最多 10 张，可分次追加</span>{!mobile && <Link to="/upload">混合文件按名称归类</Link>}</div>
       {thumbnailWaiting && <Alert className="form-alert" type="info" showIcon message="图片已经归档，部分缩略图仍在处理中。" action={<Button size="small" onClick={() => setThumbnailAttempt((value) => value + 1)}>刷新缩略图状态</Button>} />}
-      {error && <RequestError message={error} retry={() => setAttempt((value) => value + 1)} />}
+      {error && <RequestError message={error} retry={() => void listing.refetch()} />}
+      {!!data && listing.isFetching && <Typography.Text type="secondary" role="status">正在更新库存与商品资料…</Typography.Text>}
       <div aria-busy={loading} className="product-results">
         {loading && <div className="loading-panel" role="status"><Spin /><span>正在加载商品…</span></div>}
         {!loading && data && (
@@ -161,7 +153,7 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
                   {data.items.map((pn) => (
                     <PnDropUpload key={pn.id} pn={pn} enabled={pn.catalog_active !== false} mobile={mobile} items={uploads.filter((item) => item.pn?.id === pn.id).slice(-10)} actions={uploadActions} add={(target, files) => uploadQueue?.add(target, files)}>
                       <div className="product-row">
-                        <div className="product-identity"><div className="product-thumbnail"><ImageThumbnail image={pn.main_image} alt={`${pn.pn_display} 通用主图`} emptyLabel={pn.has_image ? "暂无通用图" : "暂无图片"} /></div><div className="product-identity-text"><Link to={`${productPath}/${pn.id}${mobile ? `?grade=${grade}` : ""}`} className="pn-text" aria-label={`查看 ${pn.pn_display}`} draggable={false}><strong>{pn.pn_display}</strong></Link><span className="product-summary">{pn.display_summary || pn.summary || "描述待补充"}</span><span>{[pn.brand || "品牌待填", shortSpecs(pn.specs)].filter(Boolean).join(" · ")}</span>{!!pn.ordered_pns?.length && <span className="product-ordered-pns">下单 PN：{pn.ordered_pns.join("、")}</span>}{!!pn.matched_ordered_pns?.length && <span>匹配下单 PN：{pn.matched_ordered_pns.join("、")}</span>}</div></div>
+                        <div className="product-identity"><div className="product-thumbnail"><ImageThumbnail image={pn.main_image} alt={`${pn.pn_display} 通用主图`} emptyLabel={pn.has_image ? "暂无通用图" : "暂无图片"} /></div><div className="product-identity-text"><Link to={`${productPath}/${pn.id}${mobile ? `?grade=${grade}` : ""}`} className="pn-text" onMouseEnter={() => prefetchProduct(cache, pn.id)} onFocus={() => prefetchProduct(cache, pn.id)} aria-label={`查看 ${pn.pn_display}`} draggable={false}><strong>{pn.pn_display}</strong></Link><span className="product-summary">{pn.display_summary || pn.summary || "描述待补充"}</span><span>{[pn.brand || "品牌待填", shortSpecs(pn.specs)].filter(Boolean).join(" · ")}</span>{!!pn.ordered_pns?.length && <span className="product-ordered-pns">下单 PN：{pn.ordered_pns.join("、")}</span>}{!!pn.matched_ordered_pns?.length && <span>匹配下单 PN：{pn.matched_ordered_pns.join("、")}</span>}</div></div>
                         <span className="product-category">{[pn.category_major, pn.category_minor].map(categoryLabel).filter(Boolean).join(" / ") || "品类待填"}</span>
                         <div className="product-tags"><PnStatus status={pn.fill_status} />{!pn.has_image && <Tag>缺图</Tag>}</div>
                         {(!mobile || grade === "good") && <div className="product-quantity"><span className="mobile-label">好件库存</span><strong>{pn.skus.find((sku) => sku.grade === "good")?.qty_on_hand ?? 0}</strong></div>}

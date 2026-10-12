@@ -1,7 +1,20 @@
 let csrfToken: string | null = null;
+let sessionGeneration = 0;
 let unauthorizedHandler: (() => void) | null = null;
+export interface ApiMutation { path: string; method: string }
+const mutationListeners = new Set<(event: ApiMutation) => void>();
+const expiredListeners = new Set<() => void>();
+export function onApiSessionExpired(listener: () => void) {
+  expiredListeners.add(listener);
+  return () => { expiredListeners.delete(listener); };
+}
+export function onApiMutation(listener: (event: ApiMutation) => void) {
+  mutationListeners.add(listener);
+  return () => { mutationListeners.delete(listener); };
+}
 
 export function setCsrfToken(token: string | null) {
+  if (csrfToken !== token) sessionGeneration += 1;
   csrfToken = token;
 }
 
@@ -57,6 +70,7 @@ export async function request<T>(
   path: string,
   options: { method?: string; body?: unknown; rawBody?: Blob; responseType?: "json" | "blob"; headers?: HeadersInit; signal?: AbortSignal; publicRequest?: boolean; timeoutMs?: number } = {},
 ): Promise<T> {
+  const requestGeneration = sessionGeneration;
   const method = options.method ?? "GET";
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
@@ -77,6 +91,11 @@ export async function request<T>(
     controller.abort();
   }, options.timeoutMs ?? 15_000);
 
+  const assertCurrent = () => {
+    if (controller.signal.aborted || (!options.publicRequest && requestGeneration !== sessionGeneration)) {
+      throw new DOMException("请求已取消或登录账号已变化", "AbortError");
+    }
+  };
   try {
     const response = await fetch(path, {
       method,
@@ -86,20 +105,27 @@ export async function request<T>(
       body: options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
       signal: controller.signal,
     });
+    assertCurrent();
     if (!response.ok) {
       const payload: unknown = await response.json().catch(() => null);
+      assertCurrent();
       if (response.status === 401 && !options.publicRequest) {
         setCsrfToken(null);
+        for (const listener of expiredListeners) listener();
         unauthorizedHandler?.();
       }
       throw new ApiError(response.status, errorMessage(payload, response.status), errorDetail(payload, response.status));
     }
+    if (!["GET", "HEAD"].includes(method)) {
+      for (const listener of mutationListeners) listener({ path: path.split("?")[0], method });
+    }
     if (response.status === 204) return undefined as T;
-    if (options.responseType === "blob") return await response.blob() as T;
-    return await response.json() as T;
+    const result = options.responseType === "blob" ? await response.blob() : await response.json();
+    assertCurrent();
+    return result as T;
   } catch (error) {
     if (error instanceof ApiError) throw error;
-    if (options.signal?.aborted) throw error;
+    if (options.signal?.aborted || (error instanceof DOMException && error.name === "AbortError" && !timedOut)) throw error;
     if (timedOut) throw new ApiError(0, "请求超时，请重试");
     throw new ApiError(0, "连接失败，请检查网络后重试");
   } finally {

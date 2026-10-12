@@ -1,0 +1,268 @@
+{
+  "recorded_on": "2026-10-12",
+  "release": "ae658b2",
+  "application_source_sha": "ae658b2bb4e0ad22d66ada3b2d2c3e0997c36876",
+  "tool_source_sha": "233ba1ccbced603010c7d894c77c92ca4d95e94b",
+  "merge_sha": "18f766b04a10fc1702c2de22c8aae6b72a521b91",
+  "pull_request": "https://github.com/Jinchen-Yang/spareparts-shop/pull/37",
+  "ci": {
+    "run_url": "https://github.com/Jinchen-Yang/spareparts-shop/actions/runs/38210375800",
+    "source_sha": "233ba1ccbced603010c7d894c77c92ca4d95e94b",
+    "conclusion": "success",
+    "backend_tests": 1632,
+    "frontend_tests": 299
+  },
+  "started_at_utc": "2026-10-12T06:15:48.522179+00:00",
+  "completed_at_utc": "2026-10-12T06:17:34.995167+00:00",
+  "head": "0019_catalog_tasks",
+  "image_ids": {
+    "backend": "sha256:7800c11ddb30d911a682415a6c47a6cdff3730addb8c2e40a9788c7c20a5b821",
+    "frontend": "sha256:6957db6d1de9d269029421d1969f2deae1bb7a13a8b345ad99a1fb302f3cd3d0"
+  },
+  "cutover_backup": {
+    "at": "2026-10-12T06:17:09.609417+00:00",
+    "phase": "cutover_backup",
+    "backup": "/root/IT-shop/private/mobile-release-c7955c44-f05c-43ac-a816-64528cc20d26/cutover",
+    "before": {
+      "captured_at": "2026-10-12T06:17:06.765868+00:00",
+      "head": "0019_catalog_tasks",
+      "stock": {
+        "bad": 1999,
+        "good": 2354
+      },
+      "active_pns": 1429,
+      "running_jobs": 0,
+      "images_by_status": {
+        "gallery": 159,
+        "candidate": 641
+      }
+    },
+    "shop_writers_drained": true,
+    "nocodb_bridge_stopped": true,
+    "checked_bridge_containers": 0,
+    "bytes": 7700963,
+    "sha256": "510abd7b071128c34fc90affe3035572f34094f0fb4e41fd9ef45bbe14d873e3",
+    "restore_list_valid": true,
+    "compressed_data_read_valid": true,
+    "live_consistent_snapshot": true,
+    "full_site_write_pause": false
+  },
+  "nocodb_backup": {
+    "directory": "/root/IT-shop/private/nocodb-production-7c7c231ab27141488efa2ef69c3c3544/before-cutover-1167ea6aa40848409077a01b7bddf304",
+    "databases": {
+      "shop_nocodb_meta": {
+        "bytes": 489495,
+        "sha256": "14b1a7f7bf1393d08a4258042afb2c7dc98cc0ab164038f788d0e9dfb53b2b0e",
+        "restore_list_valid": true,
+        "full_compressed_data_read": true
+      },
+      "shop_nocodb_projection": {
+        "bytes": 314169,
+        "sha256": "f639732c8f4194fd27e73bb911ddecdfa5c6683a9e176657a28102a19d8bb0fb",
+        "restore_list_valid": true,
+        "full_compressed_data_read": true
+      },
+      "file_volume": {
+        "bytes": 10240,
+        "sha256": "b9c455d30e13b0058c0c5a5d87ede38f63803dbfe40305b2bddd5d7ae3c56164",
+        "tar_list_valid": true
+      }
+    },
+    "configuration_private": true,
+    "bridge_stopped": true
+  },
+  "native_configuration": {
+    "bootstrap_tool_sha256": "17c77d64fec0f5bf6739b9d2b82a588518b11a6b2fc4c477bbd5619f7935fed8",
+    "bootstrap_tool_path": "/root/IT-shop/private/nocodb-production-7c7c231ab27141488efa2ef69c3c3544/native-bootstrap-17c77d64fec0.py",
+    "native_receipt": {
+      "base_id": "pd9mmnjefgcb8wa",
+      "tables": {
+        "sheet_3d7a5737a9ee5385b8d715c0a5ec8dc9": "m1e9qv1f4xc3btp",
+        "sheet_e913f7c992ee55af88858c3620c2a7a1": "mqxn6vdlr8ynv43",
+        "pn_stock": "ms0jdw380fbijnc"
+      },
+      "native_rollups": [
+        "备件明细·好件",
+        "备件明细·坏件"
+      ],
+      "url": "/nc/pd9mmnjefgcb8wa/ms0jdw380fbijnc"
+    }
+  },
+  "reconciliation": {
+    "at": "2026-10-12T06:17:34.994852+00:00",
+    "phase": "verify",
+    "after": {
+      "captured_at": "2026-10-12T06:17:34.316474+00:00",
+      "head": "0019_catalog_tasks",
+      "stock": {
+        "bad": 1999,
+        "good": 2354
+      },
+      "active_pns": 1429,
+      "running_jobs": 0,
+      "images_by_status": {
+        "gallery": 159,
+        "candidate": 641
+      }
+    },
+    "accounting_passed": true,
+    "new_stock_transactions": 0,
+    "stock_mismatches": 0,
+    "historical_ledger_changes": 0,
+    "historical_ledger_missing": 0,
+    "original_archive_changes": 0,
+    "added_images": 1,
+    "changed_images": 0,
+    "removed_image_records": 0,
+    "removed_published_images": 0,
+    "original_image_content_changes": 0,
+    "import_row_changes": 0,
+    "concurrent_business_writes_possible": true,
+    "manual_content_review_pending": true
+  },
+  "readonly_followup": {
+    "captured_at": "2026-10-12T07:06:46.518233+00:00",
+    "containers": [
+      {
+        "name": "it-shop-next-backend",
+        "image": "it-shop-next-backend:ae658b2",
+        "image_id": "sha256:7800c11ddb30d911a682415a6c47a6cdff3730addb8c2e40a9788c7c20a5b821",
+        "state": "running",
+        "started_at": "2026-10-12T06:17:10.506349559Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-next-frontend",
+        "image": "it-shop-next-frontend:ae658b2",
+        "image_id": "sha256:6957db6d1de9d269029421d1969f2deae1bb7a13a8b345ad99a1fb302f3cd3d0",
+        "state": "running",
+        "started_at": "2026-10-12T06:17:19.625870406Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-next-db",
+        "image": "postgres:15",
+        "image_id": "sha256:c2ca90969ca293925ab474466e837689cc712321afdd9e4640bd0cf942fdca3a",
+        "state": "running",
+        "started_at": "2026-10-11T17:26:05.204819827Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-next-worker",
+        "image": "it-shop-next-backend:ae658b2",
+        "image_id": "sha256:7800c11ddb30d911a682415a6c47a6cdff3730addb8c2e40a9788c7c20a5b821",
+        "state": "running",
+        "started_at": "2026-10-12T06:17:33.314802072Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-next-agent",
+        "image": "it-shop-next-backend:ae658b2",
+        "image_id": "sha256:7800c11ddb30d911a682415a6c47a6cdff3730addb8c2e40a9788c7c20a5b821",
+        "state": "running",
+        "started_at": "2026-10-12T06:17:33.313006905Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-nocodb-nocodb-1",
+        "image": "nocodb/nocodb:2026.09.1@sha256:27d2fd14670db892ac721849d4f071edce47e386a1e74c921a0162644b9c213d",
+        "image_id": "sha256:27d2fd14670db892ac721849d4f071edce47e386a1e74c921a0162644b9c213d",
+        "state": "running",
+        "started_at": "2026-10-12T05:57:22.305314833Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-nocodb-nocodb-db-1",
+        "image": "postgres:15",
+        "image_id": "sha256:c2ca90969ca293925ab474466e837689cc712321afdd9e4640bd0cf942fdca3a",
+        "state": "running",
+        "started_at": "2026-10-12T05:26:34.174558925Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-nocodb-nocodb-bridge-1",
+        "image": "it-shop-next-backend:ae658b2",
+        "image_id": "sha256:7800c11ddb30d911a682415a6c47a6cdff3730addb8c2e40a9788c7c20a5b821",
+        "state": "running",
+        "started_at": "2026-10-12T06:20:09.060351294Z",
+        "restarts": 0,
+        "oom_killed": false
+      }
+    ],
+    "core": {
+      "captured_at": "2026-10-12T07:06:45.753195+00:00",
+      "head": "0019_catalog_tasks",
+      "stock": {
+        "bad": 1999,
+        "good": 2354
+      },
+      "active_pns": 1429,
+      "archive_rows": 4359,
+      "shared_photos": 2,
+      "jobs": {
+        "failed": 804,
+        "cancelled": 179,
+        "queued": 170,
+        "done": 1418,
+        "running": 10
+      },
+      "cloud": {
+        "state": "ready",
+        "reason_code": null,
+        "generation": 37,
+        "last_failure_at": "2026-10-12T06:22:45.229422+00:00",
+        "last_probe_at": "2026-10-12T06:23:45.454493+00:00",
+        "recovered_at": "2026-10-12T06:23:45.67873+00:00",
+        "next_probe_at": null
+      }
+    },
+    "native": {
+      "admin_login_passed": true,
+      "stock_list_read_passed": true,
+      "stock_visible_rows": 25,
+      "stock_total_rows": 1608,
+      "native_rollups": [
+        "备件明细·好件",
+        "备件明细·坏件"
+      ],
+      "reverse_links": [
+        {
+          "title": "备件明细原行",
+          "http_read_passed": true,
+          "visible_rows": 1,
+          "total_rows": 1
+        },
+        {
+          "title": "台账原行",
+          "http_read_passed": true,
+          "visible_rows": 0,
+          "total_rows": 0
+        }
+      ],
+      "route": "/nc/pd9mmnjefgcb8wa/ms0jdw380fbijnc",
+      "source_cells_or_row_values_recorded": false,
+      "production_raw_row_edit_performed": false
+    },
+    "business_test_writes_performed": false
+  },
+  "production_test_writes_performed": false,
+  "protected_services_unchanged": true,
+  "database_restarted": false,
+  "caddy_changed": false,
+  "validation_limits": {
+    "actual_mobile_camera_not_tested": true,
+    "production_raw_row_edits_not_tested": true,
+    "search_5_concurrent_p95_target_met": false,
+    "native_login_is_separate_from_shop": true,
+    "browser_real_oss_upload_not_tested_on_this_release": true,
+    "cloud_canary": "isolated real OSS/FC/DeepSeek 29 assertions, synthetic images; no production stock write",
+    "prototype_or_ci_is_not_full_operator_acceptance": true
+  }
+}
