@@ -9,7 +9,11 @@ import { useCloudService } from "./CloudServiceProvider";
 const fields: Record<string, string> = { brand: "品牌", manufacturer: "制造商", category_major: "品类大类", category_minor: "品类小类", summary: "商品简介", specs: "参数", good_title: "好件标题", good_description: "好件描述", bad_title: "坏件标题", bad_description: "坏件描述" };
 const nodes: Record<string, string> = { search: "检索资料", discover_images: "寻找来源网页图片", classify: "核对品牌与参数", reference: "查看参考描述", summarize: "整理商品描述", find_images: "选择图片候选", score: "评估可信度", import_image: "获取图片", visual_check: "核对图片与水印", reserve_image: "准备图片归档", publish_image: "保存图片结果", clean_images: "处理图片副本" };
 const jobLabels = { queued: "等待处理", running: "补全中", done: "已完成", failed: "处理失败" };
-const runLabels = { running: "进行中", done: "已完成", failed: "本次未完成", expired: "本次已中断", waiting_cloud: "等待云服务恢复" };
+const runLabels = { running: "进行中", done: "已完成", failed: "本次未完成", expired: "本次已中断" };
+function runLabel(status: AgentRun["status"], cloudState?: "ready" | "paused") {
+  if (status === "waiting_cloud") return cloudState === "paused" ? "等待云服务恢复" : cloudState === "ready" ? "排队续跑" : "等待续跑";
+  return runLabels[status];
+}
 const percent = (value: number) => new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 4 }).format(value);
 const time = (value: string) => new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short", hour12: false }).format(new Date(value));
 const text = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? "";
@@ -31,6 +35,7 @@ function Sources({ urls }: { urls: string[] }) {
 }
 
 function RunDetails({ initial }: { initial: AgentRun }) {
+  const cloudService = useCloudService();
   const [run, setRun] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -46,7 +51,7 @@ function RunDetails({ initial }: { initial: AgentRun }) {
   }
   const proposals = run.result.fields || [];
   return <div className="ai-run-details">
-    <Space wrap><Tag>{runLabels[run.status]}</Tag><Typography.Text type="secondary">本次阈值：严格大于 {percent(run.threshold)} · 用量：{run.cost_tokens} 词元</Typography.Text><Button size="small" loading={refreshing} onClick={() => void refresh()}>刷新本次记录</Button></Space>
+    <Space wrap><Tag>{runLabel(run.status, cloudService?.state)}</Tag><Typography.Text type="secondary">本次阈值：严格大于 {percent(run.threshold)} · 用量：{run.cost_tokens} 词元</Typography.Text><Button size="small" loading={refreshing} onClick={() => void refresh()}>刷新本次记录</Button></Space>
     {run.error && <Alert className="form-alert" type="warning" showIcon message={run.error} />}
     {error && <Alert className="form-alert" type="error" message={error} />}
     {run.result.missing_image && <Alert className="form-alert" type="info" message="这个 PN 仍缺少图集图片，可查看候选图或补拍。" />}
@@ -78,7 +83,8 @@ export default function PnAiPanel({ pnId, onPnChange }: { pnId: string; onPnChan
   const active = history?.latest_job?.status === "queued" || history?.latest_job?.status === "running";
   const recoveryActive = history?.image_recoveries?.some((item) => item.status === "pending" || item.status === "running");
   const cloudPaused = cloudService?.state === "paused";
-  const waitingCloud = active && (cloudPaused || history?.runs[0]?.status === "waiting_cloud");
+  const waitingCloud = active && cloudPaused;
+  const waitingResume = active && history?.runs[0]?.status === "waiting_cloud";
 
   const refresh = useCallback(async (recentOnly = false) => {
     controller.current?.abort(); const request = new AbortController(); controller.current = request;
@@ -132,7 +138,7 @@ export default function PnAiPanel({ pnId, onPnChange }: { pnId: string; onPnChan
 
   return <Card title="智能补全与找图" className="pn-ai-panel" extra={<Button icon={<ReloadOutlined aria-hidden="true" />} size="small" onClick={() => { setPollVersion((value) => value + 1); void refresh(); }}>刷新记录</Button>}>
     <Typography.Paragraph type="secondary">{history ? `可信度严格大于 ${percent(history.threshold)} 的资料才可自动填入` : "达到配置的可信度要求后，资料才可自动填入"}，人工确认的字段优先保留。图片经复核后进入图集或候选区；同一 PN 24 小时内复用已有任务。</Typography.Paragraph>
-    <Space wrap><Button icon={<ThunderboltOutlined aria-hidden="true" />} loading={creating} disabled={loading || active || !history || cloudPaused} onClick={() => void refill()}>补全资料并找图</Button>{history?.latest_job && <Tag color={waitingCloud ? "warning" : active ? "processing" : history.latest_job.status === "failed" ? "red" : "default"}>{waitingCloud ? "等待云服务恢复" : jobLabels[history.latest_job.status]}</Tag>}</Space>
+    <Space wrap><Button icon={<ThunderboltOutlined aria-hidden="true" />} loading={creating} disabled={loading || active || !history || cloudPaused} onClick={() => void refill()}>补全资料并找图</Button>{history?.latest_job && <Tag color={waitingCloud ? "warning" : active ? "processing" : history.latest_job.status === "failed" ? "red" : "default"}>{waitingCloud ? "等待云服务恢复" : waitingResume ? runLabel("waiting_cloud", cloudService?.state) : jobLabels[history.latest_job.status]}</Tag>}</Space>
     {loading && <div className="ai-loading" role="status"><Spin size="small" /> 正在读取补全记录…</div>}
     {notice && <Alert className="ai-alert" type="info" showIcon message={notice} />}
     {error && <Alert className="ai-alert" type="error" showIcon message={error} />}
@@ -145,7 +151,7 @@ export default function PnAiPanel({ pnId, onPnChange }: { pnId: string; onPnChan
       </li>)}</ul>
       {recoveryActive && <Typography.Paragraph type="secondary">{cloudPaused ? "云服务恢复后继续校验图片。" : "后台正在核对原图；通过后进入候选区，不会直接替换正式图库。"}{pollStopped ? " 可手动刷新查看最新结果。" : ""}</Typography.Paragraph>}
     </section>}
-    {active && <Typography.Paragraph className="ai-poll-note" type="secondary">{waitingCloud ? "已完成的资料和图片进度已保留，云服务恢复后继续本次任务。" : pollStopped ? "任务仍在后台处理，可手动刷新记录查看进度。" : "任务在后台处理，本页会短时自动刷新。"}</Typography.Paragraph>}
-    {!loading && history && (history.runs.length ? <Collapse className="ai-history" items={history.runs.map((run) => ({ key: run.id, label: <span>{time(run.created_at)} · 第 {run.attempt} 次 · {runLabels[run.status]}</span>, children: <RunDetails initial={run} /> }))} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={active ? "等待开始处理，稍后可查看来源和过程" : "暂无补全记录；新建 PN 会自动排队，也可手动发起"} />)}
+    {active && <Typography.Paragraph className="ai-poll-note" type="secondary">{waitingCloud ? "已完成的资料和图片进度已保留，云服务恢复后继续本次任务。" : waitingResume ? cloudService?.state === "ready" ? "云服务已恢复，等待继续原任务；已完成的资料和图片进度已保留。" : "正在确认云服务状态，原任务进度已保留，等待续跑。" : pollStopped ? "任务仍在后台处理，可手动刷新记录查看进度。" : "任务在后台处理，本页会短时自动刷新。"}</Typography.Paragraph>}
+    {!loading && history && (history.runs.length ? <Collapse className="ai-history" items={history.runs.map((run) => ({ key: run.id, label: <span>{time(run.created_at)} · 第 {run.attempt} 次 · {runLabel(run.status, cloudService?.state)}</span>, children: <RunDetails initial={run} /> }))} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={active ? "等待开始处理，稍后可查看来源和过程" : "暂无补全记录；新建 PN 会自动排队，也可手动发起"} />)}
   </Card>;
 }
