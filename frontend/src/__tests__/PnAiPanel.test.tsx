@@ -5,8 +5,12 @@ import { ConfigProvider } from "antd";
 import PnAiPanel, { safeSourceUrl } from "../components/PnAiPanel";
 import { onUnauthorized, setCsrfToken } from "../api/client";
 import type { AgentRun, ResearchHistory, ResearchJob } from "../api/agents";
+import type { CloudServiceStatus } from "../api/cloud-service";
+import { useCloudService } from "../components/CloudServiceProvider";
 import { json, product } from "./export-fixtures";
 
+vi.mock("../components/CloudServiceProvider", () => ({ useCloudService: vi.fn() }));
+const cloudReady: CloudServiceStatus = { state: "ready", reason_code: null, message: "", paused_at: null, next_probe_at: null, last_probe_at: null, recovered_at: "2026-10-12T00:19:36Z" };
 const job: ResearchJob = { id: "job-one", pn_id: product.id, status: "done", attempts: 1, error: null, created_at: "2026-10-11T00:00:00Z", started_at: "2026-10-11T00:00:01Z", finished_at: "2026-10-11T00:00:02Z" };
 const run: AgentRun = {
   id: "run-one", job_id: job.id, pn_id: product.id, attempt: 1, status: "done", threshold: 0.7, pn_revision: 1, cost_tokens: 123,
@@ -29,6 +33,7 @@ it("缺少原研究记录的图片恢复失败仍明确可见，不显示永久�
 });
 
 it("云等待沿原尝试显示等待原因而不是假装持续补全", async () => {
+  vi.mocked(useCloudService).mockReturnValue({ ...cloudReady, state: "paused", reason_code: "debt", recovered_at: null });
   vi.stubGlobal("fetch", vi.fn(async (path: RequestInfo | URL) => String(path) === "/api/pn/pn-export" ? json(product) : json({ latest_job: { ...job, status: "queued", attempts: 1, error: "云图片服务欠费，已保留进度" }, runs: [{ ...run, status: "waiting_cloud", attempt: 1 }], threshold: 0.7, image_recoveries: [] })));
   view();
   await screen.findByText("第 1 次 · 等待云服务恢复", { exact: false });
@@ -39,10 +44,64 @@ it("云等待沿原尝试显示等待原因而不是假装持续补全", async (
 const history: ResearchHistory = { latest_job: job, runs: [run], threshold: 0.8 };
 beforeEach(() => {
   configure({ asyncUtilTimeout: 5_000 }); setCsrfToken("offline-csrf");
+  vi.mocked(useCloudService).mockReturnValue(null);
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() })));
 });
 afterEach(() => { cleanup(); setCsrfToken(null); onUnauthorized(null); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 function view(onPnChange = vi.fn()) { return { ...render(<ConfigProvider theme={{ token: { motion: false } }}><PnAiPanel pnId={product.id} onPnChange={onPnChange} /></ConfigProvider>), onPnChange }; }
+
+it("云服务恢复后原尝试显示排队续跑，实际运行和完成只跟随任务记录", async () => {
+  vi.mocked(useCloudService).mockReturnValue({ ...cloudReady, state: "paused", reason_code: "unavailable", recovered_at: null });
+  let current: ResearchHistory = { ...history, latest_job: { ...job, status: "queued", finished_at: null }, runs: [{ ...run, status: "waiting_cloud", finished_at: null, result: {} }] };
+  vi.stubGlobal("fetch", vi.fn(async (path: RequestInfo | URL) => path === "/api/pn/pn-export" ? json(product) : json(current)));
+  const state = view();
+  fireEvent.click(await screen.findByText(/第 1 次 · 等待云服务恢复/));
+  await screen.findByRole("button", { name: "刷新本次记录" });
+
+  vi.mocked(useCloudService).mockReturnValue(cloudReady);
+  state.rerender(<ConfigProvider theme={{ token: { motion: false } }}><PnAiPanel pnId={product.id} onPnChange={state.onPnChange} /></ConfigProvider>);
+  expect(screen.getByText(/第 1 次 · 排队续跑/)).toBeTruthy();
+  expect(screen.getAllByText("排队续跑")).toHaveLength(2);
+  expect(screen.getByText("云服务已恢复，等待继续原任务；已完成的资料和图片进度已保留。")).toBeTruthy();
+  expect(screen.queryByText(/等待云服务恢复/)).toBeNull();
+  expect(screen.queryByText("已完成")).toBeNull();
+  expect(screen.queryByText("补全中")).toBeNull();
+  expect(screen.getByRole("button", { name: "补全资料并找图" }).hasAttribute("disabled")).toBe(true);
+  expect(state.onPnChange).not.toHaveBeenCalled();
+
+  current = { ...current, latest_job: { ...job, status: "running", finished_at: null }, runs: [{ ...current.runs[0], status: "running" }] };
+  fireEvent.click(screen.getByRole("button", { name: "刷新记录" }));
+  await screen.findByText("补全中");
+  expect(screen.getByText(/第 1 次 · 进行中/)).toBeTruthy();
+  expect(screen.queryByText("已完成")).toBeNull();
+  expect(screen.queryByText(/排队续跑/)).toBeNull();
+
+  current = { ...current, latest_job: job, runs: [{ ...current.runs[0], status: "done", finished_at: run.finished_at }] };
+  fireEvent.click(screen.getByRole("button", { name: "刷新记录" }));
+  await screen.findByText(/第 1 次 · 已完成/);
+  await waitFor(() => expect(state.onPnChange).toHaveBeenCalledWith(product));
+  expect(screen.queryByText("补全中")).toBeNull();
+}, 20_000);
+
+it("云状态尚未读取时等待原尝试续跑，不推断暂停、恢复或完成", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => json({ ...history, latest_job: { ...job, status: "queued" }, runs: [{ ...run, status: "waiting_cloud", finished_at: null, result: {} }] })));
+  view();
+  await screen.findByText(/第 1 次 · 等待续跑/);
+  expect(screen.getByText("正在确认云服务状态，原任务进度已保留，等待续跑。")).toBeTruthy();
+  expect(screen.queryByText(/等待云服务恢复/)).toBeNull();
+  expect(screen.queryByText(/云服务已恢复/)).toBeNull();
+  expect(screen.queryByText("已完成")).toBeNull();
+});
+
+it("云服务就绪时新排队任务仍显示等待处理，不假装是中断任务续跑", async () => {
+  vi.mocked(useCloudService).mockReturnValue(cloudReady);
+  vi.stubGlobal("fetch", vi.fn(async () => json({ ...history, latest_job: { ...job, status: "queued" }, runs: [] })));
+  view();
+  await screen.findByText("等待处理");
+  expect(screen.queryByText(/排队续跑/)).toBeNull();
+  expect(screen.queryByText(/等待云服务恢复/)).toBeNull();
+  expect(screen.queryByText("已完成")).toBeNull();
+});
 
 it("按实际生效状态区分已写入、人工资料保留和待核对，不把阈值边界或高分直接算成功", async () => {
   const mock = vi.fn(async (path: RequestInfo | URL) => path === "/api/pn/pn-export" ? json(product) : path === "/api/agent-runs/run-one" ? json(run) : json(history));

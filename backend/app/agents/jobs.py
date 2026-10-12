@@ -98,6 +98,11 @@ def claim_research(
             or_(AgentJob.locked_until <= now, AgentJob.locked_until.is_(None)),
         ),
     )
+    waiting_for_cloud = (
+        select(AgentRun.id)
+        .where(AgentRun.job_id == AgentJob.id, AgentRun.status == "waiting_cloud")
+        .exists()
+    )
     while True:
         job = session.scalar(
             select(AgentJob)
@@ -115,7 +120,14 @@ def claim_research(
                     )
                 ),
             )
-            .order_by(AgentJob.available_at, AgentJob.created_at, AgentJob.id)
+            # 云恢复先续完已有尝试，避免被更早的大批新任务排到队尾。
+            # 优先级只作用于已通过 due、有效性和互斥检查的任务。
+            .order_by(
+                waiting_for_cloud.desc(),
+                AgentJob.available_at,
+                AgentJob.created_at,
+                AgentJob.id,
+            )
             .with_for_update(
                 of=[PN, AgentJob],
                 skip_locked=True,
