@@ -3,12 +3,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { ConfigProvider } from "antd";
+import { focusManager } from "@tanstack/react-query";
 import CatalogTasksPage from "../pages/CatalogTasksPage";
 import ProductDetailPage from "../pages/ProductDetailPage";
 import { onUnauthorized, setCsrfToken, type Pn } from "../api";
 
 vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ user: { id: "staff", display_name: "员工甲" } }) }));
-vi.mock("../components/PnAiPanel", () => ({ default: () => null }));
+const aiPanel = vi.hoisted(() => ({ update: undefined as undefined | ((pn: Pn) => boolean) }));
+vi.mock("../components/PnAiPanel", () => ({ default: ({ onPnChange }: { onPnChange: (pn: Pn) => boolean }) => { aiPanel.update = onPnChange; return null; } }));
 vi.mock("../components/PnGallery", () => ({ default: () => null }));
 const stockPanel = vi.hoisted(() => ({ reload: undefined as undefined | ((signal: AbortSignal) => Promise<void>) }));
 vi.mock("../components/StockPanel", () => ({ default: ({ onReload }: { onReload: (signal: AbortSignal) => Promise<void> }) => { stockPanel.reload = onReload; return null; } }));
@@ -111,4 +113,58 @@ it("人工保存CAS冲突保留输入，读取最新基线后仅保留自己的�
   fireEvent.click(within(dialog).getByRole("button", { name: /保存/ }));
   await waitFor(() => expect(writes).toHaveLength(2));
   expect(writes[1]).toEqual({ summary: "继续修改后的简介", expected_catalog_revision: 4 });
+}, 20_000);
+
+
+it("页面缓存后台刷新不覆盖人工草稿和打开编辑时的资料版本", async () => {
+  let reads = 0, release: ((value: Response) => void) | undefined;
+  const writes: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PATCH") { writes.push(JSON.parse(String(init.body))); return json({ detail: "商品资料已被其他人更新" }, 409); }
+    if (++reads === 1) return json(pn);
+    return new Promise<Response>((resolve) => { release = resolve; });
+  }));
+  mount(<ProductDetailPage />, "/pn/pn-1");
+  await screen.findByRole("heading", { name: "PN-ONE" });
+  fireEvent.click(screen.getByRole("button", { name: "编辑商品资料" }));
+  const dialog = await screen.findByRole("dialog", { name: "编辑商品资料" });
+  fireEvent.change(within(dialog).getByLabelText("商品简介"), { target: { value: "正在写的草稿" } });
+  await act(async () => { focusManager.setFocused(false); focusManager.setFocused(true); });
+  await waitFor(() => expect(release).toBeTruthy());
+  await act(async () => { release!(json({ ...pn, brand: "其他人改的品牌", summary: "后台新描述", catalog_revision: 4, skus: pn.skus.map((sku) => ({ ...sku, qty_on_hand: 5, stock_revision: 2 })) })); });
+  expect((within(dialog).getByLabelText("商品简介") as HTMLTextAreaElement).value).toBe("正在写的草稿");
+  expect((within(dialog).getByLabelText("品牌") as HTMLInputElement).value).toBe("旧品牌");
+  fireEvent.click(within(dialog).getByRole("button", { name: /保存/ }));
+  await screen.findByText("保存遇到版本冲突，你的输入仍保留");
+  expect(writes).toEqual([{ summary: "正在写的草稿", expected_catalog_revision: 3 }]);
+  focusManager.setFocused(undefined);
+}, 20_000);
+
+
+it("人工保存成功后的迟到AI读取不能回退简介或下一次编辑版本", async () => {
+  const writes: Record<string, unknown>[] = [];
+  let server = pn;
+  vi.stubGlobal("fetch", vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PATCH") {
+      const body = JSON.parse(String(init.body)); writes.push(body);
+      server = { ...server, ...body, catalog_revision: 3 + writes.length };
+    }
+    return json(server);
+  }));
+  mount(<ProductDetailPage />, "/pn/pn-1");
+  await screen.findByRole("heading", { name: "PN-ONE" });
+  fireEvent.click(screen.getByRole("button", { name: "编辑商品资料" }));
+  let dialog = await screen.findByRole("dialog", { name: "编辑商品资料" });
+  fireEvent.change(within(dialog).getByLabelText("商品简介"), { target: { value: "刚刚人工保存的简介" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: /保存/ }));
+  await screen.findByText("本次人工修改已保存并受保护；资料完整度仍按实际缺项显示。");
+  await act(async () => { expect(aiPanel.update!(pn)).toBe(true); });
+  expect(screen.getByText("刚刚人工保存的简介")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "编辑商品资料" }));
+  dialog = await screen.findByRole("dialog", { name: "编辑商品资料" });
+  expect((within(dialog).getByLabelText("商品简介") as HTMLTextAreaElement).value).toBe("刚刚人工保存的简介");
+  fireEvent.change(within(dialog).getByLabelText("品牌"), { target: { value: "新品牌" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: /保存/ }));
+  await waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes[1]).toEqual({ brand: "新品牌", expected_catalog_revision: 4 });
 }, 20_000);

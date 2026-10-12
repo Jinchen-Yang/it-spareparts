@@ -8,6 +8,8 @@ import type { PnCandidate } from "../api/recognize";
 import { useAuth } from "../auth/AuthContext";
 import ProductSearch from "../components/ProductSearch";
 import { categoryLabel } from "../components/productValues";
+import { useQuery } from "@tanstack/react-query";
+import { usePageCache } from "../cache/PageCache";
 
 const statusLabels = { receiving: "服务器接收中", ready: "共享已保存 · 待归类", assigning: "后台归档中", assigned: "已归档", failed: "后台处理失败", deleted: "已移除" };
 export const filenamePn = (filename: string) => filename.replace(/\.(jpe?g|png|webp)$/i, "");
@@ -22,21 +24,18 @@ export default function InboxPage() {
 export function InboxBoard({ compact = false }: { compact?: boolean }) {
   const [params, setParams] = useSearchParams();
   const [filter, setFilter] = useState("unassigned"), [mine, setMine] = useState(false), [page, setPage] = useState(1);
-  const [data, setData] = useState<{ items: InboxItem[]; total: number } | null>(null);
-  const [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null);
-  const [reload, setReload] = useState(0), [selected, setSelected] = useState<string[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
   const [query, setQuery] = useState(""), [target, setTarget] = useState<MatchedPn | null>(null), [busy, setBusy] = useState(false);
   const intents = useRef(new Map<string, InboxConfirm>());
   const alive = useRef(true), mutations = useRef(new AbortController());
   const active = params.get("item"), groupId = params.get("group_id") || undefined;
   useEffect(() => { alive.current = true; mutations.current = new AbortController(); return () => { alive.current = false; mutations.current.abort(); }; }, []);
-  useEffect(() => { const timer = setInterval(() => setReload((value) => value + 1), 5000); return () => clearInterval(timer); }, []);
-  useEffect(() => {
-    const controller = new AbortController();
-    void listInbox({ group_id: groupId, status: filter as InboxQuery["status"], mine, page, page_size: compact ? 12 : 24 }, controller.signal).then((result) => { if (!controller.signal.aborted) { setData(result); setError(null); } }).catch((reason) => { if (!controller.signal.aborted) setError(errorText(reason)); });
-    return () => controller.abort();
-  }, [filter, mine, page, compact, reload, groupId]);
-  const changed = useCallback(() => setReload((value) => value + 1), []);
+  const cache = usePageCache();
+  const listQuery: InboxQuery = { group_id: groupId, status: filter as InboxQuery["status"], mine, page, page_size: compact ? 12 : 24 };
+  const listing = useQuery({ queryKey: ["inbox", listQuery], queryFn: ({ signal }) => listInbox(listQuery, signal), staleTime: 3_000, refetchOnMount: "always", refetchInterval: 5_000 }, cache);
+  const data = listing.data, error = listing.error?.message;
+  const changed = useCallback(() => { void listing.refetch({ cancelRefetch: false }); }, [listing.refetch]);
   const open = (id: string | null) => { const next = new URLSearchParams(params); if (id) next.set("item", id); else next.delete("item"); setParams(next, { replace: true }); };
   const editable = (item: InboxItem) => item.status === "ready";
   async function assignSelected() {

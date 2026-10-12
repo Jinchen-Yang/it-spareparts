@@ -6,6 +6,7 @@ python3 scripts/test-nocodb-proxy.py --frontend-image <已构建前端镜像>
 from __future__ import annotations
 
 import argparse
+import gzip
 import http.client
 import json
 import pathlib
@@ -19,6 +20,7 @@ PARSER = argparse.ArgumentParser()
 PARSER.add_argument("--frontend-image", default="nginx:1.27-alpine")
 PARSER.add_argument("--config", type=pathlib.Path, help="待验证 nginx.conf；默认前端构建配置")
 PARSER.add_argument("--node-image", default="nocodb/nocodb:2026.09.1")
+PARSER.add_argument("--assets-proxy", action="store_true", help="验证独立静态副本模式")
 ARGS = PARSER.parse_args()
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CONFIG = ARGS.config.resolve() if ARGS.config else ROOT / "nginx.conf"
@@ -34,14 +36,22 @@ http.createServer(async (req, res) => {
   }
   calls.push({path:req.url,method:req.method,bodyBytes:body.length,
     original:req.headers['x-original-uri'],upgrade:req.headers.upgrade});
+  if (mode === 'assets') {
+    if (req.url.startsWith('/api/')) { res.statusCode = 418; res.end('wrong API upstream'); return; }
+    res.setHeader('Content-Type', req.url.startsWith('/assets/') ? 'application/javascript' : 'text/html');
+    res.setHeader('Cache-Control', 'private');
+    res.end(req.url.startsWith('/assets/') ? "const description = 'product';\n".repeat(256) : '<!doctype html><html lang="zh-CN">Shop</html>'); return;
+  }
   if (mode === 'backend' && req.url === '/api/nocodb/access') {
     const cookie = req.headers.cookie || '';
     res.statusCode = cookie === 'role=admin' ? 204 : cookie === 'role=staff' ? 403 : cookie === 'role=unavailable' ? 503 : 401;
     res.end(); return;
   }
   res.setHeader('Content-Type', 'application/json');
-  res.end(JSON.stringify({owner:mode,path:req.url,method:req.method,upgrade:req.headers.upgrade}));
-}).listen(mode === 'backend' ? 8000 : 8080, '0.0.0.0');
+  const value = {owner:mode,path:req.url,method:req.method,upgrade:req.headers.upgrade};
+  if (req.url === '/api/pn?compression=1') value.description = 'Chinese product text '.repeat(256);
+  res.end(JSON.stringify(value));
+}).listen(mode === 'backend' ? 8000 : mode === 'assets' ? 80 : 8080, '0.0.0.0');
 """
 
 
@@ -74,14 +84,19 @@ class NativeProxyTests(unittest.TestCase):
         cls.temporary = tempfile.TemporaryDirectory(prefix="shop-native-proxy-")
         script = pathlib.Path(cls.temporary.name) / "stub.js"
         script.write_text(STUB)
+        html = pathlib.Path(cls.temporary.name) / "html"
+        (html / "assets").mkdir(parents=True)
+        (html / "index.html").write_text('<!doctype html><html lang="zh-CN">Shop</html>')
+        (html / "assets" / "cache-fixture-a1b2c3.js").write_text("const description = 'product';\n" * 256)
         try:
             for image in {ARGS.frontend_image, ARGS.node_image}:
                 docker("image", "inspect", image)
             docker("network", "create", cls.network)
-            for mode in ("backend", "nocodb"):
+            for mode in (("backend", "nocodb", "assets") if ARGS.assets_proxy else ("backend", "nocodb")):
                 name = f"{cls.network}-{mode}"
                 docker("run", "-d", "--name", name, "--network", cls.network,
-                       "--network-alias", mode, "--memory", "128m", "--cpus", ".25",
+                       "--network-alias", "shop-assets-123abcd" if mode == "assets" else mode,
+                       "--memory", "128m", "--cpus", ".25",
                        "--entrypoint", "node", "-e", f"STUB_MODE={mode}",
                        "-v", f"{script}:/stub.js:ro", ARGS.node_image, "/stub.js")
                 cls.containers.append(name)
@@ -89,7 +104,8 @@ class NativeProxyTests(unittest.TestCase):
             proxy = f"{cls.network}-proxy"
             docker("run", "-d", "--name", proxy, "--network", cls.network,
                    "--memory", "128m", "--cpus", ".25", "-p", "127.0.0.1::80",
-                   "-v", f"{CONFIG}:/etc/nginx/conf.d/default.conf:ro", ARGS.frontend_image)
+                   "-v", f"{CONFIG}:/etc/nginx/conf.d/default.conf:ro",
+                   "-v", f"{html}:/usr/share/nginx/html:ro", ARGS.frontend_image)
             cls.containers.append(proxy)
             cls.port = int(docker("port", proxy, "80/tcp").rsplit(":", 1)[1])
             for _ in range(60):
@@ -126,7 +142,11 @@ class NativeProxyTests(unittest.TestCase):
         try:
             conn.request(method, path, body=body, headers=headers)
             res = conn.getresponse()
-            return res.status, dict(res.getheaders()), res.read().decode()
+            headers = dict(res.getheaders())
+            content = res.read()
+            if headers.get("Content-Encoding") == "gzip":
+                content = gzip.decompress(content)
+            return res.status, headers, content.decode()
         finally:
             conn.close()
 
@@ -195,6 +215,36 @@ class NativeProxyTests(unittest.TestCase):
         before = len(self.stats(self.nocodb, 8080))
         self.assertEqual(self.request("/nc", "unavailable")[0], 500)
         self.assertEqual(len(self.stats(self.nocodb, 8080)), before)
+
+    def test_08_cache_headers_keep_html_fresh_and_business_data_out_of_http_cache(self):
+        status, headers, _ = self.request("/assets/cache-fixture-a1b2c3.js")
+        self.assertEqual(status, 200)
+        self.assertIn("immutable", headers["Cache-Control"])
+        self.assertIn("Expires", headers)
+        for path in ("/", "/pn", "/m/capture"):
+            self.assertEqual(self.request(path)[1]["Cache-Control"], "no-cache")
+        for path in ("/api/pn", "/api/auth/me", "/api/uploads/resumable"):
+            self.assertEqual(self.request(path)[1]["Cache-Control"], "no-store")
+        # 鉴权错误同样不留在浏览器 HTTP 缓存。
+        self.assertEqual(self.request("/api/nocodb/access")[1]["Cache-Control"], "no-store")
+
+    def test_09_compression_preserves_static_and_api_content(self):
+        for path in ("/assets/cache-fixture-a1b2c3.js", "/api/pn?compression=1"):
+            plain = self.request(path)
+            compressed = self.request(path, extra={"Accept-Encoding": "gzip"})
+            self.assertEqual((compressed[0], compressed[2]), (plain[0], plain[2]))
+            self.assertEqual(compressed[1]["Content-Encoding"], "gzip")
+            self.assertIn("Accept-Encoding", compressed[1]["Vary"])
+
+    @unittest.skipUnless(ARGS.assets_proxy, "仅独立静态副本模式")
+    def test_10_only_static_routes_use_new_copy(self):
+        before = len(self.stats(self.assets, 80))
+        for path in ("/pn", "/m/pn?page=1", "/m/capture", "/assets/cache-fixture-a1b2c3.js"):
+            self.assertEqual(self.request(path)[0], 200)
+        self.assertEqual(len(self.stats(self.assets, 80)) - before, 4)
+        self.assertEqual(self.request("/api/pn")[0], 200)
+        self.assertEqual(self.request("/nc", "admin")[0], 200)
+        self.assertEqual(len(self.stats(self.assets, 80)) - before, 4)
 
     def test_99_stopped_nocodb_does_not_stop_shop(self):
         docker("stop", "-t", "1", self.nocodb)
