@@ -134,7 +134,7 @@ export function usePhoneCapture({ acquireUploadSlot }: { acquireUploadSlot?: (si
 
   async function retryRecognition() {
     if (!ticket.current || fixedPn.current) return;
-    setError(null); setNotice(null); setSelected(null); setNewPn(null); setCandidates([]);
+    clearSelection(); setCandidates([]);
     await recognize(beginRequest());
   }
 
@@ -142,6 +142,12 @@ export function usePhoneCapture({ acquireUploadSlot }: { acquireUploadSlot?: (si
     if (phase !== "recognizing") return;
     controller.current?.abort();
     setPhase("review"); setNotice("已跳过识别，请手动输入照片上的完整 PN。");
+  }
+
+  function clearSelection() {
+    if (fixedPn.current) return;
+    controller.current?.abort();
+    setLookingUp(false); setSelected(null); setNewPn(null); setError(null); setNotice(null);
   }
 
   async function chooseCandidate(candidate: PnCandidate) {
@@ -188,7 +194,7 @@ export function usePhoneCapture({ acquireUploadSlot }: { acquireUploadSlot?: (si
   }
 
   return { phase, previewUrl, candidates, selected, newPn, fixed, ticketReady, hasPhoto, lookingUp, error, notice,
-    reset, choosePhoto, retryRecognition, skipRecognition, chooseCandidate, lookup, confirm,
+    reset, choosePhoto, retryRecognition, skipRecognition, clearSelection, chooseCandidate, lookup, confirm,
     retryUpload: () => upload(beginRequest()),
     busy: lookingUp || ["preparing", "uploading", "recognizing", "saving"].includes(phase),
   };

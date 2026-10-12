@@ -75,6 +75,64 @@ describe("手机建档状态", () => {
     expect(mock.mock.calls.filter(([path]) => String(path).startsWith("/api/pn/lookup?")).map(([path]) => path)).toEqual(["/api/pn/lookup?raw=pn-known", "/api/pn/lookup?raw=pn-known"]);
   });
 
+  it("503 后重新识别复用原上传票据，成功仍需人工选择与确认", async () => {
+    let recognizes = 0;
+    const mock = stubServer((path) => path === "/api/recognize" && ++recognizes === 1 ? json({ detail: "视觉识别暂不可用，请重试或手动输入 PN" }, 503) : undefined);
+    const { result } = renderHook(usePhoneCapture);
+    await act(async () => { await result.current.choosePhoto(photo()); });
+    expect(result.current.error).toBe("视觉识别暂不可用，请重试或手动输入 PN");
+    expect(result.current.ticketReady).toBe(true);
+    await act(async () => { await result.current.retryRecognition(); });
+    expect(result.current.error).toBeNull();
+    expect(result.current.phase).toBe("review");
+    expect(result.current.candidates).toEqual([candidate]);
+    expect(result.current.selected).toBeNull();
+    expect(mock.mock.calls.filter(([path]) => path === "/api/uploads/sign")).toHaveLength(1);
+    expect(mock.mock.calls.filter(([path]) => path === "https://offline.example/oss")).toHaveLength(1);
+    expect(mock.mock.calls.filter(([path]) => path === "/api/recognize").map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ upload_id: "ticket-1" }, { upload_id: "ticket-1" }]);
+    expect(mock.mock.calls.some(([path]) => path === "/api/images" || path === "/api/pn")).toBe(false);
+  });
+
+  it.each([
+    [429, "识别请求较多，请稍后重试"],
+    [504, "视觉识别超时，请重试或手动输入 PN"],
+  ])("识别 %i 保留安全中文提示和原照片票据", async (status, message) => {
+    const mock = stubServer((path) => path === "/api/recognize" ? json({ detail: message }, status) : undefined);
+    const { result } = renderHook(usePhoneCapture);
+    await act(async () => { await result.current.choosePhoto(photo()); });
+    expect(result.current.error).toBe(message);
+    expect(result.current.phase).toBe("review");
+    expect(result.current.ticketReady).toBe(true);
+    expect(result.current.hasPhoto).toBe(true);
+    expect(mock.mock.calls.some(([path]) => path === "/api/images" || path === "/api/pn")).toBe(false);
+  });
+
+  it.each([200, 404])("手动编辑取消在途查询，迟到的 %i 响应不能恢复旧归属或新建入口", async (status) => {
+    let finish!: (response: Response) => void;
+    let signal: AbortSignal | undefined;
+    const mock = stubServer((path, init) => {
+      if (path === "/api/pn/lookup?raw=OLD") {
+        signal = init?.signal as AbortSignal;
+        return new Promise<Response>((resolve) => { finish = resolve; });
+      }
+    });
+    const { result } = renderHook(usePhoneCapture);
+    await act(async () => { await result.current.choosePhoto(photo()); });
+    act(() => { void result.current.lookup("OLD"); });
+    await waitFor(() => expect(finish).toBeDefined());
+    act(() => { result.current.clearSelection(); });
+    expect(signal?.aborted).toBe(true);
+    expect(result.current.lookingUp).toBe(false);
+    await act(async () => { finish(status === 200 ? json(product) : json({ detail: "未找到" }, 404)); });
+    expect(result.current.selected).toBeNull();
+    expect(result.current.newPn).toBeNull();
+    await act(async () => { await result.current.confirm(); });
+    expect(mock.mock.calls.some(([path]) => path === "/api/images" || path === "/api/pn")).toBe(false);
+    expect(result.current.candidates).toEqual([candidate]);
+    await act(async () => { await result.current.chooseCandidate(candidate); });
+    expect(result.current.selected?.id).toBe(product.id);
+  });
+
   it("登记连接失败后固定原 PN 和票据，禁止改选另一个 PN，重试不重新上传", async () => {
     let attempts = 0;
     const mock = stubServer((path) => {

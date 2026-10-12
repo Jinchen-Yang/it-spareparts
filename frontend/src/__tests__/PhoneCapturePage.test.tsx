@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { webcrypto } from "node:crypto";
 import type { ResumableSession } from "../api/resumable";
-import { cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import { MemoryRouter } from "react-router-dom";
@@ -92,6 +92,63 @@ afterEach(() => {
 });
 
 describe("手机拍照建档页面", () => {
+  it.each(["existing", "new"])("识别失败后修改手输 PN 清除旧 %s 归属，重新查找前不能确认", async (match) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/uploads/sign") return json(uploadTicket(1));
+      if (path.startsWith("https://uploads.invalid/")) return new Response(null, { status: 204 });
+      if (path === "/api/recognize") return json({ detail: "视觉识别暂不可用，请重试或手动输入 PN" }, 503);
+      if (path === "/api/pn/lookup?raw=OLD" && match === "existing") return json(existingPn);
+      if (path.startsWith("/api/pn/lookup?")) return json({ detail: "未找到 PN" }, 404);
+      throw new Error(`未登记的离线请求：${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock); renderCapture();
+    choosePhoto("选择贴码照片", "识别失败.jpg");
+    await screen.findByText("视觉识别暂不可用，请重试或手动输入 PN");
+    const input = screen.getByLabelText("手动输入 PN");
+    fireEvent.change(input, { target: { value: "OLD" } });
+    fireEvent.click(screen.getByRole("button", { name: /查\s*找/ }));
+    await screen.findByRole("heading", { name: match === "existing" ? existingPn.pn_display : "OLD" });
+    fireEvent.change(input, { target: { value: "NEW" } });
+    expect(screen.queryByRole("heading", { name: match === "existing" ? existingPn.pn_display : "OLD" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /确认.*保存/ })).toBeNull();
+    expect(fetchMock.mock.calls.some(([path]) => path === "/api/images" || path === "/api/pn")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: /查\s*找/ }));
+    await screen.findByRole("heading", { name: "NEW" });
+    expect(screen.getByRole("button", { name: "确认新建这个 PN 并保存照片" })).toBeTruthy();
+    fireEvent.change(input, { target: { value: "" } });
+    expect(screen.queryByRole("button", { name: /确认.*保存/ })).toBeNull();
+  });
+
+  it("手动查询中仍可改字并取消旧查询，晚到结果不能重新显示旧 PN", async () => {
+    let finish!: (response: Response) => void;
+    let signal: AbortSignal | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/uploads/sign") return json(uploadTicket(1));
+      if (path.startsWith("https://uploads.invalid/")) return new Response(null, { status: 204 });
+      if (path === "/api/recognize") return json({ detail: "视觉识别暂不可用，请重试或手动输入 PN" }, 503);
+      if (path === "/api/pn/lookup?raw=OLD") {
+        signal = init?.signal as AbortSignal;
+        return new Promise<Response>((resolve) => { finish = resolve; });
+      }
+      throw new Error(`未登记的离线请求：${path}`);
+    }));
+    renderCapture(); choosePhoto("选择贴码照片", "识别失败.jpg");
+    await screen.findByText("视觉识别暂不可用，请重试或手动输入 PN");
+    const input = screen.getByLabelText("手动输入 PN") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "OLD" } });
+    fireEvent.click(screen.getByRole("button", { name: /查\s*找/ }));
+    await waitFor(() => expect(finish).toBeDefined());
+    expect(input.disabled).toBe(false);
+    fireEvent.change(input, { target: { value: "NEW" } });
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { finish(json(existingPn)); });
+    expect(screen.queryByRole("heading", { name: existingPn.pn_display })).toBeNull();
+    expect(screen.queryByRole("button", { name: /确认.*保存/ })).toBeNull();
+    expect(screen.queryByText("正在读取 PN 资料…")).toBeNull();
+  });
+
   it("核对已有 PN 后才登记贴码照，单张相机输入可连续拍两面，拍另一个 PN 清除旧确认", async () => {
     let signed = 0;
     const registrations: RegistrationInput[] = [];

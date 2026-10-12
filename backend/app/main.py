@@ -36,6 +36,8 @@ from app.services.storage import (
 )
 from app.services.vision import (
     VisionAdapter,
+    VisionAuthenticationFailed,
+    VisionBalanceInsufficient,
     VisionBusy,
     VisionError,
     VisionInvalidResponse,
@@ -125,6 +127,10 @@ def create_app(
         code, detail = (
             (503, "视觉识别尚未配置，请手动输入 PN 或联系管理员")
             if isinstance(error, VisionNotConfigured)
+            else (503, VisionAuthenticationFailed.message)
+            if isinstance(error, VisionAuthenticationFailed)
+            else (503, VisionBalanceInsufficient.message)
+            if isinstance(error, VisionBalanceInsufficient)
             else (429, "识别请求较多，请稍后重试")
             if isinstance(error, VisionBusy)
             else (504, "视觉识别超时，请重试或手动输入 PN")

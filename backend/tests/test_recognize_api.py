@@ -16,6 +16,8 @@ from app.models import PN, SKU, AgentJob, AuditLog, Image, UploadSession
 from app.services.cloud_images import FakeCloudImages
 from app.services.storage import MemoryStorage
 from app.services.vision import (
+    VisionAuthenticationFailed,
+    VisionBalanceInsufficient,
     VisionBusy,
     VisionCandidate,
     VisionInvalidResponse,
@@ -324,6 +326,8 @@ def test_unverified_image_is_rejected_before_vision_and_without_writes(
     [
         (VisionNotConfigured, 503),
         (VisionUnavailable, 503),
+        (VisionAuthenticationFailed, 503),
+        (VisionBalanceInsufficient, 503),
         (VisionBusy, 429),
         (VisionTimeout, 504),
         (VisionInvalidResponse, 502),
@@ -340,6 +344,10 @@ def test_provider_failures_have_public_status_and_leave_ticket_retryable(
     assert response.status_code == status, response.text
     if error_type is VisionBusy:
         assert response.headers["retry-after"] == "1"
+    if error_type in {VisionAuthenticationFailed, VisionBalanceInsufficient}:
+        assert response.json()["detail"] == error_type.message
+        # 上游账号失败不能伪装为员工会话401/403，使正常登录失效。
+        assert client.get("/api/auth/me").status_code == 200
     assert counts(postgres_database) == before
     with postgres_database.sessions() as session:
         assert session.get(UploadSession, UUID(signed["upload_id"])).consumed_image_id is None

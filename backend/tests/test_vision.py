@@ -12,6 +12,8 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.services import vision as vision_module
 from app.services.vision import (
+    VisionAuthenticationFailed,
+    VisionBalanceInsufficient,
     VisionBusy,
     VisionCandidate,
     VisionInvalidResponse,
@@ -102,6 +104,8 @@ def test_provider_payload_and_decoded_candidate_contract(settings, png, provider
             assert payload["response_format"] == {"type": "json_object"}
             if provider == "qwen":
                 assert payload["enable_thinking"] is False
+            elif provider == "deepseek":
+                assert payload["thinking"] == {"type": "disabled"}
         content = json.dumps({"candidates": [{"pn": " ABC-123 ", "confidence": 1}]})
         return httpx.Response(200, json=envelope(content))
 
@@ -249,31 +253,99 @@ def test_model_timeout_must_be_between_one_and_45_seconds(timeout):
         Settings(vision_model_timeout_seconds=timeout)
 
 
-@pytest.mark.parametrize("status", [301, 302, 307, 400, 401, 403, 404, 429, 500, 503])
-def test_http_failure_does_not_follow_redirect_or_echo_body(settings, png, status):
+@pytest.mark.parametrize(
+    ("status", "expected", "reason"),
+    [
+        (301, VisionUnavailable, "upstream_http_error"),
+        (302, VisionUnavailable, "upstream_http_error"),
+        (307, VisionUnavailable, "upstream_http_error"),
+        (400, VisionUnavailable, "upstream_http_error"),
+        (401, VisionAuthenticationFailed, "authentication"),
+        (402, VisionBalanceInsufficient, "payment_required"),
+        (403, VisionAuthenticationFailed, "authentication"),
+        (404, VisionUnavailable, "upstream_http_error"),
+        (429, VisionBusy, "rate_limited"),
+        (500, VisionUnavailable, "upstream_http_error"),
+        (501, VisionUnavailable, "upstream_http_error"),
+        (502, VisionUnavailable, "upstream_http_error"),
+        (503, VisionUnavailable, "upstream_http_error"),
+        (504, VisionUnavailable, "upstream_http_error"),
+        (505, VisionUnavailable, "upstream_http_error"),
+    ],
+)
+def test_http_failure_has_bounded_retry_and_never_follows_redirect_or_echoes_body(
+    settings, png, status, expected, reason, caplog
+):
     requests = []
 
     def handler(request):
         requests.append(request)
         return httpx.Response(status, text=SECRET, headers={"location": PRIVATE_URL})
 
-    with pytest.raises(VisionUnavailable) as error:
-        call(settings, png, handler)
+    # 模型名也视为未消毒配置，不得被日志拼接输出。
+    configured = settings.model_copy(update={"vision_model_name": SECRET + "\nforged-log"})
+    with pytest.raises(expected) as error:
+        call(configured, png, handler)
     assert_safe(error.value)
-    assert len(requests) == 1
+    attempts = 2 if status in {429, 500, 502, 503, 504} else 1
+    assert len(requests) == attempts
+    records = [r for r in caplog.records if r.name == "app.services.vision"]
+    assert len(records) == attempts
+    for attempt, record in enumerate(records, 1):
+        assert record.args[:3] == ("glm", status, reason)
+        assert isinstance(record.args[3], int) and record.args[3] >= 0
+        assert record.args[4] == attempt
+        assert record.exc_info is None
+    assert SECRET not in caplog.text and png not in caplog.text
+    assert "forged-log" not in caplog.text and PRIVATE_URL not in caplog.text
+
+
+@pytest.mark.parametrize("status, expected", [(429, VisionBusy), (503, VisionUnavailable)])
+@pytest.mark.parametrize("retry_after", ["30", "Wed, 21 Oct 2037 07:28:00 GMT", "invalid"])
+def test_retry_after_response_is_not_retried_early(settings, png, status, expected, retry_after):
+    calls = 0
+
+    def handler(_):
+        nonlocal calls
+        calls += 1
+        return httpx.Response(status, headers={"retry-after": retry_after})
+
+    with pytest.raises(expected):
+        call(settings, png, handler)
+    assert calls == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [envelope(finish_reason="length"), envelope(""), envelope(SECRET)],
+)
+def test_invalid_response_log_is_fixed_and_contains_no_model_text(settings, png, body, caplog):
+    with pytest.raises(VisionInvalidResponse):
+        call(settings, png, lambda _: httpx.Response(200, json=body))
+    records = [r for r in caplog.records if r.name == "app.services.vision"]
+    assert len(records) == 1
+    assert records[0].args[:3] == ("glm", 200, "invalid_response")
+    assert records[0].exc_info is None
+    assert SECRET not in caplog.text and png not in caplog.text
 
 
 @pytest.mark.parametrize(
     ("exception", "expected"),
     [(httpx.ConnectError, VisionUnavailable), (httpx.ReadTimeout, VisionTimeout)],
 )
-def test_transport_errors_are_sanitized(settings, png, exception, expected):
+def test_transport_errors_are_sanitized(settings, png, exception, expected, caplog):
     def handler(request):
         raise exception(PRIVATE_URL, request=request)
 
     with pytest.raises(expected) as error:
         call(settings, png, handler)
     assert_safe(error.value)
+    records = [r for r in caplog.records if r.name == "app.services.vision"]
+    assert len(records) == (1 if expected is VisionTimeout else 2)
+    assert records[0].args[:3] == (
+        "glm", "none", "timeout" if expected is VisionTimeout else "transport_error"
+    )
+    assert SECRET not in caplog.text and PRIVATE_URL not in caplog.text
 
 
 class Stream(httpx.AsyncByteStream):
@@ -292,6 +364,121 @@ class Stream(httpx.AsyncByteStream):
 
     async def aclose(self):
         self.closed = True
+
+
+@pytest.mark.parametrize("status", [400, 401, 402, 403, 429, 503])
+def test_http_failure_is_classified_without_reading_response_body(settings, png, status):
+    stream = Stream([SECRET.encode()] * 100)
+    expected = {
+        401: VisionAuthenticationFailed,
+        403: VisionAuthenticationFailed,
+        402: VisionBalanceInsufficient,
+        429: VisionBusy,
+    }.get(status, VisionUnavailable)
+    with pytest.raises(expected):
+        call(settings, png, lambda _: httpx.Response(status, stream=stream))
+    assert stream.reads == 0
+    assert stream.closed
+    # 一次失败不能占住模型槽，下一次同票据识别仍可调用。
+    assert call(settings, png, lambda _: httpx.Response(200, json=envelope())).candidates
+
+
+@pytest.mark.parametrize(
+    "failure", [429, 500, 503, httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError]
+)
+def test_transient_failure_retries_once_using_the_same_photo(settings, png, failure):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            if isinstance(failure, int):
+                return httpx.Response(failure, text=SECRET)
+            raise failure(PRIVATE_URL, request=request)
+        return httpx.Response(200, json=envelope())
+
+    result = call(settings, png, handler)
+    assert result.candidates == [VisionCandidate("ABC-123", 0.9)]
+    assert len(requests) == 2
+    assert requests[0].content == requests[1].content
+
+
+@pytest.mark.parametrize(
+    "error_type", [httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError]
+)
+def test_persistent_transient_transport_failure_stops_after_two_attempts(
+    settings, png, error_type
+):
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        raise error_type(PRIVATE_URL, request=request)
+
+    with pytest.raises(VisionUnavailable):
+        call(settings, png, handler)
+    assert calls == 2
+    assert call(settings, png, lambda _: httpx.Response(200, json=envelope())).candidates
+
+
+def test_retry_and_response_stream_share_one_total_deadline(settings, png, monkeypatch):
+    monkeypatch.setattr(vision_module, "_RETRY_DELAY_SECONDS", 0.01)
+    fast = settings.model_copy(update={"vision_model_timeout_seconds": 0.07})
+    encoded = json.dumps(envelope()).encode()
+    stream = Stream([encoded[:20], encoded[20:40], encoded[40:]], delay=0.02)
+    calls = 0
+
+    async def handler(_):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await asyncio.sleep(0.025)
+            return httpx.Response(503)
+        return httpx.Response(200, stream=stream)
+
+    before = monotonic()
+    with pytest.raises(VisionTimeout):
+        call(fast, png, handler)
+    assert monotonic() - before < 0.3
+    assert calls == 2
+    assert 0 < stream.reads < 3
+    assert stream.closed
+    assert call(settings, png, lambda _: httpx.Response(200, json=envelope())).candidates
+
+
+def test_backoff_holds_bounded_slots_and_cancellation_releases_them(settings, png, monkeypatch):
+    monkeypatch.setattr(vision_module, "_RETRY_DELAY_SECONDS", 60)
+
+    async def run():
+        entered = asyncio.Event()
+        requests = []
+
+        async def handler(request):
+            requests.append(request)
+            if len(requests) == 2:
+                entered.set()
+            return httpx.Response(503)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            adapter = create_vision(settings, client=client)
+            tasks = [asyncio.create_task(adapter.recognize_pn(png, "image/png")) for _ in range(2)]
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                with pytest.raises(VisionBusy):
+                    await adapter.recognize_pn(png, "image/png")
+                assert len(requests) == 2
+            finally:
+                for task in tasks:
+                    task.cancel()
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+            assert all(isinstance(result, asyncio.CancelledError) for result in results)
+        assert vision_module._VISION_SLOTS.acquire(blocking=False)
+        assert vision_module._VISION_SLOTS.acquire(blocking=False)
+        vision_module._VISION_SLOTS.release()
+        vision_module._VISION_SLOTS.release()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("length", [None, "1", "999999", "invalid", "-1"])
