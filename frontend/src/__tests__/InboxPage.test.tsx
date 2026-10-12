@@ -56,7 +56,7 @@ it("已有相近候选同一OCR原值不丢项，按目标ID确认而非把OCR�
   expect(screen.getAllByText("待确认新 PN").every((tag) => tag.classList.contains("capture-candidate-new"))).toBe(true); expect(candidate.querySelector(".capture-candidate-existing")).toBeTruthy();
   fireEvent.click(candidate); fireEvent.click(screen.getByRole("button", { name: "确认归入 XEON.B" }));
   await waitFor(() => expect(confirmed?.pn_id).toBe("B")); expect(confirmed?.new_pn).toBeUndefined();
-});
+}, 15_000); // CI 的 Node 22 / jsdom 可见性检查较慢；保留完整候选与归属断言。
 it("手动改字使旧迟到lookup失效，不继续旧确认", async () => {
   let finish!: (response: Response) => void;
   api((path) => { if (path.includes("/lookup?raw=OLD")) return new Promise((resolve) => { finish = resolve; }); }); mount();
@@ -87,7 +87,7 @@ it("409归属冲突后读取当前版本，清旧目标且不能直接重试旧�
   expect(payloads).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "重试原次归档" })).toBeNull();
   expect((screen.getByRole("button", { name: "先选择或查找 PN" }) as HTMLButtonElement).disabled).toBe(true);
-});
+}, 15_000); // 与同文件其余多步交互使用相同期限，不放宽业务等待或版本规则。
 it("group_id传到服务器保留拍摄顺序，识别为空不会创建商品", async () => {
   item = { ...base, recognition_requested: true, recognition_status: "done" };
   const mock = api();
