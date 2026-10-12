@@ -155,6 +155,7 @@ def test_remote_image_url_reaches_vision_and_ticket_remains_available_for_phone_
                 "raw_pn": "existing–pn",
                 "pn_norm": "EXISTING-PN",
                 "confidence": 0.9,
+                "match_type": "exact",
                 "pn": {
                     "id": pn["id"],
                     "pn_display": "EXISTING-PN",
@@ -218,6 +219,31 @@ def test_candidates_deduplicate_by_normalized_pn_and_rank_existing_before_confid
     assert all(item["pn"] is None for item in candidates[2:])
     assert "private-" not in response.text
     assert "total_tokens" not in response.text
+
+
+def test_similar_existing_products_leave_raw_new_option_and_do_not_consume_photo(
+    login_client, storage, vision, postgres_database
+):
+    client = login_client()
+    preferred = product(client, "XEON.6248R")
+    similar = product(client, "XEON.6240R")
+    signed = stage(client, storage)
+    vision.result = VisionResult(candidates=[VisionCandidate("6248r", 0.9)])
+    before = counts(postgres_database)
+    response = recognize(client, signed)
+    assert response.status_code == 200, response.text
+    candidates = response.json()["candidates"]
+    assert [item["pn"]["id"] for item in candidates if item["pn"]] == [
+        preferred["id"], similar["id"]
+    ]
+    assert [item["match_type"] for item in candidates] == ["similar", "similar", "new"]
+    assert all(item["raw_pn"] == "6248r" and item["pn_norm"] == "6248R" for item in candidates)
+    assert candidates[-1]["pn"] is None
+    assert counts(postgres_database) == before
+    with postgres_database.sessions() as session:
+        ticket = session.get(UploadSession, UUID(signed["upload_id"]))
+        assert ticket.consumed_image_id is None and ticket.consumed_at is None
+        assert session.scalar(select(PN).where(PN.pn_norm == "6248R")) is None
 
 
 @pytest.mark.parametrize("candidate_count", [0, 10])

@@ -228,6 +228,10 @@ a { text-decoration: none; }
 .capture-candidates li + li { margin-top: 10px; }
 .capture-candidates .ant-btn { min-height: 48px; height: auto; justify-content: space-between; white-space: normal; text-align: left; padding: 10px 12px; }
 .capture-candidates .ant-btn > .ant-tag { margin-inline-end: 0; }
+.capture-candidate-group + .capture-candidate-group { border-top: 1px solid var(--c-border); padding-top: 16px; }
+.capture-candidate-group .ant-typography.capture-match-note { margin: 6px 0 2px; color: var(--c-text2); overflow-wrap: anywhere; }
+.phone-capture-page .capture-candidates .ant-tag.capture-candidate-existing { color: #176b38; background: #edf8f0; border-color: #b5d9c0; }
+.phone-capture-page .capture-candidates .ant-tag.capture-candidate-new { color: #145ab8; background: #eef5ff; border-color: #bed3f1; }
 .capture-pn-identity { display: flex; gap: 16px; min-width: 0; margin-bottom: 16px; }
 .capture-pn-identity > div:last-child { min-width: 0; }
 .capture-pn-identity h2.ant-typography, .capture-current-pn h2.ant-typography, .capture-pn-review h2.ant-typography { font-size: 20px; margin: 0 0 8px; }

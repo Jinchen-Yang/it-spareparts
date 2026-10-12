@@ -21,6 +21,13 @@ function PhoneCaptureContent() {
   const cameraInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const phaseText = { start: "", preparing: "正在处理贴码照片…", uploading: "正在上传贴码照片…", recognizing: "正在识别 PN，可稍后点选候选…", review: "", saving: "正在登记贴码照片…", complete: "" }[capture.phase];
+  const seenPnIds = new Set<string>();
+  const existingCandidates = capture.candidates.filter((candidate) => {
+    const id = candidate.pn?.id;
+    if (!id || seenPnIds.has(id)) return false;
+    seenPnIds.add(id); return true;
+  }).slice(0, 5);
+  const newCandidates = capture.candidates.filter((candidate) => !candidate.pn);
 
   function takeAnotherPn() {
     capture.reset(); setManualPn(""); setAppendCount(0);
@@ -55,7 +62,20 @@ function PhoneCaptureContent() {
         {capture.phase === "review" && capture.ticketReady && !capture.fixed && <Button size="large" block className="capture-retry" onClick={() => void capture.retryRecognition()}>重新识别这张照片</Button>}
       </Card>
       {capture.phase === "review" && !capture.fixed && <Card title="确认照片上的 PN" className="capture-review">
-        {!!capture.candidates.length && <ul className="capture-candidates" aria-label="识别出的 PN 候选">{capture.candidates.map((candidate) => <li key={candidate.pn_norm}><Button block size="large" disabled={capture.busy} onClick={() => void capture.chooseCandidate(candidate)}><span className="pn-text">{candidate.pn?.pn_display || candidate.raw_pn}</span><Tag color={candidate.pn ? "blue" : "default"}>{candidate.pn ? "已有资料" : "待确认新 PN"}</Tag></Button>{candidate.pn?.brand && <Typography.Text type="secondary">{candidate.pn.brand} {categoryLabel(candidate.pn.category_major)}</Typography.Text>}</li>)}</ul>}
+        <section className="capture-candidate-group" aria-labelledby="capture-existing-heading">
+          <Typography.Title level={4} id="capture-existing-heading">可能对应的已有 PN</Typography.Title>
+          {existingCandidates.length ? <ul className="capture-candidates" aria-label="可能对应的已有 PN">{existingCandidates.map((candidate) => candidate.pn && <li key={`known:${candidate.pn.id}`}>
+            <Button block size="large" disabled={capture.busy} onClick={() => void capture.chooseCandidate(candidate)}><span className="pn-text">{candidate.pn.pn_display}</span><Tag color="green" className="capture-candidate-existing">已有资料</Tag></Button>
+            {candidate.match_type === "similar" && <Typography.Paragraph className="capture-match-note">识别原值：<span className="pn-text">{candidate.raw_pn}</span> · 近似匹配，请核对</Typography.Paragraph>}
+            {candidate.pn.brand && <Typography.Text type="secondary">{candidate.pn.brand} {categoryLabel(candidate.pn.category_major)}</Typography.Text>}
+          </li>)}</ul> : <Typography.Paragraph type="secondary">暂无已有 PN 候选，可核对下方识别值或手动输入。</Typography.Paragraph>}
+        </section>
+        {!!newCandidates.length && <section className="capture-candidate-group" aria-labelledby="capture-new-heading">
+          <Typography.Title level={4} id="capture-new-heading">可能的新 PN</Typography.Title>
+          <ul className="capture-candidates" aria-label="可能的新 PN">{newCandidates.map((candidate) => <li key={`new:${candidate.pn_norm}`}>
+            <Button block size="large" disabled={capture.busy} onClick={() => void capture.chooseCandidate(candidate)}><span className="pn-text">{candidate.raw_pn}</span><Tag color="blue" className="capture-candidate-new">待确认新 PN</Tag></Button>
+          </li>)}</ul>
+        </section>}
         <Typography.Paragraph type="secondary">候选不对或未识别到时，输入标签上的完整 PN。请核对字符后再确认。</Typography.Paragraph>
         <Input.Search size="large" aria-label="手动输入 PN" placeholder="输入完整 PN" maxLength={256} value={manualPn} disabled={capture.busy && !capture.lookingUp} onChange={(event) => { setManualPn(event.target.value); capture.clearSelection(); }} onSearch={() => void capture.lookup(manualPn)} enterButton="查找" />
       </Card>}

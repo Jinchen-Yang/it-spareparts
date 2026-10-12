@@ -10,6 +10,7 @@ import PhoneCapturePage from "../pages/PhoneCapturePage";
 import { compressPhonePhoto } from "../capture/compressPhonePhoto";
 import { onUnauthorized, setCsrfToken, type Pn } from "../api";
 import type { ImageRegistration, PnImage, UploadTicket } from "../api/images";
+import type { PnCandidate } from "../api/recognize";
 
 vi.mock("../capture/compressPhonePhoto", () => ({
   compressPhonePhoto: vi.fn(async (file: File) => new File(["compressed-jpeg"], file.name.replace(/\.[^.]*$/, ".jpg"), { type: "image/jpeg" })),
@@ -92,6 +93,69 @@ afterEach(() => {
 });
 
 describe("手机拍照建档页面", () => {
+  it("已有候选按目标 PN 去重最多五个，绿组在前，新蓝组十个原值完整保留，近似项仍需点选确认", async () => {
+    const known: PnCandidate[] = Array.from({ length: 6 }, (_, index) => ({ raw_pn: "OCR-TOKEN", pn_norm: "OCR-TOKEN", confidence: 0.91, match_type: index === 0 ? "exact" : "similar", pn: { ...existingPn, id: `known-${index}`, pn_display: `KNOWN-${index}`, pn_norm: `KNOWN-${index}` } }));
+    const possibleNew: PnCandidate[] = Array.from({ length: 10 }, (_, index) => ({ raw_pn: index === 0 ? "OCR-TOKEN" : `NEW-${index}`, pn_norm: index === 0 ? "OCR-TOKEN" : `NEW-${index}`, confidence: 0.8, match_type: "new", pn: null }));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/uploads/sign") return json(uploadTicket(1));
+      if (path.startsWith("https://uploads.invalid/")) return new Response(null, { status: 204 });
+      if (path === "/api/recognize") return json({ candidates: [...possibleNew, known[0], known[0], ...known.slice(1)] });
+      if (path === "/api/pn/known-1") return json({ ...existingPn, ...known[1].pn });
+      if (path === "/api/images") return json(registered(JSON.parse(String(init?.body))), 201);
+      throw new Error(`未登记的离线请求：${path}`);
+    });
+    const errors = vi.spyOn(console, "error");
+    vi.stubGlobal("fetch", fetchMock); renderCapture();
+    choosePhoto("选择贴码照片", "多候选.jpg");
+    const existing = await screen.findByRole("list", { name: "可能对应的已有 PN" });
+    const newList = screen.getByRole("list", { name: "可能的新 PN" });
+    expect(existing.compareDocumentPosition(newList) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(existing).getAllByRole("button")).toHaveLength(5);
+    expect(within(existing).queryByRole("button", { name: /KNOWN-5/ })).toBeNull();
+    expect(within(newList).getAllByRole("button")).toHaveLength(10);
+    expect(within(existing).getAllByText("已有资料").every((tag) => tag.classList.contains("capture-candidate-existing"))).toBe(true);
+    expect(within(newList).getAllByText("待确认新 PN").every((tag) => tag.classList.contains("capture-candidate-new"))).toBe(true);
+    expect(within(existing).getAllByText(/近似匹配，请核对/)).toHaveLength(4);
+    expect(within(existing).getAllByText("OCR-TOKEN")).toHaveLength(4);
+    expect(screen.queryByRole("button", { name: /确认.*保存/ })).toBeNull();
+    expect(errors.mock.calls.some((args) => args.some((entry) => typeof entry === "string" && /same key|unique.*key/i.test(entry)))).toBe(false);
+
+    fireEvent.click(within(existing).getByRole("button", { name: /KNOWN-1/ }));
+    await screen.findByRole("heading", { name: "KNOWN-1" });
+    expect(fetchMock.mock.calls.some(([path]) => path === "/api/pn/known-1")).toBe(true);
+    expect(fetchMock.mock.calls.some(([path]) => String(path).startsWith("/api/pn/lookup") || path === "/api/pn" || path === "/api/images")).toBe(false);
+    fireEvent.change(screen.getByLabelText("手动输入 PN"), { target: { value: "EDITED" } });
+    expect(screen.queryByRole("button", { name: /确认.*保存/ })).toBeNull();
+    fireEvent.click(within(existing).getByRole("button", { name: /KNOWN-1/ }));
+    await screen.findByRole("heading", { name: "KNOWN-1" });
+    fireEvent.click(screen.getByRole("button", { name: "确认是这个 PN，保存贴码照片" }));
+    await screen.findByText("贴码照片已加入这个 PN 的图集。");
+    const writes = fetchMock.mock.calls.filter(([path]) => path === "/api/images");
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({ upload_id: "phone-upload-1", pn_id: "known-1", source: "phone" });
+  }, 30_000);
+
+  it("无库内候选显示空态，旧响应的新 PN 仍可精确查询且不自动新建", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/uploads/sign") return json(uploadTicket(1));
+      if (path.startsWith("https://uploads.invalid/")) return new Response(null, { status: 204 });
+      if (path === "/api/recognize") return json({ candidates: [{ raw_pn: "RAW-PN", pn_norm: "RAW-PN", confidence: 0.7, pn: null }] });
+      if (path === "/api/pn/lookup?raw=RAW-PN") return json({ detail: "未找到 PN" }, 404);
+      throw new Error(`未登记的离线请求：${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock); renderCapture();
+    choosePhoto("选择贴码照片", "未匹配.jpg");
+    await screen.findByText("暂无已有 PN 候选，可核对下方识别值或手动输入。");
+    expect(screen.queryByRole("list", { name: "可能对应的已有 PN" })).toBeNull();
+    expect(screen.queryByText(/近似匹配/)).toBeNull();
+    fireEvent.click(within(screen.getByRole("list", { name: "可能的新 PN" })).getByRole("button", { name: /RAW-PN/ }));
+    await screen.findByRole("heading", { name: "RAW-PN" });
+    expect(fetchMock.mock.calls.some(([path]) => path === "/api/pn" || path === "/api/images")).toBe(false);
+    expect(screen.getByRole("button", { name: "确认新建这个 PN 并保存照片" })).toBeTruthy();
+  });
+
   it.each(["existing", "new"])("识别失败后修改手输 PN 清除旧 %s 归属，重新查找前不能确认", async (match) => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input);
@@ -200,7 +264,7 @@ describe("手机拍照建档页面", () => {
     const labelInput = choosePhoto("拍摄贴码照片", "贴码.jpg");
     expect(labelInput.getAttribute("capture")).toBe("environment");
     expect(labelInput.multiple).toBe(false);
-    const candidates = await screen.findByRole("list", { name: "识别出的 PN 候选" });
+    const candidates = await screen.findByRole("list", { name: "可能对应的已有 PN" });
     expect(registrations).toHaveLength(0);
     fireEvent.click(within(candidates).getByRole("button", { name: /H3C-PN-001/ }));
     await screen.findByRole("heading", { name: "H3C-PN-001" });
@@ -244,7 +308,7 @@ describe("手机拍照建档页面", () => {
     expect(screen.queryByLabelText("拍摄下一面")).toBeNull();
     expect(screen.queryByText("已完成 2 次追加。")).toBeNull();
     choosePhoto("拍摄贴码照片", "另一个零件.jpg");
-    await screen.findByRole("list", { name: "识别出的 PN 候选" });
+    await screen.findByRole("list", { name: "可能对应的已有 PN" });
     expect(registrations).toHaveLength(3);
     expect(fetchMock.mock.calls.filter(([path]) => path === "/api/recognize")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "确认是这个 PN，保存贴码照片" })).toBeNull();
