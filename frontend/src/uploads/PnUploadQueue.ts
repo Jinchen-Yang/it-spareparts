@@ -55,7 +55,7 @@ export class PnUploadQueue {
   private active = 0;
   private polling = false;
   private pollAt = 0;
-  private readonly thumbnailPolls = new Map<string, { rounds: number; controller: AbortController; timer?: ReturnType<typeof setTimeout> }>();
+  private readonly thumbnailPolls = new Map<string, { rounds: number; renewal: number; controller: AbortController; timer?: ReturnType<typeof setTimeout> }>();
   private readonly receiptController = new AbortController();
   // 标签页在同一毫秒打开也不会从同一序号起步；IDB 另做行级冲突检查。
   private nextId = crypto.getRandomValues(new Uint32Array(1))[0] * 1_000_000;
@@ -221,7 +221,7 @@ export class PnUploadQueue {
     if (!this.options.fetchPnImages) return;
     const key = `pn:${pnId}`;
     const active = this.thumbnailPolls.get(key);
-    if (active) { active.rounds = 0; return; } // 同 PN 后续上传续期在途轮询，避免只继承剩余轮数。
+    if (active) { active.rounds = 0; active.renewal += 1; return; } // 续期时也使旧回读的停止判断失效。
     this.boundedPoll(key, async (signal) => {
       const images = await this.options.fetchPnImages!(pnId, signal);
       this.refreshImages(pnId, images);
@@ -245,15 +245,18 @@ export class PnUploadQueue {
   /** 有界轮询：最多 12 轮（失败轮同样计入，防止持续失败时无限请求），间隔 thumbnailPollMs，dispose 可中止；step 返回 true 才继续。 */
   private boundedPoll(key: string, step: (signal: AbortSignal) => Promise<boolean>) {
     if (!this.alive || this.thumbnailPolls.has(key)) return;
-    const poll = { rounds: 0, controller: new AbortController(), timer: undefined as ReturnType<typeof setTimeout> | undefined };
+    const poll = { rounds: 0, renewal: 0, controller: new AbortController(), timer: undefined as ReturnType<typeof setTimeout> | undefined };
     this.thumbnailPolls.set(key, poll);
     void (async () => {
       try {
         while (this.alive && this.thumbnailPolls.get(key) === poll && poll.rounds < 12) {
+          const renewal = poll.renewal;
           poll.rounds += 1;
           let keepGoing = true;
           try { keepGoing = await step(poll.controller.signal); } catch { /* 单次失败不中止整个轮询，下一轮继续。 */ }
           if (this.thumbnailPolls.get(key) !== poll) return;
+          // 回读已判定旧图就绪但尚未结束时，新图可能完成登记；不能沿用旧停止结果。
+          if (poll.renewal !== renewal) keepGoing = true;
           if (!keepGoing || poll.rounds >= 12 || poll.controller.signal.aborted) break;
           await new Promise<void>((resolve) => {
             const done = () => resolve();

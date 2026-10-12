@@ -212,6 +212,34 @@ describe("认证用户级上传队列", () => {
     await waitFor(() => expect(fetchPnImages.mock.calls.length).toBeGreaterThan(12));
   });
 
+  it("旧图就绪与同PN新图登记在同轮完成，过期的停止结果不能结束新图轮询", async () => {
+    let firstRead!: (images: PnImage[]) => void;
+    let secondUpload!: (value: ImageRegistration) => void;
+    const pending = (id: string): ImageRegistration => ({ ...result(id, "A"), image: { ...result(id, "A").image, thumb_url: null, thumbnail_status: "pending" } });
+    let secondReady = false;
+    vi.mocked(uploadResumable).mockImplementation((file) => file.name === "a.jpg"
+      ? Promise.resolve(pending("first"))
+      : new Promise((resolve) => { secondUpload = resolve; }));
+    const fetchPnImages = vi.fn((_pn: string): Promise<PnImage[]> => fetchPnImages.mock.calls.length === 1
+      ? new Promise((resolve) => { firstRead = resolve; })
+      : Promise.resolve([result("first", "A").image, secondReady ? result("second", "A").image : pending("second").image]));
+    const state = create({ fetchPnImages, thumbnailPollMs: 5 });
+    state.queue.add(pn("A"), [selected("a.jpg")]);
+    await waitFor(() => expect(fetchPnImages).toHaveBeenCalledTimes(1));
+    state.queue.add(pn("A"), [selected("b.jpg")]);
+    await waitFor(() => expect(typeof secondUpload).toBe("function"));
+    // 同步释放两个在途响应，确定性覆盖旧 step 返回 false 与新登记之间的微任务交接。
+    firstRead([result("first", "A").image]);
+    secondUpload(pending("second"));
+    await waitFor(() => expect(state.items().every((item) => item.stage === "done")).toBe(true));
+    await waitFor(() => expect(fetchPnImages.mock.calls.length).toBeGreaterThanOrEqual(2));
+    secondReady = true;
+    await waitFor(() => expect(state.items().find((item) => item.image?.id === "second")?.image?.thumbnail_status).toBe("ready"));
+    const calls = fetchPnImages.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(fetchPnImages).toHaveBeenCalledTimes(calls);
+  });
+
   it("暂停立刻继续必须等旧传输收尾，不并行启动同一文件且保留原会话", async () => {
     let releaseAbort!: () => void;
     vi.mocked(uploadResumable).mockImplementationOnce(async (_file, options) => {
