@@ -1,0 +1,127 @@
+{
+  "recorded_date": "2026-10-12",
+  "release": "fc12a857b2a09d4a1a65b2b77dace5951eb7d846",
+  "merge_commit": "378a6d9627a754851dce17328bac610505115f3f",
+  "pull_request": "https://github.com/Jinchen-Yang/spareparts-shop/pull/34",
+  "ci": {
+    "url": "https://github.com/Jinchen-Yang/spareparts-shop/actions/runs/38194668477",
+    "frontend_passed": 225,
+    "backend_passed": 1476,
+    "typecheck_build_api_contract": "passed"
+  },
+  "diagnosis": {
+    "historical_generic_503_cause": "not recoverable from old logs; HTTP failures and transport errors were collapsed",
+    "same_original_photo_old_payload": {
+      "http": 200,
+      "elapsed_seconds": 23.23,
+      "finish_reason": "length",
+      "final_content_empty": true
+    },
+    "same_original_photo_thinking_disabled": {
+      "http": 200,
+      "elapsed_seconds": 0.97,
+      "finish_reason": "stop",
+      "completion_tokens": 71,
+      "candidate_count": 5,
+      "label_checked": true
+    },
+    "official_reference": "https://api-docs.deepseek.com/guides/thinking_mode/"
+  },
+  "deployment": {
+    "completed_at_utc": "2026-10-12T02:19:21.425219+00:00",
+    "previous_release": "47ffda9",
+    "image_ids": {
+      "backend": "sha256:04a8eb723460b7ac10377ce65190a4542ce385217f5c0b71b2647cf4247353f8",
+      "frontend": "sha256:9d6feb8181093ea4fd49e68dd5a4e198de3cf25a8d5c5cbd2094ff808678b70a"
+    },
+    "database_head": "0015_ai_image_recovery",
+    "migration_executed": false,
+    "backup_bytes": 4224833,
+    "backup_restore_list_valid": true,
+    "legacy_unchanged": true,
+    "runtime_ai_paused": false,
+    "stock": {
+      "bad": 1999,
+      "good": 2354
+    },
+    "active_pns": 1429
+  },
+  "real_phone_page": {
+    "page": "https://shop.ybwznt.com/m/capture",
+    "original_user_photo_reselected": true,
+    "recognition_runs": 2,
+    "candidate_counts": [
+      3,
+      4
+    ],
+    "existing_first": "00WG691",
+    "matched_details": "Lenovo / 硬盘 / 600GB / SAS / 10K RPM / 2.5",
+    "existing_selection_cleared_on_manual_edit": true,
+    "confirm_action_removed_on_manual_edit": true,
+    "ocr_candidate_can_be_selected_again": true,
+    "single_upload_ticket": true,
+    "ticket_consumed": false,
+    "target_pn_assigned": false,
+    "registration_submitted": false,
+    "new_pn_created": false,
+    "browser_console_errors": 0,
+    "screenshots_kept_private": true
+  },
+  "postcheck": {
+    "read_only": "on",
+    "stock": {
+      "bad": 1999,
+      "good": 2354
+    },
+    "active_pns": 1429,
+    "running_research": 10,
+    "cloud": {
+      "state": "ready",
+      "reason_code": null
+    },
+    "services": {
+      "backend": {
+        "image": "it-shop-next-backend:fc12a85",
+        "running": true,
+        "restart_count": 0,
+        "oom": false,
+        "traceback_count": 0,
+        "vision_failures": [],
+        "model_http_status_counts": {
+          "200": 3
+        }
+      },
+      "frontend": {
+        "image": "it-shop-next-frontend:fc12a85",
+        "running": true,
+        "restart_count": 0,
+        "oom": false
+      },
+      "agent": {
+        "image": "it-shop-next-backend:fc12a85",
+        "running": true,
+        "restart_count": 0,
+        "oom": false
+      },
+      "worker": {
+        "image": "it-shop-next-backend:fc12a85",
+        "running": true,
+        "restart_count": 0,
+        "oom": false
+      },
+      "db": {
+        "image": "postgres:15",
+        "running": true,
+        "restart_count": 0,
+        "oom": false
+      }
+    }
+  },
+  "limitations": [
+    "The original generic 503 does not identify an exact historical upstream error.",
+    "The phone browser recompresses the selected photo; its candidate sets differ from the direct model probe.",
+    "Two successful recognitions verify this photo only; not a general OCR accuracy benchmark.",
+    "Backend model HTTP counts can include other users; they are not an exact trace of these two UI requests.",
+    "Backup archive listing was verified; no database restore drill was performed."
+  ]
+}

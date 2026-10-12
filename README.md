@@ -5,9 +5,9 @@
 
 ## 现在在哪一步
 
-**已上线（2026-10-12）：PR32 已合并（`d21163b`），生产实际 release 为 `47ffda9`，08:37:58.869454（北京时间）完成 backend、frontend、图片 worker 和 AI agent 发布，数据库保持 `0015_ai_image_recovery`，本次无迁移。** [完整 CI](https://github.com/Jinchen-Yang/spareparts-shop/actions/runs/38188195918) 前端 217 项、后端 1,443 项全部通过；2,989,730 字节备份已用 `pg_restore --list` 验证。库存仍为好件 2,354、坏件 1,999，共 4,353 件，有效商品 1,429 个，旧系统 4 个容器未变。实际结果和验证边界见 [发布交接](docs/handoff/10-云故障恢复与界面更新验收.md)及[优先续跑回执](docs/handoff/evidence/2026-10-12-cloud-resume-priority.json)。
+**当前发布（2026-10-12）**：手机贴码修复 PR34 已合并为 `378a6d9`，实际生产 release `fc12a85`，10:19:21.425219（北京时间）更新完成；数据库保持 `0015_ai_image_recovery`，无迁移。完整 CI 前端 225／后端 1,476 全过，4,224,833 字节备份通过目录检查。线上原照片两次识别均将已有 `00WG691` 排首位，手动改 PN 清除旧选择，单凭证未登记回查通过。库存好 2,354／坏 1,999、有效商品 1,429 不变，AI 继续运行。见 [贴码识别交接](docs/handoff/11-贴码视觉识别恢复.md)和[脱敏回执](docs/handoff/evidence/2026-10-12-vision-recognition-release.json)。
 
-手机端贴码识别的默认思考、失败分类及手动 PN 旧选择问题已补修复；同照片模型对照、回归与发布状态见 [贴码识别交接](docs/handoff/11-贴码视觉识别恢复.md)。
+**前次发布（2026-10-12）：PR32 已合并（`d21163b`），生产实际 release 为 `47ffda9`，08:37:58.869454（北京时间）完成 backend、frontend、图片 worker 和 AI agent 发布，数据库保持 `0015_ai_image_recovery`，本次无迁移。** [完整 CI](https://github.com/Jinchen-Yang/spareparts-shop/actions/runs/38188195918) 前端 217 项、后端 1,443 项全部通过；2,989,730 字节备份已用 `pg_restore --list` 验证。库存仍为好件 2,354、坏件 1,999，共 4,353 件，有效商品 1,429 个，旧系统 4 个容器未变。实际结果和验证边界见 [发布交接](docs/handoff/10-云故障恢复与界面更新验收.md)及[优先续跑回执](docs/handoff/evidence/2026-10-12-cloud-resume-priority.json)。
 
 **原 9 个云等待任务均已续跑。** 这批任务曾在 `0b83a79` 的云状态恢复后仍排在第 1,313–1,322 位；新版本于 08:37:49–50 全部优先领取，保持同一 run／attempt 1，没有新建替代运行。08:42:39 最后回读为 5 完成、2 运行、2 失败；仍在运行的 2 个已完成第二张图片导入，9 个均保持原身份且没有新增云等待。失败原因为 `image_pipeline_incomplete`，不推断外站根因，也不等同仍被云状态卡住。线上 `725260-001` 已显示第 1 次完成、2 张候选、来源和人工边界；新版本 PN 合并两侧各 10 项建议、键盘选择及同 PN 禁选通过，无 JS 错误，未执行合并。
 
