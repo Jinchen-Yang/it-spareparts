@@ -47,10 +47,11 @@ class RecordedDiscovery:
         return ["https://example.com/photo.jpg"]
 
 
-def test_compiled_graph_records_nodes_and_strict_threshold():
+@pytest.mark.parametrize("threshold", [0.7, 0.1])
+def test_compiled_graph_records_nodes_and_strict_threshold(threshold):
     result = asyncio.run(
         build_graph(RecordedResearch(), RecordedDiscovery()).ainvoke(
-            {"pn": "PN-123", "threshold": 0.7}
+            {"pn": "PN-123", "threshold": threshold}
         )
     )
     assert [field["eligible"] for field in result["fields"]] == [True, False, False]

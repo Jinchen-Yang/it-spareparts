@@ -1,13 +1,16 @@
 """真实 PostgreSQL 上验证实收商品检索、方向明细和来源隐私边界。"""
 
 from collections import Counter
+from uuid import UUID
 
-from sqlalchemy import select
+from catalog_test_helpers import edit_pn
+from sqlalchemy import Text, and_, cast, event, inspect, or_, select
 from test_project_ledger import detail, workbook_bytes
 
-from app.models import PN, SKU
+from app.models import PN, SKU, Image
 from app.services.catalog import refresh_search_text
-from app.services.catalog_search import _wildcard_match, matched_orders
+from app.services.catalog_search import _wildcard_match, like_pattern, matched_orders
+from app.services.pn import normalize_pn
 
 
 def _create(client, pn, **fields):
@@ -126,6 +129,105 @@ def test_wildcards_and_sql_wildcard_characters_are_literals(login_client):
     assert _suggest(client, "") == []
 
 
+def test_index_projection_matches_original_fields_including_empty_legacy_and_json_syntax(
+    login_client, postgres_database
+):
+    client = login_client()
+    _create(
+        client,
+        "PROJECTION-RAM",
+        brand="品牌甲",
+        manufacturer="OEM",
+        category_major="内存",
+        summary="DDR4 32GB 双路服务器",
+        specs={
+            "容量": "32GB",
+            "槽位": 4,
+            "标记": 'A"B\\C',
+            "标点": "50%_OK",
+            "嵌套": {"接口": "SAS"},
+        },
+    )
+    _create(client, "PROJECTION-DISK", brand="品牌乙", summary="机械盘 1TB SAS")
+    legacy = _create(
+        client,
+        "LEGACY-NO-PROJECTION",
+        brand="LegacyVendor",
+        summary="旧资料 硬盘",
+        specs={"接口": "SATA"},
+    )
+    with postgres_database.sessions.begin() as db:
+        db.scalar(select(PN).where(PN.pn_norm == "LEGACY-NO-PROJECTION")).search_text = ""
+    queries = [
+        "内存",
+        "盘",
+        "品牌甲 OEM",
+        "DDR4 32GB",
+        "容量 32GB",
+        "嵌套 SAS",
+        '"槽位":',
+        'A"B\\C',
+        "50%_OK",
+        "LEGACYVENDOR SATA",
+        "旧资料",
+        "PROJECTION-?AM",
+        "品牌*",
+        "不存在",
+    ]
+    for query in queries:
+        fields = [
+            PN.pn_norm,
+            PN.search_text,
+            PN.brand,
+            PN.manufacturer,
+            PN.summary,
+            PN.category_major,
+            PN.category_minor,
+            cast(PN.specs, Text),
+            cast(PN.ordered_pns, Text),
+        ]
+        predicate = and_(
+            *[
+                or_(*(field.ilike(like_pattern(term), escape="\\") for field in fields))
+                for term in normalize_pn(query).split()
+            ]
+        )
+        with postgres_database.sessions() as db:
+            expected = set(
+                db.scalars(
+                    select(PN.pn_norm).where(
+                        PN.catalog_active.is_(True), PN.merged_into_id.is_(None), predicate
+                    )
+                )
+            )
+        assert {item["pn_norm"] for item in _suggest(client, query)} == expected, query
+        assert {item["pn_norm"] for item in _list(client, query)} == expected, query
+    # 查询不能暗中重写旧资料，也不能漏掉尚未重新投影的记录。
+    with postgres_database.sessions() as db:
+        assert db.get(PN, legacy["id"]).search_text == ""
+
+
+def test_indexed_search_retains_confirmed_alias_chain_and_exact_page_totals(
+    login_client, postgres_database
+):
+    client = login_client()
+    root = _create(client, "PAGE-ROOT", summary="分页测试 内存")
+    alias = _create(client, "OLD-ALIAS")
+    with postgres_database.sessions.begin() as db:
+        db.get(PN, alias["id"]).merged_into_id = db.get(PN, root["id"]).id
+    for fetch in (_suggest, _list):
+        assert [item["id"] for item in fetch(client, "old-alias")] == [root["id"]]
+    for index in range(5):
+        _create(client, f"PAGE-{index}", summary="分页测试 内存")
+    pages = [
+        client.get("/api/pn", params={"q": "分页测试", "page": page, "page_size": 2}).json()
+        for page in (1, 2, 3, 4)
+    ]
+    assert [page["total"] for page in pages] == [6, 6, 6, 6]
+    assert [len(page["items"]) for page in pages] == [2, 2, 2, 0]
+    assert len({item["id"] for page in pages for item in page["items"]}) == 6
+
+
 def test_auxiliary_highlight_uses_terms_and_wildcards_have_bounded_work():
     pn = PN(ordered_pns=["ORDER-A", "ORDER-B"])
     assert matched_orders(pn, "ORDER-A DDR4") == ["ORDER-A"]
@@ -133,6 +235,114 @@ def test_auxiliary_highlight_uses_terms_and_wildcards_have_bounded_work():
     assert matched_orders(pn, "*") == []
     assert not _wildcard_match("A" * 256, "*A" * 128 + "B*")
     assert _wildcard_match("PN[ABC]", "*PN[ABC]*")
+
+
+def test_search_narrows_catalog_and_gallery_without_losing_sources_or_manual_clear(
+    login_client, postgres_database, test_app
+):
+    from app.services.product_views import search_rows_statement, serialize_search_row
+    from app.services.storage import MemoryStorage
+
+    client = login_client()
+    storage = test_app.state.storage = MemoryStorage()
+    created = _create(client, "LEAN-SEARCH", brand="HPE", category_major="CPU")
+    with postgres_database.sessions.begin() as db:
+        pn = db.get(PN, UUID(created["id"]))
+        pn.manual_catalog = {"summary": "", "specs": {"核数": ""}}
+        pn.summary = ""
+        pn.specs = {"核数": "", "插槽": {"value": "SP3", "unit": ""}}
+        pn.field_sources = {"summary": {"source": "manual"}, "specs.插槽": {"source": "itsp"}}
+        pn.source_conflicts = {"specs.核数": [24, 32], "manufacturer": ["A", "B"]}
+        pn.itsp_snapshot = {"needs_review": True, "raw": "PRIVATE_SNAPSHOT" * 1000}
+        pn.excel_descriptions = [{"description": "PRIVATE_EXCEL" * 1000}]
+        pn.ai_catalog = {"summary": "PRIVATE_AI" * 1000}
+        main_id = None
+        for number, (status, defect) in enumerate(
+            [
+                ("candidate", False),
+                ("gallery", True),
+                ("gallery", False),
+                ("deleted", False),
+                ("gallery", False),
+            ],
+            1,
+        ):
+            image = Image(
+                pn_id=pn.id,
+                file_no=number,
+                filename=f"photo-{number}.png",
+                oss_key=f"pn/{pn.id}/{number}.png",
+                sha256=str(number) * 64,
+                width=10,
+                height=10,
+                bytes=100,
+                content_type="image/png",
+                source="upload",
+                status=status,
+                is_defect=defect,
+                sort_order=number,
+            )
+            db.add(image)
+            db.flush()
+            if number == 3:
+                main_id = str(image.id)
+    expected = client.get(f"/api/pn/{created['id']}").json()
+    for fetch in (_suggest, _list):
+        found = fetch(client, "LEAN-SEARCH")[0]
+        for field in (
+            "source",
+            "fill_status",
+            "catalog_revision",
+            "catalog_completeness",
+            "summary",
+            "display_summary",
+            "specs",
+            "skus",
+        ):
+            assert found[field] == expected[field]
+        assert found["summary"] == found["display_summary"] == ""
+        assert found["main_image"]["id"] == main_id
+        assert "PRIVATE_" not in str(found)
+    with postgres_database.sessions() as db:
+        row = db.execute(search_rows_statement().where(PN.id == UUID(created["id"]))).one()
+        pn, image, review = row
+        assert {"itsp_snapshot", "excel_descriptions", "ai_catalog", "search_text", "images"} <= (
+            inspect(pn).unloaded
+        )
+        # raiseload 会将意外访问被排除的大字段变成测试失败，而非悄悄追加 SQL。
+        assert (
+            serialize_search_row(pn, image, review, storage).catalog_completeness
+            == (expected["catalog_completeness"])
+        )
+
+
+def test_alias_chain_legacy_projection_and_skus_share_bounded_search_roundtrips(
+    login_client, postgres_database
+):
+    client = login_client()
+    main = _create(client, "FAST-MAIN", summary="旧投影仍能查询")
+    first = _create(client, "FAST-ALIAS-A")
+    second = _create(client, "FAST-ALIAS-B")
+    with postgres_database.sessions.begin() as db:
+        db.get(PN, UUID(main["id"])).search_text = ""
+        db.get(PN, UUID(first["id"])).merged_into_id = UUID(second["id"])
+        db.get(PN, UUID(second["id"])).merged_into_id = UUID(main["id"])
+    statements = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    event.listen(postgres_database.engine, "before_cursor_execute", record)
+    try:
+        for fetch in (_suggest, _list):
+            for query in ("FAST-ALIAS", "旧投影"):
+                statements.clear()
+                assert [item["id"] for item in fetch(client, query)] == [main["id"]]
+                selects = [sql for sql in statements if sql.lstrip().startswith(("SELECT", "WITH"))]
+                # 登录会话校验 + 一条商品/主图/链路 SQL + 两种 SKU 的批量读取。
+                assert len(selects) == 3
+    finally:
+        event.remove(postgres_database.engine, "before_cursor_execute", record)
 
 
 def test_inactive_records_not_returned_and_suggestion_limit(login_client, postgres_database):
@@ -159,7 +369,8 @@ def test_incremental_edit_keeps_concurrent_parameters_and_sku_text(login_client,
         refresh_catalog(db, pn)
         pn.skus[0].title = "AI 新标题"
         grade = pn.skus[0].grade
-    result = client.patch(
+    result = edit_pn(
+        client,
         f"/api/pn/{created['id']}",
         json={
             "specs_patch": {"容量": "32GB", "不存在": None},
@@ -171,7 +382,9 @@ def test_incremental_edit_keeps_concurrent_parameters_and_sku_text(login_client,
     sku = next(item for item in result.json()["skus"] if item["grade"] == grade)
     assert (sku["title"], sku["description"]) == ("AI 新标题", "人工文案")
     assert (
-        client.patch(f"/api/pn/{created['id']}", json={"specs": {}, "specs_patch": {}}).status_code
+        edit_pn(
+            client, f"/api/pn/{created['id']}", json={"specs": {}, "specs_patch": {}}
+        ).status_code
         == 422
     )
 
@@ -187,7 +400,7 @@ def test_order_only_record_requires_actual_product_and_can_be_reactivated(
     response = client.get("/api/pn/lookup", params={"raw": "OLD-ORDER"})
     assert response.status_code == 409
     assert response.json()["detail"]["candidates"][0]["pn_display"] == "REAL-ITEM"
-    assert client.patch(f"/api/pn/{old['id']}", json={"summary": "wrong"}).status_code == 409
+    assert edit_pn(client, f"/api/pn/{old['id']}", json={"summary": "wrong"}).status_code == 409
     restored = _create(client, "OLD-ORDER", summary="实际收到的商品")
     assert restored["id"] == old["id"]
     assert restored["catalog_active"]
@@ -206,7 +419,8 @@ def test_explicit_manual_delta_locks_even_if_concurrent_source_reached_same_valu
         refresh_catalog(db, pn)
         pn.skus[0].title = "同值标题"
         grade = pn.skus[0].grade
-    response = client.patch(
+    response = edit_pn(
+        client,
         f"/api/pn/{created['id']}",
         json={
             "brand": "同值品牌",

@@ -48,6 +48,8 @@ class TicketSnapshot:
 
 
 def _ticket_snapshot(database: Session, upload_id: UUID, actor_id: UUID) -> TicketSnapshot:
+    from app.services.inbox_guard import assert_not_inbox
+
     # 只读标量，不复用 ORM 旧快照；模型调用结束后再次检查票据当前状态。
     ticket = database.execute(
         select(
@@ -63,6 +65,7 @@ def _ticket_snapshot(database: Session, upload_id: UUID, actor_id: UUID) -> Tick
         raise HTTPException(404, "上传凭证不存在")
     if ticket.user_id != actor_id:
         raise HTTPException(403, "不能使用其他账号的上传凭证")
+    assert_not_inbox(database, upload_id)
     if ticket.consumed_image_id is not None:
         raise HTTPException(409, "图片已登记，请重新选择贴码照")
     if ticket.expires_at <= now_utc():

@@ -220,12 +220,14 @@ def export_csv(
         .options(selectinload(PN.skus))
         .order_by(PN.pn_norm)
     )
-    if kind == "pending-pn":
-        statement = statement.where(PN.fill_status.in_(["pending", "needs_review"]))
     # 有界导出防止全库意外占满内存；后续大批量可改后台导出，不静默截断。
     products = database.scalars(statement.limit(10001)).all()
     if len(products) > 10000:
         raise HTTPException(413, "导出超过 10000 个 PN，请联系管理员分批导出")
+    if kind == "pending-pn":
+        from app.services.catalog_tasks import completeness
+
+        products = [pn for pn in products if not completeness(pn)["complete"]]
     main_by_pn = {}
     if kind == "products" and products:
         # 数据库窗口函数每个 PN 最多返回一张通用主图，库存导出不读取图库。

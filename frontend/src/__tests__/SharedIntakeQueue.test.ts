@@ -1,0 +1,118 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { waitFor } from "@testing-library/react";
+import { PnUploadQueue, type QueueOptions } from "../uploads/PnUploadQueue";
+import { ApiError } from "../api/client";
+import type { InboxItem } from "../api/inbox";
+import type { ResumableSession } from "../api/resumable";
+import type { SavedUpload } from "../uploads/uploadPersistence";
+const receipt = (id: string, status: InboxItem["status"] = "receiving"): InboxItem => ({ id, upload_id: `up-${id}`, group_id: "group", source: "upload", filename: `${id}.jpg`, status, revision: 1, processing_stage: status === "receiving" ? "receive" : null, task_status: status === "receiving" ? "queued" : "done", created_at: "2026-10-12", updated_at: "2026-10-12", uploaded_by: { id: "employee-A", username: "员工甲" }, bytes: 5, candidates: [], recognition_status: "pending" });
+const photo = (name = "新PN-001.jpg") => ({ file: new File(["image"], name, { type: "image/jpeg" }), relativePath: name });
+const intake = { groupId: "group", recognize: false };
+const queues: PnUploadQueue[] = [];
+const create = (options: QueueOptions) => { const queue = new PnUploadQueue(() => {}, vi.fn(), 3, options); queues.push(queue); return queue; };
+const uploaded: NonNullable<QueueOptions["intakeTransport"]> = async (file, options) => { const upload_id = options.state?.uploadId || `up-${file.name}`; await options.onState?.({ ...options.state!, uploadId: upload_id }); options.onProgress?.({ loaded: file.size, total: file.size }); return { upload_id, status: "completed", bytes: file.size } as ResumableSession; };
+beforeEach(() => { vi.stubGlobal("URL", class extends URL { static createObjectURL = vi.fn(() => "blob:photo"); static revokeObjectURL = vi.fn(); }); });
+afterEach(() => { queues.splice(0).forEach((queue) => queue.dispose()); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+it("POST受理只是receiving；ready才标共享保存并释放Blob，原PN快照固定", async () => {
+  const receive = vi.fn<NonNullable<QueueOptions["receive"]>>(async () => receipt("first"));
+  const queue = create({ intakeTransport: uploaded, receive, readInbox: vi.fn(async () => receipt("first", "ready")) });
+  const pn = { id: "A", pn_display: "PN-A", pn_norm: "PN-A", brand: null, category_major: null };
+  queue.add(pn, [photo()], { intake }); pn.id = "B";
+  await waitFor(() => expect(queue.snapshot()[0].stage).toBe("receiving"));
+  expect(receive.mock.calls[0][0]).toMatchObject({ target_pn_id: "A", group_id: "group", recognize: false });
+  expect(queue.snapshot()[0].progress).toBe(100); expect(queue.snapshot()[0].inboxId).toBe("first");
+  expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+  queue.tick(); await waitFor(() => expect(queue.snapshot()[0].stage).toBe("done"));
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1); expect(queue.snapshot()[0].pn?.id).toBe("A");
+});
+it("跨页面/刷新恢复已受理收件箱ID，直接查后台结果，不重传照片", async () => {
+  let saved: SavedUpload[] = [];
+  const persistence = { load: async () => saved, save: async (items: SavedUpload[]) => { saved = items; }, close: vi.fn() };
+  const queue = create({ persistence, intakeTransport: uploaded, receive: vi.fn(async () => receipt("durable")) });
+  await queue.initialized; queue.add(null, [photo()], { intake: { ...intake, recognize: true } });
+  await waitFor(() => expect(queue.snapshot()[0].stage).toBe("receiving")); await queue.flush();
+  expect(saved[0]).toMatchObject({ pn: null, inboxId: "durable", intake: { recognize: true } });
+  queue.dispose();
+  const transfer = vi.fn(uploaded), restored = create({ persistence, intakeTransport: transfer, readInbox: vi.fn(async () => receipt("durable", "assigning")) });
+  await restored.initialized; expect(restored.snapshot()[0].stage).toBe("receiving");
+  restored.tick(); await waitFor(() => expect(restored.snapshot()[0].stage).toBe("done"));
+  expect(transfer).not.toHaveBeenCalled(); expect(saved).toEqual([]);
+});
+it("原文件丢失仍展示恢复任务与重新选择提示，不自动重传或清空元数据", async () => {
+  let saved: SavedUpload[] = [{ id: 7, pn: null, intake, fileName: "原照片.jpg", fileSize: 50, state: { clientRequestId: "original-request", uploadId: "original-upload" }, source: "phone", isDefect: false, prepare: false, prepared: false }];
+  const transfer = vi.fn(uploaded), receive = vi.fn(), queue = create({ persistence: { load: async () => saved, save: async (items) => { saved = items; }, close: vi.fn() }, intakeTransport: transfer, receive });
+  await queue.initialized;
+  expect(queue.snapshot()[0]).toMatchObject({ id: 7, name: "原照片.jpg", totalBytes: 50, stage: "failed", localFileMissing: true, retryable: false });
+  expect(queue.snapshot()[0].error).toContain("原文件丢失，请重新选择");
+  queue.retry(7); queue.resume(7); queue.restart(7); await queue.flush();
+  expect(transfer).not.toHaveBeenCalled(); expect(receive).not.toHaveBeenCalled();
+  expect(saved[0]).toMatchObject({ fileName: "原照片.jpg", state: { uploadId: "original-upload" } });
+});
+it("本机原文件丢失但已有inboxId时只回读原共享任务，云端已保存仍正常完成", async () => {
+  let saved: SavedUpload[] = [{ id: 8, pn: null, intake, inboxId: "cloud-saved", fileName: "原照片.jpg", fileSize: 50, state: { clientRequestId: "original-request", uploadId: "original-upload" }, source: "phone", isDefect: false, prepare: false, prepared: false }];
+  const transfer = vi.fn(uploaded), receive = vi.fn(), read = vi.fn(async () => receipt("cloud-saved", "ready"));
+  const queue = create({ persistence: { load: async () => saved, save: async (items) => { saved = items; }, close: vi.fn() }, intakeTransport: transfer, receive, readInbox: read });
+  await queue.initialized;
+  expect(queue.snapshot()[0]).toMatchObject({ stage: "receiving", inboxId: "cloud-saved", localFileMissing: true });
+  expect(queue.snapshot()[0].error).toBeUndefined();
+  queue.tick(); await waitFor(() => expect(queue.snapshot()[0].stage).toBe("done")); await queue.flush();
+  expect(read).toHaveBeenCalledWith("cloud-saved", expect.any(AbortSignal));
+  expect(transfer).not.toHaveBeenCalled(); expect(receive).not.toHaveBeenCalled(); expect(saved).toEqual([]);
+});
+it("接收响应未知时沿同upload_id重试，服务端失败重试也不重新传文件", async () => {
+  const receive = vi.fn().mockRejectedValueOnce(new ApiError(0, "连接中断")).mockResolvedValue(receipt("same"));
+  const transfer = vi.fn(uploaded);
+  let backend = receipt("same", "failed");
+  const retry = vi.fn(async () => receipt("same"));
+  const queue = create({ intakeTransport: transfer, receive, readInbox: vi.fn(async () => backend), retryInbox: retry });
+  const [id] = queue.add(null, [photo()], { intake });
+  await waitFor(() => expect(queue.snapshot()[0].stage).toBe("failed")); queue.retry(id);
+  await waitFor(() => expect(queue.snapshot()[0].stage).toBe("receiving"));
+  expect(receive.mock.calls[0][0].upload_id).toBe(receive.mock.calls[1][0].upload_id);
+  queue.tick(); await waitFor(() => expect(queue.snapshot()[0].stage).toBe("failed"));
+  queue.retry(id); await waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
+  expect(transfer).toHaveBeenCalledTimes(2);
+  backend = receipt("same", "ready");
+});
+it("100张共享照片仍只用3上传槽，服务器接收慢不会占住后续文件槽", async () => {
+  let active = 0, peak = 0;
+  const transfer = vi.fn(async (file: File, options: Parameters<typeof uploaded>[1]) => { active++; peak = Math.max(active, peak); await new Promise((resolve) => setTimeout(resolve, 1)); const result = await uploaded(file, options); active--; return result; });
+  const receive = vi.fn(async (input) => receipt(input.upload_id));
+  const queue = create({ intakeTransport: transfer, receive });
+  for (let batch = 0; batch < 10; batch++) queue.add(null, Array.from({ length: 10 }, (_, i) => photo(`${batch}-${i}.jpg`)), { intake });
+  await waitFor(() => expect(receive).toHaveBeenCalledTimes(100));
+  expect(peak).toBe(3); expect(queue.snapshot().every((item) => item.stage === "receiving")).toBe(true);
+  expect(new Set(receive.mock.calls.map(([input]) => input.upload_id)).size).toBe(100);
+});
+it("未上传的共享照片可暂停，云恢复不解除手动暂停；离页不删除后台已受理任务", async () => {
+  const transfer = vi.fn(uploaded), cancel = vi.fn(async () => {});
+  const queue = create({ intakeTransport: transfer, receive: vi.fn(async () => receipt("server")), cancelTransport: cancel });
+  queue.setCloudServicePaused("等待云服务");
+  const [id] = queue.add(null, [photo()], { intake }); queue.pause(id); queue.setCloudServicePaused(null);
+  await Promise.resolve(); expect(queue.snapshot()[0].stage).toBe("paused"); expect(transfer).not.toHaveBeenCalled();
+  queue.resume(id); await waitFor(() => expect(queue.snapshot()[0].stage).toBe("receiving"));
+  queue.cancel(id); expect(queue.snapshot()[0].stage).toBe("receiving");
+  queue.dispose(); expect(cancel).not.toHaveBeenCalled();
+});
+it("源对象缺失不循环重试，明确重新上传才换新请求并保留原归属与顺序", async () => {
+  const receive = vi.fn<NonNullable<QueueOptions['receive']>>(async () => ({ ...receipt("missing", "failed"), error_code: "source_missing", error_message: "原始文件已不存在" }));
+  const transfer = vi.fn(uploaded), queue = create({ intakeTransport: transfer, receive });
+  const [id] = queue.add({ id: "A", pn_display: "A", pn_norm: "A", brand: null, category_major: null }, [photo()], { intake: { ...intake, clientOrder: 8 } });
+  await waitFor(() => expect(queue.snapshot()[0].restartRequired).toBe(true));
+  queue.retry(id); await Promise.resolve(); expect(transfer).toHaveBeenCalledTimes(1);
+  const oldRequest = transfer.mock.calls[0][1].state?.clientRequestId;
+  receive.mockResolvedValue(receipt("new", "ready")); queue.restart(id);
+  await waitFor(() => expect(queue.snapshot()[0].stage).toBe("done"));
+  expect(transfer.mock.calls[1][1].state?.clientRequestId).not.toBe(oldRequest);
+  expect(receive.mock.calls[1][0]).toMatchObject({ target_pn_id: "A", client_order: 8, group_id: "group" });
+});
+it("并发上传乱序结束仍保留每张拍摄顺序，接收中不能移除恢复资料", async () => {
+  const finish: (() => void)[] = [], receive = vi.fn<NonNullable<QueueOptions['receive']>>(async (input) => receipt(input.upload_id));
+  const queue = create({ intakeTransport: (file, options) => new Promise((resolve) => finish.push(async () => resolve(await uploaded(file, options)))), receive });
+  const ids = queue.add(null, [photo("first.jpg"), photo("second.jpg")], { intake: { ...intake, clientOrder: 3 } });
+  await waitFor(() => expect(finish).toHaveLength(2)); finish[1](); finish[0]();
+  await waitFor(() => expect(receive).toHaveBeenCalledTimes(2));
+  expect(receive.mock.calls.map(([input]) => [input.upload_id, input.client_order])).toEqual([["up-second.jpg", 4], ["up-first.jpg", 3]]);
+  queue.remove(ids[0]); expect(queue.snapshot()).toHaveLength(2);
+});

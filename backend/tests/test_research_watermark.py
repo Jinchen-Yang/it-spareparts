@@ -77,7 +77,9 @@ def test_watermark_inspector_sends_url_without_base64_and_provider_specific_json
     assert result.matches_product is True and result.match_confidence == 0.95
     assert result.tokens == 12 and URL not in repr(result)
     assert result.observed_pn == observed_pn
-    assert can_auto_publish({"eligible": True}, result, 0.7, pn="PN-1") is (observed_pn is not None)
+    assert can_auto_publish({"eligible": True, "confidence": 0.95}, result, 0.7, pn="PN-1") is (
+        observed_pn is not None
+    )
 
 
 @pytest.mark.parametrize(
@@ -179,10 +181,17 @@ def test_invalid_visual_result_cannot_be_treated_as_clean(content):
     ],
 )
 def test_gallery_requires_product_match_and_clean_watermark_above_threshold(visual, expected):
-    assert can_auto_publish({"eligible": True}, visual, 0.7, pn="PN-1") is expected
+    assert (
+        can_auto_publish({"eligible": True, "confidence": 0.95}, visual, 0.7, pn="PN-1") is expected
+    )
     assert can_auto_publish({"eligible": False}, visual, 0.7, pn="PN-1") is False
     assert (
-        can_auto_publish({"eligible": True, "has_foreign_watermark": True}, visual, 0.7, pn="PN-1")
+        can_auto_publish(
+            {"eligible": True, "confidence": 0.95, "has_foreign_watermark": True},
+            visual,
+            0.7,
+            pn="PN-1",
+        )
         is False
     )
 
@@ -257,7 +266,9 @@ def test_high_scores_cannot_override_unreadable_partial_or_other_pn(observed_pn)
         observed_pn=observed_pn,
         identity_conflict=False,
     )
-    assert not can_auto_publish({"eligible": True}, visual, 0.7, pn="DEMO512A-ACAT")
+    assert not can_auto_publish(
+        {"eligible": True, "confidence": 0.95}, visual, 0.7, pn="DEMO512A-ACAT"
+    )
 
 
 def test_readable_full_pn_still_requires_no_visible_structure_conflict():
@@ -271,10 +282,13 @@ def test_readable_full_pn_still_requires_no_visible_structure_conflict():
         observed_pn=" demo512a-acat ",
         identity_conflict=False,
     )
-    assert can_auto_publish({"eligible": True}, visual, 0.7, pn="DEMO512A-ACAT")
+    assert can_auto_publish({"eligible": True, "confidence": 0.95}, visual, 0.7, pn="DEMO512A-ACAT")
     for conflict in (True, None):
         assert not can_auto_publish(
-            {"eligible": True}, replace(visual, identity_conflict=conflict), 0.7, pn="DEMO512A-ACAT"
+            {"eligible": True, "confidence": 0.95},
+            replace(visual, identity_conflict=conflict),
+            0.7,
+            pn="DEMO512A-ACAT",
         )
 
 
@@ -291,3 +305,36 @@ def test_unknown_original_identity_never_gets_cleanup_that_could_invent_a_label(
         regions=(WatermarkRegion(x=0.01, y=0.01, width=0.1, height=0.1, kind="overlay_watermark"),),
     )
     assert safe_cleanup_regions(visual, 0.7, pn="PN-1") == []
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        {"eligible": True},
+        *[
+            {"eligible": True, "confidence": value}
+            for value in (
+                None,
+                False,
+                True,
+                "0.95",
+                float("nan"),
+                float("inf"),
+                1.1,
+                0.7,
+            )
+        ],
+    ],
+)
+def test_missing_invalid_or_threshold_only_candidate_confidence_never_publishes(candidate):
+    visual = WatermarkResult(
+        False,
+        0.99,
+        matches_product=True,
+        match_confidence=0.99,
+        quality_ok=True,
+        quality_confidence=0.99,
+        observed_pn="PN-1",
+        identity_conflict=False,
+    )
+    assert can_auto_publish(candidate, visual, 0.7, pn="PN-1") is False

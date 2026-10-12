@@ -45,7 +45,7 @@ export class BulkUploadQueue {
     for (const item of this.items.values()) {
       const uploaded = items.find((entry) => entry.id === this.sharedIds.get(item.id));
       if (!uploaded) continue;
-      item.stage = uploaded.stage === "preparing" ? "signing" : uploaded.stage;
+      item.stage = uploaded.stage === "preparing" ? "signing" : uploaded.stage === "receiving" ? "registering" : uploaded.stage;
       item.error = uploaded.error; item.retryable = uploaded.retryable;
       item.uploaded = uploaded.uploaded; item.restored = uploaded.restored;
       item.failureStep = uploaded.stage === "failed" ? "upload" : undefined;

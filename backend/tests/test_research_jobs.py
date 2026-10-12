@@ -6,6 +6,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from catalog_test_helpers import edit_pn
 from sqlalchemy import func, select
 
 from app.agents.adapters import HTTPResearch
@@ -268,7 +269,9 @@ def test_human_edit_during_model_call_wins_without_blocking_other_fields(
 
     class Editing(RecordedResearch):
         async def analyze(self, pn, evidence):
-            assert client.patch(f"/api/pn/{pn_id}", json={"summary": "人工描述"}).status_code == 200
+            assert (
+                edit_pn(client, f"/api/pn/{pn_id}", json={"summary": "人工描述"}).status_code == 200
+            )
             return await super().analyze(pn, evidence)
 
     assert run_once(postgres_database.sessions, Editing())

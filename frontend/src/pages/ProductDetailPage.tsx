@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Descriptions, Form, Input, Modal, Radio, Space, Spin, Tabs, Typography } from "antd";
 import { ArrowLeftOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { getPn, updatePn, type Grade, type Pn } from "../api";
+import { getPn, updatePn, ApiError, type Grade, type Pn, type PnUpdate } from "../api";
+import { getCatalogAudit, type CatalogAudit } from "../api/catalogTasks";
 import PnStatus from "../components/PnStatus";
 import RequestError from "../components/RequestError";
 import ProductProvenance from "../components/ProductProvenance";
@@ -57,6 +58,10 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [conflict, setConflict] = useState<{ patch: PnUpdate; latest?: Pn } | null>(null);
+  const [audit, setAudit] = useState<CatalogAudit[] | null>(null);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const currentId = useRef(id); currentId.current = id;
   const [form] = Form.useForm<EditValues>();
   const updateAiResult = useCallback((updated: Pn) => {
     if (editing || saving || updated.id !== id) return false;
@@ -79,7 +84,7 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
     setLoading(true);
     setError(null);
     setPn(null);
-    setSaved(false);
+    setSaved(false); setConflict(null); setAudit(null); setEditing(false);
     getPn(id, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
@@ -94,15 +99,15 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
     return () => controller.abort();
   }, [id, attempt, mobile, navigate]);
 
-  async function submit(values: EditValues) {
-    if (!pn) return;
+  function draftChanges(values: EditValues): PnUpdate | null {
+    if (!pn) return null;
     const names = (values.parameters || []).map(parameterStorageKey);
-    if (new Set(names).size !== names.length) { setSaveError("参数名不能重复，请检查后保存。"); return; }
+    if (new Set(names).size !== names.length) { setSaveError("参数名不能重复，请检查后保存。"); return null; }
     for (const row of values.parameters || []) {
       const original = row.originalKey === undefined ? undefined : pn.specs[row.originalKey];
       if (typeof original === "number" && (!row.value?.trim() || !Number.isFinite(Number(row.value)))) {
         setSaveError(`参数「${row.name}」需要填写数字。`);
-        return;
+        return null;
       }
     }
     const specs = Object.fromEntries((values.parameters || []).map((row) => {
@@ -110,28 +115,61 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
       const value = keepOriginalValue(original) || (row.originalKey !== undefined && row.value === parameterInputValue(row.originalKey, original)) ? original : typeof original === "number" ? Number(row.value) : row.value ?? "";
       return [parameterStorageKey(row), value];
     }));
+    const skus = changedSkuDescriptions(pn.skus, values);
+    return { ...changedProductFields(pn, {
+      ...values, specs,
+      category_major: values.category_major === categoryLabel(pn.category_major) ? pn.category_major || "" : values.category_major,
+      category_minor: values.category_minor === categoryLabel(pn.category_minor) ? pn.category_minor || "" : values.category_minor,
+    }), ...(skus.length ? { skus } : {}) };
+  }
+
+  async function submit(values: EditValues) {
+    if (!pn) return;
+    const changes = draftChanges(values);
+    if (changes === null) return;
     setSaving(true);
     setSaveError(null);
+    let attemptedPatch: PnUpdate = {};
     try {
-      const skus = changedSkuDescriptions(pn.skus, values);
-      const changes = { ...changedProductFields(pn, {
-        ...values, specs,
-        category_major: values.category_major === categoryLabel(pn.category_major) ? pn.category_major || "" : values.category_major,
-        category_minor: values.category_minor === categoryLabel(pn.category_minor) ? pn.category_minor || "" : values.category_minor,
-      }), ...(skus.length ? { skus } : {}) };
       if (!Object.keys(changes).length) { setEditing(false); return; }
-      const updated = await updatePn(pn.id, changes);
+      attemptedPatch = changes;
+      const updated = await updatePn(pn.id, { ...changes, expected_catalog_revision: pn.catalog_revision ?? 0 });
+      if (currentId.current !== pn.id) return;
       setPn(updated);
       setEditing(false);
       form.resetFields();
       setSaved(true);
     } catch (reason) {
+      if (currentId.current !== pn.id) return;
+      if (reason instanceof ApiError && reason.status === 409) setConflict({ patch: attemptedPatch });
       setSaveError(reason instanceof Error ? reason.message : "保存失败，请重试");
     } finally {
       setSaving(false);
     }
   }
 
+  async function readLatest() {
+    if (!conflict || !pn) return;
+    const identity = pn.id;
+    try { const latest = await getPn(identity); if (currentId.current === identity) { if (latest.id !== identity) { setSaveError("该商品已合并，请重新打开商品并核对归属后编辑。"); return; } setConflict((value) => value ? { ...value, latest } : null); } }
+    catch (reason) { if (currentId.current === identity) setSaveError(reason instanceof Error ? reason.message : "最新资料未读取"); }
+  }
+  function rebase() {
+    if (!conflict?.latest) return;
+    const { latest } = conflict;
+    // 用户可能在409后继续改字；以此刻的表单为准，保留这些尚未提交的改动。
+    const patch = draftChanges(form.getFieldsValue(true));
+    if (patch === null) return;
+    const specs = { ...latest.specs };
+    for (const [name, value] of Object.entries(patch.specs_patch || {})) { if (value === null) delete specs[name]; else specs[name] = value; }
+    const next: Pn = { ...latest, ...patch, specs, skus: latest.skus.map((sku) => ({ ...sku, ...(patch.skus?.find((change) => change.grade === sku.grade) || {}) })) };
+    setPn(latest); form.setFieldsValue(editValues(next)); setConflict(null); setSaveError("已采用最新版本并保留你的修改，请核对后再次保存。");
+  }
+  async function readAudit() {
+    const identity = id; setAuditError(null);
+    try { const value = await getCatalogAudit(identity); if (currentId.current === identity) setAudit(value.items); }
+    catch (reason) { if (currentId.current === identity) setAuditError(reason instanceof Error ? reason.message : "修改记录未读取"); }
+  }
   return (
     <section aria-labelledby="product-detail-heading">
       <Link to={mobile ? `/m/pn?grade=${grade}` : "/pn"} className="back-link"><ArrowLeftOutlined aria-hidden="true" /> 商品列表</Link>
@@ -146,9 +184,13 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
         <>
           <div className="page-header">
             <div><h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1><p className="sub">{pn.brand || "品牌待填"}{pn.category_major ? ` · ${categoryLabel(pn.category_major)}` : ""}{pn.category_minor ? ` / ${categoryLabel(pn.category_minor)}` : ""}</p></div>
-            <Space wrap><PnStatus status={pn.fill_status} />{!mobile && <Link to={`/aliases?source=${encodeURIComponent(pn.id)}`}>合并 PN 别名</Link>}<Button type="primary" icon={<EditOutlined aria-hidden="true" />} onClick={() => { setSaveError(null); setEditing(true); }}>编辑商品资料</Button></Space>
+            <Space wrap><PnStatus status={pn.fill_status} />{!mobile && <Link to={`/aliases?source=${encodeURIComponent(pn.id)}`}>合并 PN 别名</Link>}<Button type="primary" icon={<EditOutlined aria-hidden="true" />} onClick={() => { setSaveError(null); setConflict(null); setEditing(true); }}>编辑商品资料</Button></Space>
           </div>
-          {saved && <Alert type="success" showIcon message="商品资料已保存，状态为已确认。" className="form-alert" closable onClose={() => setSaved(false)} />}
+          {pn.catalog_completeness && <Alert type={pn.catalog_completeness.complete ? "success" : "info"} className="form-alert" showIcon message={pn.catalog_completeness.complete ? "商品资料完整" : `资料待完善：${[...pn.catalog_completeness.missing_fields, ...pn.catalog_completeness.conflicts].map((item) => item.label).join("、")}`} description={<Link to="/catalog-tasks">查看共享资料待办与负责人</Link>} />}
+          <Button onClick={() => void readAudit()}>查看人工修改记录</Button>
+          {auditError && <Alert type="error" message={auditError} />}
+          {audit && <Card title="最近人工修改记录" className="form-alert">{audit.length ? <ul>{audit.map((item) => <li key={item.id}>{item.actor.display_name} · {item.field} · {JSON.stringify(item.before)} → {JSON.stringify(item.after)} · 版本 {item.catalog_revision}</li>)}</ul> : "暂无人工修改记录"}</Card>}
+          {saved && <Alert type="success" showIcon message="本次人工修改已保存并受保护；资料完整度仍按实际缺项显示。" className="form-alert" closable onClose={() => setSaved(false)} />}
           {mobile && <Radio.Group size="large" aria-label="商品好坏件视图" value={grade} onChange={(event) => { const next = new URLSearchParams(params); next.set("grade", event.target.value); setParams(next); }}><Radio.Button value="good">好件</Radio.Button><Radio.Button value="bad">坏件</Radio.Button></Radio.Group>}
           {mobile && <Card title={`保存${grade === "good" ? "好件" : "坏件"}资料`} className="mobile-product-actions"><MobileCopyText key={`${pn.id}:${grade}`} title={pn.skus.find((sku) => sku.grade === grade)?.title} description={pn.skus.find((sku) => sku.grade === grade)?.description} /><div className="mobile-export-actions"><ImageBundleDownload key={`${pn.id}:${grade}`} pn={pn} grade={grade} onPnChange={updateGallery} /><Link className="original-preview-link" to={`/m/pn/${pn.id}/photos?grade=${grade}`}>逐张查看原图并长按保存</Link></div></Card>}
           <div className="detail-grid">
@@ -178,14 +220,15 @@ export default function ProductDetailPage({ mobile = false }: { mobile?: boolean
               return <Card key={grade} title={grade === "good" ? "好件" : "坏件"} extra={<span>在库 <strong>{sku?.qty_on_hand ?? 0}</strong> 件</span>}>
                 <Typography.Title level={2} className="section-title">{sku?.title || "标题待填"}</Typography.Title>
                 <Typography.Paragraph className="description-text" type={sku?.description ? undefined : "secondary"}>{sku?.description || "暂无描述，可编辑补充。"}</Typography.Paragraph>
-                {!mobile && sku && <StockPanel key={sku.id} sku={sku} onChanged={(updated) => setPn((current) => current?.id === updated.pn_id ? { ...current, skus: current.skus.map((value) => value.id === updated.id ? updated : value) } : current)} onReload={async (signal) => { const updated = await getPn(pn.id, signal); if (!signal?.aborted) setPn((current) => current?.id === updated.id ? updated : current); }} />}
+                {!mobile && sku && <StockPanel key={sku.id} sku={sku} onChanged={(updated) => setPn((current) => current?.id === updated.pn_id ? { ...current, skus: current.skus.map((value) => value.id === updated.id ? { ...value, qty_on_hand: updated.qty_on_hand, stock_revision: updated.stock_revision } : value) } : current)} onReload={async (signal) => { const updated = await getPn(pn.id, signal); if (!signal?.aborted) setPn((current) => current?.id === updated.id ? { ...current, skus: current.skus.map((value) => { const stock = updated.skus.find((item) => item.id === value.id); return stock ? { ...value, qty_on_hand: stock.qty_on_hand, stock_revision: stock.stock_revision } : value; }) } : current); }} />}
               </Card>;
             })}
           </div>
           <PnAiPanel key={`ai:${pn.id}`} pnId={pn.id} onPnChange={updateAiResult} />
           <Modal title="编辑商品资料" open={editing} footer={null} width={760} destroyOnHidden closable={!saving} maskClosable={!saving} onCancel={() => { setEditing(false); form.resetFields(); }}>
             <Typography.Paragraph type="secondary">只保护实际修改的字段，人工清空也会保留。好件与坏件分别填写标题和描述。</Typography.Paragraph>
-            {saveError && <Alert type="error" showIcon message={saveError} className="form-alert" />}
+            {conflict && <Alert type="warning" className="form-alert" message="保存遇到版本冲突，你的输入仍保留" description={<><Button onClick={() => void readLatest()}>读取最新资料核对</Button>{conflict.latest && <><pre className="ai-record-text">{JSON.stringify({ 最新资料: { brand: conflict.latest.brand, manufacturer: conflict.latest.manufacturer, category_major: conflict.latest.category_major, summary: conflict.latest.summary, specs: conflict.latest.specs, skus: conflict.latest.skus.map(({ grade, title, description }) => ({ grade, title, description })) } }, null, 2)}</pre><Button onClick={rebase}>按最新版本继续编辑，保留我的改动</Button></>}</>} />}
+      {saveError && <Alert type="error" showIcon message={saveError} className="form-alert" />}
             <Form form={form} initialValues={editValues(pn)} preserve={false} layout="vertical" onFinish={submit}>
               <div className="form-grid"><Form.Item name="brand" label="品牌"><Input maxLength={100} /></Form.Item><Form.Item name="manufacturer" label="制造商"><Input maxLength={100} /></Form.Item><Form.Item name="category_major" label="品类大类"><Input maxLength={100} /></Form.Item><Form.Item name="category_minor" label="品类小类"><Input maxLength={100} /></Form.Item></div>
               <Form.Item name="summary" label="商品简介"><Input.TextArea rows={3} maxLength={20000} /></Form.Item>

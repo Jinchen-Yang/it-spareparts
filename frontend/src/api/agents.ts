@@ -31,3 +31,8 @@ export const getAgentRun = endpoint(
   { method: "GET", path: "/api/agent-runs/{id}", summary: "读取单次补全运行详情", pages: ["PN 详情", "手机商品"], response: "AgentRun { status, steps, result, models, cost_tokens, threshold, error }" },
   (id: string, signal?: AbortSignal) => request<AgentRun>(`/api/agent-runs/${encodeURIComponent(id)}`, { signal }),
 );
+
+export const retryResearch = endpoint(
+  { method: "POST", path: "/api/pn/{id}/retry-research", summary: "明确重试已失败的资料任务", pages: ["PN 详情"], request: "{ job_id }", response: "202，{ job, created, message }", notes: "原记录保留；同一失败任务重复请求只建立一个后续任务，不受24小时去重阻塞。" },
+  (id: string, jobId: string, signal?: AbortSignal) => request<{ job: ResearchJob; created: boolean; message: string }>(`/api/pn/${encodeURIComponent(id)}/retry-research`, { method: "POST", body: { job_id: jobId }, signal }),
+);

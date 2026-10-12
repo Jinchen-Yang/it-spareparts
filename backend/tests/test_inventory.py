@@ -6,6 +6,7 @@ from threading import Barrier
 from uuid import UUID
 
 import pytest
+from catalog_test_helpers import edit_pn
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import func, select
@@ -259,7 +260,20 @@ def test_exports_formula_escape_filters_and_no_sn(login_client, postgres_databas
     response = client.get("/api/exports/pending-pn.csv")
     assert response.status_code == 200
     assert "'=FORMULA" in response.text
-    client.patch(f"/api/pn/{pn['id']}", json={"brand": "测试"})
+    edit_pn(client, f"/api/pn/{pn['id']}", json={"brand": "测试"})
+    assert "FORMULA" in client.get("/api/exports/pending-pn.csv").text
+    edit_pn(
+        client,
+        f"/api/pn/{pn['id']}",
+        json={
+            "category_major": "其他备件",
+            "summary": "完整商品资料",
+            "skus": [
+                {"grade": grade, "title": "标题", "description": "描述"}
+                for grade in ("good", "bad")
+            ],
+        },
+    )
     assert "FORMULA" not in client.get("/api/exports/pending-pn.csv").text
     assert "SN" not in response.text
     assert client.get(f"/api/pn/{pn['id']}/price-ref").status_code == 503

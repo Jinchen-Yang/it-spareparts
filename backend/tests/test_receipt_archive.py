@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
+from catalog_test_helpers import edit_pn
 from sqlalchemy import func, select
 from test_project_ledger import detail, rewrite_xml, workbook_bytes
 
@@ -326,7 +327,9 @@ def test_only_valid_receipt_reactivates_inactive_pn(login_client, postgres_datab
     sku = next(item for item in created["skus"] if item["grade"] == "good")
     with postgres_database.sessions.begin() as db:
         db.get(PN, UUID(pn_id)).catalog_active = False
-    assert client.patch(f"/api/pn/{pn_id}", json={"summary": "普通编辑不能恢复"}).status_code == 409
+    assert (
+        edit_pn(client, f"/api/pn/{pn_id}", json={"summary": "普通编辑不能恢复"}).status_code == 409
+    )
     assert (
         client.post(
             f"/api/sku/{sku['id']}/adjust",

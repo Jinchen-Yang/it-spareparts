@@ -141,8 +141,13 @@ def _visible_identity_matches(visual: WatermarkResult, pn: str) -> bool:
 
 
 def can_auto_publish(item: dict, visual: WatermarkResult, threshold: float, *, pn: str) -> bool:
+    threshold = max(0.7, threshold)
+    confidence = item.get("confidence")
     return (
         item["eligible"]
+        and isinstance(confidence, (int, float))
+        and not isinstance(confidence, bool)
+        and threshold < confidence <= 1
         and _visible_identity_matches(visual, pn)
         and not item.get("has_foreign_watermark", False)
         and visual.has_foreign_watermark is False
@@ -156,6 +161,7 @@ def can_auto_publish(item: dict, visual: WatermarkResult, threshold: float, *, p
 
 def safe_cleanup_regions(visual: WatermarkResult, threshold: float, *, pn: str) -> list[dict]:
     """只尝试明确的小面积边缘叠加水印；产品标签、中央与不确定区域不修补。"""
+    threshold = max(0.7, threshold)
     if not (
         _visible_identity_matches(visual, pn)
         and visual.has_foreign_watermark is True

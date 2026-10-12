@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import PhoneCapturePage from "../pages/PhoneCapturePage";
+import PhoneCapturePage from "../pages/LegacyPhoneCapturePage";
 import { useBatchCapture } from "../capture/useBatchCapture";
 import type { CaptureGroup } from "../capture/BatchCaptureQueue";
 import type { Pn } from "../api";

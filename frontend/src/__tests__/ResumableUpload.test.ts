@@ -2,7 +2,7 @@ import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCsrfToken } from "../api/client";
 import {
-  cancelResumable, RESUMABLE_PART_BYTES as MB, ResumableUploadError, uploadResumable,
+  cancelResumable, RESUMABLE_PART_BYTES as MB, ResumableUploadError, uploadResumable, uploadResumableFile,
   uploadResumablePart, type ResumablePartTicket, type ResumableSession, type ResumableUploadState,
 } from "../api/resumable";
 
@@ -274,4 +274,12 @@ describe("OSS 地址与迟到事件边界", () => {
     xhr.progress(4); xhr.onload?.();
     expect(progress).not.toHaveBeenCalled();
   });
+});
+
+ it("无PN图片仅完成真实分片流程，不自动调用图库登记", async () => {
+  const input = file(50); const api = server(input); api.session.pn_id = null;
+  const session = await uploadResumableFile(input, {});
+  expect(session.status).toBe("completed");
+  expect(api.events.some((event) => event === "POST /api/images")).toBe(false);
+  expect(JSON.parse(String(api.fetchMock.mock.calls[0][1]?.body)).pn_id).toBeUndefined();
 });

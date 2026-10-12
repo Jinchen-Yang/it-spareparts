@@ -23,8 +23,9 @@ function statusLabel(item: PnUploadItem) {
     case "waiting_cloud": return "等待云服务恢复";
     case "signing": return "准备上传";
     case "uploading": return `上传中 ${item.progress}%`;
-    case "registering": return "已上传，正在确认归档";
-    case "done": return item.restored ? "已恢复到图集" : "已加入图集";
+    case "registering": return item.intake ? "文件已传完，提交收件箱" : "已上传，正在确认归档";
+    case "receiving": return "服务器接收中，尚未确认保存";
+    case "done": if (item.intake) return item.inbox?.status === "assigned" ? "已归入 PN 图集" : item.inbox?.status === "assigning" ? "共享已保存，后台归档中" : "共享已保存，等待归类"; return item.restored ? "已恢复到图集" : "已加入图集";
     case "duplicate": return "已有同图，已合并";
     case "failed": return item.uploaded ? "已上传，归档待重试" : "上传失败";
     case "cancelled": return "已取消";
@@ -33,9 +34,9 @@ function statusLabel(item: PnUploadItem) {
 
 export function UploadPreview({ item, loaded }: { item: PnUploadItem; loaded: () => void }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const remote = item.image?.thumbnail_status === "ready" ? item.image.thumb_url : null;
+  const remote = item.image?.thumbnail_status === "ready" ? item.image.thumb_url : item.inbox?.thumb_url;
   const src = remote && remote !== failedUrl ? remote : item.previewUrl;
-  return src ? <img src={src} alt={`${item.pn.pn_display}：${item.image?.filename || item.name}`} draggable={false} loading="lazy" decoding="async" referrerPolicy="no-referrer" onLoad={() => { if (src === remote) loaded(); }} onError={() => { if (src === remote) setFailedUrl(src); }} /> : <span className="pn-upload-no-preview">{item.stage === "cancelled" ? "已取消" : "暂无预览"}</span>;
+  return src ? <img src={src} alt={`${(item.pn?.pn_display || "待归类")}：${item.image?.filename || item.name}`} draggable={false} loading="lazy" decoding="async" referrerPolicy="no-referrer" onLoad={() => { if (src === remote) loaded(); }} onError={() => { if (src === remote) setFailedUrl(src); }} /> : <span className="pn-upload-no-preview">{item.stage === "cancelled" ? "已取消" : "暂无预览"}</span>;
 }
 
 export function PnUploadStrip({ items, actions }: { items: PnUploadItem[]; actions: UploadActions }) {
@@ -46,11 +47,11 @@ export function PnUploadStrip({ items, actions }: { items: PnUploadItem[]; actio
     {item.stage === "uploading" && <progress value={item.progress} max={100} aria-label={`${item.name} 上传进度`} />}
     {(item.error || item.stage === "paused") && <span className={["waiting_cloud", "paused"].includes(item.stage) ? "pn-upload-notice" : "pn-upload-error"} role={["waiting_cloud", "paused"].includes(item.stage) ? "status" : "alert"}>{item.stage === "paused" ? "手动暂停，点击继续恢复。" : item.error}</span>}
     <Space size={4} wrap>
-      {item.stage === "failed" && item.retryable && <Button size="small" onClick={() => actions.retry(item.id)} aria-label={`重试 ${item.pn.pn_display} ${item.name}`}>重试</Button>}
+      {item.stage === "failed" && item.retryable && <Button size="small" onClick={() => actions.retry(item.id)} aria-label={`重试 ${(item.pn?.pn_display || "待归类")} ${item.name}`}>重试</Button>}
       {canPauseUpload(item) && actions.pause && <Button size="small" onClick={() => actions.pause?.(item.id)}>暂停</Button>}
       {item.stage === "paused" && actions.resume && <Button size="small" onClick={() => actions.resume?.(item.id)}>继续</Button>}
-      {canCancelUpload(item) && <Button size="small" onClick={() => actions.cancel(item.id)} aria-label={`取消 ${item.pn.pn_display} ${item.name}`}>取消</Button>}
-      {!isUploading(item) && item.stage !== "paused" && item.stage !== "waiting_cloud" && <Button size="small" type="text" onClick={() => actions.remove(item.id)} aria-label={`收起 ${item.pn.pn_display} ${item.name}`}>收起</Button>}
+      {canCancelUpload(item) && <Button size="small" onClick={() => actions.cancel(item.id)} aria-label={`取消 ${(item.pn?.pn_display || "待归类")} ${item.name}`}>取消</Button>}
+      {!isUploading(item) && item.stage !== "paused" && item.stage !== "waiting_cloud" && <Button size="small" type="text" onClick={() => actions.remove(item.id)} aria-label={`收起 ${(item.pn?.pn_display || "待归类")} ${item.name}`}>收起</Button>}
     </Space>
   </li>)}</ul>;
 }

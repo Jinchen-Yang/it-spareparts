@@ -9,16 +9,20 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
-from app.agents.jobs import enqueue_research, record_manual_fields
+from app.agents.jobs import record_manual_fields
 from app.auth import AuthDep, SessionDep
 from app.models import PN, SKU, ImportBatch, ImportRow, StockTxn, now_utc
 from app.schemas import FillStatus, PnCreate, PnDetail, PnPage, PnSuggestions, PnUpdate
 from app.services.alias_guard import assert_pn_writable, resolve_pn
 from app.services.catalog import catalog_sources, record_manual_catalog_fields, refresh_catalog
-from app.services.catalog_search import matched_orders, query_parts
+from app.services.catalog_search import active_catalog, matched_orders, query_parts
 from app.services.gallery import StorageDep
 from app.services.pn import normalize_pn
-from app.services.product_views import serialize_pn
+from app.services.product_views import (
+    search_rows_statement,
+    serialize_pn,
+    serialize_search_row,
+)
 
 router = APIRouter(prefix="/pn", tags=["商品"])
 
@@ -35,7 +39,7 @@ def list_pn(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
-    conditions = [PN.merged_into_id.is_(None), PN.catalog_active.is_(True)]
+    conditions = list(active_catalog())
     predicate, rank = query_parts(database, q)
     if predicate is not None:
         conditions.append(predicate)
@@ -45,25 +49,41 @@ def list_pn(
         conditions.append(PN.has_image.is_(not missing_image))
     if fill_status is not None:
         conditions.append(PN.fill_status == fill_status)
-    total = database.scalar(select(func.count()).select_from(PN).where(*conditions))
-    items = database.scalars(
-        select(PN)
+    # 页内计数与检索共用一次过滤扫描，避免模糊查询再单独扫一遍 COUNT。
+    # 先在窄 ID 集合上排序/分页，再读本页资料，避免把大 JSON 带进全量
+    # 排序，也不为本页之外的每个商品逐个查询主图。
+    order = (rank, PN.created_at.desc(), PN.id)
+    page_ids = (
+        select(PN.id, func.count().over().label("search_total"))
         .where(*conditions)
-        .options(selectinload(PN.skus), selectinload(PN.images))
-        .order_by(rank, PN.created_at.desc(), PN.id)
+        .order_by(*order)
         .offset((page - 1) * page_size)
         .limit(page_size)
+        .cte("search_page")
+    )
+    rows = database.execute(
+        search_rows_statement()
+        .join(page_ids, PN.id == page_ids.c.id)
+        .add_columns(page_ids.c.search_total)
+        .order_by(*order)
     ).all()
+    # 超出末页时没有窗口结果，仍返回准确总数，保持原分页契约。
+    total = (
+        rows[0].search_total
+        if rows
+        else database.scalar(select(func.count()).select_from(PN).where(*conditions))
+    )
     return PnPage(
-        items=[_search_result(item, storage, q) for item in items],
+        items=[_search_result(row, storage, q) for row in rows],
         total=total,
         page=page,
         page_size=page_size,
     )
 
 
-def _search_result(pn, storage, q):
-    result = serialize_pn(pn, storage, detail=False)
+def _search_result(row, storage, q):
+    pn, main_image, upstream_review = row[:3]
+    result = serialize_search_row(pn, main_image, upstream_review, storage)
     result.matched_ordered_pns = matched_orders(pn, q)
     return result
 
@@ -79,14 +99,18 @@ def suggest_pn(
     if not q.strip() or not q.strip("*? "):
         return PnSuggestions(query=q, items=[])
     predicate, rank = query_parts(database, q)
-    items = database.scalars(
-        select(PN)
-        .where(PN.catalog_active.is_(True), PN.merged_into_id.is_(None), predicate)
-        .options(selectinload(PN.skus), selectinload(PN.images))
-        .order_by(rank, PN.pn_norm, PN.id)
+    order = (rank, PN.pn_norm, PN.id)
+    page_ids = (
+        select(PN.id)
+        .where(*active_catalog(), predicate)
+        .order_by(*order)
         .limit(limit)
+        .cte("search_page")
+    )
+    rows = database.execute(
+        search_rows_statement().join(page_ids, PN.id == page_ids.c.id).order_by(*order)
     ).all()
-    return PnSuggestions(query=q, items=[_search_result(pn, storage, q) for pn in items])
+    return PnSuggestions(query=q, items=[_search_result(row, storage, q) for row in rows])
 
 
 @router.get("/lookup", response_model=PnDetail)
@@ -185,36 +209,12 @@ def get_receipts(pn_id: UUID, database: SessionDep, auth: AuthDep):
 
 @router.post("", response_model=PnDetail, status_code=201)
 def create_pn(payload: PnCreate, database: SessionDep, auth: AuthDep, storage: StorageDep):
-    existing = database.scalar(
-        select(PN).where(PN.pn_norm == normalize_pn(payload.pn_display)).with_for_update()
-    )
-    if existing is not None:
-        if existing.catalog_active or existing.merged_into_id is not None:
-            raise HTTPException(409, "该 PN 已存在，请打开已有商品")
-        pn = existing
-        pn.catalog_active = True
-    else:
-        pn = PN(
-            **payload.model_dump(),
-            pn_norm=normalize_pn(payload.pn_display),
-            created_by=auth.user.id,
-            skus=[SKU(grade="good"), SKU(grade="bad")],
-        )
-        database.add(pn)
+    from app.services.pn import create_pending_pn
+
     try:
-        database.flush()
-        record_manual_catalog_fields(
-            pn,
-            {
-                key: value
-                for key, value in payload.model_dump().items()
-                if key
-                in {"brand", "manufacturer", "category_major", "category_minor", "summary", "specs"}
-                and value
-            },
+        pn = create_pending_pn(
+            database, payload.pn_display, auth.user.id, fields=payload.model_dump()
         )
-        refresh_catalog(database, pn)
-        enqueue_research(database, pn)
         database.commit()
     except IntegrityError:
         database.rollback()
@@ -235,8 +235,35 @@ def update_pn(
     if pn is None:
         raise HTTPException(404, "PN 不存在")
     assert_pn_writable(database, pn)
+    from app.services.catalog import flatten
+    from app.services.catalog_tasks import record_edits
+
+    if payload.expected_catalog_revision is None:
+        raise HTTPException(409, "商品资料已升级，请刷新页面后核对并重新保存")
+    if payload.expected_catalog_revision != pn.catalog_revision:
+        raise HTTPException(
+            409, "商品资料已被其他人或来源更新；输入已保留，请重新加载并核对差异后保存"
+        )
+    before = flatten(
+        {
+            **{
+                name: getattr(pn, name)
+                for name in ("brand", "manufacturer", "category_major", "category_minor", "summary")
+            },
+            "specs": pn.specs,
+        }
+    )
+    before.update(
+        {
+            f"{sku.grade}_{name}": getattr(sku, name)
+            for sku in pn.skus
+            for name in ("title", "description")
+        }
+    )
     changes = {}
-    for key, value in payload.model_dump(exclude_unset=True, exclude={"skus"}).items():
+    for key, value in payload.model_dump(
+        exclude_unset=True, exclude={"skus", "expected_catalog_revision"}
+    ).items():
         if key == "specs_patch":
             # 显式增量保留编辑期间其他来源更新的参数；None 表示人工清空。
             if value:
@@ -270,6 +297,18 @@ def update_pn(
                 sku.desc_confidence = None
     record_manual_fields(pn, changed_fields)
     refresh_catalog(database, pn)
+    pn.catalog_revision = (pn.catalog_revision or 0) + 1
+    audited = flatten(changes)
+    audited.update(
+        {
+            name: getattr(
+                next(sku for sku in pn.skus if sku.grade == name.split("_", 1)[0]),
+                name.split("_", 1)[1],
+            )
+            for name in changed_fields
+        }
+    )
+    record_edits(database, pn, auth.user.id, before, audited)
     pn.fill_status = "confirmed"
     pn.confidence = None
     pn.updated_at = now_utc()

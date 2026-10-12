@@ -82,6 +82,7 @@ class PN(Base):
     specs: Mapped[dict] = mapped_column(JSONB, default=dict)
     summary: Mapped[str] = mapped_column(Text, default="")
     manufacturer: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    catalog_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     catalog_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     ordered_pns: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
     search_text: Mapped[str] = mapped_column(Text, default="", server_default="")
@@ -245,6 +246,8 @@ class UploadIntent(Base):
 
 class AgentJob(Base):
     __tablename__ = "agent_job"
+    priority: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    retry_of_id: Mapped[UUID | None] = mapped_column(ForeignKey("agent_job.id"), unique=True)
     __table_args__ = (
         UniqueConstraint("kind", "image_id"),
         Index("ix_agent_job_pn_kind_created", "pn_id", "kind", "created_at"),
@@ -344,10 +347,13 @@ class AgentRun(Base):
 # 独立模块避免图片、数量账的模型相互混杂。
 from app.ai_image_recovery_models import AiImageRecovery  # noqa: E402, F401
 from app.alias_models import AliasMerge, PnMergeReservation  # noqa: E402, F401
+from app.catalog_task_models import CatalogFieldAudit, CatalogQueueState, CatalogTask  # noqa: E402, F401
 from app.cloud_service_models import CloudServiceState  # noqa: E402, F401
 from app.collaboration_models import (  # noqa: E402, F401
     WorkbookCellOverride,
     WorkbookCollaboration,
     WorkbookEdit,
 )
+from app.inbox_models import ImageInbox, InboxJob  # noqa: E402, F401
 from app.inventory_models import ImportBatch, ImportRow, StockTxn  # noqa: E402, F401
+from app.nocodb_bridge_models import NocoRowState, NocoSheet  # noqa: E402, F401

@@ -62,6 +62,16 @@ it("总进度按字节加权，暂停/失败时不承诺完成时间", () => {
   expect(uploadTotals([{ ...base, stage: "uploading", bytes: 50, totalBytes: 100, speed: 50 }, { ...base, id: 2, stage: "queued", bytes: 0, totalBytes: 900 }])).toMatchObject({ progress: 5, eta: 19, remaining: 2 });
   expect(uploadTotals([{ ...base, stage: "paused", bytes: 50, totalBytes: 100, speed: 99 }])).toMatchObject({ speed: 0, eta: null });
 });
+it("原文件丢失显示重新选择入口，已有共享任务保留回读入口而不提供无效重传", () => {
+  const queue = new PnUploadQueue(vi.fn(), vi.fn());
+  const item: PnUploadItem = { id: 1, pn: null, name: "原照片.jpg", stage: "failed", uploaded: false, retryable: false, progress: 0, localFileMissing: true, restartRequired: true, source: "phone", inboxId: "original-inbox", error: "服务端原始文件与本机原文件均不可用，请重新选择图片。" };
+  render(<MemoryRouter><FloatingUploadPanel queue={queue} items={[item]} storageNotice={null} restoring={false} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: /待完成 1 张/ }));
+  expect(screen.getByRole("link", { name: "重新选择图片" }).getAttribute("href")).toBe("/m/capture");
+  expect(screen.getByRole("link", { name: "查看共享任务" }).getAttribute("href")).toBe("/inbox?item=original-inbox");
+  expect(screen.queryByRole("button", { name: "重新上传" })).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("原文件均不可用"); queue.dispose();
+});
 
 it("全局面板成功结果仅用缩略图，暂停和失败保留本地预览", () => {
   const queue = new PnUploadQueue(vi.fn(), vi.fn());
@@ -106,5 +116,16 @@ it("手动暂停后面板和商品条不残留云恢复自动继续文案", () =
   expect(screen.getAllByText("手动暂停，点击继续恢复。")).toHaveLength(2);
   expect(screen.queryByText(item.error!)).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
+  queue.dispose();
+});
+it("接收202未收妥时显示服务器接收中，ready后只宣称共享保存而非已归档", () => {
+  const queue = new PnUploadQueue(vi.fn(), vi.fn());
+  const item: PnUploadItem = { id: 1, pn: null, intake: { groupId: "batch", recognize: false }, inboxId: "shared", name: "待归类.jpg", stage: "receiving", progress: 100, bytes: 100, totalBytes: 100, uploaded: true, retryable: false };
+  const view = render(<MemoryRouter><FloatingUploadPanel queue={queue} items={[item]} storageNotice={null} restoring={false} /></MemoryRouter>);
+  const bar = screen.getByRole("button", { name: /待完成 1 张/ });
+  expect(bar.textContent).toContain("服务器接收中，尚未确认保存");
+  expect(bar.textContent).not.toContain("共享已保存");
+  view.rerender(<MemoryRouter><FloatingUploadPanel queue={queue} items={[{ ...item, stage: "done" }]} storageNotice={null} restoring={false} /></MemoryRouter>);
+  expect(screen.getByRole("button", { name: /上传已完成/ }).textContent).toContain("已归档 0 · 共享已保存 1 / 共 1");
   queue.dispose();
 });

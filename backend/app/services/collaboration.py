@@ -524,7 +524,7 @@ def edit_view(edit, *, history=False):
     return result
 
 
-def preview_edit(session, archive, payload, actor_id):
+def preview_edit(session, archive, payload, actor_id, *, commit=True):
     if revision(session, archive.id) != payload.expected_revision:
         raise HTTPException(409, "协作表已被他人修改，请刷新后重新预览")
     plan = _plan(session, archive, payload.changes)
@@ -538,11 +538,11 @@ def preview_edit(session, archive, payload, actor_id):
         expires_at=now_utc() + timedelta(seconds=PREVIEW_SECONDS),
     )
     session.add(edit)
-    session.commit()
+    session.commit() if commit else session.flush()
     return edit_view(edit)
 
 
-def confirm_edit(session, edit_id, actor_id):
+def confirm_edit(session, edit_id, actor_id, *, commit=True):
     edit = session.get(WorkbookEdit, edit_id)
     if edit is None or edit.actor_id != actor_id:
         raise HTTPException(404, "修改预览不存在或不属于当前账号")
@@ -730,5 +730,5 @@ def confirm_edit(session, edit_id, actor_id):
             },
         )
     )
-    session.commit()
+    session.commit() if commit else session.flush()
     return edit_view(edit)

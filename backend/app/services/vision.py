@@ -13,6 +13,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StringConstraints, ValidationError
 
 from app.config import Settings
+from app.services.model_budget import ModelBudgetBusy, provider_slot
 
 _RESPONSE_LIMIT = 256 * 1024
 _VISION_SLOTS = BoundedSemaphore(2)
@@ -269,9 +270,7 @@ class _HTTPVisionAdapter:
                     if response.status_code == 402
                     else (VisionUnavailable, "upstream_http_error")
                 )
-                _log_failure(
-                    provider, response.status_code, reason, started_at, attempt=attempt
-                )
+                _log_failure(provider, response.status_code, reason, started_at, attempt=attempt)
                 raise error_type(
                     # 上游要求等待时不抢先重试，也不把用户请求延长到总预算之外。
                     retryable=response.status_code in _TRANSIENT_HTTP_STATUSES
@@ -309,9 +308,7 @@ class _HTTPVisionAdapter:
                 if not error.retryable or attempt == 2:
                     raise
             except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError):
-                _log_failure(
-                    provider, None, "transport_error", started_at, attempt=attempt
-                )
+                _log_failure(provider, None, "transport_error", started_at, attempt=attempt)
                 if attempt == 2:
                     raise VisionUnavailable() from None
             await asyncio.sleep(_RETRY_DELAY_SECONDS)
@@ -341,16 +338,20 @@ class _HTTPVisionAdapter:
             try:
                 # timeout 包括建连、完整响应流及关闭；逐次读超时不足以限制慢流。
                 async with asyncio.timeout(self._settings.vision_model_timeout_seconds):
-                    if self._client is not None:
-                        response = await self._request_with_retry(
-                            self._client, url, api_key, payload, provider=provider
-                        )
-                    else:
-                        async with httpx.AsyncClient() as client:
+                    async with provider_slot(self._settings, provider, api_key):
+                        if self._client is not None:
                             response = await self._request_with_retry(
-                                client, url, api_key, payload, provider=provider
+                                self._client, url, api_key, payload, provider=provider
                             )
+                        else:
+                            async with httpx.AsyncClient() as client:
+                                response = await self._request_with_retry(
+                                    client, url, api_key, payload, provider=provider
+                                )
                 return _parse_result(response, provider, model)
+            except ModelBudgetBusy:
+                _log_failure(provider, None, "shared_capacity", started_at)
+                raise VisionBusy() from None
             except VisionInvalidResponse:
                 _log_failure(provider, 200, "invalid_response", started_at)
                 raise

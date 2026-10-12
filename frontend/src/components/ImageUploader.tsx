@@ -26,7 +26,7 @@ function UploadInput({ pnId, pn, onRegistered, onQueued, disabled = false, isDef
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null), cameraInput = useRef<HTMLInputElement>(null);
   const callbacks = useRef({ onRegistered, onBusyChange }); callbacks.current = { onRegistered, onBusyChange };
-  const relevant = items.filter((item) => item.pn.id === pnId);
+  const relevant = items.filter((item) => item.pn?.id === pnId);
   const busy = relevant.some(isUploading);
   useEffect(() => queue?.subscribeRegistered((target, result) => { if (target.id === pnId) callbacks.current.onRegistered?.(result); }), [queue, pnId]);
   useEffect(() => { callbacks.current.onBusyChange?.(busy); }, [busy]);

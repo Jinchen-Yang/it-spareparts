@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Collapse, Empty, Space, Spin, Tag, Typography } from "antd";
 import { ReloadOutlined, ThunderboltOutlined } from "@ant-design/icons";
 import { getPn, type Pn } from "../api";
-import { getAgentRun, getResearchHistory, refillPn, type AgentRun, type ResearchHistory } from "../api/agents";
+import { getAgentRun, getResearchHistory, refillPn, retryResearch, type AgentRun, type ResearchHistory } from "../api/agents";
 import { categoryLabel, parameterLabel, parameterValue } from "./productValues";
 import { useCloudService } from "./CloudServiceProvider";
 
@@ -128,7 +128,7 @@ export default function PnAiPanel({ pnId, onPnChange }: { pnId: string; onPnChan
     const request = new AbortController(); createController.current = request;
     setCreating(true); setError(null); setNotice(null);
     try {
-      const result = await refillPn(pnId, request.signal);
+      const result = history.latest_job?.status === "failed" ? await retryResearch(pnId, history.latest_job.id, request.signal) : await refillPn(pnId, request.signal);
       if (request.signal.aborted) return;
       setNotice(result.message); setHistory((value) => value ? { ...value, latest_job: result.job } : value);
       setPollVersion((value) => value + 1); await refresh();
@@ -137,8 +137,8 @@ export default function PnAiPanel({ pnId, onPnChange }: { pnId: string; onPnChan
   }
 
   return <Card title="智能补全与找图" className="pn-ai-panel" extra={<Button icon={<ReloadOutlined aria-hidden="true" />} size="small" onClick={() => { setPollVersion((value) => value + 1); void refresh(); }}>刷新记录</Button>}>
-    <Typography.Paragraph type="secondary">{history ? `可信度严格大于 ${percent(history.threshold)} 的资料才可自动填入` : "达到配置的可信度要求后，资料才可自动填入"}，人工确认的字段优先保留。图片经复核后进入图集或候选区；同一 PN 24 小时内复用已有任务。</Typography.Paragraph>
-    <Space wrap><Button icon={<ThunderboltOutlined aria-hidden="true" />} loading={creating} disabled={loading || active || !history || cloudPaused} onClick={() => void refill()}>补全资料并找图</Button>{history?.latest_job && <Tag color={waitingCloud ? "warning" : active ? "processing" : history.latest_job.status === "failed" ? "red" : "default"}>{waitingCloud ? "等待云服务恢复" : waitingResume ? runLabel("waiting_cloud", cloudService?.state) : jobLabels[history.latest_job.status]}</Tag>}</Space>
+    <Typography.Paragraph type="secondary">{history ? `可信度严格大于 ${percent(history.threshold)} 的资料才可自动填入` : "达到配置的可信度要求后，资料才可自动填入"}，人工确认的字段优先保留。图片经复核后进入图集或候选区；普通补全在 24 小时内复用已有任务；已失败任务可明确重新排队，原记录保留。</Typography.Paragraph>
+    <Space wrap><Button icon={<ThunderboltOutlined aria-hidden="true" />} loading={creating} disabled={loading || active || !history || cloudPaused} onClick={() => void refill()}>{history?.latest_job?.status === "failed" ? "重试失败任务" : "补全资料并找图"}</Button>{history?.latest_job && <Tag color={waitingCloud ? "warning" : active ? "processing" : history.latest_job.status === "failed" ? "red" : "default"}>{waitingCloud ? "等待云服务恢复" : waitingResume ? runLabel("waiting_cloud", cloudService?.state) : jobLabels[history.latest_job.status]}</Tag>}</Space>
     {loading && <div className="ai-loading" role="status"><Spin size="small" /> 正在读取补全记录…</div>}
     {notice && <Alert className="ai-alert" type="info" showIcon message={notice} />}
     {error && <Alert className="ai-alert" type="error" showIcon message={error} />}

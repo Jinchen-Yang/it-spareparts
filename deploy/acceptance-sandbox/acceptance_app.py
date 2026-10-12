@@ -5,12 +5,17 @@ import hashlib
 import json
 import os
 import time
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from email import policy
 from email.parser import BytesParser
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+from fastapi import HTTPException, Request, Response
+from PIL import Image
+from sqlalchemy.engine import make_url
 
 from app.config import Settings
 from app.db import Database
@@ -19,9 +24,6 @@ from app.services.cloud_images import FakeCloudImages
 from app.services.cloud_service import CloudGate
 from app.services.storage import MemoryStorage
 from app.services.vision import VisionCandidate, VisionResult
-from fastapi import HTTPException, Request, Response
-from PIL import Image
-from sqlalchemy.engine import make_url
 
 
 def sandbox_settings():
@@ -94,9 +96,7 @@ class SandboxCloud(FakeCloudImages):
 
 class SandboxVision:
     async def recognize_pn(self, image_url, content_type):
-        await asyncio.sleep(
-            min(5, max(0, float(controls().get("vision_delay_ms", 200))) / 1000)
-        )
+        await asyncio.sleep(min(5, max(0, float(controls().get("vision_delay_ms", 200))) / 1000))
         key = parse_qs(urlsplit(image_url).query)["key"][0]
         with Image.open(BytesIO(storage.read_limited(key, 20 * 1024 * 1024))) as image:
             red, green, blue = image.convert("RGB").getpixel((0, 0))
@@ -113,6 +113,32 @@ app = create_app(
 )
 
 
+base_lifespan = app.router.lifespan_context
+
+
+@asynccontextmanager
+async def sandbox_lifespan(application):
+    # MemoryStorage 必须与 API 共用实例；仅验收副本在同进程调持久队列。
+    from app.inbox_worker import InboxPool
+
+    async with base_lifespan(application):
+        pool = InboxPool(
+            database.sessions,
+            application.state.cloud_images,
+            storage,
+            vision=application.state.vision,
+            settings=settings,
+        )
+        pool.start()
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(pool.close)
+
+
+app.router.lifespan_context = sandbox_lifespan
+
+
 @app.post("/sandbox-storage/upload", status_code=204)
 async def upload(request: Request):
     # Production receives this POST in OSS. Keep the isolated substitute stdlib-only.
@@ -120,8 +146,7 @@ async def upload(request: Request):
     if len(body) > 21 * 1024 * 1024:
         raise HTTPException(413, "验收图片过大")
     message = BytesParser(policy=policy.default).parsebytes(
-        ("Content-Type: " + request.headers.get("content-type", "") + "\r\n\r\n").encode()
-        + body
+        ("Content-Type: " + request.headers.get("content-type", "") + "\r\n\r\n").encode() + body
     )
     fields, files = {}, []
     for item in message.iter_parts():
@@ -143,26 +168,23 @@ async def part(request: Request, token: str, signature: str):
     if len(content) > 20 * 1024 * 1024:
         raise HTTPException(413, "验收分片过大")
     storage.accept_part(token, signature, content)
-    return Response(
-        headers={"ETag": hashlib.md5(content, usedforsecurity=False).hexdigest()}
-    )
+    return Response(headers={"ETag": hashlib.md5(content, usedforsecurity=False).hexdigest()})
 
 
 @app.get("/sandbox-storage/file")
 def file(key: str):
     metadata = storage.head(key)
-    return Response(
-        storage.read_limited(key, 20 * 1024 * 1024), media_type=metadata.content_type
-    )
+    return Response(storage.read_limited(key, 20 * 1024 * 1024), media_type=metadata.content_type)
 
 
 def main():
     import sys
 
+    from sqlalchemy import func, select
+
     from app.auth import hash_password
     from app.models import PN, SKU, User
     from app.models import Image as StoredImage
-    from sqlalchemy import func, select
 
     action = sys.argv[1]
     if action == "seed":
@@ -194,10 +216,7 @@ def main():
                 session.add(product)
                 session.flush()
                 session.add_all(
-                    [
-                        SKU(pn_id=product.id, grade=grade, qty_on_hand=0)
-                        for grade in ("good", "bad")
-                    ]
+                    [SKU(pn_id=product.id, grade=grade, qty_on_hand=0) for grade in ("good", "bad")]
                 )
         print(json.dumps({"seeded": 3, "synthetic_only": True}))
     elif action == "ready":

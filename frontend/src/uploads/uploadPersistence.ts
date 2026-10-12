@@ -1,11 +1,18 @@
+import type { IntakeOptions } from "./PnUploadQueue";
 import type { ResumableUploadState } from "../api/resumable";
 import type { MatchedPn } from "../api/uploads";
 
 /** 不保存临时签名、凭据或 Object URL；分片真值恢复时向服务端读取。 */
 export interface SavedUpload {
   id: number;
-  pn: MatchedPn;
-  file: File;
+  pn: MatchedPn | null;
+  intake?: IntakeOptions;
+  inboxId?: string;
+  file?: File;
+  fileName?: string;
+  fileType?: string;
+  fileSize?: number;
+  lastModified?: number;
   state: ResumableUploadState;
   source: "phone" | "upload";
   isDefect: boolean;
@@ -18,10 +25,14 @@ export interface UploadPersistence {
   close(): void;
 }
 
+export class UploadPersistenceConflict extends Error {
+  constructor() { super("另一个页面已更新上传任务，已保留其恢复记录。本页后续进度暂不写入本地，请先在原页面或共享收件箱核对；未收妥的照片请勿关闭本页。"); }
+}
+
 /** 每个登录用户单独的数据库；大文件仅首次写入，不随进度反复复制。 */
 export class IndexedUploadPersistence implements UploadPersistence {
   private db?: Promise<IDBDatabase>;
-  private known = new Map<number, { file: File; metadata: string }>();
+  private known = new Map<number, { file?: File; metadata: string }>();
   constructor(private readonly userId: string) {}
   private open() {
     if (!this.db) this.db = new Promise<IDBDatabase>((resolve, reject) => {
@@ -47,8 +58,8 @@ export class IndexedUploadPersistence implements UploadPersistence {
         const restored: SavedUpload[] = [];
         for (const meta of tasks.result) {
           const file = byId.get(meta.id);
-          if (!(file instanceof Blob) || !meta.state?.clientRequestId || !meta.pn?.id) continue;
-          const savedFile = file instanceof File ? file : new File([file], meta.fileName, { type: meta.fileType, lastModified: meta.lastModified });
+          if (!meta.state?.clientRequestId || (!meta.pn?.id && !meta.intake)) continue;
+          const savedFile = file instanceof File ? file : file instanceof Blob ? new File([file], meta.fileName, { type: meta.fileType, lastModified: meta.lastModified }) : undefined;
           restored.push({ ...meta, file: savedFile });
           this.known.set(meta.id, { file: savedFile, metadata: JSON.stringify(meta) });
         }
@@ -58,19 +69,30 @@ export class IndexedUploadPersistence implements UploadPersistence {
   }
   async save(items: SavedUpload[]) {
     const db = await this.open();
-    const next = new Map<number, { file: File; metadata: string }>();
+    const next = new Map<number, { file?: File; metadata: string }>();
     return new Promise<void>((resolve, reject) => {
       const tx = db.transaction(["tasks", "files"], "readwrite");
+      let conflict = false;
+      // 按上次读取值检查同一行；旧标签页不能覆盖或删除其他页面推进后的任务。
+      const compareAndWrite = (id: number, previous: { metadata: string } | undefined, write: () => void) => {
+        const request = tx.objectStore("tasks").get(id);
+        request.onsuccess = () => {
+          const unchanged = previous ? JSON.stringify(request.result) === previous.metadata : request.result === undefined;
+          if (unchanged) write(); else conflict = true;
+        };
+      };
       for (const item of items) {
         const { file, ...rest } = item;
-        const metadata = { ...rest, fileName: file.name, fileType: file.type, lastModified: file.lastModified };
+        const metadata = { ...rest, fileName: file?.name ?? item.fileName, fileType: file?.type ?? item.fileType, fileSize: file?.size ?? item.fileSize, lastModified: file?.lastModified ?? item.lastModified };
         const serialized = JSON.stringify(metadata), previous = this.known.get(item.id);
-        if (previous?.metadata !== serialized) tx.objectStore("tasks").put(metadata);
-        if (previous?.file !== file) tx.objectStore("files").put(file, item.id);
+        if (previous?.metadata !== serialized || previous?.file !== file) compareAndWrite(item.id, previous, () => {
+          tx.objectStore("tasks").put(metadata);
+          if (file && previous?.file !== file) tx.objectStore("files").put(file, item.id);
+        });
         next.set(item.id, { file, metadata: serialized });
       }
-      for (const id of this.known.keys()) if (!next.has(id)) { tx.objectStore("tasks").delete(id); tx.objectStore("files").delete(id); }
-      tx.oncomplete = () => { this.known = next; resolve(); };
+      for (const [id, previous] of this.known) if (!next.has(id)) compareAndWrite(id, previous, () => { tx.objectStore("tasks").delete(id); tx.objectStore("files").delete(id); });
+      tx.oncomplete = () => { if (conflict) reject(new UploadPersistenceConflict()); else { this.known = next; resolve(); } };
       tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error);
     });
   }

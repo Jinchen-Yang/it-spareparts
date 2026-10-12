@@ -1,34 +1,40 @@
 import { ApiError } from "../api/client";
 import { announceCloudServicePause, isCloudServicePaused } from "../api/cloud-service";
 import { IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, type ImageRegistration, type PnImage } from "../api/images";
-import { cancelResumable, uploadResumable, type ResumableUploadState } from "../api/resumable";
+import { cancelResumable, uploadResumable, uploadResumableFile, type ResumableUploadState, type ResumableFileOptions } from "../api/resumable";
 import type { MatchedPn } from "../api/uploads";
 import { compressPhonePhoto } from "../capture/compressPhonePhoto";
 import type { SelectedFile } from "./collectFiles";
-import type { SavedUpload, UploadPersistence } from "./uploadPersistence";
+import { UploadPersistenceConflict, type SavedUpload, type UploadPersistence } from "./uploadPersistence";
+import { getInbox, receiveInbox, retryInbox, type InboxItem } from "../api/inbox";
 import { IMAGE_SELECTION_LIMIT_MESSAGE, MAX_IMAGES_PER_SELECTION } from "./uploadLimits";
 
-export type PnUploadStage = "queued" | "preparing" | "signing" | "uploading" | "registering" | "waiting_cloud" | "paused" | "done" | "duplicate" | "failed" | "cancelled";
+export type PnUploadStage = "queued" | "preparing" | "signing" | "uploading" | "registering" | "receiving" | "waiting_cloud" | "paused" | "done" | "duplicate" | "failed" | "cancelled";
 export interface PnUploadItem {
-  id: number; pn: MatchedPn; name: string; stage: PnUploadStage; progress: number;
+  id: number; pn: MatchedPn | null; name: string; stage: PnUploadStage; progress: number;
   bytes?: number; totalBytes?: number; speed?: number; eta?: number | null;
   previewUrl?: string; image?: PnImage; error?: string; uploaded: boolean; retryable: boolean; restored?: boolean;
-  restartRequired?: boolean; source?: "phone" | "upload"; isDefect?: boolean;
+  intake?: IntakeOptions; inboxId?: string; inbox?: InboxItem; restartRequired?: boolean; localFileMissing?: boolean; source?: "phone" | "upload"; isDefect?: boolean;
 }
-export interface AddUploadOptions { source?: "phone" | "upload"; isDefect?: boolean; prepare?: boolean }
+export interface IntakeOptions { groupId: string; recognize: boolean; clientOrder?: number }
+export interface AddUploadOptions { intake?: IntakeOptions; source?: "phone" | "upload"; isDefect?: boolean; prepare?: boolean }
 export interface QueueOptions {
   persistence?: UploadPersistence;
   onStorageError?: (message: string) => void;
   onReady?: () => void;
   transport?: typeof uploadResumable;
+  intakeTransport?: typeof uploadResumableFile;
+  receive?: typeof receiveInbox;
+  readInbox?: typeof getInbox;
+  retryInbox?: typeof retryInbox;
   cancelTransport?: typeof cancelResumable;
   timeoutMs?: number;
   now?: () => number;
 }
 export const isUploading = (item: PnUploadItem) => ["queued", "preparing", "signing", "uploading", "registering"].includes(item.stage);
-export const isUnfinished = (item: PnUploadItem) => isUploading(item) || item.stage === "paused" || item.stage === "failed" || item.stage === "waiting_cloud";
+export const isUnfinished = (item: PnUploadItem) => isUploading(item) || item.stage === "paused" || item.stage === "failed" || item.stage === "waiting_cloud" || item.stage === "receiving";
 export const canPauseUpload = (item: PnUploadItem) => ["queued", "preparing", "signing", "uploading", "waiting_cloud"].includes(item.stage);
-export const canCancelUpload = (item: PnUploadItem) => isUnfinished(item) && item.stage !== "registering";
+export const canCancelUpload = (item: PnUploadItem) => isUnfinished(item) && item.stage !== "registering" && !item.inboxId;
 
 /** 认证用户级队列：所有页面共用文件槽，每个文件由 transport 串行处理分片。 */
 export class PnUploadQueue {
@@ -44,7 +50,11 @@ export class PnUploadQueue {
   private readonly pending: number[] = [];
   private readonly slotWaiters: { signal: AbortSignal; resolve: (release: () => void) => void; reject: (error: Error) => void; abort: () => void }[] = [];
   private active = 0;
-  private nextId = Date.now() * 1000;
+  private polling = false;
+  private pollAt = 0;
+  private readonly receiptController = new AbortController();
+  // 标签页在同一毫秒打开也不会从同一序号起步；IDB 另做行级冲突检查。
+  private nextId = crypto.getRandomValues(new Uint32Array(1))[0] * 1_000_000;
   private alive = true;
   private allPaused = false;
   private cloudPausedMessage: string | null = null;
@@ -101,21 +111,23 @@ export class PnUploadQueue {
     });
   }
 
-  add(pn: MatchedPn, selected: SelectedFile[], options: AddUploadOptions = {}): number[] {
+  add(pn: MatchedPn | null, selected: SelectedFile[], options: AddUploadOptions = {}): number[] {
     if (!this.alive) return [];
+    if (!pn && !options.intake) throw new Error("请先选择 PN 或使用共享收件箱。");
     if (selected.length > MAX_IMAGES_PER_SELECTION) throw new Error(IMAGE_SELECTION_LIMIT_MESSAGE);
-    const ids = selected.map(({ file }) => {
+    const ids = selected.map(({ file }, index) => {
+      while (this.records.has(this.nextId)) this.nextId += 1;
       const id = this.nextId++;
       let error: string | undefined;
       if (!options.prepare && !IMAGE_MIME_TYPES.some((type) => type === file.type)) error = "仅支持 JPEG、PNG 和 WebP 图片。";
       else if (!file.size) error = "图片文件为空，请重新选择。";
       else if (!options.prepare && file.size > MAX_IMAGE_BYTES) error = "单张图片不能超过 20 MB，请重新选择。";
       else if (file.name.length > 255 || /[/\\\0]/.test(file.name)) error = "文件名无效或超过 255 个字符，请重命名后重新选择。";
-      const item: PnUploadItem = { id, pn: { ...pn }, name: file.name, stage: error ? "failed" : this.allPaused ? "paused" : this.cloudPausedMessage ? "waiting_cloud" : "queued", progress: 0, bytes: 0, totalBytes: file.size, speed: 0, eta: null, uploaded: false, retryable: false, error: error || this.cloudPausedMessage || undefined, source: options.source || "upload", isDefect: !!options.isDefect };
+      const item: PnUploadItem = { id, pn: pn ? { ...pn } : null, intake: options.intake && { ...options.intake, clientOrder: (options.intake.clientOrder || 0) + index }, name: file.name, stage: error ? "failed" : this.allPaused ? "paused" : this.cloudPausedMessage ? "waiting_cloud" : "queued", progress: 0, bytes: 0, totalBytes: file.size, speed: 0, eta: null, uploaded: false, retryable: false, error: error || this.cloudPausedMessage || undefined, source: options.source || "upload", isDefect: !!options.isDefect };
       this.records.set(id, item);
       if (!error) {
         this.files.set(id, file);
-        this.states.set(id, { clientRequestId: crypto.randomUUID(), pnId: pn.id });
+        this.states.set(id, { clientRequestId: crypto.randomUUID(), pnId: pn?.id });
         this.preparations.set(id, { prepare: !!options.prepare, prepared: false });
         item.previewUrl = URL.createObjectURL(file);
         this.pending.push(id);
@@ -130,12 +142,25 @@ export class PnUploadQueue {
   retry(id: number) {
     const item = this.records.get(id);
     if (!this.alive || !item || item.stage !== "failed" || !item.retryable || item.restartRequired) return;
+    if (item.inboxId) { void this.retryReceipt(item); return; }
     this.enqueue(item);
+  }
+  private async retryReceipt(item: PnUploadItem) {
+    item.retryable = false; this.publish();
+    try {
+      const current = await (this.options.readInbox || getInbox)(item.inboxId!, this.receiptController.signal);
+      if (!this.alive) return;
+      item.inbox = current;
+      if (current.status === "failed") item.inbox = await (this.options.retryInbox || retryInbox)(current.id, current.revision, this.receiptController.signal);
+      if (!this.alive) return;
+      item.stage = "receiving"; item.error = undefined; this.applyReceipt(item, item.inbox); this.publish(); await this.persist();
+    } catch (error) { if (this.alive) { item.error = error instanceof Error ? error.message : "读取共享任务失败，请重试。"; item.retryable = true; this.publish(); } }
   }
   restart(id: number) {
     const item = this.records.get(id);
     if (!item || item.stage !== "failed" || !item.restartRequired || !this.files.has(id)) return;
-    this.states.set(id, { clientRequestId: crypto.randomUUID(), pnId: item.pn.id });
+    this.states.set(id, { clientRequestId: crypto.randomUUID(), pnId: item.pn?.id });
+    item.inboxId = undefined; item.inbox = undefined;
     item.bytes = 0; item.progress = 0; item.uploaded = false; item.restartRequired = false;
     this.enqueue(item);
   }
@@ -168,7 +193,7 @@ export class PnUploadQueue {
   }
   remove(id: number) {
     const item = this.records.get(id);
-    if (!item || isUploading(item) || item.stage === "paused" || item.stage === "waiting_cloud") return;
+    if (!item || isUploading(item) || item.stage === "paused" || item.stage === "waiting_cloud" || item.stage === "receiving") return;
     if (item.stage === "failed") this.cancel(id);
     this.releasePreview(item); this.files.delete(id); this.states.delete(id); this.preparations.delete(id); this.records.delete(id);
     this.publish(); void this.persist();
@@ -181,13 +206,14 @@ export class PnUploadQueue {
   refreshImages(pnId: string, images: PnImage[]) {
     let changed = false;
     for (const item of this.records.values()) {
-      if (item.pn.id !== pnId || !item.image) continue;
+      if (item.pn?.id !== pnId || !item.image) continue;
       const latest = images.find((image) => image.id === item.image!.id);
       if (latest && (latest.thumb_url !== item.image.thumb_url || latest.thumbnail_status !== item.image.thumbnail_status)) { item.image = latest; changed = true; }
     }
     if (changed) this.publish();
   }
   tick() {
+    if (this.now() >= this.pollAt) { this.pollAt = this.now() + 3000; void this.pollReceipts(); }
     let changed = false;
     for (const item of this.records.values()) if (item.speed && this.now() - (this.samples.get(item.id)?.time || 0) > 3000) { item.speed = 0; item.eta = null; changed = true; }
     if (changed) this.publish();
@@ -195,6 +221,7 @@ export class PnUploadQueue {
   async flush() { await this.initialized; await this.persist(); await this.saving; }
   dispose() {
     this.alive = false;
+    this.receiptController.abort();
     clearTimeout(this.progressTimer);
     for (const waiter of this.slotWaiters.splice(0)) { waiter.signal.removeEventListener("abort", waiter.abort); waiter.reject(new DOMException("上传已取消", "AbortError")); }
     for (const controller of this.controllers.values()) controller.abort();
@@ -210,24 +237,25 @@ export class PnUploadQueue {
       if (!this.alive) return;
       for (const item of saved) {
         if (this.records.has(item.id)) continue;
-        this.nextId = Math.max(this.nextId, item.id + 1);
-        this.records.set(item.id, { id: item.id, pn: item.pn, name: item.file.name, stage: "paused", progress: 0, bytes: 0, totalBytes: item.file.size, speed: 0, eta: null, uploaded: false, retryable: false, source: item.source, isDefect: item.isDefect, previewUrl: URL.createObjectURL(item.file) });
-        this.files.set(item.id, item.file); this.states.set(item.id, item.state);
+        const missing = !item.file;
+        this.records.set(item.id, { id: item.id, pn: item.pn, intake: item.intake, inboxId: item.inboxId, name: item.file?.name || item.fileName || item.state.fingerprint?.name || "原始照片", stage: item.inboxId ? "receiving" : missing ? "failed" : "paused", progress: 0, bytes: 0, totalBytes: item.file?.size ?? item.fileSize ?? item.state.fingerprint?.size ?? 0, speed: 0, eta: null, uploaded: false, retryable: false, localFileMissing: missing, error: missing && !item.inboxId ? "原文件丢失，请重新选择；如曾提交共享收件箱，请先核对共享任务，避免重复上传。" : undefined, source: item.source, isDefect: item.isDefect, previewUrl: item.file ? URL.createObjectURL(item.file) : undefined });
+        if (item.file) this.files.set(item.id, item.file);
+        this.states.set(item.id, item.state);
         this.preparations.set(item.id, { prepare: item.prepare, prepared: item.prepared });
       }
-    } catch { this.storageError(); }
+    } catch (error) { this.storageError(error); }
     finally { if (this.alive) { this.ready = true; this.publish(); this.options.onReady?.(); await this.persist(); this.pump(); } }
   }
-  private storageError() {
+  private storageError(error?: unknown) {
     this.storageFailed = true;
-    this.options.onStorageError?.("浏览器容量或权限不足，上传仅在本次页面会话中保留；切换系统页面可继续，刷新或关闭后需重新选择文件。");
+    this.options.onStorageError?.(error instanceof UploadPersistenceConflict ? error.message : "浏览器容量或权限不足，上传仅在本次页面会话中保留；切换系统页面可继续，刷新或关闭后需重新选择文件。");
   }
   private persist(): Promise<void> {
     if (!this.ready || !this.options.persistence || this.storageFailed || !this.alive) return this.saving;
     const saved: SavedUpload[] = [];
     for (const item of this.records.values()) {
       const file = this.files.get(item.id), state = this.states.get(item.id), prepare = this.preparations.get(item.id);
-      if (isUnfinished(item) && file && state && prepare) saved.push({ id: item.id, pn: item.pn, file, state: { ...state }, source: item.source || "upload", isDefect: !!item.isDefect, ...prepare });
+      if (isUnfinished(item) && state && prepare) saved.push({ id: item.id, pn: item.pn, intake: item.intake, inboxId: item.inboxId, file, fileName: item.name, fileSize: item.totalBytes, fileType: file?.type ?? state.fingerprint?.type, lastModified: file?.lastModified ?? state.fingerprint?.lastModified, state: { ...state }, source: item.source || "upload", isDefect: !!item.isDefect, ...prepare });
     }
     // 连续加入大量文件时只保留下一份最新快照，不积压 N 份包含相同 File 的写入。
     this.pendingSave = saved;
@@ -240,7 +268,7 @@ export class PnUploadQueue {
         const saved = this.pendingSave; this.pendingSave = null;
         await this.options.persistence!.save(saved);
       }
-    } catch { this.pendingSave = null; this.storageError(); }
+    } catch (error) { this.pendingSave = null; this.storageError(error); }
     finally { this.savingNow = false; }
   }
   private enqueue(item: PnUploadItem) {
@@ -271,6 +299,36 @@ export class PnUploadQueue {
       void this.run(item, controller.signal).finally(() => { this.controllers.delete(item.id); this.active -= 1; this.pump(); });
     }
   }
+  private applyReceipt(item: PnUploadItem, receipt: InboxItem) {
+    item.inbox = receipt;
+    if (["ready", "assigning", "assigned"].includes(receipt.status)) {
+      item.stage = "done"; item.error = undefined; item.retryable = false; item.progress = 100; item.bytes = item.totalBytes;
+      this.files.delete(item.id); this.states.delete(item.id); this.preparations.delete(item.id); this.releasePreview(item);
+    } else if (receipt.status === "failed") {
+      item.stage = "failed"; item.restartRequired = receipt.error_code === "source_missing"; item.retryable = !item.restartRequired; item.error = item.restartRequired && item.localFileMissing ? "服务端原始文件与本机原文件均不可用，请重新选择图片；原共享任务仍保留追溯。" : receipt.error_message || "服务端接收失败，可从共享收件箱重试。";
+    } else if (receipt.status === "deleted") {
+      item.stage = "cancelled"; this.files.delete(item.id); this.states.delete(item.id); this.preparations.delete(item.id); this.releasePreview(item);
+    }
+  }
+  private async pollReceipts() {
+    if (this.polling || !this.alive) return;
+    this.polling = true;
+    const waiting = [...this.records.values()].filter((item) => item.stage === "receiving" && item.inboxId);
+    let index = 0;
+    try {
+      await Promise.all(Array.from({ length: Math.min(3, waiting.length) }, async () => {
+        while (index < waiting.length && this.alive) {
+          const item = waiting[index++];
+          try {
+            const receipt = await (this.options.readInbox || getInbox)(item.inboxId!, this.receiptController.signal);
+            if (!this.alive || !this.records.has(item.id)) return;
+            this.applyReceipt(item, receipt);
+          } catch { if (this.alive) item.error = "暂时无法读取云端保存结果；任务仍在服务端，可到共享收件箱查看。"; }
+        }
+      }));
+      if (this.alive) { this.publish(); await this.persist(); }
+    } finally { this.polling = false; }
+  }
   private async run(item: PnUploadItem, signal: AbortSignal) {
     let firstProgress = true;
     let timeout: ReturnType<typeof setTimeout>;
@@ -293,8 +351,8 @@ export class PnUploadQueue {
       }
       if (signal.aborted || !this.alive) return;
       this.samples.set(item.id, { bytes: item.bytes || 0, time: this.now() });
-      const result = await (this.options.transport || uploadResumable)(file, {
-        pnId: item.pn.id, source: item.source, isDefect: item.isDefect, state: this.states.get(item.id), signal,
+      const transferOptions: ResumableFileOptions = {
+        pnId: item.pn?.id, source: item.source, isDefect: item.isDefect, state: this.states.get(item.id), signal,
         onState: async (state) => { if (this.alive && !signal.aborted && item.stage !== "cancelled") { this.states.set(item.id, { ...state }); await this.persist(); } },
         onStage: (stage) => { if (!signal.aborted && this.alive) { resetTimeout(); item.stage = stage; if (stage === "registering") item.uploaded = true; this.publish(); } },
         onProgress: ({ loaded, total }) => {
@@ -313,14 +371,24 @@ export class PnUploadQueue {
           item.eta = item.speed ? Math.max(0, total - item.bytes) / item.speed : null;
           this.progressTimer ??= setTimeout(() => this.publish(), 250);
         },
-      });
+      };
+      if (item.intake) {
+        const session = await (this.options.intakeTransport || uploadResumableFile)(file, transferOptions);
+        if (signal.aborted || !this.alive) return;
+        const receipt = await (this.options.receive || receiveInbox)({ upload_id: session.upload_id, source: item.source || "upload", group_id: item.intake.groupId, client_order: item.intake.clientOrder || 0, recognize: item.intake.recognize, is_defect: item.isDefect, ...(item.pn ? { target_pn_id: item.pn.id } : {}) }, signal);
+        if (signal.aborted || !this.alive) return;
+        item.inboxId = receipt.id; item.stage = "receiving"; item.uploaded = true;
+        this.applyReceipt(item, receipt);
+        return;
+      }
+      const result = await (this.options.transport || uploadResumable)(file, { ...transferOptions, pnId: item.pn!.id });
       if (signal.aborted || !this.alive) return;
       item.image = result.image; item.stage = result.duplicate && !result.restored ? "duplicate" : "done";
       item.restored = result.restored; item.retryable = false; item.bytes = item.totalBytes; item.progress = 100; item.uploaded = true;
       this.files.delete(item.id); this.states.delete(item.id); this.preparations.delete(item.id);
       // 完成结果只保留元数据；缩略图未就绪也不能继续持有原图 Blob。
       this.releasePreview(item);
-      this.onRegistered(item.pn, result); for (const listener of this.registeredListeners) listener(item.pn, result);
+      this.onRegistered(item.pn!, result); for (const listener of this.registeredListeners) listener(item.pn!, result);
     } catch (error) {
       if (signal.aborted || !this.alive) return;
       if (isCloudServicePaused(error)) {

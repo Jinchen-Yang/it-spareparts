@@ -16,6 +16,7 @@ from app.services.cloud_service import CloudPaused
 from app.services.gallery import audit, finish_change, gallery_images, lock_pn
 from app.services.image_names import image_filename
 from app.services.image_processing import ImageValidationError
+from app.services.inbox_guard import assert_not_inbox
 from app.services.queue import enqueue_thumbnail
 from app.services.storage import ObjectNotFound, Storage, StorageError
 
@@ -89,6 +90,7 @@ def publish_remote_image(
     actor_id: UUID | None,
     status: str = "gallery",
     allow_restore: bool = True,
+    promote_candidate: bool = False,
     audit_detail: dict | None = None,
 ) -> tuple[bool, bool]:
     """云复制成功后在 PN 锁内发布；AI 可禁止恢复人工删除的图片。"""
@@ -96,8 +98,11 @@ def publish_remote_image(
     if status not in {"gallery", "candidate"}:
         raise ValueError("发布图片只能进入图库或候选区")
     duplicate = image.status in {"gallery", "candidate"}
+    promoted = promote_candidate and status == "gallery" and image.status == "candidate"
+    if promoted and actor_id is None:
+        raise ValueError("候选图提升需要明确的人工确认")
     restored = image.status == "deleted"
-    if duplicate or (restored and not allow_restore):
+    if (duplicate and not promoted) or (restored and not allow_restore):
         return True, False
     gallery = gallery_images(database, pn)
     image.status = status
@@ -111,7 +116,7 @@ def publish_remote_image(
         database,
         actor_id,
         image,
-        "image_restore" if restored else "image_create",
+        "image_promote" if promoted else "image_restore" if restored else "image_create",
         {
             "source": image.source,
             "is_defect": image.is_defect,
@@ -121,7 +126,7 @@ def publish_remote_image(
             **(audit_detail or {}),
         },
     )
-    return False, restored
+    return duplicate, restored
 
 
 def prepare_intent(
@@ -130,6 +135,7 @@ def prepare_intent(
     from app.services.resumable import assert_ready
 
     ticket = owned_ticket(database, payload.upload_id, actor_id)
+    assert_not_inbox(database, ticket.id)
     _bound_pn(ticket, payload.pn_id)
     assert_ready(database, ticket)
     if ticket.consumed_image_id is not None or database.get(UploadIntent, ticket.id) is not None:
@@ -163,6 +169,7 @@ def prepare_intent(
     if info.bytes != expected_bytes:
         raise HTTPException(422, "图片实际大小与申请上传时不一致")
     ticket = owned_ticket(database, payload.upload_id, actor_id, lock=True)
+    assert_not_inbox(database, ticket.id)
     _bound_pn(ticket, payload.pn_id)
     assert_ready(database, ticket)
     if ticket.consumed_image_id is not None or database.get(UploadIntent, ticket.id) is not None:
