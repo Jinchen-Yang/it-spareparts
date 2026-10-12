@@ -1,5 +1,6 @@
 """贴码图识别只返回候选，最终 PN 由员工明确选择。"""
 
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -17,6 +18,7 @@ class RecognizedCandidate(BaseModel):
     pn_norm: str
     confidence: float
     pn: MatchedPn | None = None
+    match_type: Literal["exact", "similar", "new"] = "new"
 
 
 class RecognizeResponse(BaseModel):
