@@ -91,7 +91,8 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     cap_add: [CHOWN, SETGID, SETUID, NET_BIND_SERVICE]
-    networks: [private]
+    # nocodb-frontend 由 NocoDB 栈创建，/nc 反代按容器名解析 nocodb:8080；先起 NocoDB 栈。
+    networks: [private, nocodb-frontend]
     depends_on:
       backend: {condition: service_healthy}
     healthcheck:
@@ -104,5 +105,8 @@ services:
 
 networks:
   private: {}
+  # 仅此一个外部网络：NocoDB 前端面。/nc 协作反代依赖它，名字与 deploy/nocodb/compose.yml 的
+  # NOCODB_FRONTEND_NETWORK 保持一致；不存在时先起 NocoDB 栈，不降级回宿主机端口。
+  nocodb-frontend: {external: true, name: "${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}"}
 volumes:
   db-data: {}

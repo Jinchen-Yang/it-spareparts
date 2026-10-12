@@ -2,6 +2,8 @@
 
 NocoDB 使用独立元库和独立投影库，不能连接 Shop 核心库。`init-databases.sh` 只在全新数据库卷首次启动时创建 `projection_owner` 与 `projection_editor`；它不负责后续新工作簿的表级或列级授权。
 
+网络归属：本栈 `frontend` 网络（默认名 `it-shop-nocodb-frontend`，变量 `NOCODB_FRONTEND_NETWORK`）上只有 NocoDB 对外服务面；Shop 生产前端的 `/nc` 反代按容器名 `nocodb:8080` 解析，`deploy/prod.compose.yml` 已把该网络声明为外部网络并挂给前端容器。部署顺序必须先起本栈（网络随之创建），再启动 Shop frontend；只重建 Shop backend/worker/db 不受影响。不要改用宿主机回环端口承载反代（`127.0.0.1` 发布仅供本机排障），也不要让 NocoDB 挂进 Shop `private` 网络。
+
 桥接容器从仓库外的 `NOCODB_BRIDGE_ENV_FILE` 读取 Shop 数据库、独立投影 owner 连接和专用同步账号配置。NocoDB 外部数据源只使用 `projection_editor`。环境文件应为 0600；命令参数与回执不放密码、连接串、token 或签名 URL。
 
 已有独立栈和桥接镜像后，按以下顺序显式添加工作簿。`NOCODB_ENV_FILE` 指向该环境已有的 Compose 环境文件；`ARCHIVE_ID` 必须是已核对的原档 UUID。以下命令不启动常驻桥接进程，也不重启数据库。
