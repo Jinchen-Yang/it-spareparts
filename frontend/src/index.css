@@ -371,3 +371,79 @@ a { text-decoration: none; }
 .global-upload-file small { color: var(--c-text2); }
 @media (max-width: 700px) { .global-upload-panel { right: 12px; bottom: 12px; max-width: calc(100vw - 24px); } .global-upload-bar { min-height: 48px; } }
 .global-upload-storage-warning { padding: 10px 12px; margin: 0; }
+
+/* 手机采集：已知 PN 直接拍摄，标签照逐组核对；两条路径共用上传队列。 */
+.capture-direct-card, .capture-batch-card { margin-bottom: 16px; }
+.capture-direct-target { margin-top: 16px; }
+.capture-target-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.capture-target-heading > strong { flex: 1; min-width: 0; font-size: 18px; }
+.capture-target-heading .ant-tag { margin: 0; }
+.capture-upload-actions { display: flex; width: 100%; gap: 10px !important; }
+.capture-upload-actions .ant-space-item { flex: 1; min-width: 0; }
+.capture-upload-actions .ant-btn { width: 100%; }
+.capture-upload-hint.ant-typography { margin: 10px 0 0; font-size: 12px; line-height: 1.6; }
+.capture-batch-hint.ant-typography { margin-bottom: 12px; }
+.capture-count { white-space: nowrap; font-size: 12px; color: var(--c-text2); }
+.capture-group-strip { display: flex; gap: 8px; list-style: none; padding: 4px 0; margin: 16px 0 0; overflow-x: auto; overscroll-behavior-x: contain; }
+.capture-group-strip > li { flex: 0 0 88px; }
+.capture-group-strip button { width: 100%; padding: 5px; background: var(--c-surface); color: var(--c-text2); border: 1px solid var(--c-border); border-radius: 8px; text-align: left; cursor: pointer; }
+.capture-group-strip button.is-current { border-color: var(--c-success); background: #f0f8f2; color: #176b38; box-shadow: inset 0 0 0 1px var(--c-success); }
+.capture-group-strip button:focus-visible { outline: 2px solid var(--c-text); outline-offset: -2px; }
+.capture-group-strip img, .capture-group-placeholder { width: 76px; height: 64px; border-radius: 4px; object-fit: contain; background: var(--c-page); display: flex; align-items: center; justify-content: center; }
+.capture-group-strip strong, .capture-group-strip button > span:last-child { display: block; margin-top: 4px; font-size: 12px; }
+.capture-review-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 18px 0 10px; }
+.capture-review-heading h2 { margin: 0; font-size: 17px; }
+.capture-review-heading .ant-btn { min-height: 44px; }
+.capture-photo-card .capture-label-preview { max-height: 200px; margin: 0; }
+.capture-next-pn { margin-top: 12px; }
+.capture-current-pn .capture-upload-actions { margin-top: 14px; }
+.capture-candidate-group h4.ant-typography { font-size: 15px; margin: 0 0 10px; }
+.capture-manual-hint.ant-typography { margin-top: 16px; font-size: 13px; }
+.pn-upload-notice { color: var(--c-text2); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.global-upload-bar small { line-height: 1.5; }
+@media (max-width: 700px) {
+  .phone-capture-page { padding-bottom: 88px; }
+  .phone-capture-page .ant-card-head { min-height: 48px; padding: 0 14px; }
+  .phone-capture-page .ant-card-head-title { font-size: 15px; white-space: normal; padding: 10px 0; }
+  .phone-capture-page .ant-card-body { padding: 14px; }
+  .phone-capture-page .capture-photo-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+  .phone-capture-page .ant-btn-lg { padding-inline: 10px; font-size: 14px; min-height: 46px; }
+  .phone-capture-page .product-search .ant-input-affix-wrapper { min-height: 46px; }
+  .phone-capture-page .product-suggestions { max-height: min(420px, 48vh); }
+  .phone-capture-page .product-suggestions li { min-height: 56px; }
+  .capture-pn-identity { gap: 10px; margin-bottom: 12px; }
+  .capture-pn-thumbnail { width: 64px; }
+  .capture-label-preview { max-height: 170px; }
+  .capture-busy { font-size: 13px; }
+}
+
+.collaboration-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.collaboration-toolbar .ant-select { min-width: 160px; }
+.collaboration-grid .ant-card-body { padding: 12px; }
+.collaboration-column-letter { display: block; color: var(--c-text3); font-weight: 400; font-family: var(--font-mono); }
+.collaboration-cell { display: block; width: 100%; min-height: 42px; padding: 6px; border: 1px solid transparent; border-radius: 4px; color: var(--c-text); background: transparent; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
+.collaboration-cell:hover:not(:disabled), .collaboration-cell:focus-visible { border-color: var(--c-border); background: var(--c-inset); }
+.collaboration-cell.is-draft { background: #fff8e8; border-color: #ead5a4; }
+.collaboration-cell small { display: block; color: var(--c-warning); }
+.collaboration-product { display: flex; align-items: flex-start; flex-direction: column; gap: 6px; font-size: 12px; }
+.collaboration-product img { width: 70px; height: 70px; object-fit: contain; border: 1px solid var(--c-border-soft); border-radius: 4px; }
+.collaboration-draft-card { margin-top: 16px; }
+.collaboration-drafts { max-height: 260px; overflow: auto; list-style: none; padding: 0; }
+.collaboration-drafts li { display: flex; flex-direction: column; gap: 4px; border-bottom: 1px solid var(--c-border-soft); padding: 8px 0; overflow-wrap: anywhere; }
+.collaboration-drafts strong { font-size: 12px; color: var(--c-text2); }
+.collaboration-draft-actions { margin-top: 14px; }
+.collaboration-field { margin-bottom: 18px; }
+.collaboration-field > label { display: block; font-weight: 600; margin-bottom: 6px; }
+.collaboration-field-input { display: flex; align-items: flex-start; gap: 8px; }
+.collaboration-field-input > .ant-select:first-child { flex: 0 0 88px; }
+.collaboration-field-input > :last-child { flex: 1; min-width: 0; }
+.collaboration-field > small { display: block; margin-top: 5px; color: var(--c-text2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.collaboration-preview .ant-table-cell { overflow-wrap: anywhere; white-space: pre-wrap; }
+@media (max-width: 700px) {
+  .collaboration-grid .ant-card-head { padding: 0 12px; }
+  .collaboration-grid .ant-card-head-title { white-space: normal; overflow-wrap: anywhere; }
+  .collaboration-toolbar .ant-btn, .collaboration-row-editor .ant-select-selector { min-height: 44px; }
+  .collaboration-draft-actions { display: flex; }
+  .collaboration-draft-actions .ant-btn { min-height: 44px; white-space: normal; }
+  .collaboration-field-input textarea { min-height: 44px !important; font-size: 16px; }
+}

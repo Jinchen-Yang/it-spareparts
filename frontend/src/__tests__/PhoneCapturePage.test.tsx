@@ -12,6 +12,8 @@ import { onUnauthorized, setCsrfToken, type Pn } from "../api";
 import type { ImageRegistration, PnImage, UploadTicket } from "../api/images";
 import type { PnCandidate } from "../api/recognize";
 
+vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ user: { id: "phone-test-user" } }) }));
+
 vi.mock("../capture/compressPhonePhoto", () => ({
   compressPhonePhoto: vi.fn(async (file: File) => new File(["compressed-jpeg"], file.name.replace(/\.[^.]*$/, ".jpg"), { type: "image/jpeg" })),
 }));
@@ -130,7 +132,7 @@ describe("手机拍照建档页面", () => {
     fireEvent.click(within(existing).getByRole("button", { name: /KNOWN-1/ }));
     await screen.findByRole("heading", { name: "KNOWN-1" });
     fireEvent.click(screen.getByRole("button", { name: "确认是这个 PN，保存贴码照片" }));
-    await screen.findByText("贴码照片已加入这个 PN 的图集。");
+    await screen.findByText("标签照片已加入此 PN 图集。");
     const writes = fetchMock.mock.calls.filter(([path]) => path === "/api/images");
     expect(writes).toHaveLength(1);
     expect(JSON.parse(String(writes[0][1]?.body))).toEqual({ upload_id: "phone-upload-1", pn_id: "known-1", source: "phone" });
@@ -274,18 +276,18 @@ describe("手机拍照建档页面", () => {
     expect(registrations).toHaveLength(0);
 
     fireEvent.click(screen.getByRole("button", { name: "确认是这个 PN，保存贴码照片" }));
-    await screen.findByText("贴码照片已加入这个 PN 的图集。");
+    await screen.findByText("标签照片已加入此 PN 图集。");
     expect(registrations).toEqual([{ upload_id: "phone-upload-1", pn_id: "pn-existing", source: "phone" }]);
     const nextInput = screen.getByLabelText("拍摄下一面") as HTMLInputElement;
     expect(nextInput.getAttribute("capture")).toBe("environment");
     expect(nextInput.getAttribute("type")).toBe("file");
     expect(nextInput.multiple).toBe(false);
     choosePhoto("拍摄下一面", "正面.jpg");
-    await screen.findByText("已完成 1 次追加。");
+    await waitFor(() => expect(registrations).toHaveLength(2));
     expect(nextInput.value).toBe("");
     expect(screen.getByLabelText("拍摄下一面")).toBe(nextInput);
     choosePhoto("拍摄下一面", "背面.jpg");
-    await screen.findByText("已完成 2 次追加。");
+    await waitFor(() => expect(registrations).toHaveLength(3));
     expect(nextInput.value).toBe("");
     expect(registrations.map(({ upload_id, pn_id, source }) => ({ upload_id, pn_id, source }))).toEqual([
       { upload_id: "phone-upload-1", pn_id: "pn-existing", source: "phone" },
@@ -302,11 +304,6 @@ describe("手机拍照建档页面", () => {
       expect(new Headers(init?.headers).get("X-CSRF-Token"), String(path)).toBe("offline-phone-csrf");
     }
 
-    fireEvent.click(screen.getByRole("button", { name: "拍另一个 PN" }));
-    await screen.findByRole("heading", { name: "拍清楚 PN 标签" });
-    expect(screen.queryByRole("heading", { name: "H3C-PN-001" })).toBeNull();
-    expect(screen.queryByLabelText("拍摄下一面")).toBeNull();
-    expect(screen.queryByText("已完成 2 次追加。")).toBeNull();
     choosePhoto("拍摄贴码照片", "另一个零件.jpg");
     await screen.findByRole("list", { name: "可能对应的已有 PN" });
     expect(registrations).toHaveLength(3);
@@ -345,4 +342,46 @@ describe("手机拍照建档页面", () => {
     expect(screen.getByRole("link", { name: "查看 PN 图集" }).getAttribute("href")).toBe("/pn/pn-new");
     expect(screen.getByLabelText("拍摄下一面")).toBeTruthy();
   }, 60_000);
+  it("两张标签独立识别，后组先完成仍须按拍摄顺序确认，完成后可补拍再进入下一组", async () => {
+    let signed = 0;
+    let firstRecognition!: (response: Response) => void;
+    const registrations: RegistrationInput[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/uploads/sign") return json(uploadTicket(++signed));
+      if (path.startsWith("https://uploads.invalid/")) return new Response(null, { status: 204 });
+      if (path === "/api/recognize") {
+        if (JSON.parse(String(init?.body)).upload_id === "phone-upload-1") return new Promise<Response>((resolve) => { firstRecognition = resolve; });
+        return json({ candidates: [{ raw_pn: "SAME-OCR", pn_norm: "SAME-OCR", confidence: 0.9, pn: existingPn }] });
+      }
+      if (path === "/api/pn/pn-existing") return json(existingPn);
+      if (path === "/api/images") { const body = JSON.parse(String(init?.body)); registrations.push(body); return json(registered(body)); }
+      throw new Error(`未登记请求：${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock); renderCapture();
+    const album = screen.getByLabelText("选择贴码照片") as HTMLInputElement;
+    expect(album.multiple).toBe(true);
+    fireEvent.change(album, { target: { files: [new File(["one"], "第一张.jpg", { type: "image/jpeg" }), new File(["two"], "第二张.jpg", { type: "image/jpeg" })] } });
+    const second = await screen.findByRole("button", { name: "第 2 组 第二张.jpg 待确认" });
+    expect(screen.getByRole("region", { name: "核对第 1 组" })).toBeTruthy();
+    expect(registrations).toHaveLength(0);
+    fireEvent.click(second);
+    fireEvent.click(within(screen.getByRole("list", { name: "可能对应的已有 PN" })).getByRole("button", { name: /H3C-PN-001/ }));
+    await screen.findByRole("heading", { name: "H3C-PN-001" });
+    expect((screen.getByRole("button", { name: "确认是这个 PN，保存贴码照片" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => firstRecognition(json({ candidates: [{ raw_pn: "SAME-OCR", pn_norm: "SAME-OCR", confidence: 0.9, pn: existingPn }] })));
+    fireEvent.click(screen.getByRole("button", { name: "回到待确认组" }));
+    fireEvent.click(within(screen.getByRole("list", { name: "可能对应的已有 PN" })).getByRole("button", { name: /H3C-PN-001/ }));
+    await screen.findByRole("heading", { name: "H3C-PN-001" });
+    fireEvent.click(screen.getByRole("button", { name: "确认是这个 PN，保存贴码照片" }));
+    await screen.findByText("标签照片已加入此 PN 图集。");
+    expect(screen.getByLabelText("拍摄下一面")).toBeTruthy();
+    expect(registrations.map((entry) => entry.upload_id)).toEqual(["phone-upload-1"]);
+    fireEvent.click(screen.getByRole("button", { name: "处理下一组" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认是这个 PN，保存贴码照片" }));
+    await waitFor(() => expect(registrations.map((entry) => entry.upload_id)).toEqual(["phone-upload-1", "phone-upload-2"]));
+    expect(registrations.every((entry) => entry.pn_id === "pn-existing")).toBe(true);
+    expect(screen.getByRole("list", { name: "按拍摄顺序的待确认组" }).children).toHaveLength(2);
+  }, 15_000);
+
 });

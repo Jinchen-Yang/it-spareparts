@@ -11,39 +11,43 @@ import { PnUploadStrip } from "./PnDropUpload";
 export interface ImageUploaderProps {
   pnId: string;
   pn?: MatchedPn;
-  onRegistered: (result: ImageRegistration) => void;
+  onRegistered?: (result: ImageRegistration) => void;
+  onQueued?: (ids: number[]) => void;
   disabled?: boolean;
   isDefect?: boolean;
   onBusyChange?: (busy: boolean) => void;
   source?: "phone" | "upload";
   prepareFile?: (file: File, signal?: AbortSignal) => Promise<File>;
   camera?: boolean;
+  cameraLabel?: string;
 }
-function UploadInput({ pnId, pn, onRegistered, disabled = false, isDefect = false, onBusyChange, source = "upload", prepareFile, camera = false }: ImageUploaderProps) {
+function UploadInput({ pnId, pn, onRegistered, onQueued, disabled = false, isDefect = false, onBusyChange, source = "upload", prepareFile, camera = false, cameraLabel = "拍下一面" }: ImageUploaderProps) {
   const { queue, items } = useUploads();
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null), cameraInput = useRef<HTMLInputElement>(null);
   const callbacks = useRef({ onRegistered, onBusyChange }); callbacks.current = { onRegistered, onBusyChange };
   const relevant = items.filter((item) => item.pn.id === pnId);
   const busy = relevant.some(isUploading);
-  useEffect(() => queue?.subscribeRegistered((target, result) => { if (target.id === pnId) callbacks.current.onRegistered(result); }), [queue, pnId]);
+  useEffect(() => queue?.subscribeRegistered((target, result) => { if (target.id === pnId) callbacks.current.onRegistered?.(result); }), [queue, pnId]);
   useEffect(() => { callbacks.current.onBusyChange?.(busy); }, [busy]);
   useEffect(() => () => callbacks.current.onBusyChange?.(false), []);
 
   function selectFiles(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = "";
-    if (disabled || !queue) return;
+    if (disabled || !queue || !files.length) return;
     if (files.length > MAX_IMAGES_PER_SELECTION) { setSelectionError(IMAGE_SELECTION_LIMIT_MESSAGE); return; }
     setSelectionError(null);
     const target = pn || { id: pnId, pn_display: pnId, pn_norm: pnId, brand: null, category_major: null };
-    queue.add(target, files.map((file) => ({ file, relativePath: file.name })), { source, isDefect, prepare: !!prepareFile });
+    const ids = queue.add(target, files.map((file) => ({ file, relativePath: file.name })), { source, isDefect, prepare: !!prepareFile });
+    if (ids.length) onQueued?.(ids);
   }
   return <section aria-label="上传图片" style={{ minWidth: 0 }}>
-    <Space wrap>
-      {camera && <Button type="primary" size="large" icon={<CameraOutlined aria-hidden="true" />} disabled={disabled || !queue} onClick={() => cameraInput.current?.click()}>拍下一面</Button>}
-      <Button icon={<UploadOutlined aria-hidden="true" />} disabled={disabled || !queue} onClick={() => fileInput.current?.click()}>选择图片</Button>
-      <Typography.Text type="secondary">{camera ? "每拍一面再点一次，可连续追加；相册每次最多选择 10 张。" : `JPEG、PNG 或 WebP，单张不超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB，每次最多 10 张，可分次追加。`} 切换页面不影响上传。</Typography.Text>
+    <Space wrap className={camera ? "capture-upload-actions" : undefined}>
+      {camera && <Button type="primary" size="large" icon={<CameraOutlined aria-hidden="true" />} disabled={disabled || !queue} onClick={() => cameraInput.current?.click()}>{cameraLabel}</Button>}
+      <Button size={camera ? "large" : undefined} icon={<UploadOutlined aria-hidden="true" />} disabled={disabled || !queue} onClick={() => fileInput.current?.click()}>{camera ? "相册多选" : "选择图片"}</Button>
+      {!camera && <Typography.Text type="secondary">JPEG、PNG 或 WebP，单张不超过 {MAX_IMAGE_BYTES / 1024 / 1024} MB，每次最多 10 张，可分次追加。切换页面不影响上传。</Typography.Text>}
     </Space>
+    {camera && <Typography.Paragraph type="secondary" className="capture-upload-hint">相册每次最多 10 张。加入队列后可继续拍摄或切换零件。</Typography.Paragraph>}
     {selectionError && <div className="pn-upload-error" role="alert">{selectionError}</div>}
     <input ref={fileInput} aria-label="选择上传图片" type="file" multiple accept={prepareFile ? "image/*" : IMAGE_MIME_TYPES.join(",")} disabled={disabled || !queue} onChange={selectFiles} hidden />
     {camera && <input ref={cameraInput} type="file" accept="image/*" capture="environment" aria-label="拍摄下一面" disabled={disabled || !queue} onChange={selectFiles} hidden />}

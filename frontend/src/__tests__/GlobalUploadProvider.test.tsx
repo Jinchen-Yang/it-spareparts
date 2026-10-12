@@ -5,6 +5,7 @@ import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { GlobalUploadProvider, useUploads } from "../uploads/GlobalUploadProvider";
 import { uploadResumable, type ResumableUploadOptions } from "../api/resumable";
 import type { ImageRegistration } from "../api/images";
+import { PnUploadStrip } from "../components/PnDropUpload";
 import FloatingUploadPanel, { uploadTotals } from "../components/FloatingUploadPanel";
 import { PnUploadQueue, type PnUploadItem } from "../uploads/PnUploadQueue";
 vi.mock("../api/resumable", async (original) => ({ ...await original<typeof import("../api/resumable")>(), uploadResumable: vi.fn(), cancelResumable: vi.fn() }));
@@ -45,7 +46,7 @@ it("A/B/C跨路由共用队列，展开/折叠不遮挡页面，任一文件可�
   fireEvent.click(within(panel).getByRole("button", { name: /待完成 3 张/ })); expect(within(panel).queryByRole("list")).toBeNull();
   await act(async () => { outputs.slice(1).forEach(({ finish }) => finish()); });
   fireEvent.click(within(panel).getByRole("button", { name: /上传已完成/ }));
-  expect(within(panel).getByText("已完成")).toBeTruthy();
+  expect(within(panel).getAllByText("已完成").length).toBeGreaterThan(0);
   expect(within(panel).queryByText("预计剩余：计算中")).toBeNull();
   fireEvent.click(within(panel).getByRole("button", { name: "清理已完成" })); expect(screen.queryByLabelText("全局上传面板")).toBeNull();
 });
@@ -77,5 +78,33 @@ it("全局面板成功结果仅用缩略图，暂停和失败保留本地预览"
   expect(screen.getAllByRole("img").map((image) => image.getAttribute("src"))).toEqual(["blob:paused", "blob:failed", "https://offline.example/thumb"]);
   fireEvent.error(screen.getByAltText("PN-A：已归档.jpg"));
   expect(screen.getAllByRole("img").map((image) => image.getAttribute("src"))).toEqual(["blob:paused", "blob:failed"]);
+  queue.dispose();
+});
+
+it.each(["registering", "waiting_cloud"] as const)("文件字节100%%但 %s 时不宣称归档完成，也不显示0速误导", (stage) => {
+  const queue = new PnUploadQueue(vi.fn(), vi.fn());
+  const item: PnUploadItem = { id: 1, pn: { id: "a", pn_display: "PN-A", pn_norm: "a", brand: null, category_major: null }, name: "照片.jpg", stage, uploaded: true, retryable: false, progress: 100, bytes: 100, totalBytes: 100, speed: 0, error: stage === "waiting_cloud" ? "图片服务暂时不可用，恢复后自动继续。" : undefined };
+  render(<FloatingUploadPanel queue={queue} items={[item]} storageNotice={null} restoring={false} />);
+  const bar = screen.getByRole("button", { name: /待完成 1 张/ });
+  expect(bar.textContent).toContain("已归档 0/1");
+  expect(bar.textContent).not.toMatch(/100%|0 B\/秒|归档完成/);
+  expect(bar.textContent).toContain(stage === "registering" ? "文件已传完，登记中" : "等待服务恢复，任务已保留");
+  fireEvent.click(bar);
+  if (stage === "waiting_cloud") {
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(item.error!).classList.contains("pn-upload-notice")).toBe(true);
+  }
+  queue.dispose();
+});
+
+
+it("手动暂停后面板和商品条不残留云恢复自动继续文案", () => {
+  const queue = new PnUploadQueue(vi.fn(), vi.fn());
+  const item: PnUploadItem = { id: 1, pn: { id: "a", pn_display: "PN-A", pn_norm: "a", brand: null, category_major: null }, name: "照片.jpg", stage: "paused", uploaded: true, retryable: false, progress: 100, error: "图片服务暂时不可用，恢复后自动继续。" };
+  render(<><FloatingUploadPanel queue={queue} items={[item]} storageNotice={null} restoring={false} /><PnUploadStrip items={[item]} actions={{ retry: vi.fn(), cancel: vi.fn(), remove: vi.fn(), previewLoaded: vi.fn(), resume: vi.fn() }} /></>);
+  fireEvent.click(screen.getByRole("button", { name: /待完成 1 张/ }));
+  expect(screen.getAllByText("手动暂停，点击继续恢复。")).toHaveLength(2);
+  expect(screen.queryByText(item.error!)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
   queue.dispose();
 });

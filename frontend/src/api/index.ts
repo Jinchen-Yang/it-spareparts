@@ -13,6 +13,7 @@ export * from "./agents.ts";
 export * from "./inventory.ts";
 export * from "./aliases.ts";
 export * from "./cloud-service.ts";
+export * from "./collaboration.ts";
 export { CONTRACT, type EndpointSpec } from "./registry.ts";
 
 export const login = endpoint(
@@ -47,7 +48,7 @@ export const getPn = endpoint(
 );
 
 export const suggestPn = endpoint(
-  { method: "GET", path: "/api/pn/suggest", summary: "实时联想商品", pages: ["商品列表", "手机商品", "混合批量上传", "PN 别名合并"], request: "query: q, limit（默认 8；归档与合并选择器为 10，范围 1–20）", response: "{ items: PnSuggestion[], query }", notes: "检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。" },
+  { method: "GET", path: "/api/pn/suggest", summary: "实时联想商品", pages: ["商品列表", "手机商品", "混合批量上传", "PN 别名合并", "手机拍照建档"], request: "query: q, limit（默认 8；归档、合并与手机拍摄选择器为 10，范围 1–20）", response: "{ items: PnSuggestion[], query }", notes: "检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。" },
   (q: string, signal?: AbortSignal, limit = 8) => request<{ items: PnSuggestion[]; query: string }>(`/api/pn/suggest?q=${encodeURIComponent(q)}&limit=${limit}`, { signal }),
 );
 export const getPnSources = endpoint(

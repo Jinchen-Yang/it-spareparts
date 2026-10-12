@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 53 个接口，涉及 13 个页面。
+共 58 个接口，涉及 14 个页面。
 
 ## 按接口
 
@@ -46,12 +46,17 @@
 | GET | `/api/alias-merges/{id}` | 读取合并进度与结果 | — | AliasMerge { status, copied, total, attempts, error_code } | — | PN 别名合并 |
 | POST | `/api/alias-merges/{id}/retry` | 恢复失败的 PN 合并任务 | — | AliasMerge | 沿原快照和已完成的图片复制继续，不重新记账。 | PN 别名合并 |
 | POST | `/api/alias-merges/{id}/cancel` | 取消尚未完成的 PN 合并并解除预留 | — | AliasMerge | 已完成的合并不能撤销；取消后重新操作必须重新预览。 | PN 别名合并 |
+| GET | `/api/collaboration/workbooks` | 管理员读取 Excel 协作工作簿 | query: page=1, page_size=50 | PageResult&lt;CollaborationWorkbook&gt; | 协作表覆盖值与原始工作簿分别保存，原始档案保持不变。 | Excel 协作表 |
+| GET | `/api/collaboration/workbooks/{id}/rows` | 管理员逐工作表读取原列、有效值与匹配商品图片 | query: sheet_name?, page=1, page_size=50 | CollaborationRows { workbook, columns, items, total, page, page_size } | 不传工作表时读取原工作簿第一表。包含无表头列及原始值；商品图片为只读派生字段。人员等业务字段仅限管理员协作页，不进入商品搜索和 AI 上下文。 | Excel 协作表 |
+| POST | `/api/collaboration/workbooks/{id}/previews` | 预览协作表字段变化和库存增减 | { expected_revision, reason, changes: [{ row_id, column, value }] } | CollaborationPreview | 每次最多 500 个原始单元格，value 仅文本、有限数字、布尔或 null。公式只保存覆盖文本，不执行。预览不修改库存，版本冲突返回409，业务不支持的变化返回422。 | Excel 协作表 |
+| POST | `/api/collaboration/previews/{preview_id}/confirm` | 确认协作表变化并同步有效明细库存 | — | CollaborationPreview，status=applied | 无请求体；重复确认同 preview_id 幂等，未知结果须重试同 ID。过期或版本冲突409，重载后重新预览；不覆盖原始档案。 | Excel 协作表 |
+| GET | `/api/collaboration/workbooks/{id}/history` | 管理员读取协作表修改记录 | query: page=1, page_size=50 | PageResult&lt;CollaborationHistory&gt; | 记录操作人、原因、字段前后值、库存差量及确认时间。 | Excel 协作表 |
 | POST | `/api/auth/login` | 账号密码登录 | { username, password } | Session { user, csrf_token } | 服务端设置 HttpOnly 会话 cookie；密码和令牌不写入浏览器持久存储。 | 登录 |
 | GET | `/api/auth/me` | 恢复当前登录状态 | — | Session { user, csrf_token } | 401 时清除前端用户数据和 CSRF 令牌，返回登录页。 | 登录、商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | POST | `/api/auth/logout` | 注销当前会话 | — | 204，无响应体 | 写请求携带 X-CSRF-Token；服务端清除会话 cookie。 | 商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | GET | `/api/pn` | 查询 PN 商品列表 | query: q, category, missing_image, fill_status, page, page_size | PageResult&lt;Pn&gt;，含 display_summary、main_image 和 gallery_revision | display_summary 是只读派生的中文展示简介，原始 summary 保留；category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认包含有效零库存商品，隐藏仅作辅助下单编号的历史记录。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。 | 商品列表、批量上传、手机商品、PN 别名合并 |
 | GET | `/api/pn/{id}` | 读取 PN 详情、图库、候选图与好坏件描述 | — | Pn，含 display_summary、两个 SKU、images、candidates、main_image、gallery_revision | display_summary 仅用于展示；编辑仍读取原始 summary。图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。 | PN 详情、手机拍照建档、手机商品、手机原图、PN 别名合并 |
-| GET | `/api/pn/suggest` | 实时联想商品 | query: q, limit（默认 8；归档与合并选择器为 10，范围 1–20） | { items: PnSuggestion[], query } | 检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。 | 商品列表、手机商品、混合批量上传、PN 别名合并 |
+| GET | `/api/pn/suggest` | 实时联想商品 | query: q, limit（默认 8；归档、合并与手机拍摄选择器为 10，范围 1–20） | { items: PnSuggestion[], query } | 检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。 | 商品列表、手机商品、混合批量上传、PN 别名合并、手机拍照建档 |
 | GET | `/api/pn/{id}/sources` | 读取商品字段来源和 Excel 辅助描述 | — | PnSources { field_sources, source_conflicts, excel_descriptions, itsp_snapshot } | 逐字段保留人工、上游、Excel 和 AI 来源；仅包含商品资料。 | PN 详情 |
 | GET | `/api/pn/{id}/receipts` | 读取下单与实收 PN 的入库方向及独立盘点调整 | — | PnReceipts { items, adjustments, total_quantity } | 按方向、好坏件、批次统计有效入库，实收缺失保持空值；不将下单 PN 作为商品合并依据。 | PN 详情 |
 | POST | `/api/pn` | 确认新建 PN | { pn_display } | 201，Pn | 归一后精确去重；新建状态为待填，好坏件各一份零库存 SKU。 | 商品列表、手机拍照建档 |
@@ -111,6 +116,7 @@
 - `GET /api/auth/me` — 恢复当前登录状态
 - `POST /api/auth/logout` — 注销当前会话
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
+- `GET /api/pn/suggest` — 实时联想商品
 - `POST /api/pn` — 确认新建 PN
 - `GET /api/pn/lookup` — 按完整 PN 精确查找已有资料
 
@@ -165,6 +171,14 @@
 - `GET /api/import-archives` — 管理员查询原始工作簿档案
 - `GET /api/import-archives/{id}/raw-rows` — 管理员逐行查看原始工作簿
 - `GET /api/imports/{id}/raw-rows` — 管理员查看批次原始单元格
+
+### Excel 协作表
+
+- `GET /api/collaboration/workbooks` — 管理员读取 Excel 协作工作簿
+- `GET /api/collaboration/workbooks/{id}/rows` — 管理员逐工作表读取原列、有效值与匹配商品图片
+- `POST /api/collaboration/workbooks/{id}/previews` — 预览协作表字段变化和库存增减
+- `POST /api/collaboration/previews/{preview_id}/confirm` — 确认协作表变化并同步有效明细库存
+- `GET /api/collaboration/workbooks/{id}/history` — 管理员读取协作表修改记录
 
 ### 登录
 

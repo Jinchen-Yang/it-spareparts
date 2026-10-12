@@ -345,4 +345,9 @@ class AgentRun(Base):
 from app.ai_image_recovery_models import AiImageRecovery  # noqa: E402, F401
 from app.alias_models import AliasMerge, PnMergeReservation  # noqa: E402, F401
 from app.cloud_service_models import CloudServiceState  # noqa: E402, F401
+from app.collaboration_models import (  # noqa: E402, F401
+    WorkbookCellOverride,
+    WorkbookCollaboration,
+    WorkbookEdit,
+)
 from app.inventory_models import ImportBatch, ImportRow, StockTxn  # noqa: E402, F401

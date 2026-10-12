@@ -44,7 +44,7 @@ export function PnUploadStrip({ items, actions }: { items: PnUploadItem[]; actio
     <span className="pn-upload-name" title={item.image?.filename || item.name}>{item.image?.filename || item.name}</span>
     <span className="pn-upload-status" role="status">{statusLabel(item)}</span>
     {item.stage === "uploading" && <progress value={item.progress} max={100} aria-label={`${item.name} 上传进度`} />}
-    {item.error && <span className="pn-upload-error" role="alert">{item.error}</span>}
+    {(item.error || item.stage === "paused") && <span className={["waiting_cloud", "paused"].includes(item.stage) ? "pn-upload-notice" : "pn-upload-error"} role={["waiting_cloud", "paused"].includes(item.stage) ? "status" : "alert"}>{item.stage === "paused" ? "手动暂停，点击继续恢复。" : item.error}</span>}
     <Space size={4} wrap>
       {item.stage === "failed" && item.retryable && <Button size="small" onClick={() => actions.retry(item.id)} aria-label={`重试 ${item.pn.pn_display} ${item.name}`}>重试</Button>}
       {canPauseUpload(item) && actions.pause && <Button size="small" onClick={() => actions.pause?.(item.id)}>暂停</Button>}

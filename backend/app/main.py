@@ -12,6 +12,7 @@ from app.api.agents import router as agents_router
 from app.api.aliases import router as aliases_router
 from app.api.auth import router as auth_router
 from app.api.bundles import router as bundles_router
+from app.api.collaboration import router as collaboration_router
 from app.api.health import router as health_router
 from app.api.images import router as images_router
 from app.api.inventory import router as inventory_router
@@ -156,6 +157,7 @@ def create_app(
     application.include_router(bundles_router, prefix="/api")
     application.include_router(recognize_router, prefix="/api")
     application.include_router(inventory_router, prefix="/api")
+    application.include_router(collaboration_router, prefix="/api")
     application.include_router(aliases_router, prefix="/api")
     return application
 
