@@ -240,14 +240,14 @@ class ResearchNodes:
                     and bool(item["value"])
                     and not sales_policy
                     and not physical_claim
-                    and confidence > state["threshold"],
+                    and confidence > max(0.7, state["threshold"]),
                 }
             )
         images = [
             {
                 **item,
                 "eligible": item["source_url"] in evidence_urls
-                and item["confidence"] > state["threshold"]
+                and item["confidence"] > max(0.7, state["threshold"])
                 and not item["has_foreign_watermark"],
             }
             for item in state["images"]

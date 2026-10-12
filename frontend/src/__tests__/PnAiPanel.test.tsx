@@ -140,6 +140,24 @@ it("补全请求携带CSRF，无force或自造阈值，并明确显示24小时�
   expect(new Headers(call[1]?.headers).get("X-CSRF-Token")).toBe("offline-csrf");
 }, 20_000);
 
+it("失败任务使用原任务ID显式重试，不走24小时普通复用入口", async () => {
+  const failed = { ...job, status: "failed" as const, attempts: 3, error: "图片未完成" };
+  const mock = vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
+    if (String(path).endsWith("/retry-research")) return json({ job: { ...job, id: "job-retry", status: "queued", attempts: 0 }, created: true, message: "已创建失败重试任务" }, 202);
+    if (path === "/api/pn/pn-export") return json(product);
+    expect(init?.method).toBe("GET");
+    return json({ ...history, latest_job: failed, runs: [{ ...run, status: "failed" }] });
+  });
+  vi.stubGlobal("fetch", mock); view();
+  fireEvent.click(await screen.findByRole("button", { name: "重试失败任务" }));
+  await screen.findByText("已创建失败重试任务");
+  const call = mock.mock.calls.find(([path]) => String(path).endsWith("/retry-research"))!;
+  expect(call[1]?.method).toBe("POST");
+  expect(JSON.parse(String(call[1]?.body))).toEqual({ job_id: "job-one" });
+  expect(new Headers(call[1]?.headers).get("X-CSRF-Token")).toBe("offline-csrf");
+  expect(mock.mock.calls.some(([path]) => String(path).endsWith("/refill"))).toBe(false);
+}, 20_000);
+
 it("隐藏页面暂停轮询，完成后刷新商品资料，离开页面中断在途记录请求", async () => {
   let reads = 0;
   const mock = vi.fn(async (path: RequestInfo | URL) => {

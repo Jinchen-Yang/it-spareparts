@@ -1,0 +1,156 @@
+"""所有员工共享资料待办；不向客户端暴露原始工作簿业务字段。"""
+
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import Field
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+from app.auth import AuthDep, SessionDep
+from app.catalog_task_models import CatalogFieldAudit, CatalogTask
+from app.models import PN, User
+from app.schema_base import StrictInput
+from app.services.catalog_search import active_catalog, query_parts
+from app.services.catalog_tasks import assign, completeness
+from app.services.gallery import lock_pn
+
+router = APIRouter(tags=["资料待办"])
+
+
+@router.get("/catalog-tasks/assignees")
+def assignees(database: SessionDep, auth: AuthDep):
+    return {
+        "items": [
+            {"id": user.id, "display_name": user.display_name}
+            for user in database.scalars(
+                select(User).where(User.active.is_(True)).order_by(User.display_name, User.id)
+            )
+        ]
+    }
+
+
+@router.get("/catalog-tasks")
+def tasks(
+    database: SessionDep,
+    auth: AuthDep,
+    q: Annotated[str, Query(max_length=256)] = "",
+    status: Literal["incomplete", "complete", "all"] = "incomplete",
+    assignee: str | None = None,
+    reason: Literal["missing", "conflict"] | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+):
+    predicate, rank = query_parts(database, q)
+    conditions = list(active_catalog())
+    if predicate is not None:
+        conditions.append(predicate)
+    if assignee == "unassigned":
+        conditions.append(CatalogTask.assignee_id.is_(None))
+    elif assignee:
+        try:
+            identity = auth.user.id if assignee == "me" else UUID(assignee)
+        except ValueError:
+            raise HTTPException(422, "负责人无效") from None
+        conditions.append(CatalogTask.assignee_id == identity)
+    rows = database.execute(
+        select(PN, CatalogTask)
+        .outerjoin(CatalogTask, CatalogTask.pn_id == PN.id)
+        .where(*conditions)
+        .options(selectinload(PN.skus))
+        .order_by(rank, PN.created_at, PN.id)
+        .limit(10001)
+    ).all()
+    if len(rows) > 10000:
+        raise HTTPException(413, "请先按PN或负责人缩小筛选范围")
+    users = {user.id: user.display_name for user in database.scalars(select(User))}
+    items = []
+    for pn, task in rows:
+        complete = completeness(pn)
+        if status != "all" and complete["complete"] != (status == "complete"):
+            continue
+        if reason and not complete["missing_fields" if reason == "missing" else "conflicts"]:
+            continue
+        items.append(
+            {
+                "pn_id": pn.id,
+                "pn_display": pn.pn_display,
+                "summary": pn.summary,
+                "catalog_revision": pn.catalog_revision,
+                "completeness": complete,
+                "assignee": (
+                    {
+                        "id": task.assignee_id,
+                        "display_name": users.get(task.assignee_id, "已停用员工"),
+                    }
+                    if task and task.assignee_id
+                    else None
+                ),
+                "assignment_revision": task.revision if task else 0,
+                "updated_at": pn.updated_at,
+            }
+        )
+    return {
+        "items": items[(page - 1) * page_size : page * page_size],
+        "total": len(items),
+        "page": page,
+        "page_size": page_size,
+    }
+
+
+class Assignment(StrictInput):
+    expected_revision: int = Field(ge=0)
+    assignee_id: UUID | None
+
+
+@router.post("/pn/{pn_id}/catalog-assignment")
+def assignment(pn_id: UUID, payload: Assignment, database: SessionDep, auth: AuthDep):
+    pn = lock_pn(database, pn_id)
+    task = assign(database, pn, auth.user.id, payload.assignee_id, payload.expected_revision)
+    database.commit()
+    return {"pn_id": pn.id, "assignee_id": task.assignee_id, "revision": task.revision}
+
+
+@router.get("/pn/{pn_id}/catalog-audit")
+def audit(
+    pn_id: UUID,
+    database: SessionDep,
+    auth: AuthDep,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+):
+    if database.get(PN, pn_id) is None:
+        raise HTTPException(404, "PN不存在")
+    from sqlalchemy import func
+
+    query = (
+        select(CatalogFieldAudit, User.display_name)
+        .join(User, User.id == CatalogFieldAudit.actor_id)
+        .where(CatalogFieldAudit.pn_id == pn_id)
+        .order_by(CatalogFieldAudit.created_at.desc(), CatalogFieldAudit.id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    rows = database.execute(query).all()
+    return {
+        "items": [
+            {
+                "id": item.id,
+                "field": item.field,
+                "before": item.before.get("value"),
+                "after": item.after.get("value"),
+                "actor": {"id": item.actor_id, "display_name": name},
+                "catalog_revision": item.catalog_revision,
+                "created_at": item.created_at,
+            }
+            for item, name in rows
+        ],
+        "total": database.scalar(
+            select(func.count())
+            .select_from(CatalogFieldAudit)
+            .where(CatalogFieldAudit.pn_id == pn_id)
+        ),
+        "page": page,
+        "page_size": page_size,
+    }

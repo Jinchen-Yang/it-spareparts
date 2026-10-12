@@ -7,9 +7,10 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import select
 
 from app.agent_schemas import AgentRunResponse, RefillResponse, ResearchHistoryResponse
-from app.agents.jobs import enqueue_research
+from app.agents.jobs import enqueue_research, retry_research
 from app.auth import AuthDep, SessionDep
 from app.models import PN, AgentJob, AgentRun, AiImageRecovery, AuditLog
+from app.schema_base import StrictInput
 from app.services.ai_image_recovery import public_recovery_status
 from app.services.gallery import lock_pn
 
@@ -82,3 +83,29 @@ def get_run(run_id: UUID, database: SessionDep, auth: AuthDep):
     if run is None:
         raise HTTPException(404, "补全记录不存在")
     return run
+
+
+class RetryInput(StrictInput):
+    job_id: UUID
+
+
+@router.post("/pn/{pn_id}/retry-research", response_model=RefillResponse, status_code=202)
+def retry(pn_id: UUID, payload: RetryInput, database: SessionDep, auth: AuthDep):
+    pn = lock_pn(database, pn_id)
+    job, created = retry_research(database, pn, payload.job_id)
+    if created:
+        database.add(
+            AuditLog(
+                actor_id=auth.user.id,
+                action="research_retry",
+                entity="pn",
+                entity_id=pn.id,
+                detail={"job_id": str(job.id), "previous_job_id": str(payload.job_id)},
+            )
+        )
+    database.commit()
+    return {
+        "job": job,
+        "created": created,
+        "message": "已保留原记录并重新排队" if created else "已返回同一次重试任务",
+    }

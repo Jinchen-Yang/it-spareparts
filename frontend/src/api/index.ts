@@ -7,6 +7,8 @@ export type * from "./types.ts";
 export * from "./images.ts";
 export * from "./uploads.ts";
 export * from "./resumable.ts";
+export * from "./inbox.ts";
+export * from "./catalogTasks.ts";
 export * from "./recognize.ts";
 export * from "./bundles.ts";
 export * from "./agents.ts";
@@ -47,7 +49,7 @@ export const getPn = endpoint(
 );
 
 export const suggestPn = endpoint(
-  { method: "GET", path: "/api/pn/suggest", summary: "实时联想商品", pages: ["商品列表", "手机商品", "混合批量上传", "PN 别名合并"], request: "query: q, limit（默认 8；归档与合并选择器为 10，范围 1–20）", response: "{ items: PnSuggestion[], query }", notes: "检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。" },
+  { method: "GET", path: "/api/pn/suggest", summary: "实时联想商品", pages: ["商品列表", "手机商品", "混合批量上传", "PN 别名合并", "手机拍照建档"], request: "query: q, limit（默认 8；归档、合并与手机拍摄选择器为 10，范围 1–20）", response: "{ items: PnSuggestion[], query }", notes: "检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。" },
   (q: string, signal?: AbortSignal, limit = 8) => request<{ items: PnSuggestion[]; query: string }>(`/api/pn/suggest?q=${encodeURIComponent(q)}&limit=${limit}`, { signal }),
 );
 export const getPnSources = endpoint(
@@ -70,7 +72,7 @@ export const lookupPn = endpoint(
 );
 
 export const updatePn = endpoint(
-  { method: "PATCH", path: "/api/pn/{id}", summary: "人工修改 PN 参数和好坏件描述", pages: ["PN 详情"], request: "PnUpdate { brand?, manufacturer?, category_major?, category_minor?, summary?, specs_patch?, skus?: [{ grade, title?, description? }] }", response: "Pn", notes: "仅提交实际变更字段；specs_patch 仅含变更键，null 删除参数；SKU 仅含变更的标题/描述，保留并发补全的其他值。人工清空也保留意图。不在此调整库存。" },
+  { method: "PATCH", path: "/api/pn/{id}", summary: "人工修改 PN 参数和好坏件描述", pages: ["PN 详情"], request: "PnUpdate { expected_catalog_revision, brand?, manufacturer?, category_major?, category_minor?, summary?, specs_patch?, skus?: [{ grade, title?, description? }] }", response: "Pn", notes: "必传打开编辑时的 expected_catalog_revision；缺失或过期返回409，保留输入供人工核对，不自动重试覆盖。仅提交实际变更字段；specs_patch 仅含变更键，null 删除参数；SKU 仅含变更的标题/描述，保留并发补全的其他值。人工清空也保留意图。不在此调整库存。" },
   (id: string, input: PnUpdate) => request<Pn>(`/api/pn/${encodeURIComponent(id)}`, { method: "PATCH", body: input }),
 );
 

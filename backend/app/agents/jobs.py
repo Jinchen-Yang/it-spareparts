@@ -5,9 +5,10 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, case, or_, select
 from sqlalchemy.orm import Session
 
+from app.catalog_task_models import CatalogQueueState
 from app.models import PN, AgentJob, AgentRun, AiImageRecovery, PnMergeReservation, now_utc
 from app.services.alias_guard import assert_pn_writable
 from app.services.catalog import (
@@ -47,7 +48,7 @@ def snapshot(pn: PN) -> dict:
     }
 
 
-def enqueue_research(session: Session, pn: PN, *, now=None) -> tuple[AgentJob, bool]:
+def enqueue_research(session: Session, pn: PN, *, now=None, priority=10) -> tuple[AgentJob, bool]:
     """调用方必须持 PN 锁（新 PN 先 flush）；创建与入队在同一事务。"""
     assert_pn_writable(session, pn)
     if pn.catalog_active is False:
@@ -69,7 +70,9 @@ def enqueue_research(session: Session, pn: PN, *, now=None) -> tuple[AgentJob, b
     )
     if job is not None:
         return job, False
-    job = AgentJob(kind="research", pn_id=pn.id, created_at=now, available_at=now)
+    job = AgentJob(
+        kind="research", pn_id=pn.id, created_at=now, available_at=now, priority=priority
+    )
     session.add(job)
     session.flush()
     return job, True
@@ -91,6 +94,7 @@ def claim_research(
     if is_paused(session):
         return None
     now = now or now_utc()
+    threshold = max(0.7, threshold)
     due = or_(
         and_(AgentJob.status == "queued", AgentJob.available_at <= now),
         and_(
@@ -103,6 +107,10 @@ def claim_research(
         .where(AgentRun.job_id == AgentJob.id, AgentRun.status == "waiting_cloud")
         .exists()
     )
+    queue_state = session.scalar(
+        select(CatalogQueueState).where(CatalogQueueState.id == 1).with_for_update()
+    )
+    prefer_new = queue_state.claims % 5 != 4
     while True:
         job = session.scalar(
             select(AgentJob)
@@ -124,6 +132,7 @@ def claim_research(
             # 优先级只作用于已通过 due、有效性和互斥检查的任务。
             .order_by(
                 waiting_for_cloud.desc(),
+                case((AgentJob.priority > 0, 0 if prefer_new else 1), else_=1 if prefer_new else 0),
                 AgentJob.available_at,
                 AgentJob.created_at,
                 AgentJob.id,
@@ -177,6 +186,7 @@ def claim_research(
             session.flush()
             continue
         pn = session.get(PN, job.pn_id)
+        queue_state.claims = (queue_state.claims + 1) % 5
         job.status = "running"
         if waiting is None:
             job.attempts += 1
@@ -279,6 +289,7 @@ def fail_research(session: Session, claim: ResearchClaim, message: str, *, now=N
     run.error = message[:500]
     run.finished_at = now
     job.error = message[:500]
+    job.priority = 0  # 普通失败重试回到公平历史队列，不持续抢占新建任务。
     job.lease_token = None
     job.locked_until = None
     if job.attempts >= 3:
@@ -311,6 +322,7 @@ def apply_fields(session: Session, claim: ResearchClaim, result: dict, *, comple
     if owned is None:
         return False
     pn, job, run = owned
+    old_skus = [(sku.id, sku.title, sku.description) for sku in pn.skus]
     refresh_catalog(session, pn)
     applied, skipped = [], []
     confidences = []
@@ -318,7 +330,7 @@ def apply_fields(session: Session, claim: ResearchClaim, result: dict, *, comple
     changed_catalog = _catalog_changed_during_run(pn, run)
     for item in result.get("fields", []):
         name = item["field"]
-        if not item["eligible"]:
+        if not item["eligible"] or not item["confidence"] > max(0.7, run.threshold):
             skipped.append(name)
             continue
         if name in FIELDS:
@@ -384,6 +396,8 @@ def apply_fields(session: Session, claim: ResearchClaim, result: dict, *, comple
             skus[grade].desc_confidence = item["confidence"]
         applied.append(name)
         confidences.append(item["confidence"])
+    if old_skus != [(sku.id, sku.title, sku.description) for sku in pn.skus]:
+        pn.catalog_revision = (pn.catalog_revision or 0) + 1
     refresh_search_text(pn)
     review = (
         bool(pn.source_conflicts)
@@ -413,3 +427,39 @@ def apply_fields(session: Session, claim: ResearchClaim, result: dict, *, comple
     job.lease_token = None
     job.locked_until = None
     return True
+
+
+def retry_research(session, pn, actor_job_id):
+    """员工明确重试失败任务；原尝试保留，同一原任务重复提交只产生一个后续任务。"""
+    assert_pn_writable(session, pn)
+    previous = session.scalar(
+        select(AgentJob)
+        .where(AgentJob.id == actor_job_id, AgentJob.pn_id == pn.id, AgentJob.kind == "research")
+        .with_for_update()
+    )
+    if previous is None or previous.status != "failed":
+        raise HTTPException(409, "仅已停止重试的失败任务可重新排队，请刷新记录")
+    repeated = session.scalar(select(AgentJob).where(AgentJob.retry_of_id == previous.id))
+    if repeated is not None:
+        return repeated, False
+    active = session.scalar(
+        select(AgentJob).where(
+            AgentJob.pn_id == pn.id,
+            AgentJob.kind == "research",
+            AgentJob.status.in_(["queued", "running"]),
+        )
+    )
+    if active is not None:
+        return active, False
+    stamp = now_utc()
+    job = AgentJob(
+        kind="research",
+        pn_id=pn.id,
+        priority=10,
+        retry_of_id=previous.id,
+        created_at=stamp,
+        available_at=stamp,
+    )
+    session.add(job)
+    session.flush()
+    return job, True

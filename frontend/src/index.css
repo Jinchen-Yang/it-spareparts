@@ -230,8 +230,8 @@ a { text-decoration: none; }
 .capture-candidates .ant-btn > .ant-tag { margin-inline-end: 0; }
 .capture-candidate-group + .capture-candidate-group { border-top: 1px solid var(--c-border); padding-top: 16px; }
 .capture-candidate-group .ant-typography.capture-match-note { margin: 6px 0 2px; color: var(--c-text2); overflow-wrap: anywhere; }
-.phone-capture-page .capture-candidates .ant-tag.capture-candidate-existing { color: #176b38; background: #edf8f0; border-color: #b5d9c0; }
-.phone-capture-page .capture-candidates .ant-tag.capture-candidate-new { color: #145ab8; background: #eef5ff; border-color: #bed3f1; }
+.capture-candidates .ant-tag.capture-candidate-existing { color: #176b38; background: #edf8f0; border-color: #b5d9c0; }
+.ant-tag.capture-candidate-new { color: #145ab8; background: #eef5ff; border-color: #bed3f1; }
 .capture-pn-identity { display: flex; gap: 16px; min-width: 0; margin-bottom: 16px; }
 .capture-pn-identity > div:last-child { min-width: 0; }
 .capture-pn-identity h2.ant-typography, .capture-current-pn h2.ant-typography, .capture-pn-review h2.ant-typography { font-size: 20px; margin: 0 0 8px; }
@@ -371,3 +371,89 @@ a { text-decoration: none; }
 .global-upload-file small { color: var(--c-text2); }
 @media (max-width: 700px) { .global-upload-panel { right: 12px; bottom: 12px; max-width: calc(100vw - 24px); } .global-upload-bar { min-height: 48px; } }
 .global-upload-storage-warning { padding: 10px 12px; margin: 0; }
+
+/* 手机采集：已知 PN 直接拍摄，标签照逐组核对；两条路径共用上传队列。 */
+.capture-direct-card, .capture-batch-card { margin-bottom: 16px; }
+.capture-direct-target { margin-top: 16px; }
+.capture-target-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.capture-target-heading > strong { flex: 1; min-width: 0; font-size: 18px; }
+.capture-target-heading .ant-tag { margin: 0; }
+.capture-upload-actions { display: flex; width: 100%; gap: 10px !important; }
+.capture-upload-actions .ant-space-item { flex: 1; min-width: 0; }
+.capture-upload-actions .ant-btn { width: 100%; }
+.capture-upload-hint.ant-typography { margin: 10px 0 0; font-size: 12px; line-height: 1.6; }
+.capture-batch-hint.ant-typography { margin-bottom: 12px; }
+.capture-count { white-space: nowrap; font-size: 12px; color: var(--c-text2); }
+.capture-group-strip { display: flex; gap: 8px; list-style: none; padding: 4px 0; margin: 16px 0 0; overflow-x: auto; overscroll-behavior-x: contain; }
+.capture-group-strip > li { flex: 0 0 88px; }
+.capture-group-strip button { width: 100%; padding: 5px; background: var(--c-surface); color: var(--c-text2); border: 1px solid var(--c-border); border-radius: 8px; text-align: left; cursor: pointer; }
+.capture-group-strip button.is-current { border-color: var(--c-success); background: #f0f8f2; color: #176b38; box-shadow: inset 0 0 0 1px var(--c-success); }
+.capture-group-strip button:focus-visible { outline: 2px solid var(--c-text); outline-offset: -2px; }
+.capture-group-strip img, .capture-group-placeholder { width: 76px; height: 64px; border-radius: 4px; object-fit: contain; background: var(--c-page); display: flex; align-items: center; justify-content: center; }
+.capture-group-strip strong, .capture-group-strip button > span:last-child { display: block; margin-top: 4px; font-size: 12px; }
+.capture-review-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 18px 0 10px; }
+.capture-review-heading h2 { margin: 0; font-size: 17px; }
+.capture-review-heading .ant-btn { min-height: 44px; }
+.capture-photo-card .capture-label-preview { max-height: 200px; margin: 0; }
+.capture-next-pn { margin-top: 12px; }
+.capture-current-pn .capture-upload-actions { margin-top: 14px; }
+.capture-candidate-group h4.ant-typography { font-size: 15px; margin: 0 0 10px; }
+.capture-manual-hint.ant-typography { margin-top: 16px; font-size: 13px; }
+.pn-upload-notice { color: var(--c-text2); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.global-upload-bar small { line-height: 1.5; }
+@media (max-width: 700px) {
+  .phone-capture-page { padding-bottom: 88px; }
+  .phone-capture-page .ant-card-head { min-height: 48px; padding: 0 14px; }
+  .phone-capture-page .ant-card-head-title { font-size: 15px; white-space: normal; padding: 10px 0; }
+  .phone-capture-page .ant-card-body { padding: 14px; }
+  .phone-capture-page .capture-photo-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+  .phone-capture-page .ant-btn-lg { padding-inline: 10px; font-size: 14px; min-height: 46px; }
+  .phone-capture-page .product-search .ant-input-affix-wrapper { min-height: 46px; }
+  .phone-capture-page .product-suggestions { max-height: min(420px, 48vh); }
+  .phone-capture-page .product-suggestions li { min-height: 56px; }
+  .capture-pn-identity { gap: 10px; margin-bottom: 12px; }
+  .capture-pn-thumbnail { width: 64px; }
+  .capture-label-preview { max-height: 170px; }
+  .capture-busy { font-size: 13px; }
+}
+
+/* Shared intake: durable server states and local transfer progress stay visually distinct. */
+.shared-intake-card { margin-bottom: 24px; }
+.intake-target { margin: 12px 0; }
+.intake-actions { margin: 18px 0 12px; }
+.capture-photo-actions.intake-actions { display: block; }
+.inbox-board { margin-top: 24px; min-width: 0; }
+.inbox-heading, .inbox-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.inbox-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(220px,1fr)); gap: 16px; padding: 0; margin: 20px 0; list-style: none; }
+.inbox-card { border: 1px solid var(--c-border); border-radius: 12px; overflow: hidden; background: var(--c-surface); min-width: 0; }
+.inbox-photo { width: 100%; height: 180px; background: var(--c-inset); border: 0; cursor: pointer; color: var(--c-text2); }
+.inbox-photo img { width: 100%; height: 100%; object-fit: contain; }
+.inbox-card-body { display: flex; flex-direction: column; align-items: flex-start; padding: 14px; gap: 10px; }
+.inbox-card-body strong { max-width: 100%; overflow-wrap: anywhere; }
+.inbox-card-body small { color: var(--c-text2); }
+.inbox-bulk { margin-top: 16px; }
+.inbox-bulk .product-search { margin: 12px 0; }
+.inbox-review { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.inbox-review-photo { width: 100%; max-height: 280px; object-fit: contain; border-radius: 12px; background: var(--c-inset); }
+.inbox-filename-hint, .inbox-target { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--c-border); border-radius: 10px; overflow-wrap: anywhere; }
+.inbox-filename-hint small { color: var(--c-text2); }
+.inbox-target.is-locked .product-search { pointer-events: none; opacity: .65; }
+.inbox-review .capture-candidates button { min-height: 48px; height: auto; white-space: normal; overflow-wrap: anywhere; flex-wrap: wrap; }
+.inbox-review .capture-candidates button small { flex-basis: 100%; color: var(--c-text2); }
+.legacy-capture-link { margin-top: 24px; color: var(--c-text2); }
+@media (max-width: 700px) {
+  .inbox-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+  .inbox-photo { height: 140px; }
+  .inbox-card-body { padding: 10px; }
+  .inbox-card-body .ant-tag { white-space: normal; }
+  .inbox-card-body .ant-btn { min-height: 40px; }
+  .inbox-drawer .ant-drawer-content-wrapper { max-width: 100vw; }
+  .inbox-toolbar { justify-content: flex-start; }
+  .shared-intake-card .ant-card-body { padding: 16px; }
+  .intake-actions .ant-space { display: flex; width: 100%; }
+  .intake-actions .ant-space-item { flex: 1; }
+  .intake-actions button { width: 100%; min-height: 48px; }
+}
+
+.intake-group { padding: 12px; margin-bottom: 16px; border: 1px solid var(--c-border); border-radius: 10px; background: var(--c-inset); }
+.intake-group p { margin: 8px 0 0; color: var(--c-text2); }

@@ -31,6 +31,7 @@ export interface ResumableUploadOptions {
   onProgress?: (progress: { loaded: number; total: number }) => void;
   onStage?: (stage: "signing" | "uploading" | "registering") => void;
 }
+export type ResumableFileOptions = Omit<ResumableUploadOptions, "pnId"> & { pnId?: string };
 export class ResumableUploadError extends ApiError {
   code: "expired" | "cancelled" | "file_mismatch" | "invalid_session" | "unsafe_url";
   restartRequired: boolean;
@@ -97,8 +98,8 @@ function stateError(session: ResumableSession) {
   if (session.status === "expired") throw new ResumableUploadError("expired", "上传会话已过期，请明确重新上传这张图片。", true);
   if (session.status === "cancelled") throw new ResumableUploadError("cancelled", "上传会话已取消，请重新选择上传。", true);
 }
-function validateSession(session: ResumableSession, file: ResumableFingerprint, pnId: string, uploadId?: string): ResumableSession {
-  if (!session || !session.upload_id || (uploadId && session.upload_id !== uploadId) || session.bytes !== file.size || session.filename !== file.name.trim() || session.content_type !== file.type || session.pn_id !== pnId || session.part_size !== RESUMABLE_PART_BYTES || !Array.isArray(session.parts) || !["uploading", "completing", "completed", "cancelled", "expired"].includes(session.status)) {
+function validateSession(session: ResumableSession, file: ResumableFingerprint, pnId: string | undefined, uploadId?: string): ResumableSession {
+  if (!session || !session.upload_id || (uploadId && session.upload_id !== uploadId) || session.bytes !== file.size || session.filename !== file.name.trim() || session.content_type !== file.type || session.pn_id !== (pnId ?? null) || session.part_size !== RESUMABLE_PART_BYTES || !Array.isArray(session.parts) || !["uploading", "completing", "completed", "cancelled", "expired"].includes(session.status)) {
     throw new ResumableUploadError("invalid_session", "上传会话与当前图片不一致，已停止续传。", true);
   }
   stateError(session);
@@ -174,7 +175,7 @@ export function uploadResumablePart(blob: Blob, ticket: ResumablePartTicket, par
   });
 }
 
-export async function uploadResumable(file: File, options: ResumableUploadOptions): Promise<ImageRegistration> {
+export async function uploadResumableFile(file: File, options: ResumableFileOptions): Promise<ResumableSession> {
   const { signal } = options;
   assertActive(signal);
   if (!IMAGE_MIME_TYPES.some((type) => type === file.type) || file.size < 1 || file.size > MAX_IMAGE_BYTES || !file.name.trim() || file.name.trim().length > 255 || /[/\\\0]/.test(file.name)) throw new ApiError(422, "请上传有效的 JPEG、PNG 或 WebP 图片，单张不超过 20 MiB。");
@@ -245,15 +246,20 @@ export async function uploadResumable(file: File, options: ResumableUploadOption
   }
   report(session);
   assertActive(signal);
-  // Unknown registration outcomes are retried with the same completed upload_id.
-  return sessionRequest(() => retry(() => registerImage({ upload_id: state.uploadId!, pn_id: options.pnId, source: options.source || "upload", is_defect: options.isDefect }, signal), signal));
+  return session;
+}
+
+/** Existing PN uploads retain their registration contract; intake can stop after durable multipart completion. */
+export async function uploadResumable(file: File, options: ResumableUploadOptions & { pnId: string }): Promise<ImageRegistration> {
+  const session = await uploadResumableFile(file, options);
+  return sessionRequest(() => retry(() => registerImage({ upload_id: session.upload_id, pn_id: options.pnId, source: options.source || "upload", is_defect: options.isDefect }, options.signal), options.signal));
 }
 
 /** Explicit cancellation, unlike pause, removes the server multipart session. */
 export async function cancelResumable(state: ResumableUploadState, signal?: AbortSignal): Promise<void> {
   assertActive(signal);
   let id = state.uploadId;
-  if (!id && state.fingerprint && state.pnId) {
+  if (!id && state.fingerprint) {
     const file = state.fingerprint;
     const session = await retry(() => createResumableUpload({ client_request_id: state.clientRequestId, filename: file.name.trim(), bytes: file.size, content_type: file.type, pn_id: state.pnId }, signal), signal);
     id = session.upload_id;

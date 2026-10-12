@@ -37,6 +37,8 @@ export interface Sku {
 }
 
 export interface Pn {
+  catalog_revision?: number;
+  catalog_completeness?: import("./catalogTasks").CatalogCompleteness;
   id: string;
   pn_norm: string;
   pn_display: string;
@@ -73,6 +75,7 @@ export interface PnQuery {
 }
 
 export interface PnUpdate {
+  expected_catalog_revision?: number;
   brand?: string;
   manufacturer?: string;
   category_major?: string;

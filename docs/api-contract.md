@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 53 个接口，涉及 13 个页面。
+共 67 个接口，涉及 15 个页面。
 
 ## 按接口
 
@@ -19,6 +19,19 @@
 | POST | `/api/uploads/{id}/parts/{number}/sign` | 签发单片 OSS PUT 地址 | — | { url, headers, expires_at } | 签名绑定分片序号和大小；过期重签前先核对 OSS 已完成片，不携带应用 cookie 或 CSRF。 | 全局上传队列 |
 | POST | `/api/uploads/{id}/complete` | 幂等合并 OSS 图片分片 | — | ResumableSession | 无请求体；服务端核对真实分片后合并。结果未知时查询会话并以原 upload_id 重试，不重传整图。 | 全局上传队列 |
 | DELETE | `/api/uploads/{id}/resumable` | 取消分片会话并清理未完成分片 | — | 204，无响应体 | 仅明确取消时调用；暂停只 abort 当前请求，不删除已上传分片。 | 全局上传队列 |
+| POST | `/api/inbox` | 把本人完整上传交给共享收件箱后台接收 | { upload_id, group_id?, client_order?, source, target_pn_id?, recognize?, is_defect? } | InboxItem，202 | 原 upload_id 幂等。receiving 不等于图片已持久保存；ready 后全员可接手。明确 target_pn_id 才自动后台归档，文件名与识别不自动决定归属。 | 共享图片收件箱、手机拍照建档、批量上传 |
+| GET | `/api/inbox` | 分页读取员工共享图片待办 | query: status, mine, group_id, page, page_size | {items: InboxItem[],total,page,page_size} | 浏览器本地未传完文件不在共享待办中；mine 按上传人筛选；指定 group_id 后按不可变 client_order、创建时间和 ID 升序。 | 共享图片收件箱、手机拍照建档、批量上传 |
+| GET | `/api/inbox/{id}` | 读取共享图片状态、候选与领取信息 | — | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
+| POST | `/api/inbox/{id}/recognize` | 明确请求后台识别 PN | {expected_revision} | InboxItem | 服务端保存结果，离页继续；必须人工确认归属。 | 共享图片收件箱、手机拍照建档、批量上传 |
+| POST | `/api/inbox/{id}/claim` | 领取或明确接管图片归类 | {expected_revision,take_over?} | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
+| DELETE | `/api/inbox/{id}/claim` | 释放图片待办领取 | query: expected_revision | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
+| POST | `/api/inbox/{id}/confirm` | 人工确认共享照片归入已有或新建 PN | {expected_revision,idempotency_key,pn_id? \| new_pn?,is_defect?} | InboxItem，202 | 目标二选一；未知结果重试相同键与目标。接收后后台登记，不能把 assigning 当成已归档。新 PN 冲突需人工选择已有商品。 | 共享图片收件箱、手机拍照建档、批量上传 |
+| POST | `/api/inbox/{id}/retry` | 重试共享图片后台失败步骤 | {expected_revision} | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
+| DELETE | `/api/inbox/{id}` | 有审计地移除尚未归类的共享图片 | query: expected_revision | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
+| GET | `/api/catalog-tasks` | 按PN查看资料缺项和负责人 | q,status=incomplete\|complete\|all,assignee=me\|unassigned\|UUID,reason=missing\|conflict,page,page_size | PageResult&lt;CatalogTask&gt; | 完整度实时计算，独立于AI任务与图片状态，不返回工作簿个人业务字段。 | 资料待办 |
+| GET | `/api/catalog-tasks/assignees` | 读取可分派资料的员工 | — | { items: CatalogAssignee[] } | 所有员工可读，仅有效员工id和显示名。 | 资料待办 |
+| POST | `/api/pn/{id}/catalog-assignment` | 认领、分派或释放PN资料待办 | { expected_revision, assignee_id: UUID\|null } | { pn_id, assignee_id, revision } | 负责人版本不一致返回409，审计操作者和前后负责人。 | 资料待办 |
+| GET | `/api/pn/{id}/catalog-audit` | 查看逐字段人工修改记录 | — | PageResult&lt;CatalogAudit&gt; | 包含操作者、前后值与资料版本，AI原始来源记录另行保留。 | PN 详情、资料待办 |
 | POST | `/api/recognize` | 识别已临时上传的贴码照片中的 PN 候选 | { upload_id } | { candidates: [{ raw_pn, pn_norm, confidence, pn: MatchedPn \| null, match_type?: exact \| similar \| new }] } | 已有 PN 按目标 pn.id 去重，最多 5 条（精确或近似）；可能的新 PN 保留最多 10 个原始 OCR 值，不因已有候选截断。raw_pn/pn_norm 始终是触发匹配的 OCR 值，pn 对象为目标商品，多个目标可共用同一 OCR 值。前端兼容缺少 match_type 的旧响应；仅 similar 明示近似并要求核对，不推断同款。不消费票据、不自动新建或登记，需人工点选确认。识别失败可手动输入 PN，过期需重新上传。含云端图片校验，前端最长等待 240 秒，离开页面中断。 | 手机拍照建档 |
 | GET | `/api/pn/{id}/bundle` | 读取当前好坏件的图片导出数量、资源限制与水印可用性 | query: grade=good\|bad | BundleOptions { pn_id, grade, gallery_revision, image_count, total_bytes, watermark_available, limits } | 数量限制只针对一次任务，不限制图库总张数。好件不含瑕疵，坏件含瑕疵；不导出候选或已删除图片。 | 手机商品 |
 | POST | `/api/pn/{id}/bundle` | 创建图片 ZIP 导出任务 | { grade, expected_revision, watermark, image_ids?: UUID[] } | 202，ImageBundle | 省略 image_ids 表示该视图全部图片；可选子集分批导出。409 需刷新图集后重新选择。水印仅作用于导出副本，默认关闭。 | 手机商品 |
@@ -26,6 +39,7 @@
 | POST | `/api/pn/{id}/refill` | 请求补全 PN 资料并查找图片 | — | 202，{ job: ResearchJob, created, message } | 无请求体；同 PN 24 小时内复用已有任务，不支持强制绕过。新建 PN 会自动排队。 | PN 详情、手机商品 |
 | GET | `/api/pn/{id}/runs` | 查看 PN 最近补全任务及运行记录 | query: limit=20（1–100） | ResearchHistory { latest_job, runs, threshold, image_recoveries } | 记录阈值、来源、实际生效和跳过字段、候选图片、节点过程及 token 用量。waiting_cloud 表示保留当前尝试等待云服务恢复，不等同仍在执行。image_recoveries 最多100条安全恢复状态与中文原因，不返回内部对象位置；图片只展示 OSS 图库中的结果，不自动加载来源站图片。 | PN 详情、手机商品 |
 | GET | `/api/agent-runs/{id}` | 读取单次补全运行详情 | — | AgentRun { status, steps, result, models, cost_tokens, threshold, error } | — | PN 详情、手机商品 |
+| POST | `/api/pn/{id}/retry-research` | 明确重试已失败的资料任务 | { job_id } | 202，{ job, created, message } | 原记录保留；同一失败任务重复请求只建立一个后续任务，不受24小时去重阻塞。 | PN 详情 |
 | GET | `/api/imports/config` | 读取 Excel 模板配置状态 | — | ImportConfiguration | 默认支持项目回收台账 .xlsx 的「备件明细」；含维保订单号的模板暂不支持。停用适配器时 configured=false，禁止提交。 | 库存导入 |
 | GET | `/api/imports` | 查询导入批次 | query: page, page_size | PageResult&lt;ImportBatch&gt; | total_rows 为非空明细总行数，rows 为有效入库行数，skipped_count 为跳过行数；仅汇总数量，不返回 SN、来源和原表明细。 | 库存导入 |
 | GET | `/api/imports/{id}` | 查看批次预览和当前状态 | — | ImportBatch | — | 库存导入 |
@@ -51,12 +65,12 @@
 | POST | `/api/auth/logout` | 注销当前会话 | — | 204，无响应体 | 写请求携带 X-CSRF-Token；服务端清除会话 cookie。 | 商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | GET | `/api/pn` | 查询 PN 商品列表 | query: q, category, missing_image, fill_status, page, page_size | PageResult&lt;Pn&gt;，含 display_summary、main_image 和 gallery_revision | display_summary 是只读派生的中文展示简介，原始 summary 保留；category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认包含有效零库存商品，隐藏仅作辅助下单编号的历史记录。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。 | 商品列表、批量上传、手机商品、PN 别名合并 |
 | GET | `/api/pn/{id}` | 读取 PN 详情、图库、候选图与好坏件描述 | — | Pn，含 display_summary、两个 SKU、images、candidates、main_image、gallery_revision | display_summary 仅用于展示；编辑仍读取原始 summary。图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。 | PN 详情、手机拍照建档、手机商品、手机原图、PN 别名合并 |
-| GET | `/api/pn/suggest` | 实时联想商品 | query: q, limit（默认 8；归档与合并选择器为 10，范围 1–20） | { items: PnSuggestion[], query } | 检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。 | 商品列表、手机商品、混合批量上传、PN 别名合并 |
+| GET | `/api/pn/suggest` | 实时联想商品 | query: q, limit（默认 8；归档、合并与手机拍摄选择器为 10，范围 1–20） | { items: PnSuggestion[], query } | 检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。 | 商品列表、手机商品、混合批量上传、PN 别名合并、手机拍照建档 |
 | GET | `/api/pn/{id}/sources` | 读取商品字段来源和 Excel 辅助描述 | — | PnSources { field_sources, source_conflicts, excel_descriptions, itsp_snapshot } | 逐字段保留人工、上游、Excel 和 AI 来源；仅包含商品资料。 | PN 详情 |
 | GET | `/api/pn/{id}/receipts` | 读取下单与实收 PN 的入库方向及独立盘点调整 | — | PnReceipts { items, adjustments, total_quantity } | 按方向、好坏件、批次统计有效入库，实收缺失保持空值；不将下单 PN 作为商品合并依据。 | PN 详情 |
 | POST | `/api/pn` | 确认新建 PN | { pn_display } | 201，Pn | 归一后精确去重；新建状态为待填，好坏件各一份零库存 SKU。 | 商品列表、手机拍照建档 |
 | GET | `/api/pn/lookup` | 按完整 PN 精确查找已有资料 | query: raw | Pn，未找到为 404 | 用于手动确认 PN 和并发新建冲突恢复。未找到才提供明确新建按钮；网络失败不会被当作新 PN。 | 手机拍照建档 |
-| PATCH | `/api/pn/{id}` | 人工修改 PN 参数和好坏件描述 | PnUpdate { brand?, manufacturer?, category_major?, category_minor?, summary?, specs_patch?, skus?: [{ grade, title?, description? }] } | Pn | 仅提交实际变更字段；specs_patch 仅含变更键，null 删除参数；SKU 仅含变更的标题/描述，保留并发补全的其他值。人工清空也保留意图。不在此调整库存。 | PN 详情 |
+| PATCH | `/api/pn/{id}` | 人工修改 PN 参数和好坏件描述 | PnUpdate { expected_catalog_revision, brand?, manufacturer?, category_major?, category_minor?, summary?, specs_patch?, skus?: [{ grade, title?, description? }] } | Pn | 必传打开编辑时的 expected_catalog_revision；缺失或过期返回409，保留输入供人工核对，不自动重试覆盖。仅提交实际变更字段；specs_patch 仅含变更键，null 删除参数；SKU 仅含变更的标题/描述，保留并发补全的其他值。人工清空也保留意图。不在此调整库存。 | PN 详情 |
 | GET | `/api/users` | 管理员查看账号列表 | query: page, page_size（默认 20，上限 100） | PageResult&lt;User&gt; | — | 账号管理 |
 | POST | `/api/users` | 管理员创建账号 | { username, password, display_name, role } | 201，User | 账号去首尾空白后长度 3–64；密码 8–128；显示名 1–100。 | 账号管理 |
 | PATCH | `/api/users/{id}` | 修改账号显示名、角色和启停状态 | { display_name?, role?, active? } | User | 仅管理员；后端保护最后一个有效管理员。 | 账号管理 |
@@ -81,9 +95,11 @@
 - `PATCH /api/images/{id}` — 排序、选择通用主图、标记瑕疵或移入图集
 - `DELETE /api/images/{id}` — 软删除 PN 图片或候选图
 - `GET /api/system/cloud-images` — 读取图片服务暂停与恢复状态
+- `GET /api/pn/{id}/catalog-audit` — 查看逐字段人工修改记录
 - `POST /api/pn/{id}/refill` — 请求补全 PN 资料并查找图片
 - `GET /api/pn/{id}/runs` — 查看 PN 最近补全任务及运行记录
 - `GET /api/agent-runs/{id}` — 读取单次补全运行详情
+- `POST /api/pn/{id}/retry-research` — 明确重试已失败的资料任务
 - `POST /api/sku/{id}/adjust` — 按盘点结果修正数量
 - `GET /api/sku/{id}/ledger` — 读取数量变动流水
 - `GET /api/pn/{id}/price-ref` — 只读查询历史售价与采购价
@@ -99,6 +115,15 @@
 - `POST /api/uploads/sign` — 获取单张图片的 OSS 直传签名
 - `POST /api/images` — OSS 上传完成后登记到 PN 图集
 - `POST /api/uploads/match` — 批量按图片文件名精确匹配已有 PN
+- `POST /api/inbox` — 把本人完整上传交给共享收件箱后台接收
+- `GET /api/inbox` — 分页读取员工共享图片待办
+- `GET /api/inbox/{id}` — 读取共享图片状态、候选与领取信息
+- `POST /api/inbox/{id}/recognize` — 明确请求后台识别 PN
+- `POST /api/inbox/{id}/claim` — 领取或明确接管图片归类
+- `DELETE /api/inbox/{id}/claim` — 释放图片待办领取
+- `POST /api/inbox/{id}/confirm` — 人工确认共享照片归入已有或新建 PN
+- `POST /api/inbox/{id}/retry` — 重试共享图片后台失败步骤
+- `DELETE /api/inbox/{id}` — 有审计地移除尚未归类的共享图片
 - `GET /api/auth/me` — 恢复当前登录状态
 - `POST /api/auth/logout` — 注销当前会话
 - `GET /api/pn` — 查询 PN 商品列表
@@ -107,10 +132,20 @@
 
 - `POST /api/uploads/sign` — 获取单张图片的 OSS 直传签名
 - `POST /api/images` — OSS 上传完成后登记到 PN 图集
+- `POST /api/inbox` — 把本人完整上传交给共享收件箱后台接收
+- `GET /api/inbox` — 分页读取员工共享图片待办
+- `GET /api/inbox/{id}` — 读取共享图片状态、候选与领取信息
+- `POST /api/inbox/{id}/recognize` — 明确请求后台识别 PN
+- `POST /api/inbox/{id}/claim` — 领取或明确接管图片归类
+- `DELETE /api/inbox/{id}/claim` — 释放图片待办领取
+- `POST /api/inbox/{id}/confirm` — 人工确认共享照片归入已有或新建 PN
+- `POST /api/inbox/{id}/retry` — 重试共享图片后台失败步骤
+- `DELETE /api/inbox/{id}` — 有审计地移除尚未归类的共享图片
 - `POST /api/recognize` — 识别已临时上传的贴码照片中的 PN 候选
 - `GET /api/auth/me` — 恢复当前登录状态
 - `POST /api/auth/logout` — 注销当前会话
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
+- `GET /api/pn/suggest` — 实时联想商品
 - `POST /api/pn` — 确认新建 PN
 - `GET /api/pn/lookup` — 按完整 PN 精确查找已有资料
 
@@ -135,6 +170,25 @@
 - `GET /api/pn` — 查询 PN 商品列表
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
 - `GET /api/pn/suggest` — 实时联想商品
+
+### 共享图片收件箱
+
+- `POST /api/inbox` — 把本人完整上传交给共享收件箱后台接收
+- `GET /api/inbox` — 分页读取员工共享图片待办
+- `GET /api/inbox/{id}` — 读取共享图片状态、候选与领取信息
+- `POST /api/inbox/{id}/recognize` — 明确请求后台识别 PN
+- `POST /api/inbox/{id}/claim` — 领取或明确接管图片归类
+- `DELETE /api/inbox/{id}/claim` — 释放图片待办领取
+- `POST /api/inbox/{id}/confirm` — 人工确认共享照片归入已有或新建 PN
+- `POST /api/inbox/{id}/retry` — 重试共享图片后台失败步骤
+- `DELETE /api/inbox/{id}` — 有审计地移除尚未归类的共享图片
+
+### 资料待办
+
+- `GET /api/catalog-tasks` — 按PN查看资料缺项和负责人
+- `GET /api/catalog-tasks/assignees` — 读取可分派资料的员工
+- `POST /api/pn/{id}/catalog-assignment` — 认领、分派或释放PN资料待办
+- `GET /api/pn/{id}/catalog-audit` — 查看逐字段人工修改记录
 
 ### 手机商品
 

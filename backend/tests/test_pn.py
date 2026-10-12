@@ -5,6 +5,7 @@ from threading import Barrier
 from uuid import UUID, uuid4
 
 import pytest
+from catalog_test_helpers import edit_pn
 from sqlalchemy import func, select
 
 from app.models import PN, SKU
@@ -136,7 +137,7 @@ def test_create_cannot_override_server_controlled_fields(login_client, postgres_
 def test_patch_rejects_uncontrolled_or_invalid_fields_atomically(login_client, payload):
     client = login_client()
     created = create_pn(client)
-    assert client.patch(f"/api/pn/{created['id']}", json=payload).status_code == 422
+    assert edit_pn(client, f"/api/pn/{created['id']}", json=payload).status_code == 422
     assert client.get(f"/api/pn/{created['id']}").json() == created
 
 
@@ -151,7 +152,7 @@ def test_manual_changes_confirm_pn_and_only_edited_sku(login_client):
         "specs": {"ports": 24},
         "skus": [{"grade": "bad", "title": "故障件", "description": "接口损坏"}],
     }
-    response = client.patch(f"/api/pn/{created['id']}", json=payload)
+    response = edit_pn(client, f"/api/pn/{created['id']}", json=payload)
     assert response.status_code == 200
     changed = response.json()
     assert changed["fill_status"] == "confirmed"
@@ -173,7 +174,7 @@ def test_product_filters_pagination_and_zero_stock_visibility(login_client, post
     first = create_pn(client, "NET-001", brand="新华三", category_major="网络设备")
     second = create_pn(client, "NET-002", brand="Cisco", category_major="网络设备")
     third = create_pn(client, "RAM-001", category_major="内存", summary="服务器配件")
-    client.patch(f"/api/pn/{first['id']}", json={"summary": "人工确认"})
+    edit_pn(client, f"/api/pn/{first['id']}", json={"summary": "人工确认"})
     with postgres_database.sessions() as session:
         session.get(PN, UUID(second["id"])).has_image = True
         session.commit()

@@ -32,7 +32,7 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
   const { queue: uploadQueue, items: uploads } = useUploads();
   const [thumbnailWaiting, setThumbnailWaiting] = useState(false);
   const [thumbnailAttempt, setThumbnailAttempt] = useState(0);
-  const pendingThumbnails = Array.from(new Set(uploads.filter((item) => item.image?.thumbnail_status === "pending" && data?.items.some((pn) => pn.id === item.pn.id)).map((item) => item.pn.id))).sort().join(",");
+  const pendingThumbnails = Array.from(new Set(uploads.filter((item) => item.image?.thumbnail_status === "pending" && data?.items.some((pn) => pn.id === item.pn?.id)).map((item) => item.pn?.id))).sort().join(",");
   const uploadActions: UploadActions = {
     pause: (id) => uploadQueue?.pause(id), resume: (id) => uploadQueue?.resume(id),
     retry: (id) => uploadQueue?.retry(id), cancel: (id) => uploadQueue?.cancel(id),
@@ -159,7 +159,7 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
                 {!mobile && <div className="product-list-columns" aria-hidden="true"><span>商品 PN / 描述</span><span>品类</span><span>补全状态</span><span>好件库存</span><span>坏件库存</span></div>}
                 <ul>
                   {data.items.map((pn) => (
-                    <PnDropUpload key={pn.id} pn={pn} enabled={pn.catalog_active !== false} mobile={mobile} items={uploads.filter((item) => item.pn.id === pn.id).slice(-10)} actions={uploadActions} add={(target, files) => uploadQueue?.add(target, files)}>
+                    <PnDropUpload key={pn.id} pn={pn} enabled={pn.catalog_active !== false} mobile={mobile} items={uploads.filter((item) => item.pn?.id === pn.id).slice(-10)} actions={uploadActions} add={(target, files) => uploadQueue?.add(target, files)}>
                       <div className="product-row">
                         <div className="product-identity"><div className="product-thumbnail"><ImageThumbnail image={pn.main_image} alt={`${pn.pn_display} 通用主图`} emptyLabel={pn.has_image ? "暂无通用图" : "暂无图片"} /></div><div className="product-identity-text"><Link to={`${productPath}/${pn.id}${mobile ? `?grade=${grade}` : ""}`} className="pn-text" aria-label={`查看 ${pn.pn_display}`} draggable={false}><strong>{pn.pn_display}</strong></Link><span className="product-summary">{pn.display_summary || pn.summary || "描述待补充"}</span><span>{[pn.brand || "品牌待填", shortSpecs(pn.specs)].filter(Boolean).join(" · ")}</span>{!!pn.ordered_pns?.length && <span className="product-ordered-pns">下单 PN：{pn.ordered_pns.join("、")}</span>}{!!pn.matched_ordered_pns?.length && <span>匹配下单 PN：{pn.matched_ordered_pns.join("、")}</span>}</div></div>
                         <span className="product-category">{[pn.category_major, pn.category_minor].map(categoryLabel).filter(Boolean).join(" / ") || "品类待填"}</span>

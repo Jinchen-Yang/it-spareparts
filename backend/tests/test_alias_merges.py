@@ -8,6 +8,7 @@ from threading import Barrier
 from uuid import UUID, uuid4
 
 import pytest
+from catalog_test_helpers import edit_pn
 from fastapi import HTTPException
 from PIL import Image as PillowImage
 from sqlalchemy import func, select
@@ -252,7 +253,7 @@ def test_reservation_blocks_all_writes_and_cancel_releases_it(
     with postgres_database.sessions() as db:
         image_id = picture(db, storage, source["id"], "red")
     merge = start(client, source, target)
-    assert client.patch(f"/api/pn/{source['id']}", json={"brand": "不能改"}).status_code == 409
+    assert edit_pn(client, f"/api/pn/{source['id']}", json={"brand": "不能改"}).status_code == 409
     assert (
         client.post(
             "/api/uploads/sign",
@@ -280,7 +281,7 @@ def test_reservation_blocks_all_writes_and_cancel_releases_it(
         == 409
     )
     assert client.post(f"/api/alias-merges/{merge['id']}/cancel").json()["status"] == "cancelled"
-    assert client.patch(f"/api/pn/{source['id']}", json={"brand": "可以改"}).status_code == 200
+    assert edit_pn(client, f"/api/pn/{source['id']}", json={"brand": "可以改"}).status_code == 200
     assert not process_one_merge(postgres_database.sessions, storage, cloud)
     assert client.post(f"/api/alias-merges/{merge['id']}/retry").status_code == 409
 
@@ -352,7 +353,7 @@ def test_stale_preview_and_active_tasks_prevent_prepare(login_client, postgres_d
     client = login_client()
     source, target = product(client, "STALE-SOURCE"), product(client, "STALE-TARGET")
     body = payload(client, source, target)
-    client.patch(f"/api/pn/{source['id']}", json={"brand": "已改"})
+    edit_pn(client, f"/api/pn/{source['id']}", json={"brand": "已改"})
     assert client.post("/api/alias-merges", json=body).status_code == 409
     body = payload(client, source, target)
     with postgres_database.sessions.begin() as db:
@@ -393,7 +394,7 @@ def test_sequential_chain_resolves_original_alias_and_rejects_source_writes(
     run_merge(postgres_database, storage, cloud)
     assert client.get("/api/pn/lookup?raw=SEQUENTIAL-A").json()["id"] == c["id"]
     assert client.get(f"/api/pn/{a['id']}").json()["id"] == c["id"]
-    assert client.patch(f"/api/pn/{a['id']}", json={"brand": "不允许"}).status_code == 409
+    assert edit_pn(client, f"/api/pn/{a['id']}", json={"brand": "不允许"}).status_code == 409
     assert (
         client.post(
             "/api/uploads/sign",
@@ -693,6 +694,7 @@ def test_failed_ai_copy_reservation_is_preserved_by_preview_and_confirmation(
     from app.agents.images import CloudResearchImages, WatermarkResult
     from app.agents.jobs import fail_research
     from app.models import AuditLog
+
     client = login_client()
     source, target = product(client, "EMPTY-SOURCE"), product(client, "FAILED-AI-TARGET")
     claim, info, key = pending_crawl(postgres_database, storage, cloud, target)

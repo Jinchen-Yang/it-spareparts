@@ -11,8 +11,10 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.image_schemas import ResumableUploadResponse
+from app.inbox_models import ImageInbox
 from app.models import ResumableUpload, UploadIntent, UploadSession, now_utc
 from app.services.alias_guard import lock_writable_pns
+from app.services.inbox_guard import ticket_inbox
 from app.services.registration import owned_ticket
 from app.services.storage import ObjectNotFound, StorageError
 
@@ -35,9 +37,12 @@ def _expired(ticket):
     return ticket.expires_at <= now_utc() and ticket.consumed_image_id is None
 
 
-def _response(ticket, upload):
+def _response(ticket, upload, database):
     status = upload.status
-    if _expired(ticket):
+    # 已受理收件箱绑定 completed 票据；即便接收响应丢失且24h过期，
+    # 客户端仍能恢复原upload_id并幂等查询收件箱，而不能重新上传分片。
+    accepted = upload.status == "completed" and ticket_inbox(database, ticket.id) is not None
+    if _expired(ticket) and not accepted:
         status = "expired"
     elif status == "initializing":
         raise HTTPException(409, "上传会话正在初始化，请稍后重试")
@@ -169,7 +174,7 @@ def initialize(database, actor, payload, storage):
     upload.status = "uploading"
     upload.operation_token = upload.lease_until = None
     database.commit()
-    return _response(ticket, upload)
+    return _response(ticket, upload, database)
 
 
 def _validate_parts(ticket, upload, parts, *, complete=False):
@@ -201,11 +206,11 @@ def status(database, identifier, actor, storage):
         "expired",
         "initializing",
     }:
-        return _response(ticket, upload)
+        return _response(ticket, upload, database)
     if initial_status == "completing":
         if not upload.lease_until or upload.lease_until <= now_utc():
             return complete(database, identifier, actor, storage)
-        return _response(ticket, upload)
+        return _response(ticket, upload, database)
     try:
         parts = _validate_parts(ticket, upload, storage.list_parts(key, remote_id))
     except ObjectNotFound:
@@ -220,7 +225,7 @@ def status(database, identifier, actor, storage):
     if upload.status == "uploading":
         upload.parts = [asdict(part) for part in parts]
     database.commit()
-    return _response(ticket, upload)
+    return _response(ticket, upload, database)
 
 
 def sign_part(database, identifier, actor, number, storage):
@@ -257,11 +262,14 @@ def _completed_object(storage, ticket):
 
 def complete(database, identifier, actor, storage):
     ticket, upload = _load(database, identifier, actor, lock=True)
+    if upload.status == "completed" and ticket_inbox(database, identifier) is not None:
+        database.commit()
+        return _response(ticket, upload, database)
     if _expired(ticket):
         raise HTTPException(410, "分片上传会话已过期，请重新选择文件")
     if upload.status == "completed":
         database.commit()
-        return _response(ticket, upload)
+        return _response(ticket, upload, database)
     if upload.status not in {"uploading", "completing"}:
         raise HTTPException(409, "当前会话不能完成上传")
     token = _lease(upload)
@@ -295,7 +303,7 @@ def complete(database, identifier, actor, storage):
         _release(database, identifier, actor, token)
         raise
     ticket, upload = _release(database, identifier, actor, token, status="completed", parts=parts)
-    return _response(ticket, upload)
+    return _response(ticket, upload, database)
 
 
 def assert_ready(database, ticket):
@@ -306,7 +314,10 @@ def assert_ready(database, ticket):
 
 def cancel(database, identifier, actor, storage, *, expired=False):
     ticket, upload = _load(database, identifier, actor, lock=True)
-    consumed_cleanup = expired and ticket.consumed_image_id is not None
+    inbox_item = ticket_inbox(database, identifier)
+    if inbox_item is not None and (not expired or inbox_item.received_at is None):
+        raise HTTPException(409, "照片已进入收件箱，未收妥源文件不能取消或清理")
+    consumed_cleanup = expired and (ticket.consumed_image_id is not None or inbox_item is not None)
     if not consumed_cleanup and (
         ticket.consumed_image_id is not None or database.get(UploadIntent, identifier) is not None
     ):
@@ -339,6 +350,12 @@ def cleanup_one(sessions, storage):
             .join(UploadSession, UploadSession.id == ResumableUpload.upload_id)
             .where(
                 ResumableUpload.cleaned_at.is_(None),
+                ~select(ImageInbox.id)
+                .where(
+                    ImageInbox.upload_id == UploadSession.id,
+                    ImageInbox.received_at.is_(None),
+                )
+                .exists(),
                 or_(
                     UploadSession.consumed_image_id.is_not(None),
                     ~select(UploadIntent.upload_id)

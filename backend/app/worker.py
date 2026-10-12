@@ -2,6 +2,7 @@
 
 import logging
 import signal
+import time
 from threading import Event
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -9,6 +10,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings, get_settings
 from app.db import Database
+from app.inbox_worker import InboxPool
+from app.inbox_worker import recover_one as recover_inbox
 from app.models import Image
 from app.services.ai_image_recovery import recover_one as recover_ai_image
 from app.services.alias_merges import process_one_merge
@@ -22,6 +25,8 @@ from app.services.resumable import cleanup_one
 from app.services.storage import Storage, StorageError, create_storage
 
 logger = logging.getLogger(__name__)
+_last_catalog_refresh = 0.0
+_background_lane = 0
 
 
 def run_once(
@@ -30,23 +35,47 @@ def run_once(
     cloud: CloudImages,
     *,
     settings: Settings | None = None,
+    include_inbox: bool = True,
 ) -> bool:
     """可注入同一个真实或 fake 存储，处理一笔任务；无任务时返回 False。"""
+    global _last_catalog_refresh, _background_lane
+    if settings is not None and time.monotonic() - _last_catalog_refresh >= 60:
+        _last_catalog_refresh = time.monotonic()
+        try:
+            from app.services.itsp_catalog import sync_due_catalog
+
+            sync_due_catalog(sessions, settings)
+        except Exception as error:
+            logger.warning("资料同步暂缓，异常类别=%s", type(error).__name__)
     ensure = getattr(cloud, "ensure_available", None)
     if ensure is not None:
         try:
             ensure()
         except CloudPaused:
             park_expired_jobs(sessions)
+            # 仅整理持久等待态；cloud gate已暂停，inbox不会发起真实云操作。
+            recover_inbox(sessions, cloud, storage, settings=settings)
             return False
-    if cleanup_one(sessions, storage):
-        return True
-    if process_one_merge(sessions, storage, cloud):
-        return True
-    if recover_ai_image(sessions, cloud, storage):
-        return True
-    if recover_one(sessions, cloud, storage):
-        return True
+    # 各类任务轮转；旧AI图片积压或大量清理不应永久压住员工图库。
+    processors = [
+        lambda: cleanup_one(sessions, storage),
+        lambda: process_one_merge(sessions, storage, cloud),
+        lambda: recover_ai_image(sessions, cloud, storage),
+        lambda: recover_one(sessions, cloud, storage),
+        lambda: _process_image_job(sessions, storage, cloud, settings),
+    ]
+    if include_inbox:
+        processors.append(lambda: recover_inbox(sessions, cloud, storage, settings=settings))
+    start = _background_lane % len(processors)
+    for offset in range(len(processors)):
+        index = (start + offset) % len(processors)
+        if processors[index]():
+            _background_lane = (index + 1) % len(processors)
+            return True
+    return False
+
+
+def _process_image_job(sessions, storage, cloud, settings):
     with sessions.begin() as session:
         claim = claim_job(session)
     if claim is None:
@@ -90,22 +119,32 @@ def main() -> None:
     settings = get_settings()
     logging.basicConfig(level=settings.log_level)
     stopping = Event()
-    signal.signal(signal.SIGTERM, lambda *_: stopping.set())
-    signal.signal(signal.SIGINT, lambda *_: stopping.set())
     database = Database(settings)
     storage = create_storage(settings)
     cloud = create_cloud_images(settings, storage, sessions=database.sessions)
-    logger.info("缩略图 worker 已启动")
+    pool = InboxPool(database.sessions, cloud, storage, settings=settings)
+
+    def stop(*_):
+        stopping.set()
+        pool.stop_claiming()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    pool.start()
+    logger.info("图片 worker 已启动，收件处理2槽、识别2槽")
     try:
         while not stopping.is_set():
             try:
-                worked = run_once(database.sessions, storage, cloud, settings=settings)
+                worked = run_once(
+                    database.sessions, storage, cloud, settings=settings, include_inbox=False
+                )
             except SQLAlchemyError:
                 logger.warning("暂时无法访问任务队列，稍后重试")
                 worked = False
             if not worked:
                 stopping.wait(1)
     finally:
+        pool.close()
         database.dispose()
         logger.info("worker 已收到终止信号，正常退出")
 

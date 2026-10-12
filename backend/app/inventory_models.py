@@ -7,6 +7,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     String,
@@ -93,7 +94,14 @@ class StockTxn(Base):
             name="kind",
         ),
         CheckConstraint("balance_after >= 0", name="balance_nonnegative"),
-        UniqueConstraint("batch_id", "row_number", "kind"),
+        Index(
+            "uq_stock_txn_batch_row_kind_once",
+            "batch_id",
+            "row_number",
+            "kind",
+            unique=True,
+            postgresql_where=text("kind NOT IN ('reassign_out','reassign_in')"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)

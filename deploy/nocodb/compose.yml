@@ -1,0 +1,74 @@
+# 原生 NocoDB 使用独立元数据库和独立表格投影库，不连接 Shop 核心库。
+# 使用仓库外 chmod 600 的环境文件；不得把环境文件加入 Git。
+name: ${NOCODB_COMPOSE_PROJECT:-it-shop-nocodb}
+services:
+  nocodb-db:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: nocodb_bootstrap
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${NOCODB_DB_ROOT_PASSWORD:?required}
+      NOCODB_META_PASSWORD: ${NOCODB_META_PASSWORD:?required}
+      NOCODB_PROJECTION_OWNER_PASSWORD: ${NOCODB_PROJECTION_OWNER_PASSWORD:?required}
+      NOCODB_PROJECTION_EDITOR_PASSWORD: ${NOCODB_PROJECTION_EDITOR_PASSWORD:?required}
+    volumes:
+      - nocodb-db:/var/lib/postgresql/data
+      - ./init-databases.sh:/docker-entrypoint-initdb.d/10-nocodb.sh:ro
+    networks: [data]
+    cpus: 1
+    mem_limit: 768m
+    pids_limit: 128
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U nocodb_bootstrap -d shop_nocodb_meta"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    logging: &logging
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+  nocodb:
+    image: nocodb/nocodb:2026.09.1@sha256:27d2fd14670db892ac721849d4f071edce47e386a1e74c921a0162644b9c213d
+    environment:
+      NC_DB: "pg://nocodb-db:5432?u=nocodb_meta&p=${NOCODB_META_PASSWORD:?required}&d=shop_nocodb_meta"
+      NC_AUTH_JWT_SECRET: ${NOCODB_JWT_SECRET:?required}
+      NC_ADMIN_EMAIL: ${NOCODB_ADMIN_EMAIL:?required}
+      NC_ADMIN_PASSWORD: ${NOCODB_ADMIN_PASSWORD:?required}
+      NC_SITE_URL: ${NOCODB_SITE_URL:?required}
+      NC_ALLOW_LOCAL_EXTERNAL_DBS: "true"
+      NC_DISABLE_TELE: "true"
+      NC_DISABLE_MUX: "true"
+      NC_SECURE_ATTACHMENTS: "true"
+    volumes: ["nocodb-files:/usr/app/data"]
+    networks: [data, frontend]
+    ports: ["127.0.0.1:${NOCODB_LOCAL_PORT:-28287}:8080"]
+    cpus: 2
+    mem_limit: 2g
+    pids_limit: 256
+    depends_on: {nocodb-db: {condition: service_healthy}}
+    restart: unless-stopped
+    logging: *logging
+  nocodb-bridge:
+    profiles: [bridge]
+    image: it-shop-next-backend:${SHOP_RELEASE:?required}
+    env_file: ["${NOCODB_BRIDGE_ENV_FILE:?required}"]
+    command: [python, -m, app.nocodb_worker]
+    networks: [data, shop]
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cpus: 0.5
+    mem_limit: 384m
+    pids_limit: 64
+    stop_grace_period: 60s
+    depends_on: {nocodb-db: {condition: service_healthy}}
+    restart: unless-stopped
+    logging: *logging
+networks:
+  data: {internal: true}
+  frontend: {name: "${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}"}
+  shop: {external: true, name: "${SHOP_PRIVATE_NETWORK:?required}"}
+volumes:
+  nocodb-db: {}
+  nocodb-files: {}

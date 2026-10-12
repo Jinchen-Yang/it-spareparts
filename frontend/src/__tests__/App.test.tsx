@@ -58,6 +58,7 @@ describe("登录与 PN 商品", () => {
     await screen.findByRole("link", { name: "查看 PN-001" });
     expect(screen.getByText("共 1 个 PN · 包含零库存商品")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "账号管理" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Excel 协作表" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "新建 PN" }));
     const dialog = await screen.findByRole("dialog", { name: "新建 PN" });
     fireEvent.change(within(dialog).getByLabelText("PN 编号"), { target: { value: " new-pn " } });
@@ -69,6 +70,27 @@ describe("登录与 PN 商品", () => {
     expect(create?.[1]?.credentials).toBe("same-origin");
     expect(document.querySelector('input[type="password"]')).toBeNull();
   }, 60_000);
+
+  it("管理员协作表入口执行普通页面导航，不拦截为自建 React 页面", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/auth/me") return json({ user: { ...user, role: "admin" }, csrf_token: "offline-csrf" });
+      if (path.startsWith("/api/pn?")) return page();
+      throw new Error(`未登记请求：${path}`);
+    }));
+    renderApp();
+    const entry = await screen.findByRole("link", { name: "Excel 协作表" });
+    expect(entry.getAttribute("href")).toBe("/collaboration");
+    let intercepted: boolean | undefined;
+    // React 的 click handler 已在 root 冒泡执行；document 仅阻止 jsdom 真跳转。
+    document.addEventListener("click", (event) => {
+      intercepted = event.defaultPrevented;
+      event.preventDefault();
+    }, { once: true });
+    fireEvent.click(entry);
+    expect(intercepted).toBe(false);
+    expect(window.location.pathname).toBe("/pn");
+  });
 
   it("编辑简介、参数和好坏件描述，保留已有复杂参数的值与类型", async () => {
     window.history.replaceState({}, "", "/pn/pn-1");
@@ -97,8 +119,9 @@ describe("登录与 PN 商品", () => {
     fireEvent.click(within(dialog).getByRole("tab", { name: "坏件描述" }));
     fireEvent.change(within(dialog).getByLabelText("坏件描述", { selector: "textarea" }), { target: { value: "无法使用，仅供维修" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "保存资料" }));
-    await screen.findByText("商品资料已保存，状态为已确认。");
+    await screen.findByText("本次人工修改已保存并受保护；资料完整度仍按实际缺项显示。");
     expect(savedBody?.summary).toBe("服务器内存");
+    expect(savedBody?.expected_catalog_revision).toBe(0);
     expect(savedBody?.specs_patch).toEqual({ 频率: 2666 });
     expect(savedBody?.specs).toBeUndefined();
     expect(savedBody?.skus).toEqual([{ grade: "good", title: "内存好件", description: "功能正常" }, { grade: "bad", description: "无法使用，仅供维修" }]);
@@ -134,8 +157,8 @@ describe("登录与 PN 商品", () => {
     expect(values.map((input) => input.value)).toEqual(["32", "PCIe 4.0", "服务器"]);
     fireEvent.change(values[0], { target: { value: "64" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "保存资料" }));
-    await screen.findByText("商品资料已保存，状态为已确认。");
-    expect(savedBody).toEqual({ specs_patch: { cores: 64 } });
+    await screen.findByText("本次人工修改已保存并受保护；资料完整度仍按实际缺项显示。");
+    expect(savedBody).toEqual({ expected_catalog_revision: 0, specs_patch: { cores: 64 } });
   }, 30_000);
 
   it("退出失败即隐藏商品，重试成功后留在登录页", async () => {

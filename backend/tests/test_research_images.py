@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -9,7 +10,13 @@ import pytest
 from PIL import Image as PillowImage
 from sqlalchemy import select
 
-from app.agents.images import CloudResearchImages, WatermarkRegion, WatermarkResult
+from app.agents.images import (
+    CloudResearchImages,
+    WatermarkRegion,
+    WatermarkResult,
+    can_auto_publish,
+    safe_cleanup_regions,
+)
 from app.agents.jobs import claim_research
 from app.models import PN, AgentRun, Image
 from app.services.cloud_images import FakeCloudImages
@@ -97,6 +104,19 @@ def watermarked():
         identity_conflict=False,
         regions=(WatermarkRegion(x=0.01, y=0.01, width=0.1, height=0.1, kind="overlay_watermark"),),
     )
+
+
+def test_visual_publish_and_cleanup_cannot_bypass_minimum_threshold():
+    for score in (0.69, 0.7):
+        assert not can_auto_publish(item(confidence=score), clean(), 0.1, pn="AI-IMAGE-1")
+        for name in ("confidence", "match_confidence", "quality_confidence"):
+            assert not can_auto_publish(
+                item(), replace(clean(), **{name: score}), 0.1, pn="AI-IMAGE-1"
+            )
+            assert (
+                safe_cleanup_regions(replace(watermarked(), **{name: score}), 0.1, pn="AI-IMAGE-1")
+                == []
+            )
 
 
 def setup(login_client, database, results):

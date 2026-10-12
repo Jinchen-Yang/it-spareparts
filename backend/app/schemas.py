@@ -116,6 +116,7 @@ class SkuUpdate(StrictInput):
 
 
 class PnUpdate(StrictInput):
+    expected_catalog_revision: int | None = Field(default=None, ge=0)
     brand: ShortText | None = None
     manufacturer: ShortText | None = None
     category_major: ShortText | None = None
@@ -127,9 +128,8 @@ class PnUpdate(StrictInput):
 
     @model_validator(mode="after")
     def require_changes(self):
-        if not self.model_fields_set or any(
-            getattr(self, key) is None for key in self.model_fields_set
-        ):
+        changed = self.model_fields_set - {"expected_catalog_revision"}
+        if not changed or any(getattr(self, key) is None for key in changed):
             raise ValueError("请提供至少一个非空的商品修改字段")
         if self.skus and len({sku.grade for sku in self.skus}) != len(self.skus):
             raise ValueError("好件和坏件描述不能重复提交")
@@ -152,6 +152,8 @@ class SkuResponse(BaseModel):
 
 
 class PnResponse(BaseModel):
+    catalog_revision: int = 0
+    catalog_completeness: dict = Field(default_factory=dict)
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     pn_norm: str

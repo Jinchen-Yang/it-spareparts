@@ -116,3 +116,20 @@ def login_client(test_app):
             return client
 
         yield login
+
+
+@pytest.fixture(autouse=True)
+def offline_provider_budget(monkeypatch):
+    # 模型协议录制测试不依赖DB；真实跨连接预算在test_model_budget直接验证。
+    # 只替换适配层导入引用，真实limiter实现仍可单独测试，生产无旁路。
+    from contextlib import asynccontextmanager
+
+    from app.agents import adapters
+    from app.services import vision
+
+    @asynccontextmanager
+    async def unlimited(*args):
+        yield
+
+    monkeypatch.setattr(adapters, "provider_slot", unlimited)
+    monkeypatch.setattr(vision, "provider_slot", unlimited)

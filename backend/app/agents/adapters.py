@@ -18,6 +18,7 @@ from app.agents.contracts import (
 )
 from app.agents.relevance import partition_evidence
 from app.config import Settings
+from app.services.model_budget import ModelBudgetBusy, provider_slot
 
 LIMIT = 512 * 1024
 DEFAULTS = {
@@ -277,30 +278,33 @@ class HTTPResearch:
             headers["Authorization"] = f"Bearer {key}"
         try:
             async with asyncio.timeout(timeout):
-                async with httpx.AsyncClient(
-                    transport=self.transport,
-                    follow_redirects=False,
-                    timeout=timeout,
-                ) as client:
-                    async with client.stream(
-                        "POST",
-                        url,
-                        json=payload,
-                        headers=headers,
-                    ) as response:
-                        if response.status_code != 200:
-                            raise ResearchError("搜索或文本模型服务暂不可用")
-                        if response.headers.get("content-encoding", "identity") != "identity":
-                            raise ResearchError("模型返回格式不受支持")
-                        data = bytearray()
-                        async for chunk in response.aiter_raw():
-                            data.extend(chunk)
-                            if len(data) > LIMIT:
-                                raise ResearchError("模型返回内容超过限制")
+                async with provider_slot(self.settings, provider, key):
+                    async with httpx.AsyncClient(
+                        transport=self.transport,
+                        follow_redirects=False,
+                        timeout=timeout,
+                    ) as client:
+                        async with client.stream(
+                            "POST",
+                            url,
+                            json=payload,
+                            headers=headers,
+                        ) as response:
+                            if response.status_code != 200:
+                                raise ResearchError("搜索或文本模型服务暂不可用")
+                            if response.headers.get("content-encoding", "identity") != "identity":
+                                raise ResearchError("模型返回格式不受支持")
+                            data = bytearray()
+                            async for chunk in response.aiter_raw():
+                                data.extend(chunk)
+                                if len(data) > LIMIT:
+                                    raise ResearchError("模型返回内容超过限制")
             envelope = _json(data)
             if not isinstance(envelope, dict):
                 raise ValueError
             return provider, name, envelope
+        except ModelBudgetBusy:
+            raise ResearchError("模型并发繁忙，请稍后继续") from None
         except (TimeoutError, httpx.TimeoutException):
             raise ResearchError("搜索或文本模型调用超时") from None
         except (httpx.HTTPError, ValueError, TypeError):

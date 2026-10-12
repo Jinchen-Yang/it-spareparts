@@ -324,3 +324,9 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def sync_due_catalog(sessions, settings) -> bool:
+    """普通 worker 独立调度；不依赖图片云、模型或 AI_PAUSED。"""
+    result = sync_catalog(sessions, settings)
+    return bool(result.get("checked"))

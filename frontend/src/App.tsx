@@ -9,6 +9,9 @@ import ProductDetailPage from "./pages/ProductDetailPage";
 import AccountsPage from "./pages/AccountsPage";
 import BulkUploadPage from "./pages/BulkUploadPage";
 import PhoneCapturePage from "./pages/PhoneCapturePage";
+import LegacyPhoneCapturePage from "./pages/LegacyPhoneCapturePage";
+import InboxPage from "./pages/InboxPage";
+import CatalogTasksPage from "./pages/CatalogTasksPage";
 import OriginalPhotosPage from "./pages/OriginalPhotosPage";
 import ImportPage from "./pages/ImportPage";
 import ImportArchivesPage from "./pages/ImportArchivesPage";
@@ -33,7 +36,7 @@ function AppContent() {
       <Layout.Header className="shell-header app-header">
         <Link to={productHome} className="brand-link"><span className="brand-mark" aria-hidden="true">PN</span><Typography.Text strong>备件图库</Typography.Text></Link>
         {auth.user ? <>
-          <nav className="app-nav" aria-label="主导航"><NavLink to={productHome}>商品</NavLink><NavLink to="/upload">批量上传</NavLink><NavLink to="/m/capture">拍照建档</NavLink><NavLink to="/imports">库存</NavLink><NavLink className="desktop-action" to="/aliases">PN 合并</NavLink>{auth.user.role === "admin" && <NavLink to="/accounts">账号管理</NavLink>}</nav>
+          <nav className="app-nav" aria-label="主导航"><NavLink to={productHome}>商品</NavLink><NavLink to="/inbox">共享收件箱</NavLink><NavLink to="/catalog-tasks">资料待办</NavLink><NavLink to="/upload">批量上传</NavLink><NavLink to="/m/capture">拍照建档</NavLink><NavLink to="/imports">库存</NavLink><NavLink className="desktop-action" to="/aliases">PN 合并</NavLink>{auth.user.role === "admin" && <><a href="/collaboration">Excel 协作表</a><NavLink to="/accounts">账号管理</NavLink></>}</nav>
           <Space className="account-actions"><Typography.Text className="account-name">{auth.user.display_name}</Typography.Text><Button onClick={() => void auth.signOut()}>退出登录</Button></Space>
         </> : <span className="brand-eyebrow">PN 图库 + 库存</span>}
       </Layout.Header>
@@ -50,6 +53,9 @@ function AppContent() {
             <Route path="/m/pn/:id/photos" element={<OriginalPhotosPage />} />
             <Route path="/upload" element={<BulkUploadPage />} />
             <Route path="/m/capture" element={<PhoneCapturePage />} />
+            <Route path="/m/capture/legacy" element={<LegacyPhoneCapturePage />} />
+            <Route path="/inbox" element={<InboxPage />} />
+            <Route path="/catalog-tasks" element={<CatalogTasksPage />} />
             <Route path="/imports" element={<ImportPage admin={auth.user.role === "admin"} />} />
             <Route path="/import-archives" element={auth.user.role === "admin" ? <ImportArchivesPage /> : <Navigate to="/imports" replace />} />
             <Route path="/aliases" element={<AliasMergePage />} />

@@ -1,0 +1,89 @@
+"""独立原生表格同步进程，与图片/AI队列分离；SIGTERM等待当前行事务完成。"""
+
+import argparse
+import json
+import logging
+import signal
+import time
+from threading import Event
+from uuid import UUID
+
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.config import get_settings
+from app.db import Database
+from app.services.nocodb_bridge import bootstrap, refresh_projection, sync_one
+from app.services.nocodb_projection import grant_mapped_editor, projection_engine
+
+logger = logging.getLogger(__name__)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--bootstrap", type=UUID, help="显式为该原工作簿初始化/补缺投影，不覆盖草稿"
+    )
+    action.add_argument("--once", action="store_true", help="同步至多一行并刷新库存投影")
+    action.add_argument(
+        "--grant-editor", metavar="ROLE", help="显式重设已初始化投影的列权限；仅允许原始cNN列编辑"
+    )
+    args = parser.parse_args()
+    settings = get_settings()
+    if not settings.nocodb_projection_database_url.get_secret_value() or (
+        args.grant_editor is None and not settings.nocodb_bridge_actor_id
+    ):
+        parser.error("必须配置独立投影 owner DSN 和自动同步服务账号")
+    logging.basicConfig(level=settings.log_level)
+    database = Database(settings)
+    projection = projection_engine(
+        settings.nocodb_projection_database_url.get_secret_value(),
+        settings.database_url.get_secret_value(),
+    )
+    shop_origin = str(settings.nocodb_shop_origin or "").rstrip("/")
+    stopping = Event()
+    signal.signal(signal.SIGTERM, lambda *_: stopping.set())
+    signal.signal(signal.SIGINT, lambda *_: stopping.set())
+    try:
+        if args.grant_editor is not None:
+            try:
+                result = grant_mapped_editor(database.sessions, projection, args.grant_editor)
+            except (SQLAlchemyError, ValueError):
+                # 数据库异常可能包含原始列名、SQL参数或连接信息，不输出异常正文。
+                logger.error("投影编辑授权未完成，事务已回滚；请核对独立角色及投影初始化状态")
+                raise SystemExit(1) from None
+            print(json.dumps(result, ensure_ascii=False))
+            return
+        if args.bootstrap:
+            result = bootstrap(
+                database.sessions, projection, args.bootstrap, settings.nocodb_bridge_actor_id
+            )
+            print(json.dumps({"sheets": result}, ensure_ascii=False))
+            return
+        last_refresh = 0
+        while not stopping.is_set():
+            try:
+                if time.monotonic() - last_refresh >= 30:
+                    refresh_projection(database.sessions, projection, shop_origin=shop_origin)
+                    last_refresh = time.monotonic()
+                worked = sync_one(
+                    database.sessions, projection, settings.nocodb_bridge_actor_id, settle_seconds=2
+                )
+            except SQLAlchemyError:
+                # 只记录固定分类；SQL参数可能包含原始人员/合同，不记录异常正文。
+                logger.warning("表格同步暂时无法访问数据库；当前草稿及已同步库存保留")
+                worked = False
+            except Exception as error:
+                logger.warning("表格同步暂缓，异常类别=%s", type(error).__name__)
+                worked = False
+            if args.once:
+                return
+            if not worked:
+                stopping.wait(settings.nocodb_bridge_poll_seconds)
+    finally:
+        projection.dispose()
+        database.dispose()
+
+
+if __name__ == "__main__":
+    main()

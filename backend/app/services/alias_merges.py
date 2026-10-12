@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.ai_image_recovery_models import AiImageRecovery
 from app.alias_schemas import MergeCreate, MergePreview, MergeResponse
+from app.inbox_models import ImageInbox
 from app.inventory_schemas import MAX_QUANTITY
 from app.models import (
     PN,
@@ -90,6 +91,8 @@ def _active_work(database: Session, ids) -> bool:
                     UploadSession.target_pn_id.in_(ids),
                     UploadSession.consumed_image_id.is_(None),
                     UploadSession.expires_at > now_utc(),
+                    # 已移交收件箱的票据由其固定意图检查；归档完成后不再伪忙24h。
+                    ~select(ImageInbox.id).where(ImageInbox.upload_id == UploadSession.id).exists(),
                     ~select(ResumableUpload.upload_id)
                     .where(
                         ResumableUpload.upload_id == UploadSession.id,
@@ -103,6 +106,7 @@ def _active_work(database: Session, ids) -> bool:
                 select(Image.id).where(Image.pn_id.in_(ids), Image.status == "processing").limit(1)
             ),
             _pending_image_recovery(database, ids),
+            _pending_inbox(database, ids),
         ]
     )
 
@@ -110,21 +114,44 @@ def _active_work(database: Session, ids) -> bool:
 def _pending_image_recovery(database: Session, ids) -> bool:
     # 调用方先持 PN 锁；恢复领取也先锁 PN，因此不能在检查后抢到同一 PN。
     # 等待/过期租约仍要保留原图，不能由合并流程判作废弃后删除。
-    return database.scalar(
-        select(AiImageRecovery.image_id)
-        .where(
-            AiImageRecovery.pn_id.in_(ids),
-            AiImageRecovery.status.in_(["pending", "running", "waiting_cloud"]),
+    return (
+        database.scalar(
+            select(AiImageRecovery.image_id)
+            .where(
+                AiImageRecovery.pn_id.in_(ids),
+                AiImageRecovery.status.in_(["pending", "running", "waiting_cloud"]),
+            )
+            .limit(1)
         )
-        .limit(1)
-    ) is not None
+        is not None
+    )
+
+
+def _pending_inbox(database: Session, ids) -> bool:
+    # 调用方已锁PN；intake/confirm也先持自身对象锁再锁PN后固定目标。
+    # 此处只读Inbox，不反向锁，避免与归档的Inbox→PN顺序构成死锁。
+    return (
+        database.scalar(
+            select(ImageInbox.id)
+            .where(
+                ImageInbox.target_pn_id.in_(ids),
+                ImageInbox.status.in_(["receiving", "assigning", "failed"]),
+            )
+            .limit(1)
+        )
+        is not None
+    )
 
 
 def _assert_images_settled(database: Session, ids) -> None:
     pending = database.scalar(
         select(Image.id).where(Image.pn_id.in_(ids), Image.status == "processing").limit(1)
     )
-    if pending is not None or _pending_image_recovery(database, ids):
+    if (
+        pending is not None
+        or _pending_image_recovery(database, ids)
+        or _pending_inbox(database, ids)
+    ):
         raise HTTPException(
             409,
             "PN 还有图片处理或恢复未完成，请到商品页查看图片恢复记录，处理完成后再预览合并",

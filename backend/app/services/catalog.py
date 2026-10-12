@@ -115,6 +115,11 @@ def _excel_values(rows) -> tuple[dict, dict, list]:
 
 def refresh_catalog(session: Session, pn: PN) -> None:
     """只读本地来源并重新投影，不发起外部请求；调用方持 PN 锁并负责提交。"""
+    before = {
+        **{key: getattr(pn, key) for key in CATALOG_FIELDS},
+        "specs": deepcopy(pn.specs),
+        "conflicts": deepcopy(pn.source_conflicts),
+    }
     session.flush()
     rows = list(
         session.scalars(
@@ -195,6 +200,13 @@ def refresh_catalog(session: Session, pn: PN) -> None:
     pn.source = "itsp" if upstream else "self"
     if conflicts and pn.fill_status != "confirmed":
         pn.fill_status = "needs_review"
+    after = {
+        **{key: getattr(pn, key) for key in CATALOG_FIELDS},
+        "specs": pn.specs,
+        "conflicts": pn.source_conflicts,
+    }
+    if before != after:
+        pn.catalog_revision = (pn.catalog_revision or 0) + 1
     refresh_search_text(pn)
 
 

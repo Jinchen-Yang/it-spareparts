@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from typing import Literal
+from uuid import UUID
 
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -67,7 +68,31 @@ class Settings(BaseSettings):
     # 每个研究任务的模型请求串行执行；同库只允许一个 research worker。
     ai_worker_concurrency: int = Field(default=10, ge=1, le=10)
 
-    ai_confidence_threshold: float = Field(default=0.7, ge=0, le=1)
+    # 仅独立 Noco 桥接进程持有 owner DSN；Noco editor 凭据不进入 Shop。
+    nocodb_projection_database_url: SecretStr = SecretStr("")
+    nocodb_bridge_actor_id: UUID | None = None
+    nocodb_shop_origin: AnyHttpUrl | None = None
+    nocodb_bridge_poll_seconds: float = Field(default=2, ge=0.2, le=60)
+
+    ai_confidence_threshold: float = Field(default=0.7, ge=0.7, le=1)
+
+    @field_validator("nocodb_bridge_actor_id", "nocodb_shop_origin", mode="before")
+    @classmethod
+    def empty_nocodb_optional(cls, value):
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("nocodb_shop_origin")
+    @classmethod
+    def validate_nocodb_origin(cls, value):
+        if value is not None and (
+            value.username is not None
+            or value.password is not None
+            or value.query is not None
+            or value.fragment is not None
+            or value.path not in (None, "/")
+        ):
+            raise ValueError("NOCODB_SHOP_ORIGIN 仅填写同源网站 origin，不含路径或凭据")
+        return value
 
     @field_validator("price_reference_url", "itsp_catalog_url", mode="before")
     @classmethod

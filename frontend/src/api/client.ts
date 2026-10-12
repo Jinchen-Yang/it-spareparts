@@ -39,6 +39,20 @@ function errorMessage(payload: unknown, status: number): string {
   return "操作未完成，请稍后重试";
 }
 
+function errorDetail(payload: unknown, status: number): unknown {
+  const detail = payload && typeof payload === "object" && "detail" in payload ? payload.detail : undefined;
+  // 后端将云暂停码放在顶层；只保留这一明确契约，其他错误的 detail 结构维持原样。
+  if (status === 503 && payload && typeof payload === "object" && "code" in payload && payload.code === "cloud_paused") {
+    const reason = "reason_code" in payload ? payload.reason_code : undefined;
+    return {
+      code: "cloud_paused",
+      ...(typeof detail === "string" ? { message: detail } : {}),
+      ...(reason === "debt" || reason === "unavailable" || reason === "authentication" ? { reason_code: reason } : {}),
+    };
+  }
+  return detail;
+}
+
 export async function request<T>(
   path: string,
   options: { method?: string; body?: unknown; rawBody?: Blob; responseType?: "json" | "blob"; headers?: HeadersInit; signal?: AbortSignal; publicRequest?: boolean; timeoutMs?: number } = {},
@@ -78,8 +92,7 @@ export async function request<T>(
         setCsrfToken(null);
         unauthorizedHandler?.();
       }
-      const detail = payload && typeof payload === "object" && "detail" in payload ? payload.detail : undefined;
-      throw new ApiError(response.status, errorMessage(payload, response.status), detail);
+      throw new ApiError(response.status, errorMessage(payload, response.status), errorDetail(payload, response.status));
     }
     if (response.status === 204) return undefined as T;
     if (options.responseType === "blob") return await response.blob() as T;
