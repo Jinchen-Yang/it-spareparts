@@ -9,6 +9,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agents.contracts import ResearchAdapter, ResearchError, SearchResult
 from app.agents.relevance import product_image_url, product_page
+from app.services.cloud_service import CloudPaused
 
 DISCOVERY_BUDGET_SECONDS = 60
 SKU_COPY_FIELDS = {"good_title", "good_description", "bad_title", "bad_description"}
@@ -109,6 +110,8 @@ class ResearchNodes:
                     "source_url": entry["url"],
                     "images": [url for url in images if product_image_url(url)][:20],
                 }
+            except CloudPaused:
+                raise
             except Exception as error:
                 message = (
                     str(error)
@@ -253,7 +256,7 @@ class ResearchNodes:
         return {**output, "steps": append_step(state, "score", output)}
 
 
-def build_graph(adapter: ResearchAdapter, discoverer=None):
+def build_graph(adapter: ResearchAdapter, discoverer=None, *, start_at="search"):
     nodes = ResearchNodes(adapter, discoverer)
     graph = StateGraph(ResearchState)
     order = [
@@ -267,7 +270,9 @@ def build_graph(adapter: ResearchAdapter, discoverer=None):
     ]
     for name in order:
         graph.add_node(name, getattr(nodes, name))
-    graph.add_edge(START, order[0])
+    if start_at not in order:
+        raise ValueError("Unknown research checkpoint")
+    graph.add_edge(START, start_at)
     for before, after in zip(order, order[1:]):
         graph.add_edge(before, after)
     graph.add_edge(order[-1], END)

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Checkbox, Empty, Pagination, Progress, Space, Tag, Typography } from "antd";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { ApiError, getPn, type PageResult, type Pn } from "../api";
+import { ApiError, getPn, type PageResult, type PnSuggestion } from "../api";
 import { cancelAliasMerge, createAliasMerge, getAliasMerge, listAliasMerges, previewAliasMerge, retryAliasMerge, type AliasMerge, type MergePreview } from "../api/aliases";
 import PnMergePicker from "../components/PnMergePicker";
 
@@ -31,8 +31,8 @@ export default function AliasMergePage() {
   const navigate = useNavigate();
   const jobId = params.get("job");
   const sourceId = params.get("source");
-  const [source, setSource] = useState<Pn | null>(null);
-  const [target, setTarget] = useState<Pn | null>(null);
+  const [source, setSource] = useState<PnSuggestion | null>(null);
+  const [target, setTarget] = useState<PnSuggestion | null>(null);
   const [preview, setPreview] = useState<MergePreview | null>(null);
   const [accepted, setAccepted] = useState(false);
   const [uncertain, setUncertain] = useState(false);
@@ -97,7 +97,7 @@ export default function AliasMergePage() {
     return () => { disposed = true; clearTimeout(timer); document.removeEventListener("visibilitychange", schedule); };
   }, [active, jobId, busy, loadJob, pollVersion]);
 
-  function choose(side: "source" | "target", value: Pn | null) {
+  function choose(side: "source" | "target", value: PnSuggestion | null) {
     actionRequest.current?.abort(); key.current = null; setPreview(null); setAccepted(false); setUncertain(false); setError(null); setReservedJob(null);
     (side === "source" ? setSource : setTarget)(value);
   }

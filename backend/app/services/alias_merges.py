@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import and_, delete, or_, select, text, update
 from sqlalchemy.orm import Session
 
+from app.ai_image_recovery_models import AiImageRecovery
 from app.alias_schemas import MergeCreate, MergePreview, MergeResponse
 from app.inventory_schemas import MAX_QUANTITY
 from app.models import (
@@ -30,6 +31,7 @@ from app.models import (
 from app.services.alias_guard import assert_pn_writable
 from app.services.catalog import refresh_catalog
 from app.services.cloud_images import CloudImages
+from app.services.cloud_service import CloudPaused
 from app.services.gallery import finish_change, gallery_images
 from app.services.image_names import image_filename
 from app.services.queue import enqueue_thumbnail
@@ -100,58 +102,33 @@ def _active_work(database: Session, ids) -> bool:
             database.scalar(
                 select(Image.id).where(Image.pn_id.in_(ids), Image.status == "processing").limit(1)
             ),
+            _pending_image_recovery(database, ids),
         ]
     )
 
 
-def _reclaim_unpublished_crawl(database: Session, ids, actor_id: UUID) -> int:
-    """调用方持全部 PN 锁；只回收无活跃生产者、无人接管的未发布 AI 预留。"""
-    if database.scalar(
-        select(AgentJob.id)
-        .where(AgentJob.pn_id.in_(ids), AgentJob.status.in_(["queued", "running"]))
-        .limit(1)
-    ) or database.scalar(
-        select(UploadIntent.upload_id)
-        .join(Image, Image.id == UploadIntent.image_id)
-        .where(Image.pn_id.in_(ids), UploadIntent.status == "prepared")
-        .limit(1)
-    ):
-        return 0
-    abandoned = database.scalars(
-        select(Image)
+def _pending_image_recovery(database: Session, ids) -> bool:
+    # 调用方先持 PN 锁；恢复领取也先锁 PN，因此不能在检查后抢到同一 PN。
+    # 等待/过期租约仍要保留原图，不能由合并流程判作废弃后删除。
+    return database.scalar(
+        select(AiImageRecovery.image_id)
         .where(
-            Image.pn_id.in_(ids),
-            Image.source == "crawl",
-            Image.status == "processing",
-            ~select(UploadIntent.upload_id).where(UploadIntent.image_id == Image.id).exists(),
-            ~select(UploadSession.id).where(UploadSession.consumed_image_id == Image.id).exists(),
-            ~select(AgentJob.id).where(AgentJob.image_id == Image.id).exists(),
+            AiImageRecovery.pn_id.in_(ids),
+            AiImageRecovery.status.in_(["pending", "running", "waiting_cloud"]),
         )
-        .order_by(Image.id)
-        .with_for_update()
-    ).all()
-    for image in abandoned:
-        database.add(
-            AuditLog(
-                actor_id=actor_id,
-                action="image.reclaim_unpublished_crawl",
-                entity="image",
-                entity_id=image.id,
-                detail={
-                    "pn_id": str(image.pn_id),
-                    "filename": image.filename,
-                    "file_no": image.file_no,
-                    "oss_key": image.oss_key,
-                    "sha256": image.sha256,
-                    "reason": "合并前回收已停止任务遗留的未发布 AI 预留；对象与编号保留",
-                },
-            )
+        .limit(1)
+    ) is not None
+
+
+def _assert_images_settled(database: Session, ids) -> None:
+    pending = database.scalar(
+        select(Image.id).where(Image.pn_id.in_(ids), Image.status == "processing").limit(1)
+    )
+    if pending is not None or _pending_image_recovery(database, ids):
+        raise HTTPException(
+            409,
+            "PN 还有图片处理或恢复未完成，请到商品页查看图片恢复记录，处理完成后再预览合并",
         )
-        # 不能改为软删除：尚未成功复制的目标可能不存在，人工重传须重新复制。
-        # 不删 OSS、不回退 next_image_no；迟到云复制只能落到已废弃的旧编号。
-        database.delete(image)
-    database.flush()
-    return len(abandoned)
 
 
 def _snapshot(database: Session, source: PN, target: PN) -> dict:
@@ -252,7 +229,7 @@ def preview_merge(
     source, target = _pn_pair(database, source_id, target_id, lock=True)
     for pn in (source, target):
         assert_pn_writable(database, pn)
-    reclaimed = _reclaim_unpublished_crawl(database, [source.id, target.id], actor_id)
+    _assert_images_settled(database, [source.id, target.id])
     snapshot = _snapshot(database, source, target)
     quantities = defaultdict(int)
     for side in snapshot.values():
@@ -290,9 +267,6 @@ def preview_merge(
             for item in plan
         ],
     )
-    if reclaimed:
-        # POST 预览先持久化内部预留回收；令牌对应回收后的快照。
-        database.commit()
     return result
 
 
@@ -320,7 +294,7 @@ def prepare_merge(database: Session, payload: MergeCreate, actor_id: UUID) -> Al
         return existing
     for pn in (source, target):
         assert_pn_writable(database, pn)
-    _reclaim_unpublished_crawl(database, [source.id, target.id], actor_id)
+    _assert_images_settled(database, [source.id, target.id])
     if _active_work(database, [source.id, target.id]):
         raise HTTPException(409, "PN 还有上传、图片处理、AI 或打包任务，请完成后再合并")
     snapshot = _snapshot(database, source, target)
@@ -626,6 +600,17 @@ def process_one_merge(sessions, storage: Storage, cloud: CloudImages) -> bool:
                     return True
         with sessions() as database:
             publish_merge(database, merge_id, token)
+    except CloudPaused:
+        with sessions.begin() as database:
+            merge = database.scalar(
+                select(AliasMerge).where(AliasMerge.id == merge_id).with_for_update()
+            )
+            if merge.status == "running" and merge.lease_token == token:
+                merge.status = "queued"
+                merge.error_code = "cloud_paused"
+                merge.available_at = now_utc()
+                merge.lease_token = None
+                merge.locked_until = None
     except Exception:
         # 保留清单/预留让人工重试或取消；不泄露 URL、凭据和上游正文。
         with sessions.begin() as database:

@@ -672,7 +672,20 @@ def pending_crawl(database, storage, cloud, pn):
     return claim, info, key
 
 
-def test_failed_ai_copy_reservation_is_reclaimed_before_merge_without_reusing_number(
+def assert_pending_merge_blocked(client, source, target):
+    pair = dict(source_pn_id=source["id"], target_pn_id=target["id"])
+    preview = client.post("/api/alias-merges/preview", json=pair)
+    assert preview.status_code == 409, preview.text
+    assert "图片处理或恢复未完成" in preview.json()["detail"]
+    result = client.post(
+        "/api/alias-merges",
+        json=pair | dict(version_token="0" * 64, idempotency_key=str(uuid4())),
+    )
+    assert result.status_code == 409, result.text
+    assert "图片处理或恢复未完成" in result.json()["detail"]
+
+
+def test_failed_ai_copy_reservation_is_preserved_by_preview_and_confirmation(
     login_client, postgres_database, storage, cloud
 ):
     import asyncio
@@ -680,8 +693,6 @@ def test_failed_ai_copy_reservation_is_reclaimed_before_merge_without_reusing_nu
     from app.agents.images import CloudResearchImages, WatermarkResult
     from app.agents.jobs import fail_research
     from app.models import AuditLog
-    from app.services.registration import reserve_remote_image
-
     client = login_client()
     source, target = product(client, "EMPTY-SOURCE"), product(client, "FAILED-AI-TARGET")
     claim, info, key = pending_crawl(postgres_database, storage, cloud, target)
@@ -708,33 +719,21 @@ def test_failed_ai_copy_reservation_is_reclaimed_before_merge_without_reusing_nu
         assert abandoned.status == "processing" and abandoned.file_no == 1
         assert fail_research(session, claim, "云复制响应丢失")
         assert session.get(AgentJob, claim.id).status == "failed"
-    body = payload(client, source, target)
+    assert_pending_merge_blocked(client, source, target)
     with postgres_database.sessions() as session:
-        assert session.get(Image, old_id) is None
+        assert session.get(Image, old_id).status == "processing"
         assert session.get(PN, UUID(target["id"])).next_image_no == 2
-        audit = session.scalar(
+        assert not session.scalar(
             select(AuditLog).where(
                 AuditLog.action == "image.reclaim_unpublished_crawl", AuditLog.entity_id == old_id
             )
         )
-        assert audit.detail["oss_key"] == old_key and audit.detail["sha256"] == info.sha256
+        assert session.scalar(select(func.count()).select_from(PnMergeReservation)) == 0
     assert old_key in storage.objects
-    result = client.post("/api/alias-merges", json=body)
-    assert result.status_code == 202, result.text
-    run_merge(postgres_database, storage, cloud)
-    assert client.get(f"/api/alias-merges/{result.json()['id']}").json()["status"] == "applied"
-    with postgres_database.sessions.begin() as session:
-        pn = session.scalar(select(PN).where(PN.id == UUID(target["id"])).with_for_update())
-        replacement, created = reserve_remote_image(
-            session, pn, info, actor_id=UUID(target["created_by"]), source="upload"
-        )
-        assert created and replacement.id != old_id
-        assert replacement.file_no == 2 and replacement.oss_key != old_key
-        assert replacement.status == "processing" and pn.next_image_no == 3
-    assert old_key in storage.objects
+    importer.close()
 
 
-def test_late_ai_copy_after_reclaim_cannot_publish_or_reuse_abandoned_key(
+def test_late_ai_copy_cannot_publish_and_merge_preserves_recoverable_reservation(
     login_client, postgres_database, storage, cloud
 ):
     import asyncio
@@ -747,14 +746,13 @@ def test_late_ai_copy_after_reclaim_cannot_publish_or_reuse_abandoned_key(
     source, target = product(client, "LATE-AI-SOURCE"), product(client, "LATE-AI-TARGET")
     claim, info, key = pending_crawl(postgres_database, storage, cloud, source)
     copied_keys = []
-    merge_body = []
 
     class LateCopy:
         def copy(self, source_key, target_key, *args, **kwargs):
-            # 当前调用持旧 claim；模拟另一进程已判第三次失败并在预览中回收。
+            # 旧调用失败后响应迟到；预览不得删除仍可恢复的预留。
             with postgres_database.sessions.begin() as session:
                 assert fail_research(session, claim, "第三次云调用超时")
-            merge_body.append(payload(client, source, target))
+            assert_pending_merge_blocked(client, source, target)
             cloud.copy(source_key, target_key, *args, **kwargs)
             copied_keys.append(target_key)
 
@@ -770,11 +768,13 @@ def test_late_ai_copy_after_reclaim_cannot_publish_or_reuse_abandoned_key(
             )
         )
     with postgres_database.sessions() as session:
-        assert session.scalar(select(func.count()).select_from(Image)) == 0
+        image = session.scalar(select(Image).where(Image.pn_id == UUID(source["id"])))
+        assert image.status == "processing" and image.oss_key == copied_keys[0]
         assert session.get(PN, UUID(source["id"])).next_image_no == 2
+        assert session.scalar(select(func.count()).select_from(PnMergeReservation)) == 0
     assert copied_keys[0] in storage.objects
-    response = client.post("/api/alias-merges", json=merge_body[0])
-    assert response.status_code == 202, response.text
+    assert_pending_merge_blocked(client, source, target)
+    importer.close()
 
 
 def test_failed_ai_reservation_with_manual_same_hash_takeover_is_not_reclaimed(
@@ -818,8 +818,7 @@ def test_failed_ai_reservation_with_manual_same_hash_takeover_is_not_reclaimed(
         assert intent.image_id == image_id
         intent.attempts = 3
         intent.error = "自动恢复已停止，员工仍可重试"
-    body = payload(client, source, target)
-    assert client.post("/api/alias-merges", json=body).status_code == 409
+    assert_pending_merge_blocked(client, source, target)
     with postgres_database.sessions() as session:
         assert session.get(Image, image_id).status == "processing"
         image, _, _, _ = publish_intent(session, ticket_id, cloud, storage)
@@ -832,7 +831,7 @@ def test_failed_ai_reservation_with_manual_same_hash_takeover_is_not_reclaimed(
 
 
 @pytest.mark.parametrize("reference", ["completed_intent", "consumed_ticket", "old_image_job"])
-def test_reclaim_preserves_all_historical_image_references(
+def test_merge_preserves_all_historical_processing_image_references(
     login_client, postgres_database, storage, cloud, reference
 ):
     from app.models import UploadIntent, UploadSession
@@ -868,14 +867,13 @@ def test_reclaim_preserves_all_historical_image_references(
             else:
                 ticket.consumed_image_id = image.id
         session.commit()
-    body = payload(client, source, target)
-    assert client.post("/api/alias-merges", json=body).status_code == 409
+    assert_pending_merge_blocked(client, source, target)
     with postgres_database.sessions() as session:
         assert session.get(Image, image_id).status == "processing"
 
 
 @pytest.mark.parametrize("protected", ["active_research", "manual_source"])
-def test_reclaim_does_not_ignore_live_or_non_crawl_processing_images(
+def test_merge_does_not_ignore_live_or_non_crawl_processing_images(
     login_client, postgres_database, storage, protected
 ):
     client = login_client()
@@ -887,8 +885,7 @@ def test_reclaim_does_not_ignore_live_or_non_crawl_processing_images(
             image.source = "crawl"
             session.scalar(select(AgentJob).where(AgentJob.pn_id == image.pn_id)).status = "queued"
         session.commit()
-    body = payload(client, source, target)
-    assert client.post("/api/alias-merges", json=body).status_code == 409
+    assert_pending_merge_blocked(client, source, target)
     with postgres_database.sessions() as session:
         assert session.get(Image, image_id).status == "processing"
 

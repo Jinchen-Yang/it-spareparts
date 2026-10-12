@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from app.models import PN, AgentJob, AgentRun, PnMergeReservation, now_utc
+from app.models import PN, AgentJob, AgentRun, AiImageRecovery, PnMergeReservation, now_utc
 from app.services.alias_guard import assert_pn_writable
 from app.services.catalog import (
     CATALOG_FIELDS,
@@ -17,6 +17,7 @@ from app.services.catalog import (
     refresh_search_text,
     research_context,
 )
+from app.services.cloud_service import is_paused
 
 LEASE_SECONDS = 180
 FIELDS = (*CATALOG_FIELDS, "specs")
@@ -81,11 +82,14 @@ class ResearchClaim:
     run_id: UUID
     lease_token: UUID
     attempt: int
+    resumed: bool = False
 
 
 def claim_research(
     session: Session, threshold: float, *, now=None, pn_ids=None
 ) -> ResearchClaim | None:
+    if is_paused(session):
+        return None
     now = now or now_utc()
     due = or_(
         and_(AgentJob.status == "queued", AgentJob.available_at <= now),
@@ -105,6 +109,11 @@ def claim_research(
                 PN.catalog_active.is_(True),
                 PN.id.in_(pn_ids) if pn_ids is not None else True,
                 ~PN.id.in_(select(PnMergeReservation.pn_id)),
+                ~PN.id.in_(
+                    select(AiImageRecovery.pn_id).where(
+                        AiImageRecovery.status == "running", AiImageRecovery.locked_until > now
+                    )
+                ),
             )
             .order_by(AgentJob.available_at, AgentJob.created_at, AgentJob.id)
             .with_for_update(
@@ -115,6 +124,20 @@ def claim_research(
         )
         if job is None:
             return None
+        # SELECT 的快照可能早于恢复器提交；拿到PN锁后以新语句再次核对。
+        if (
+            session.scalar(
+                select(AiImageRecovery.image_id)
+                .where(
+                    AiImageRecovery.pn_id == job.pn_id,
+                    AiImageRecovery.status == "running",
+                    AiImageRecovery.locked_until > (now or now_utc()),
+                )
+                .limit(1)
+            )
+            is not None
+        ):
+            continue
         for previous in session.scalars(
             select(AgentRun).where(
                 AgentRun.job_id == job.id,
@@ -124,7 +147,13 @@ def claim_research(
             previous.status = "expired"
             previous.error = "处理进程租约过期，本次结果不会自动写入"
             previous.finished_at = now
-        if job.attempts >= 3:
+        waiting = session.scalar(
+            select(AgentRun)
+            .where(AgentRun.job_id == job.id, AgentRun.status == "waiting_cloud")
+            .order_by(AgentRun.attempt.desc())
+            .limit(1)
+        )
+        if job.attempts >= 3 and waiting is None:
             job.status = "failed"
             job.error = "补全任务多次失败或租约过期，已停止自动重试"
             job.finished_at = now
@@ -137,12 +166,21 @@ def claim_research(
             continue
         pn = session.get(PN, job.pn_id)
         job.status = "running"
-        job.attempts += 1
+        if waiting is None:
+            job.attempts += 1
         job.lease_token = uuid4()
         job.locked_until = now + timedelta(seconds=LEASE_SECONDS)
         job.started_at = now
         job.finished_at = None
         job.error = None
+        if waiting is not None:
+            waiting.status = "running"
+            waiting.error = None
+            waiting.finished_at = None
+            session.flush()
+            return ResearchClaim(
+                job.id, pn.id, waiting.id, job.lease_token, job.attempts, resumed=True
+            )
         run = AgentRun(
             job_id=job.id,
             pn_id=pn.id,
@@ -190,6 +228,32 @@ def renew_research(session: Session, claim: ResearchClaim, *, now=None):
     if owned is None:
         return False
     owned[1].locked_until = (now or now_utc()) + timedelta(seconds=LEASE_SECONDS)
+    return True
+
+
+def defer_research(session, claim, error, *, now=None):
+    """云中断保留同一 run/attempt，释放租约；重复或迟到提交不生效。"""
+    owned = owned_research(session, claim, now=now)
+    if owned is None:
+        return False
+    _, job, run = owned
+    now = now or now_utc()
+    run.status = "waiting_cloud"
+    run.error = str(error)
+    run.finished_at = now
+    run.steps = [
+        *run.steps,
+        {
+            "node": "wait_cloud",
+            "output": {"reason_code": error.reason_code, "attempt_preserved": True},
+        },
+    ]
+    job.status = "queued"
+    job.error = str(error)
+    job.available_at = now
+    job.finished_at = None
+    job.lease_token = None
+    job.locked_until = None
     return True
 
 

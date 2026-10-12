@@ -17,6 +17,7 @@ import httpx
 from fastapi import Request
 
 from app.config import Settings
+from app.services.cloud_service import CloudGate, CloudPaused
 from app.services.image_processing import ImageValidationError, WatermarkUnavailable
 from app.services.storage import (
     ObjectConflict,
@@ -226,9 +227,45 @@ def request_signature(
 class HTTPCloudImages:
     """仅向运维配置的 HTTPS 云处理端发送小 JSON；不接受任意目标 URL。"""
 
-    def __init__(self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None):
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        sessions=None,
+    ):
         self._settings = settings
         self._transport = transport
+        self.gate = CloudGate(sessions) if sessions is not None else None
+
+    def ensure_available(self):
+        if self.gate is not None:
+            self.gate.probe_if_due(self._probe)
+            self.gate.check()
+
+    def _probe(self):
+        # 固定不存在的合法位置；只允许应用明确 not_found 证明 FC 和 OSS 已恢复。
+        try:
+            asyncio.run(
+                self._request(
+                    "inspect",
+                    {
+                        "key": "uploads/health/cloud-service-probe.png",
+                        "content_type": "image/png",
+                        "max_bytes": MAX_IMAGE_BYTES,
+                        "max_pixels": MAX_IMAGE_PIXELS,
+                    },
+                    _probe=True,
+                )
+            )
+        except ObjectNotFound:
+            return
+        raise StorageUnavailable("云服务探测未返回预期结果")
+
+    def _pause(self, reason, *, probe=False):
+        return (
+            self.gate.pause(reason) if self.gate is not None and not probe else CloudPaused(reason)
+        )
 
     def _configuration(self) -> tuple[str, str, float]:
         url = self._settings.cloud_images_url.rstrip("/")
@@ -252,8 +289,12 @@ class HTTPCloudImages:
             raise StorageNotConfigured("云端图片处理尚未配置，请联系管理员")
         return url + "/v1/process", secret, self._settings.cloud_images_timeout_seconds
 
-    async def _request(self, operation: str, arguments: dict) -> dict:
+    async def _request(self, operation: str, arguments: dict, *, _probe=False) -> dict:
+        if self.gate is not None and not _probe:
+            self.gate.check()
         url, secret, timeout = self._configuration()
+        if _probe:
+            timeout = min(timeout, 15)
         path = "/v1/bundle" if operation == "bundle" else "/v1/process"
         if operation == "bundle":
             url = url.removesuffix("/v1/process") + path
@@ -299,6 +340,10 @@ class HTTPCloudImages:
                                 if not isinstance(result, dict):
                                     raise ValueError
                             except (ValueError, RecursionError):
+                                if response.status_code in {401, 403}:
+                                    raise self._pause("authentication", probe=_probe) from None
+                                if response.status_code in {429, 500, 502, 503, 504}:
+                                    raise self._pause("unavailable", probe=_probe) from None
                                 raise StorageUnavailable("云端图片处理返回格式无效") from None
                         if response.status_code != 200:
                             error = result.get("error")
@@ -313,6 +358,30 @@ class HTTPCloudImages:
                                 else "unknown",
                                 attempt + 1,
                             )
+                        if response.status_code in {401, 403}:
+                            code = result.get("ErrorCode", result.get("Code", result.get("code")))
+                            message = result.get(
+                                "ErrorMessage", result.get("Message", result.get("message"))
+                            )
+                            debt = (
+                                response.status_code == 403
+                                and code == "AccessDenied"
+                                and isinstance(message, str)
+                                and message.strip().rstrip(".").lower() == "current user is in debt"
+                            )
+                            raise self._pause("debt" if debt else "authentication", probe=_probe)
+                        if result.get("error") in ("not_configured", "unauthorized"):
+                            raise self._pause("authentication", probe=_probe)
+                        if response.status_code in {429, 500, 502, 503, 504} and (
+                            not isinstance(result.get("error"), str)
+                            or result.get("error") not in _ERROR_CODES
+                            or (
+                                result.get("error") == "storage_unavailable"
+                                and operation
+                                not in {"discover_remote_images", "import_remote_image"}
+                            )
+                        ):
+                            raise self._pause("unavailable", probe=_probe)
                         # 仅重试云端明确尚未接纳的 busy；超时或其他错误可能已执行。
                         if (
                             response.status_code == 429
@@ -321,10 +390,12 @@ class HTTPCloudImages:
                         ):
                             await asyncio.sleep(BUSY_RETRY_DELAYS[attempt])
                             continue
+                        if response.status_code == 429 and result.get("error") == "busy":
+                            raise self._pause("unavailable", probe=_probe)
                         if response.status_code != 200:
                             error = result.get("error")
                             # 云端仅发送枚举码；不反射上游响应正文、URL 或异常。
-                            if error == "not_found":
+                            if error == "not_found" and (not _probe or response.status_code == 404):
                                 raise ObjectNotFound("上传文件尚不存在，请完成上传后再试")
                             if error == "too_large":
                                 raise ObjectTooLarge("图片文件超过允许大小")
@@ -337,7 +408,7 @@ class HTTPCloudImages:
                             raise StorageUnavailable("云端图片处理暂时不可用，请稍后重试")
                         return result
         except (httpx.HTTPError, TimeoutError, OSError):
-            raise StorageUnavailable("云端图片处理超时或暂时不可用，请稍后重试") from None
+            raise self._pause("unavailable", probe=_probe) from None
 
     def _call(self, operation: str, arguments: dict) -> dict:
         # API 在线程池调用本同步协议；用独立事件循环保证 HTTP 整体超时而非单次读取超时。
@@ -595,9 +666,11 @@ class HTTPCloudImages:
         return self._imported(result, target_key)
 
 
-def create_cloud_images(settings: Settings, storage: Storage | None = None) -> CloudImages:
+def create_cloud_images(
+    settings: Settings, storage: Storage | None = None, *, sessions=None
+) -> CloudImages:
     # storage 参数便于工厂注入，绝不据其类型自动启用本地执行。
-    return HTTPCloudImages(settings)
+    return HTTPCloudImages(settings, sessions=sessions)
 
 
 def get_cloud_images(request: Request) -> CloudImages:

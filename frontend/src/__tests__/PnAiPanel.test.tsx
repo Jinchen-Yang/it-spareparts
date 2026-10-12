@@ -18,6 +18,24 @@ const run: AgentRun = {
     { field: "good_title", value: "补全后的好件标题", confidence: 0.9, eligible: true, source_urls: [] },
   ], applied_fields: ["good_title"], skipped_fields: ["summary", "brand"], images: [{ url: "https://remote.example/track.jpg", source_url: "https://official.example/source", confidence: 0.9, eligible: false, has_foreign_watermark: true }], image_results: [{ image_id: "candidate-one", status: "candidate", source_url: "https://official.example/source" }], missing_image: true },
 };
+
+it("缺少原研究记录的图片恢复失败仍明确可见，不显示永久补全中", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => json({ latest_job: null, runs: [], threshold: 0.7, image_recoveries: [{ image_id: "old-image", status: "failed", attempts: 3, error_code: "evidence_missing", message: "无法核实原图片来源，请人工核查。", updated_at: "2026-10-12T00:00:00Z" }] })));
+  view();
+  await screen.findByText("恢复未完成");
+  expect(screen.getByText("无法核实原图片来源，请人工核查。")).toBeTruthy();
+  expect(screen.queryByText("补全中")).toBeNull();
+  expect(screen.queryByText(/后台正在核对原图/)).toBeNull();
+});
+
+it("云等待沿原尝试显示等待原因而不是假装持续补全", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (path: RequestInfo | URL) => String(path) === "/api/pn/pn-export" ? json(product) : json({ latest_job: { ...job, status: "queued", attempts: 1, error: "云图片服务欠费，已保留进度" }, runs: [{ ...run, status: "waiting_cloud", attempt: 1 }], threshold: 0.7, image_recoveries: [] })));
+  view();
+  await screen.findByText("第 1 次 · 等待云服务恢复", { exact: false });
+  expect(screen.getByText("已完成的资料和图片进度已保留，云服务恢复后继续本次任务。")).toBeTruthy();
+  expect(screen.queryByText("补全中")).toBeNull();
+  expect(screen.getByRole("button", { name: "补全资料并找图" }).hasAttribute("disabled")).toBe(true);
+});
 const history: ResearchHistory = { latest_job: job, runs: [run], threshold: 0.8 };
 beforeEach(() => {
   configure({ asyncUtilTimeout: 5_000 }); setCsrfToken("offline-csrf");

@@ -291,3 +291,30 @@ def test_retry_does_not_reset_persisted_job_deadline(postgres_database, queued):
         job = session.get(AgentJob, sample.job_id)
         assert job.status == "failed" and job.error == "bundle_timeout"
         assert session.get(BundleRequest, sample.bundle_id).archives == []
+
+
+def test_cloud_pause_keeps_bundle_snapshot_and_refunds_attempt(postgres_database, queued):
+    from app.services.cloud_service import CloudPaused
+
+    item = queued()
+    cloud = RecordedCloud()
+    original = cloud.bundle
+
+    def paused(*args, **kwargs):
+        raise CloudPaused("debt")
+
+    cloud.bundle = paused
+    assert run(postgres_database, cloud)
+    with postgres_database.sessions() as session:
+        job = session.get(AgentJob, item.job_id)
+        bundle = session.get(BundleRequest, item.bundle_id)
+        assert job.status == "queued" and job.attempts == 0 and job.lease_token is None
+        assert bundle.deadline_at is None
+        snapshot = bundle.images
+    cloud.bundle = original
+    assert run(postgres_database, cloud)
+    with postgres_database.sessions() as session:
+        job = session.get(AgentJob, item.job_id)
+        bundle = session.get(BundleRequest, item.bundle_id)
+        assert job.status == "done" and job.attempts == 1
+        assert bundle.images == snapshot and len(bundle.archives) == 1

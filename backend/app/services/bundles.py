@@ -14,8 +14,9 @@ from app.bundle_schemas import MAX_BUNDLE_BYTES, MAX_BUNDLE_IMAGES, MAX_PART_BYT
 from app.config import Settings
 from app.models import BundleRequest, now_utc
 from app.services.cloud_images import CloudImages
+from app.services.cloud_service import CloudPaused
 from app.services.image_names import image_filename
-from app.services.queue import ClaimedJob, complete_bundle, fail_job, renew_lease
+from app.services.queue import ClaimedJob, complete_bundle, defer_job, fail_job, renew_lease
 from app.services.storage import ObjectConflict, ObjectNotFound, ObjectTooLarge, StorageUnavailable
 
 logger = logging.getLogger(__name__)
@@ -182,6 +183,9 @@ def run_bundle(sessions, claim: ClaimedJob, cloud: CloudImages, settings: Settin
                 )
             with sessions.begin() as session:
                 complete_bundle(session, claim, snapshot.id, archives)
+    except CloudPaused as error:
+        with sessions.begin() as session:
+            defer_job(session, claim, error)
     except Exception as error:
         failure = _failure(error)
         if not isinstance(

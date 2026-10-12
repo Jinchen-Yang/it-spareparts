@@ -9,7 +9,8 @@ from sqlalchemy import select
 from app.agent_schemas import AgentRunResponse, RefillResponse, ResearchHistoryResponse
 from app.agents.jobs import enqueue_research
 from app.auth import AuthDep, SessionDep
-from app.models import PN, AgentJob, AgentRun, AuditLog
+from app.models import PN, AgentJob, AgentRun, AiImageRecovery, AuditLog
+from app.services.ai_image_recovery import public_recovery_status
 from app.services.gallery import lock_pn
 
 router = APIRouter(tags=["智能补全"])
@@ -63,6 +64,15 @@ def history(
         "latest_job": job,
         "runs": runs,
         "threshold": request.app.state.settings.ai_confidence_threshold,
+        "image_recoveries": [
+            public_recovery_status(row)
+            for row in database.scalars(
+                select(AiImageRecovery)
+                .where(AiImageRecovery.pn_id == pn_id)
+                .order_by(AiImageRecovery.updated_at.desc(), AiImageRecovery.image_id)
+                .limit(100)
+            )
+        ],
     }
 
 
