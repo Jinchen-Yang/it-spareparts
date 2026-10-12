@@ -15,7 +15,13 @@ from app.agents.contracts import (
     ImageProposal,
     SearchResult,
 )
-from app.agents.jobs import claim_research, defer_research, enqueue_research, record_manual_fields
+from app.agents.jobs import (
+    claim_research,
+    defer_research,
+    enqueue_research,
+    fail_research,
+    record_manual_fields,
+)
 from app.agents.worker import run_once
 from app.cloud_service_models import CloudServiceState
 from app.config import Settings
@@ -256,6 +262,119 @@ def test_same_run_resume_skips_completed_model_calls_and_preserves_human(
         pn = session.get(PN, pn_id)
         assert next(sku for sku in pn.skus if sku.grade == "good").title == "人工核实标题"
     assert adapter.search_calls == 1 and adapter.analyze_calls == 1
+
+
+def old_ordinary_jobs(database, users, at, *, count=1):
+    """批量积压早于云中断时间，复现真实队列中的恢复任务排尾问题。"""
+    with database.sessions.begin() as session:
+        pns = [
+            PN(
+                pn_norm=f"OLD-QUEUE-{index}",
+                pn_display=f"OLD-QUEUE-{index}",
+                created_by=users["admin"].id,
+                skus=[SKU(grade="good"), SKU(grade="bad")],
+            )
+            for index in range(count)
+        ]
+        session.add_all(pns)
+        session.flush()
+        jobs = [
+            AgentJob(
+                kind="research",
+                pn_id=pn.id,
+                created_at=at + timedelta(microseconds=index),
+                available_at=at + timedelta(microseconds=index),
+            )
+            for index, pn in enumerate(pns)
+        ]
+        session.add_all(jobs)
+        session.flush()
+        return [(job.id, job.pn_id) for job in jobs]
+
+
+def waiting_research(database, users, *, previous_attempts=0):
+    new_pn(database, users)
+    at = now_utc()
+    with database.sessions.begin() as session:
+        session.scalar(select(AgentJob)).attempts = previous_attempts
+        first = claim_research(session, 0.7, now=at)
+        assert defer_research(session, first, CloudPaused("unavailable"), now=at)
+    return first, at
+
+
+@pytest.mark.parametrize("previous_attempts", [0, 2])
+def test_cloud_resume_precedes_large_old_queue_and_preserves_run_attempt(
+    postgres_database, users, previous_attempts
+):
+    first, at = waiting_research(postgres_database, users, previous_attempts=previous_attempts)
+    ordinary = old_ordinary_jobs(postgres_database, users, at - timedelta(days=1), count=512)
+    with postgres_database.sessions.begin() as session:
+        resumed = claim_research(session, 0.7, now=at)
+        assert resumed.id == first.id and resumed.run_id == first.run_id
+        assert resumed.resumed and resumed.attempt == first.attempt == previous_attempts + 1
+        assert resumed.lease_token != first.lease_token
+        assert session.get(AgentJob, first.id).available_at == at
+        assert session.scalar(select(func.count()).select_from(AgentRun)) == 1
+    # 正在恢复的任务持有有效租约；剩余普通队列仍能按原时间顺序领取。
+    with postgres_database.sessions.begin() as session:
+        normal = claim_research(session, 0.7, now=at)
+        assert normal.id == ordinary[0][0] and not normal.resumed and normal.attempt == 1
+        assert session.get(AgentJob, first.id).attempts == first.attempt
+
+
+def test_cloud_resume_priority_does_not_bypass_future_available_at(postgres_database, users):
+    first, at = waiting_research(postgres_database, users)
+    ordinary = old_ordinary_jobs(postgres_database, users, at - timedelta(days=1))
+    with postgres_database.sessions.begin() as session:
+        session.get(AgentJob, first.id).available_at = at + timedelta(seconds=60)
+    with postgres_database.sessions.begin() as session:
+        assert claim_research(session, 0.7, now=at).id == ordinary[0][0]
+        assert claim_research(session, 0.7, now=at) is None
+        assert session.get(AgentRun, first.run_id).status == "waiting_cloud"
+    with postgres_database.sessions.begin() as session:
+        resumed = claim_research(session, 0.7, now=at + timedelta(seconds=60))
+        assert resumed.run_id == first.run_id and resumed.attempt == 1 and resumed.resumed
+
+
+def test_cloud_resume_priority_keeps_requested_pn_filter(postgres_database, users):
+    first, at = waiting_research(postgres_database, users)
+    ordinary = old_ordinary_jobs(postgres_database, users, at - timedelta(days=1))
+    with postgres_database.sessions.begin() as session:
+        claim = claim_research(session, 0.7, now=at, pn_ids=[ordinary[0][1]])
+        assert claim.id == ordinary[0][0]
+        assert session.get(AgentRun, first.run_id).status == "waiting_cloud"
+        assert session.get(AgentJob, first.id).attempts == 1
+
+
+def test_cloud_resume_loses_priority_after_real_business_failure(postgres_database, users):
+    first, at = waiting_research(postgres_database, users)
+    ordinary = old_ordinary_jobs(postgres_database, users, at - timedelta(days=1))
+    with postgres_database.sessions.begin() as session:
+        resumed = claim_research(session, 0.7, now=at)
+        fail_research(session, resumed, "合成来源校验失败", now=at)
+    with postgres_database.sessions.begin() as session:
+        claim = claim_research(session, 0.7, now=at + timedelta(seconds=10))
+        assert claim.id == ordinary[0][0] and not claim.resumed
+        assert session.get(AgentRun, first.run_id).status == "failed"
+        assert session.get(AgentJob, first.id).attempts == 1
+
+
+def test_two_claimers_resume_waiting_job_once_and_keep_ordinary_progress(postgres_database, users):
+    first, at = waiting_research(postgres_database, users)
+    ordinary = old_ordinary_jobs(postgres_database, users, at - timedelta(days=1))
+
+    def claim_one():
+        with postgres_database.sessions.begin() as session:
+            return claim_research(session, 0.7, now=at)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = list(pool.map(lambda _: claim_one(), range(2)))
+    assert {claim.id for claim in claims} == {first.id, ordinary[0][0]}
+    resumed = next(claim for claim in claims if claim.id == first.id)
+    assert resumed.run_id == first.run_id and resumed.attempt == 1 and resumed.resumed
+    with postgres_database.sessions() as session:
+        assert session.scalar(select(func.count()).select_from(AgentRun)) == 2
+        assert session.get(AgentJob, first.id).attempts == 1
 
 
 def test_expired_claim_parks_without_spending_another_attempt(postgres_database, users):
