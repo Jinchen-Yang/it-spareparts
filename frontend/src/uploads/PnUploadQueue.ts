@@ -219,7 +219,10 @@ export class PnUploadQueue {
   /** 直传登记成功但缩略图仍在处理时，由队列自身限时回读，不依赖员工停留在商品列表页。 */
   private scheduleThumbnailPoll(pnId: string) {
     if (!this.options.fetchPnImages) return;
-    this.boundedPoll(`pn:${pnId}`, async (signal) => {
+    const key = `pn:${pnId}`;
+    const active = this.thumbnailPolls.get(key);
+    if (active) { active.rounds = 0; return; } // 同 PN 后续上传续期在途轮询，避免只继承剩余轮数。
+    this.boundedPoll(key, async (signal) => {
       const images = await this.options.fetchPnImages!(pnId, signal);
       this.refreshImages(pnId, images);
       return [...this.records.values()].some((item) => item.pn?.id === pnId && item.image?.thumbnail_status === "pending");
@@ -227,9 +230,9 @@ export class PnUploadQueue {
   }
   /** 共享收件箱收妥但缩略图未生成时按收据限时回读，手机路径的队列条目也能自动补齐预览。 */
   private scheduleInboxThumbnailPoll(inboxId: string) {
-    if (!this.options.readInbox) return;
+    const readInbox = this.options.readInbox || getInbox;
     this.boundedPoll(`inbox:${inboxId}`, async (signal) => {
-      const receipt = await (this.options.readInbox!)(inboxId, signal);
+      const receipt = await readInbox(inboxId, signal);
       let stillWaiting = false;
       for (const item of this.records.values()) {
         if (item.inboxId !== inboxId || !item.inbox) continue;
