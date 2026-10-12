@@ -181,7 +181,7 @@ def verify_instance(args, project):
 
 
 def verify_source_connection(args, base_id, source_id):
-    # 官方 GET 会将 host/user/database/port 一并遮罩为 null。
+    # 官方 GET 可能遮罩整个 config；实际类型和连接均在元库验证。
     # 在已核对的专用元库内只比较布尔条件，不读取或打印口令。
     sql = (
         "SELECT count(*) FROM nc_sources_v2 s "
@@ -192,10 +192,15 @@ def verify_source_connection(args, base_id, source_id):
         + literal(base_id)
         + " AND NOT coalesce(s.is_encrypted,false) AND NOT coalesce(i.is_encrypted,false)"
         + " AND NOT coalesce(s.is_meta,false) AND NOT coalesce(s.is_local,false)"
+        + " AND s.type='pg' AND i.config::jsonb->>'client'='pg'"
         + " AND i.config::jsonb#>>'{connection,host}'='nocodb-db'"
         + " AND i.config::jsonb#>>'{connection,port}'='5432'"
-        + " AND i.config::jsonb#>>'{connection,database}'='shop_nocodb_projection'"
-        + " AND i.config::jsonb#>>'{connection,user}'='projection_editor';"
+        + " AND (CASE WHEN (s.config::jsonb#>'{connection}') ? 'database'"
+        + " THEN s.config::jsonb#>>'{connection,database}'"
+        + " ELSE i.config::jsonb#>>'{connection,database}' END)='shop_nocodb_projection'"
+        + " AND i.config::jsonb#>>'{connection,user}'='projection_editor'"
+        + " AND (CASE WHEN s.config::jsonb ? 'searchPath' THEN s.config::jsonb->'searchPath'"
+        + " ELSE i.config::jsonb->'searchPath' END)='[\"shop_projection\"]'::jsonb;"
     )
     result = subprocess.run(
         [
@@ -220,6 +225,21 @@ def verify_source_connection(args, base_id, source_id):
     )
     if result.returncode or result.stdout.strip() != b"1":
         raise RuntimeError("现有数据源实际连接与独立投影不一致或无法验证")
+
+
+def validate_source_type(source):
+    config = source.get("config")
+    if config is not None and not isinstance(config, dict):
+        raise RuntimeError("已有数据源类型与独立投影不一致")
+    config = config or {}
+    if (
+        source.get("type") not in (None, "pg")
+        or config.get("client") not in (None, "pg")
+        or ("searchPath" in config and config["searchPath"] != ["shop_projection"])
+        or source.get("is_meta")
+        or source.get("is_local")
+    ):
+        raise RuntimeError("已有数据源类型与独立投影不一致")
 
 
 def configure_display_metadata(api, base_id, details, labels, manifest, args, project):
@@ -380,14 +400,7 @@ def main():
         raise RuntimeError("现有工作区的数据源不匹配，停止以免修改其他连接")
     source_id = sources[0]["id"]
     actual_source = api.request("GET", f"/api/v2/meta/bases/{base_id}/sources/{source_id}")
-    config = actual_source.get("config") or {}
-    if (
-        config.get("client") != "pg"
-        or config.get("searchPath") != ["shop_projection"]
-        or actual_source.get("is_meta")
-        or actual_source.get("is_local")
-    ):
-        raise RuntimeError("已有数据源类型与独立投影不一致")
+    validate_source_type(actual_source)
     verify_source_connection(args, base_id, source_id)
     try:
         api.request(

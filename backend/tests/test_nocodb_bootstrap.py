@@ -130,8 +130,9 @@ def test_untrusted_excel_label_cannot_terminate_metadata_sql_block(monkeypatch):
     assert calls[-1][0][0] == ["docker", "start", "app"]
 
 
+@pytest.mark.parametrize("masked", [False, True])
 def test_metadata_sync_failure_restores_schema_readonly_and_does_not_write_receipt(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, masked
 ):
     env = tmp_path / "env"
     env.write_text("NOCODB_ADMIN_EMAIL=test@example.invalid\nNOCODB_ADMIN_PASSWORD=test-only\n")
@@ -148,6 +149,8 @@ def test_metadata_sync_failure_restores_schema_readonly_and_does_not_write_recei
             if path.endswith("/sources"):
                 return {"list": [{"id": "source", "alias": "Shop 独立表格投影"}]}
             if method == "GET":
+                if masked:
+                    return {"type": "pg", "config": {}, "is_meta": None, "is_local": False}
                 return {
                     "config": {
                         "client": "pg",
@@ -183,3 +186,49 @@ def test_metadata_sync_failure_restores_schema_readonly_and_does_not_write_recei
         bootstrap.main()
     assert calls[-1][2] == {"is_schema_readonly": True, "is_data_readonly": False}
     assert not receipt.exists()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"type": "pg", "config": {}},
+        {"type": "pg", "config": None},
+        {"type": "pg", "config": {"client": "pg", "searchPath": ["shop_projection"]}},
+    ],
+)
+def test_masked_source_can_continue_to_actual_connection_verification(source):
+    bootstrap.validate_source_type(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"type": "mysql", "config": {}},
+        {"type": "pg", "config": {"client": "mysql"}},
+        {"type": "pg", "config": {"searchPath": ["public"]}},
+        {"type": "pg", "config": {}, "is_local": True},
+        {"type": "pg", "config": {}, "is_meta": True},
+        {"type": "pg", "config": "invalid"},
+    ],
+)
+def test_unexpected_source_type_or_internal_database_is_refused(source):
+    with pytest.raises(RuntimeError, match="类型与独立投影不一致"):
+        bootstrap.validate_source_type(source)
+
+
+@pytest.mark.parametrize("returncode,stdout", [(0, b"0"), (1, b"")])
+def test_actual_connection_failure_is_closed_without_printing_raw_error(
+    monkeypatch, returncode, stdout
+):
+    monkeypatch.setattr(
+        bootstrap.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(
+            returncode=returncode, stdout=stdout, stderr=b"synthetic-private-connection"
+        ),
+    )
+    with pytest.raises(RuntimeError, match="独立投影不一致或无法验证") as error:
+        bootstrap.verify_source_connection(
+            SimpleNamespace(metadata_container="db"), "base", "source"
+        )
+    assert "synthetic-private-connection" not in str(error.value)
