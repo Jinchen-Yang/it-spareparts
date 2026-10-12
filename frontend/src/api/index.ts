@@ -44,7 +44,7 @@ export const listPn = endpoint(
 );
 
 export const getPn = endpoint(
-  { method: "GET", path: "/api/pn/{id}", summary: "读取 PN 详情、图库、候选图与好坏件描述", pages: ["PN 详情", "手机拍照建档", "手机商品", "手机原图", "PN 别名合并"], response: "Pn，含 display_summary、两个 SKU、images、candidates、main_image、gallery_revision", notes: "display_summary 仅用于展示；编辑仍读取原始 summary。图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。" },
+  { method: "GET", path: "/api/pn/{id}", summary: "读取 PN 详情、图库、候选图与好坏件描述", pages: ["PN 详情", "手机拍照建档", "手机商品", "手机原图", "PN 别名合并", "全局上传队列"], response: "Pn，含 display_summary、两个 SKU、images、candidates、main_image、gallery_revision", notes: "display_summary 仅用于展示；编辑仍读取原始 summary。图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。全局上传队列在登记完成后限时回读缩略图元数据。" },
   (id: string, signal?: AbortSignal) => request<Pn>(`/api/pn/${encodeURIComponent(id)}`, { signal }),
 );
 

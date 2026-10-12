@@ -285,7 +285,16 @@ def test_production_preflight_and_isolation():
         assert service["container_name"] == f"it-shop-next-{name}"
         if name != "frontend":
             assert not service.get("ports")
-    assert all(not network.get("external") for network in compose["networks"].values())
+            # 除前端反代协作表需要外，其余服务不得接入 NocoDB 网络。
+            assert service.get("networks") == ["private"]
+    # 协作表上线后仅允许 NocoDB 前端网络作为外部依赖（/nc 反代按容器名解析 nocodb）；
+    # 其余网络仍不得外连，防止误接既有入口或宿主机网络。
+    external_networks = {name for name, network in compose["networks"].items() if network.get("external")}
+    assert external_networks == {"nocodb-frontend"}
+    assert "nocodb-frontend" in compose["services"]["frontend"]["networks"]
+    # 两栈网络名表达式必须一致，否则 frontend 解析不到 nocodb；单侧改名时该断言失败。
+    nocodb_compose = yaml.safe_load((ROOT / "deploy/nocodb/compose.yml").read_text())
+    assert nocodb_compose["networks"]["frontend"]["name"] == compose["networks"]["nocodb-frontend"]["name"]
     assert compose["services"]["migrate"]["profiles"] == ["migration"]
     assert "alembic" not in str(compose["services"]["backend"]["command"])
     assert "cloud" not in " ".join(compose["services"])
