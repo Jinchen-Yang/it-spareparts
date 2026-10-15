@@ -1,5 +1,6 @@
 """资料完整度实时派生；图片失败、任务完成状态都不能代替字段核对。"""
 
+import json
 import re
 from copy import deepcopy
 from decimal import Decimal
@@ -140,7 +141,12 @@ def completeness_conditions():
             )
         )
     )
-    conflict = or_(conflict, PN.itsp_snapshot["needs_review"].as_boolean().is_(True))
+    review = PN.itsp_snapshot["needs_review"]
+    # 与Python bool(JSON值)一致；字符串"false"也是真值，不能强转SQL boolean。
+    false_values = [
+        cast(literal(value), JSONB) for value in ("null", "false", "0", '""', "[]", "{}")
+    ]
+    conflict = or_(conflict, func.coalesce(review.not_in(false_values), False))
     return or_(*missing), conflict
 
 
@@ -161,7 +167,7 @@ def present(value):
 def value_text(value):
     def decimal_text(number):
         # 与JSONB数值的固定十进制文本一致，避免1e-06等科学记数改变校验结果。
-        if isinstance(number, (int, float)) and not isinstance(number, bool):
+        if isinstance(number, (int, float, Decimal)) and not isinstance(number, bool):
             return format(Decimal(str(number)), "f")
         return str(number)
 
@@ -234,7 +240,9 @@ def completeness(pn):
     for name, label in LABELS.items():
         if not present(values.get(name)):
             add(name, label)
-    specs = {key(name): (name, value) for name, value in (pn.specs or {}).items()}
+    raw_specs = getattr(pn, "specs_validation_text", None)
+    specs_values = json.loads(raw_specs, parse_float=Decimal) if raw_specs else pn.specs or {}
+    specs = {key(name): (name, value) for name, value in specs_values.items()}
     for label, aliases in RULES.get(rule, []):
         candidates = [specs[key(name)] for name in aliases if key(name) in specs]
         if not any(valid_parameter(label, value) for _, value in candidates):

@@ -7,6 +7,7 @@ import { focusManager } from "@tanstack/react-query";
 import CatalogTasksPage from "../pages/CatalogTasksPage";
 import ProductDetailPage from "../pages/ProductDetailPage";
 import { onUnauthorized, setCsrfToken, type Pn } from "../api";
+import { listCatalogTasks } from "../api/catalogTasks";
 
 vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ user: { id: "staff", display_name: "员工甲" } }) }));
 const aiPanel = vi.hoisted(() => ({ update: undefined as undefined | ((pn: Pn) => boolean) }));
@@ -58,6 +59,26 @@ it("共享缺项独立展示，并使用所见负责人版本认领，409保留�
   await screen.findByText("负责人已变更，请刷新待办后重新核对");
   expect(submitted).toEqual({ expected_revision: 0, assignee_id: "staff" });
   expect(screen.getByText("核数")).toBeTruthy();
+});
+
+it("资料待办客户端翻页保留服务端库存和销售记录排序，不按PN重新排列", async () => {
+  const firstPage = ["Z-STOCK", "B-SALES"];
+  const secondPage = ["Y-ZERO", "A-UNKNOWN"];
+  const reads: number[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+    const params = new URL(String(url), "https://test.example").searchParams;
+    expect(params.get("page_size")).toBe("2");
+    expect(params.get("q")).toBe("QUERY");
+    const page = Number(params.get("page"));
+    reads.push(page);
+    return json({ items: (page === 2 ? secondPage : firstPage).map((name) => ({ ...task, pn_id: name, pn_display: name })), total: 4, page, page_size: 2 });
+  }));
+  for (const [index, names] of [firstPage, secondPage].entries()) {
+    const result = await listCatalogTasks({ q: "QUERY", page: index + 1, page_size: 2 });
+    expect(result.items.map((item) => item.pn_display)).toEqual(names);
+    expect({ total: result.total, page: result.page, page_size: result.page_size }).toEqual({ total: 4, page: index + 1, page_size: 2 });
+  }
+  expect(reads).toEqual([1, 2]);
 });
 
 it("IME期间不查询，迟到的旧待办响应不覆盖新搜索", async () => {

@@ -28,7 +28,7 @@
 | POST | `/api/inbox/{id}/confirm` | 人工确认共享照片归入已有或新建 PN | {expected_revision,idempotency_key,pn_id? \| new_pn?,is_defect?} | InboxItem，202 | 目标二选一；未知结果重试相同键与目标。接收后后台登记，不能把 assigning 当成已归档。新 PN 冲突需人工选择已有商品。 | 共享图片收件箱、手机拍照建档、批量上传 |
 | POST | `/api/inbox/{id}/retry` | 重试共享图片后台失败步骤 | {expected_revision} | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
 | DELETE | `/api/inbox/{id}` | 有审计地移除尚未归类的共享图片 | query: expected_revision | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
-| GET | `/api/catalog-tasks` | 按PN查看资料缺项和负责人 | q,status=incomplete\|complete\|all,assignee=me\|unassigned\|UUID,reason=missing\|conflict,page,page_size | PageResult&lt;CatalogTask&gt; | 数据库先按完整度、缺项、冲突和负责人筛选，再按好坏库存合计降序、PN唯一键分页，计数和页面共用读取快照；主数据库销售记录数尚未发布，暂未参与排序；完整度独立于AI任务与图片状态，不返回工作簿个人业务字段。 | 资料待办 |
+| GET | `/api/catalog-tasks` | 按PN查看资料缺项和负责人 | q,status=incomplete\|complete\|all,assignee=me\|unassigned\|UUID,reason=missing\|conflict,page,page_size | PageResult&lt;CatalogTask&gt; | 数据库先筛选，再按好坏库存合计降序、销售记录数降序（NULL最后）、PN.id升序分页；搜索只筛选，精确匹配不越过裁定排序。计数和当前页共用REPEATABLE READ快照，多次翻页不固定为同一快照。销售记录数只消费主数据库v1 /snapshots可信聚合值，旧版缺字段保持NULL；仅用于排序，不返回计数或销售明细。完整度独立于AI任务与图片状态，不返回工作簿个人业务字段。 | 资料待办 |
 | GET | `/api/catalog-tasks/assignees` | 读取可分派资料的员工 | — | { items: CatalogAssignee[] } | 所有员工可读，仅有效员工id和显示名。 | 资料待办 |
 | POST | `/api/pn/{id}/catalog-assignment` | 认领、分派或释放PN资料待办 | { expected_revision, assignee_id: UUID\|null } | { pn_id, assignee_id, revision } | 负责人版本不一致返回409，审计操作者和前后负责人。 | 资料待办 |
 | GET | `/api/pn/{id}/catalog-audit` | 查看逐字段人工修改记录 | — | PageResult&lt;CatalogAudit&gt; | 包含操作者、前后值与资料版本，AI原始来源记录另行保留。 | PN 详情、资料待办 |

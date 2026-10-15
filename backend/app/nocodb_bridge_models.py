@@ -58,6 +58,9 @@ class NocoProjectionDirty(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("clock_timestamp()")
     )
+    failure_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_error_code: Mapped[str | None] = mapped_column(String(64))
+    last_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class NocoProjectionDeadLetter(Base):
@@ -69,6 +72,7 @@ class NocoProjectionDeadLetter(Base):
     kind: Mapped[str] = mapped_column(String(8))
     entity_id: Mapped[UUID] = mapped_column()
     error_code: Mapped[str] = mapped_column(String(64))
+    failure_count: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     failed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("clock_timestamp()")
     )

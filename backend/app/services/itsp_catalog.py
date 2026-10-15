@@ -2,7 +2,7 @@
 
 import argparse
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import httpx
@@ -97,21 +97,29 @@ class ItspCatalog:
                 if status in {"exact", "alias", "merged", "ambiguous", "not_found", "mismatch"}
                 else "ambiguous",
                 "fields": {},
+                "sales_record_count": None,
+                "sales_record_count_as_of": None,
             }
             if status == "exact":
                 accepted[key] = part_id
         if accepted:
             raw = self._query("snapshots", {"partIds": sorted(set(accepted.values()))})
+            if any(type(item.get("requestedPartId")) is not int for item in raw):
+                raise CatalogUnavailable("上游商品快照返回身份无效")
             snapshots = {item.get("requestedPartId"): item for item in raw}
-            if len(snapshots) != len(set(accepted.values())) or set(snapshots) != set(
-                accepted.values()
+            if (
+                len(raw) != len(snapshots)
+                or len(snapshots) != len(set(accepted.values()))
+                or set(snapshots) != set(accepted.values())
             ):
                 raise CatalogUnavailable("上游商品快照返回项目不完整")
             for key, part_id in accepted.items():
                 snapshot = snapshots[part_id]
-                if snapshot.get("partId") != part_id or normalize_pn(
-                    snapshot.get("pnStd")
-                ) != normalize_pn(items[key]):
+                if (
+                    type(snapshot.get("partId")) is not int
+                    or snapshot.get("partId") != part_id
+                    or normalize_pn(snapshot.get("pnStd")) != normalize_pn(items[key])
+                ):
                     results[key]["status"] = "mismatch"
                 elif snapshot.get("status") != "active" or snapshot.get("isExcluded"):
                     results[key]["status"] = "inactive"
@@ -125,6 +133,23 @@ class ItspCatalog:
 
 
 def map_snapshot(snapshot: dict) -> dict:
+    # 只消费主数据库给出的历史销售行聚合；不从价格记录或数量推断。
+    count = snapshot.get("salesRecordCount")
+    if type(count) is not int or count < 0:
+        count = None
+    as_of = snapshot.get("salesRecordCountAsOf")
+    if as_of is None:
+        # 有值计数必须带可信的UTC聚合时点；旧版缺字段不代表零销售。
+        count = None
+    else:
+        try:
+            stamp = datetime.fromisoformat(as_of)
+            if stamp.tzinfo is None or stamp.utcoffset() != timedelta(0):
+                raise ValueError
+            as_of = stamp.astimezone(UTC).isoformat().replace("+00:00", "Z")
+        except (TypeError, ValueError, OverflowError):
+            # 提供了无效时间的聚合不能作为可信排序依据；不影响其他商品字段。
+            count, as_of = None, None
     mapping = {
         "description": "summary",
         "brand": "brand",
@@ -200,6 +225,10 @@ def map_snapshot(snapshot: dict) -> dict:
         "pn": snapshot["pnStd"],
         "upstream_updated_at": snapshot.get("updatedAt"),
         "needs_review": bool(snapshot.get("needsReview")),
+        "sales_record_count": count,
+        "sales_record_count_as_of": as_of,
+        "sales_record_count_part_id": snapshot["partId"],
+        "sales_record_count_pn_norm": normalize_pn(snapshot["pnStd"]),
         "fields": fields,
         "spec_details": details,
     }
@@ -269,6 +298,10 @@ def sync_catalog(
             if error:
                 pn.itsp_snapshot = {
                     **pn.itsp_snapshot,
+                    # resolve 后 snapshots 失败时身份可能已变化。旧商品资料继续
+                    # 可读，但无法证明归属的销售聚合必须清空，不能沿用或猜零。
+                    "sales_record_count": None,
+                    "sales_record_count_as_of": None,
                     "error": error,
                     "attempted_at": now.isoformat(),
                     "fetch_started_at": now.isoformat(),

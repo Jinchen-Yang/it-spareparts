@@ -31,11 +31,17 @@ def _unicode_ranges(predicate, start=0):
 
 
 def upgrade():
+    # 本revision尚未上线；统一修订，锁争用时回滚整个迁移，不无限等待生产写事务。
+    op.execute("SET LOCAL lock_timeout='3s'")
+    op.execute('CREATE INDEX ix_pn_norm_c_id ON pn (pn_norm COLLATE "C", id)')
     op.create_table(
         "nocodb_projection_dirty",
         sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
         sa.Column("kind", sa.String(8), nullable=False),
         sa.Column("entity_id", sa.Uuid(), nullable=False),
+        sa.Column("failure_count", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("last_error_code", sa.String(64)),
+        sa.Column("last_failed_at", sa.DateTime(timezone=True)),
         sa.Column(
             "updated_at",
             sa.DateTime(timezone=True),
@@ -53,6 +59,7 @@ def upgrade():
         sa.Column("kind", sa.String(8), nullable=False),
         sa.Column("entity_id", sa.Uuid(), nullable=False),
         sa.Column("error_code", sa.String(64), nullable=False),
+        sa.Column("failure_count", sa.Integer(), nullable=False, server_default="1"),
         sa.Column(
             "failed_at",
             sa.DateTime(timezone=True),
@@ -205,6 +212,16 @@ def upgrade():
 
 
 def downgrade():
+    op.execute("SET LOCAL lock_timeout='3s'")
+    # 有业务事务即拒绝降级，避免逐表等待与业务的不同写表顺序形成死锁。
+    # 获锁后阻止检查空队列与DROP之间再追加事件；拒绝时整个迁移回滚。
+    op.execute(
+        "LOCK TABLE pn, sku, image, import_row, import_batch, nocodb_row_state "
+        "IN SHARE ROW EXCLUSIVE MODE NOWAIT"
+    )
+    op.execute(
+        "LOCK TABLE nocodb_projection_dirty, nocodb_projection_dead_letter IN ACCESS EXCLUSIVE MODE"
+    )
     # 队列可由快照重建，但不能静默丢弃尚未投影的核心业务修改。
     connection = op.get_bind()
     if connection.scalar(sa.text("SELECT EXISTS(SELECT 1 FROM nocodb_projection_dirty)")):
@@ -225,3 +242,4 @@ def downgrade():
     op.execute("DROP FUNCTION catalog_space(text)")
     op.drop_table("nocodb_projection_dirty")
     op.drop_table("nocodb_projection_dead_letter")
+    op.drop_index("ix_pn_norm_c_id", table_name="pn")

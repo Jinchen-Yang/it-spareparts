@@ -14,10 +14,11 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    cast,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from app.db import Base
 
@@ -61,6 +62,8 @@ class PN(Base):
             postgresql_where=text("catalog_active AND merged_into_id IS NULL"),
         ),
         Index("ix_pn_ordered_pns", "ordered_pns", postgresql_using="gin"),
+        # PG反射只返回列名、不反射索引collation；0021显式建C索引，迁移测试查pg_indexes。
+        Index("ix_pn_norm_c_id", "pn_norm", "id"),
         CheckConstraint("source IN ('self', 'itsp')", name="source"),
         CheckConstraint(
             "fill_status IN ('pending','ai_filled','confirmed','needs_review')", name="fill_status"
@@ -80,6 +83,9 @@ class PN(Base):
     category_minor: Mapped[str] = mapped_column(String(100), default="")
     brand: Mapped[str] = mapped_column(String(100), default="")
     specs: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # JSONB读取为float会舍入长小数/极小正数；完整度用原十进制文本，不改业务JSON。
+    # ORM只读表达式，无新增列。修改specs后随flush过期，重新读取持久值。
+    specs_validation_text: Mapped[str] = column_property(cast(specs, Text))
     summary: Mapped[str] = mapped_column(Text, default="")
     manufacturer: Mapped[str] = mapped_column(String(100), default="", server_default="")
     catalog_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

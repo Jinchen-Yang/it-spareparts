@@ -7,7 +7,6 @@ from uuid import uuid4
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import event, func, select, text, update
-from sqlalchemy.exc import OperationalError
 from test_collaboration import imported
 from test_nocodb_bridge import draft, get_row, setup
 from test_nocodb_bridge import projection as projection
@@ -203,12 +202,14 @@ def test_projection_lock_timeout_keeps_event_for_retry(
         blocker.execute(select(stock).with_for_update()).all()
         event.listen(projection[0], "begin", set_timeout)
         try:
-            with pytest.raises(OperationalError):
-                refresh_projection(postgres_database.sessions, projection[0], schema=projection[1])
+            assert refresh_projection(
+                postgres_database.sessions, projection[0], schema=projection[1]
+            )
         finally:
             event.remove(projection[0], "begin", set_timeout)
     with postgres_database.sessions() as session:
         assert session.scalar(select(func.count()).select_from(NocoProjectionDirty)) == 1
+        assert session.scalar(select(NocoProjectionDirty.failure_count)) == 1
         assert session.scalar(select(func.count()).select_from(NocoProjectionDeadLetter)) == 0
     assert drain(postgres_database, projection) == 1
     with projection[0].connect() as connection:
@@ -290,6 +291,13 @@ def test_poison_projection_event_is_dead_lettered_and_next_entity_runs(
             update(SKU).where(SKU.pn_id == second, SKU.grade == "good").values(qty_on_hand=7)
         )
     assert refresh_projection(postgres_database.sessions, projection[0], schema=projection[1]) == 2
+    for attempt in (1, 2):
+        with postgres_database.sessions() as session:
+            assert session.scalar(select(NocoProjectionDirty.failure_count)) == attempt
+            assert session.scalar(select(func.count()).select_from(NocoProjectionDeadLetter)) == 0
+        assert (
+            refresh_projection(postgres_database.sessions, projection[0], schema=projection[1]) == 1
+        )
     with projection[0].connect() as connection:
         values = dict(connection.execute(select(stock.c.pn, stock.c.shop_good_qty)).all())
     assert values == {"A": 1, "B": 7}

@@ -5,6 +5,7 @@ import json
 import logging
 import signal
 from threading import Event
+from time import monotonic
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -12,10 +13,28 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import get_settings
 from app.db import Database
-from app.services.nocodb_bridge import bootstrap, refresh_projection, republish_projection, sync_one
+from app.services.nocodb_bridge import (
+    bootstrap,
+    projection_status,
+    refresh_projection,
+    republish_projection,
+    sync_one,
+)
 from app.services.nocodb_projection import grant_mapped_editor, projection_engine
 
 logger = logging.getLogger(__name__)
+
+
+def _warn_projection_backlog(sessions):
+    status = projection_status(sessions)
+    if status["pending_count"] >= 1000 or status["oldest_pending_seconds"] >= 300:
+        logger.warning(
+            "库存投影积压告警：pending_count=%s oldest_pending_seconds=%s",
+            status["pending_count"],
+            status["oldest_pending_seconds"],
+        )
+    if status["dead_letter_count"]:
+        logger.warning("库存投影死信告警：dead_letter_count=%s", status["dead_letter_count"])
 
 
 def main():
@@ -25,6 +44,7 @@ def main():
         "--bootstrap", type=UUID, help="显式为该原工作簿初始化/补缺投影，不覆盖草稿"
     )
     action.add_argument("--once", action="store_true", help="同步至多一行并刷新库存投影")
+    action.add_argument("--status", action="store_true", help="只读取核心库的积压、滞后与死信数量")
     action.add_argument(
         "--republish",
         action="store_true",
@@ -38,12 +58,22 @@ def main():
     if not 1 <= args.batch_size <= 1000:
         parser.error("batch-size必须在1至1000之间")
     settings = get_settings()
-    if not settings.nocodb_projection_database_url.get_secret_value() or (
-        args.grant_editor is None and not settings.nocodb_bridge_actor_id
+    if not args.status and (
+        not settings.nocodb_projection_database_url.get_secret_value()
+        or (args.grant_editor is None and not settings.nocodb_bridge_actor_id)
     ):
         parser.error("必须配置独立投影 owner DSN 和自动同步服务账号")
     logging.basicConfig(level=settings.log_level)
     database = Database(settings)
+    if args.status:
+        try:
+            print(json.dumps(projection_status(database.sessions), ensure_ascii=False))
+        except SQLAlchemyError:
+            logger.error("库存投影状态暂不可用，请核对核心数据库连接和迁移版本")
+            raise SystemExit(1) from None
+        finally:
+            database.dispose()
+        return
     projection = projection_engine(
         settings.nocodb_projection_database_url.get_secret_value(),
         settings.database_url.get_secret_value(),
@@ -78,7 +108,14 @@ def main():
             )
             print(json.dumps({"sheets": result}, ensure_ascii=False))
             return
+        next_status_at = 0
         while not stopping.is_set():
+            if monotonic() >= next_status_at:
+                try:
+                    _warn_projection_backlog(database.sessions)
+                except Exception as error:
+                    logger.warning("库存投影状态检查暂缓，异常类别=%s", type(error).__name__)
+                next_status_at = monotonic() + 60
             projected = 0
             try:
                 projected = refresh_projection(
