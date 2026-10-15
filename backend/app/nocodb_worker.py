@@ -4,7 +4,6 @@ import argparse
 import json
 import logging
 import signal
-import time
 from threading import Event
 from uuid import UUID
 
@@ -60,15 +59,15 @@ def main():
             )
             print(json.dumps({"sheets": result}, ensure_ascii=False))
             return
-        last_refresh = 0
         while not stopping.is_set():
             try:
-                if time.monotonic() - last_refresh >= 30:
-                    refresh_projection(database.sessions, projection, shop_origin=shop_origin)
-                    last_refresh = time.monotonic()
+                projected = refresh_projection(
+                    database.sessions, projection, shop_origin=shop_origin
+                )
                 worked = sync_one(
                     database.sessions, projection, settings.nocodb_bridge_actor_id, settle_seconds=2
                 )
+                worked = worked or bool(projected)
             except SQLAlchemyError:
                 # 只记录固定分类；SQL参数可能包含原始人员/合同，不记录异常正文。
                 logger.warning("表格同步暂时无法访问数据库；当前草稿及已同步库存保留")

@@ -4,9 +4,11 @@ import re
 from copy import deepcopy
 
 from fastapi import HTTPException
+from sqlalchemy import and_, case, cast, exists, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import JSONB, distinct_on
 
 from app.catalog_task_models import CatalogFieldAudit, CatalogTask
-from app.models import User, now_utc
+from app.models import PN, SKU, User, now_utc
 from app.services.catalog import flatten
 
 LABELS = {
@@ -35,6 +37,88 @@ RULES = {
     ],
 }
 UNKNOWN = {"", "-", "--", "未知", "待填", "待确认", "unknown", "n/a", "null", "none"}
+
+
+def completeness_conditions():
+    """SQL 筛选与逐项显示共用规则；只对最终页计算完整中文缺项。
+
+    JSON 的 present 由迁移中纯函数处理，保留嵌套 value、布尔值和人工空值语义。
+    本函数返回缺项/冲突谓词，调用者在 COUNT、分页和导出前使用。
+    """
+
+    def present_text(value):
+        return func.catalog_value_present(func.to_jsonb(value))
+
+    missing = [~present_text(getattr(PN, name)) for name in ("brand", "category_major", "summary")]
+    for grade in ("good", "bad"):
+        missing.append(
+            ~exists(
+                select(SKU.id).where(
+                    SKU.pn_id == PN.id,
+                    SKU.grade == grade,
+                    present_text(SKU.title),
+                    present_text(SKU.description),
+                )
+            )
+        )
+    category = PN.category_major + literal(" ") + PN.category_minor
+    rule = case(
+        (category.op("~*")(r"处理器|\m(CPU|processor|processors)\M"), "cpu"),
+        (category.op("~*")(r"内存|\m(memory|RAM|DIMM)\M"), "memory"),
+        (category.op("~*")(r"硬盘|固态|\m(HDD|SSD|disk|hard drive)\M"), "disk"),
+        else_="general",
+    )
+    raw_specs = (
+        func.jsonb_each(PN.specs)
+        .table_valued("key", "value", with_ordinality="position")
+        .render_derived()
+    )
+    normalized = func.regexp_replace(
+        func.lower(func.catalog_space(raw_specs.c.key)), r"[\s_-]+", "", "g"
+    )
+    # 与详情的字典归一一致：同一规范键保留持久JSONB遍历顺序最后一项。
+    specs = (
+        select(normalized.label("normalized"), raw_specs.c.value)
+        .ext(distinct_on(normalized))
+        .order_by(normalized, raw_specs.c.position.desc())
+        .correlate(PN)
+        .lateral()
+    )
+    for category_rule, requirements in RULES.items():
+        for label, aliases in requirements:
+            valid = exists(
+                select(literal(1))
+                .select_from(specs)
+                .where(
+                    specs.c.normalized.in_([key(alias) for alias in aliases]),
+                    func.catalog_parameter_valid(label, cast(specs.c.value, JSONB)),
+                )
+            )
+            missing.append(and_(rule == category_rule, ~valid))
+    conflicts = func.jsonb_object_keys(PN.source_conflicts).table_valued("field").render_derived()
+    manual = PN.manual_catalog
+    conflict = exists(
+        select(literal(1))
+        .select_from(conflicts)
+        .where(
+            ~or_(
+                and_(
+                    conflicts.c.field.in_(
+                        ["brand", "manufacturer", "category_major", "category_minor", "summary"]
+                    ),
+                    manual.op("?")(conflicts.c.field),
+                ),
+                and_(
+                    conflicts.c.field.startswith("specs."),
+                    func.coalesce(
+                        manual["specs"].op("?")(func.substr(conflicts.c.field, 7)), False
+                    ),
+                ),
+            )
+        )
+    )
+    conflict = or_(conflict, PN.itsp_snapshot["needs_review"].as_boolean().is_(True))
+    return or_(*missing), conflict
 
 
 def key(value):

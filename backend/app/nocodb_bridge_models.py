@@ -3,7 +3,16 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -32,3 +41,16 @@ class NocoRowState(Base):
     applied_revision: Mapped[int] = mapped_column(Integer, default=0)
     last_edit_id: Mapped[UUID | None] = mapped_column(ForeignKey("workbook_edit.id"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class NocoProjectionDirty(Base):
+    """核心提交与 dirty 同事务，投影提交后按事件确认，允许安全重放。"""
+
+    __tablename__ = "nocodb_projection_dirty"
+    __table_args__ = (CheckConstraint("kind IN ('pn','row')", name="kind"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(8))
+    entity_id: Mapped[UUID] = mapped_column()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("clock_timestamp()")
+    )

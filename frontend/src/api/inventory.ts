@@ -52,7 +52,7 @@ export const getPriceReference = endpoint(
   (id: string, signal?: AbortSignal) => request<PriceReference>(`/api/pn/${encodeURIComponent(id)}/price-ref`, { signal }),
 );
 export const exportInventory = endpoint(
-  { method: "GET", path: "/api/exports/{kind}.csv", summary: "导出库存、商品或待填 PN", pages: ["库存导入"], request: "kind: stock / products / pending-pn", response: "带 BOM 的 CSV 文件", notes: "上限 10000 个 PN，超限明确报错；不含 SN，转义公式前缀，商品主图链接会过期。" },
+  { method: "GET", path: "/api/exports/{kind}.csv", summary: "导出库存、商品或待填 PN", pages: ["库存导入"], request: "kind: stock / products / pending-pn", response: "带 BOM 的流式 CSV 文件", notes: "固定读取快照，每批200个PN，PN升序；库存与待填导出不查询图库，商品导出每PN只查一张通用主图。不含SN，转义公式前缀；商品主图链接会过期。" },
   (kind: ExportKind, signal?: AbortSignal) => request<Blob>(`/api/exports/${kind}.csv`, { responseType: "blob", timeoutMs: 60_000, signal }),
 );
 

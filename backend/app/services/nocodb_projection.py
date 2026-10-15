@@ -8,6 +8,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     MetaData,
     Table,
@@ -90,6 +91,7 @@ def tables(table_name=None, columns=(), *, schema=SCHEMA):
             CheckConstraint("good_unit IN (0,1) AND bad_unit IN (0,1) AND good_unit+bad_unit<=1"),
             CheckConstraint("good_unit+bad_unit=0 OR synced_pn_id IS NOT NULL"),
         )
+        Index(f"ix_{table_name}_synced_pn", sheet.c.synced_pn_id)
     return metadata, stock, sheet
 
 
@@ -97,6 +99,9 @@ def initialize(connection, table_name, columns, *, schema=SCHEMA):
     metadata, _, sheet = tables(table_name, columns, schema=schema)
     connection.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
     metadata.create_all(connection)
+    # 既有显式映射表也补关联索引，不改原格或草稿。
+    for index in sheet.indexes:
+        index.create(connection, checkfirst=True)
     # UPDATE 的列级权限由 PostgreSQL 检查；触发器赋值只维护受保护 NEW 系统字段。
     names = [f"c{int(item['column']):02}" for item in columns]
     old, new = (", ".join(f'{prefix}."{name}"' for name in names) for prefix in ("OLD", "NEW"))
