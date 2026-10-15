@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from langgraph.graph import END, START, StateGraph
 
 from app.agents.contracts import ResearchAdapter, ResearchError, SearchResult
+from app.agents.manual_requests import check_outbound
 from app.agents.relevance import product_image_url, product_page
 from app.services.cloud_service import CloudPaused
 
@@ -42,6 +43,7 @@ def physical_item_claim(value: str) -> bool:
 
 
 class ResearchState(TypedDict, total=False):
+    capabilities: list[str]
     pn: str
     threshold: float
     search: dict[str, Any]
@@ -84,6 +86,7 @@ class ResearchNodes:
         self.discoverer = discoverer
 
     async def search(self, state: ResearchState) -> dict:
+        check_outbound()
         result = await self.adapter.search(state["pn"])
         data = result.model_dump(mode="json")
         return {
@@ -93,6 +96,8 @@ class ResearchNodes:
         }
 
     async def discover_images(self, state: ResearchState) -> dict:
+        if "images" not in state.get("capabilities", ["text", "images"]):
+            return {"discovery": [], "steps": append_step(state, "discover_images", [])}
         semaphore = asyncio.Semaphore(3)
 
         async def discover(entry):
@@ -104,6 +109,7 @@ class ResearchNodes:
                         "error": "云端网页候选发现尚未配置",
                     }
                 async with semaphore:
+                    check_outbound("images")
                     images = await self.discoverer.discover_images(entry["url"])
                 # 这里只接受云端实际提取的 URL，后面模型输出必须再与此集合求交。
                 return {
@@ -154,6 +160,7 @@ class ResearchNodes:
         }
 
     async def classify(self, state: ResearchState) -> dict:
+        check_outbound()
         evidence = SearchResult.model_validate(state["search"]).evidence
         if not evidence:
             raise ResearchError("检索来源未包含可追溯的对应商品页面，未调用资料补全")
@@ -178,10 +185,16 @@ class ResearchNodes:
         return {"references": references, "steps": append_step(state, "reference", references)}
 
     def summarize(self, state: ResearchState) -> dict:
-        fields = state["analysis"]["fields"]
+        fields = (
+            state["analysis"]["fields"]
+            if "text" in state.get("capabilities", ["text", "images"])
+            else []
+        )
         return {"fields": fields, "steps": append_step(state, "summarize", fields)}
 
     def find_images(self, state: ResearchState) -> dict:
+        if "images" not in state.get("capabilities", ["text", "images"]):
+            return {"images": [], "steps": append_step(state, "find_images", [])}
         allowed = {
             (url, entry["url"])
             for entry in state["search"]["evidence"]

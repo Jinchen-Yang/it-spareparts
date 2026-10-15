@@ -157,7 +157,7 @@ def assert_migration_writable(session, pn):
 
 
 def upsert_pns(database, snapshot, source_id, actor_id):
-    from app.agents.jobs import enqueue_research, record_manual_fields
+    from app.agents.jobs import record_manual_fields
 
     result = {}
     for old in snapshot.pns:
@@ -191,7 +191,7 @@ def upsert_pns(database, snapshot, source_id, actor_id):
                     )
                     for grade in ("good", "bad")
                 ]
-                # 先完整落入两个SKU，再排研究；快照不能看到空的关系集合。
+                # 先完整落入两个SKU；历史迁移不授权联网研究。
                 session.flush()
                 fields = [
                     name
@@ -202,7 +202,6 @@ def upsert_pns(database, snapshot, source_id, actor_id):
                     fields.extend(("good_description", "bad_description"))
                 record_manual_fields(pn, fields)
                 assert_migration_writable(session, pn)
-                enqueue_research(session, pn)
             else:
                 assert_migration_writable(session, pn)
             # 已有 PN 不覆盖员工已修改的说明、品牌或库存。

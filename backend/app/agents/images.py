@@ -213,7 +213,14 @@ class CloudResearchImages:
         )
 
     async def _cloud_call(self, operation, /, *args, **kwargs):
-        future = self._cloud_executor.submit(copy_context().run, operation, *args, **kwargs)
+        from app.agents.manual_requests import check_outbound
+
+        def authorized_operation():
+            # 单槽可能排队很久，必须在真正执行操作时复核。
+            check_outbound("images", external=True)
+            return operation(*args, **kwargs)
+
+        future = self._cloud_executor.submit(copy_context().run, authorized_operation)
         try:
             return await asyncio.wrap_future(future)
         except asyncio.CancelledError:
@@ -260,6 +267,9 @@ class CloudResearchImages:
         try:
             small = await self._cloud_call(self.cloud.recognition, key, content_type)
             url = self.storage.signed_get(small.key, expires_in=300)
+            from app.agents.manual_requests import check_outbound
+
+            check_outbound("images")
             visual = await self.inspector.inspect(
                 url, pn=pn, reference=reference, original_url=original_url
             )

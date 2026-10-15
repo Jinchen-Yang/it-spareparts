@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Collapse, Empty, Space, Spin, Tag, Typography } from "antd";
 import { ReloadOutlined, ThunderboltOutlined } from "@ant-design/icons";
-import { getPn, type Pn } from "../api";
-import { getAgentRun, getResearchHistory, refillPn, retryResearch, type AgentRun, type ResearchHistory } from "../api/agents";
+import { ApiError, getPn, type Pn } from "../api";
+import { getAgentRun, getResearchHistory, refillPn, retryResearch, type AgentRun, type ManualResearchInput, type ResearchCapability, type ResearchHistory } from "../api/agents";
 import { categoryLabel, parameterLabel, parameterValue } from "./productValues";
 import { useCloudService } from "./CloudServiceProvider";
+import { useAuth } from "../auth/AuthContext";
 
 const fields: Record<string, string> = { brand: "品牌", manufacturer: "制造商", category_major: "品类大类", category_minor: "品类小类", summary: "商品简介", specs: "参数", good_title: "好件标题", good_description: "好件描述", bad_title: "坏件标题", bad_description: "坏件描述" };
 const nodes: Record<string, string> = { search: "检索资料", discover_images: "寻找来源网页图片", classify: "核对品牌与参数", reference: "查看参考描述", summarize: "整理商品描述", find_images: "选择图片候选", score: "评估可信度", import_image: "获取图片", visual_check: "核对图片与水印", reserve_image: "准备图片归档", publish_image: "保存图片结果", clean_images: "处理图片副本" };
-const jobLabels = { queued: "等待处理", running: "补全中", done: "已完成", failed: "处理失败" };
+const jobLabels = { queued: "等待处理", running: "补全中", done: "已完成", failed: "处理失败", paused: "待人工触发", cancelled: "已取消" };
 const runLabels = { running: "进行中", done: "已完成", failed: "本次未完成", expired: "本次已中断" };
 function runLabel(status: AgentRun["status"], cloudState?: "ready" | "paused") {
   if (status === "waiting_cloud") return cloudState === "paused" ? "等待云服务恢复" : cloudState === "ready" ? "排队续跑" : "等待续跑";
@@ -67,24 +68,33 @@ function RunDetails({ initial }: { initial: AgentRun }) {
   </div>;
 }
 
-export default function PnAiPanel({ pnId, onPnChange }: { pnId: string; onPnChange: (pn: Pn) => void | boolean }) {
+type PnAiPanelProps = { pnId: string; onPnChange: (pn: Pn) => void | boolean };
+export default function PnAiPanel(props: PnAiPanelProps) {
+  const { user } = useAuth();
+  return user ? <ManualResearchPanel key={`${user.id}:${props.pnId}`} {...props} /> : null;
+}
+
+function ManualResearchPanel({ pnId, onPnChange }: PnAiPanelProps) {
   const cloudService = useCloudService();
   const [history, setHistory] = useState<ResearchHistory | null>(null);
   const [loading, setLoading] = useState(true);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<ResearchCapability | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pollStopped, setPollStopped] = useState(false);
   const [pollVersion, setPollVersion] = useState(0);
   const controller = useRef<AbortController | null>(null);
   const createController = useRef<AbortController | null>(null);
+  // 网络结果不明时保留原请求，下一次人工点击只重放同一内容。
+  const pendingRequests = useRef<Partial<Record<ResearchCapability, { input: ManualResearchInput; jobId?: string }>>>({});
   const callback = useRef(onPnChange); callback.current = onPnChange;
   const lastSynced = useRef("");
   const active = history?.latest_job?.status === "queued" || history?.latest_job?.status === "running";
   const recoveryActive = history?.image_recoveries?.some((item) => item.status === "pending" || item.status === "running");
   const cloudPaused = cloudService?.state === "paused";
-  const waitingCloud = active && cloudPaused;
-  const waitingResume = active && history?.runs[0]?.status === "waiting_cloud";
+  const currentRun = history?.runs.find((run) => run.job_id === history.latest_job?.id);
+  const waitingCloud = active && cloudPaused && currentRun?.status === "waiting_cloud";
+  const waitingResume = active && currentRun?.status === "waiting_cloud";
 
   const refresh = useCallback(async (recentOnly = false) => {
     controller.current?.abort(); const request = new AbortController(); controller.current = request;
@@ -123,22 +133,44 @@ export default function PnAiPanel({ pnId, onPnChange }: { pnId: string; onPnChan
     return () => { stopped = true; clearTimeout(timer); document.removeEventListener("visibilitychange", schedule); };
   }, [active, recoveryActive, refresh, pollVersion, cloudPaused]);
 
-  async function refill() {
-    if (creating || active || !history) return;
+  async function refill(capability: ResearchCapability) {
+    if (createController.current || active || !history || capability === "images" && cloudPaused) return;
+    const pending: { input: ManualResearchInput; jobId?: string } = pendingRequests.current[capability] ?? {
+      input: { request_id: crypto.randomUUID(), capabilities: [capability], budget_tokens: 24000, max_searches: 2 },
+      ...(history.latest_job?.status === "failed" ? { jobId: history.latest_job.id } : {}),
+    };
+    pendingRequests.current[capability] = pending;
     const request = new AbortController(); createController.current = request;
-    setCreating(true); setError(null); setNotice(null);
+    setCreating(capability); setError(null); setNotice(null);
     try {
-      const result = history.latest_job?.status === "failed" ? await retryResearch(pnId, history.latest_job.id, request.signal) : await refillPn(pnId, request.signal);
+      const result = pending.jobId
+        ? await retryResearch(pnId, { ...pending.input, job_id: pending.jobId }, request.signal)
+        : await refillPn(pnId, pending.input, request.signal);
       if (request.signal.aborted) return;
+      delete pendingRequests.current[capability];
       setNotice(result.message); setHistory((value) => value ? { ...value, latest_job: result.job } : value);
       setPollVersion((value) => value + 1); await refresh();
-    } catch (reason) { if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : "补全请求失败，请重试。"); }
-    finally { if (!request.signal.aborted) setCreating(false); }
+    } catch (reason) {
+      if (!request.signal.aborted) {
+        // 已明确拒绝的请求不会执行；先回读其他员工的新任务，再由人重新点击。
+        // 连接、超时或服务器响应不明仍沿用原请求，避免重复执行。
+        if (reason instanceof ApiError && [401, 403, 404, 409, 422, 429].includes(reason.status)) {
+          delete pendingRequests.current[capability];
+          await refresh();
+        }
+        if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : "补全请求失败，请重试。");
+      }
+    }
+    finally {
+      if (createController.current === request) createController.current = null;
+      if (!request.signal.aborted) setCreating(null);
+    }
   }
 
   return <Card title="智能补全与找图" className="pn-ai-panel" extra={<Button icon={<ReloadOutlined aria-hidden="true" />} size="small" onClick={() => { setPollVersion((value) => value + 1); void refresh(); }}>刷新记录</Button>}>
-    <Typography.Paragraph type="secondary">{history ? `可信度严格大于 ${percent(history.threshold)} 的资料才可自动填入` : "达到配置的可信度要求后，资料才可自动填入"}，人工确认的字段优先保留。图片经复核后进入图集或候选区；普通补全在 24 小时内复用已有任务；已失败任务可明确重新排队，原记录保留。</Typography.Paragraph>
-    <Space wrap><Button icon={<ThunderboltOutlined aria-hidden="true" />} loading={creating} disabled={loading || active || !history || cloudPaused} onClick={() => void refill()}>{history?.latest_job?.status === "failed" ? "重试失败任务" : "补全资料并找图"}</Button>{history?.latest_job && <Tag color={waitingCloud ? "warning" : active ? "processing" : history.latest_job.status === "failed" ? "red" : "default"}>{waitingCloud ? "等待云服务恢复" : waitingResume ? runLabel("waiting_cloud", cloudService?.state) : jobLabels[history.latest_job.status]}</Tag>}</Space>
+    <Typography.Paragraph type="secondary">{history ? `可信度严格大于 ${percent(history.threshold)} 的资料才可自动填入` : "达到配置的可信度要求后，资料才可自动填入"}，人工确认的字段优先保留。只有点击才联网研究；补文字与找图片分别发起，结果只保存在商城，不自动提交主数据库。图片经复核后进入图集或候选区，原研究记录保留。</Typography.Paragraph>
+    <Space wrap><Button icon={<ThunderboltOutlined aria-hidden="true" />} loading={creating === "text"} disabled={loading || !!creating || active || !history} onClick={() => void refill("text")}>{history?.latest_job?.status === "failed" ? "重试文字补全" : "补全文字资料"}</Button><Button loading={creating === "images"} disabled={loading || !!creating || active || !history || cloudPaused} onClick={() => void refill("images")}>{history?.latest_job?.status === "failed" ? "重试找图" : "查找图片"}</Button>{history?.latest_job && <Tag color={waitingCloud ? "warning" : active ? "processing" : history.latest_job.status === "failed" ? "red" : "default"}>{waitingCloud ? "等待云服务恢复" : waitingResume ? runLabel("waiting_cloud", cloudService?.state) : jobLabels[history.latest_job.status]}</Tag>}</Space>
+    {cloudPaused && <Typography.Paragraph type="secondary">图片云服务暂停，暂不能发起找图；文字补全仍可单独发起。</Typography.Paragraph>}
     {loading && <div className="ai-loading" role="status"><Spin size="small" /> 正在读取补全记录…</div>}
     {notice && <Alert className="ai-alert" type="info" showIcon message={notice} />}
     {error && <Alert className="ai-alert" type="error" showIcon message={error} />}
@@ -152,6 +184,6 @@ export default function PnAiPanel({ pnId, onPnChange }: { pnId: string; onPnChan
       {recoveryActive && <Typography.Paragraph type="secondary">{cloudPaused ? "云服务恢复后继续校验图片。" : "后台正在核对原图；通过后进入候选区，不会直接替换正式图库。"}{pollStopped ? " 可手动刷新查看最新结果。" : ""}</Typography.Paragraph>}
     </section>}
     {active && <Typography.Paragraph className="ai-poll-note" type="secondary">{waitingCloud ? "已完成的资料和图片进度已保留，云服务恢复后继续本次任务。" : waitingResume ? cloudService?.state === "ready" ? "云服务已恢复，等待继续原任务；已完成的资料和图片进度已保留。" : "正在确认云服务状态，原任务进度已保留，等待续跑。" : pollStopped ? "任务仍在后台处理，可手动刷新记录查看进度。" : "任务在后台处理，本页会短时自动刷新。"}</Typography.Paragraph>}
-    {!loading && history && (history.runs.length ? <Collapse className="ai-history" items={history.runs.map((run) => ({ key: run.id, label: <span>{time(run.created_at)} · 第 {run.attempt} 次 · {runLabel(run.status, cloudService?.state)}</span>, children: <RunDetails initial={run} /> }))} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={active ? "等待开始处理，稍后可查看来源和过程" : "暂无补全记录；新建 PN 会自动排队，也可手动发起"} />)}
+    {!loading && history && (history.runs.length ? <Collapse className="ai-history" items={history.runs.map((run) => ({ key: run.id, label: <span>{time(run.created_at)} · 第 {run.attempt} 次 · {runLabel(run.status, cloudService?.state)}</span>, children: <RunDetails initial={run} /> }))} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={active ? "等待开始处理，稍后可查看来源和过程" : "暂无补全记录；点击补全文字或查找图片后才开始研究"} />)}
   </Card>;
 }

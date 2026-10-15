@@ -323,7 +323,7 @@ def confirm_import(
         batch.id,
         {"rows": batch.rows, "skipped_count": batch.skipped_count, "total_rows": batch.total_rows},
     )
-    # 整合 AI 模块时注入 enqueue_research；只处理真正新建 PN，同事务提交，
+    # 调用方可注入事务校验 hook；只处理真正新建 PN，同事务提交，
     # 不在尚未接入 AI 的分支中创建不可执行的占位任务。
     refresh_import_catalog(database, pns)
     if on_pn_created is not None:

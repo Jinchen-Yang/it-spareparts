@@ -708,10 +708,6 @@ def confirm_edit(session, edit_id, actor_id, *, commit=True):
         refresh_import_catalog(
             session, [product for product in affected if product.merged_into_id is None]
         )
-        from app.agents.jobs import enqueue_research
-
-        for product in set(targets.values()):
-            enqueue_research(session, product)
     state.revision += 1
     state.updated_by, state.updated_at = actor_id, now_utc()
     edit.status, edit.applied_revision, edit.applied_at = "applied", state.revision, now_utc()

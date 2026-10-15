@@ -2,9 +2,12 @@ import { request } from "./client.ts";
 import { endpoint } from "./registry.ts";
 
 export interface ResearchJob {
-  id: string; pn_id: string; status: "queued" | "running" | "done" | "failed"; attempts: number;
+  id: string; pn_id: string; status: "queued" | "running" | "done" | "failed" | "paused" | "cancelled"; attempts: number;
+  manual_request_id: string | null;
   error: string | null; created_at: string; started_at: string | null; finished_at: string | null;
 }
+export type ResearchCapability = "text" | "images";
+export interface ManualResearchInput { request_id: string; capabilities: [ResearchCapability]; budget_tokens: number; max_searches: number }
 export interface FieldProposal { field: string; value: string | Record<string, unknown>; confidence: number; source_urls: string[]; eligible: boolean }
 export interface ImageProposal { url: string; source_url: string; confidence: number; eligible: boolean; has_foreign_watermark?: boolean }
 export interface ImageResult { image_id?: string; source_url?: string; status: string; duplicate?: boolean; error?: string; preserved_original_image_id?: string }
@@ -20,11 +23,11 @@ export interface AiImageRecovery {
 }
 export interface ResearchHistory { latest_job: ResearchJob | null; runs: AgentRun[]; threshold: number; image_recoveries?: AiImageRecovery[] }
 export const refillPn = endpoint(
-  { method: "POST", path: "/api/pn/{id}/refill", summary: "请求补全 PN 资料并查找图片", pages: ["PN 详情", "手机商品"], response: "202，{ job: ResearchJob, created, message }", notes: "无请求体；同 PN 24 小时内复用已有任务，不支持强制绕过。新建 PN 会自动排队。" },
-  (id: string, signal?: AbortSignal) => request<{ job: ResearchJob; created: boolean; message: string }>(`/api/pn/${encodeURIComponent(id)}/refill`, { method: "POST", signal }),
+  { method: "POST", path: "/api/pn/{id}/refill", summary: "人工请求补全 PN 文字或查找图片", pages: ["PN 详情", "手机商品"], request: "{ request_id: UUID, capabilities: [text] | [images], budget_tokens: 24000, max_searches: 2 }", response: "202，{ job: ResearchJob, created, message }", notes: "只在人工点击后发起；同 request_id、同内容重放返回原请求，不同内容返回409。文字和图片分别授权；无人工来源的旧待执行任务暂停保留，不因建档、上传或页面读取重新入队。" },
+  (id: string, input: ManualResearchInput, signal?: AbortSignal) => request<{ job: ResearchJob; created: boolean; message: string }>(`/api/pn/${encodeURIComponent(id)}/refill`, { method: "POST", body: input, signal }),
 );
 export const getResearchHistory = endpoint(
-  { method: "GET", path: "/api/pn/{id}/runs", summary: "查看 PN 最近补全任务及运行记录", pages: ["PN 详情", "手机商品"], request: "query: limit=20（1–100）", response: "ResearchHistory { latest_job, runs, threshold, image_recoveries }", notes: "记录阈值、来源、实际生效和跳过字段、候选图片、节点过程及 token 用量。waiting_cloud 表示保留当前尝试等待云服务恢复，不等同仍在执行。image_recoveries 最多100条安全恢复状态与中文原因，不返回内部对象位置；图片只展示 OSS 图库中的结果，不自动加载来源站图片。" },
+  { method: "GET", path: "/api/pn/{id}/runs", summary: "查看 PN 最近补全任务及运行记录", pages: ["PN 详情", "手机商品"], request: "query: limit=20（1–100）", response: "ResearchHistory { latest_job, runs, threshold, image_recoveries }", notes: "记录阈值、来源、实际生效和跳过字段、候选图片、节点过程及 token 用量。job.status=paused表示旧自动任务暂停等待人工触发；manual_request_id记录人工请求来源。waiting_cloud 表示保留当前尝试等待云服务恢复，不等同仍在执行。image_recoveries 最多100条安全恢复状态与中文原因，不返回内部对象位置；图片只展示 OSS 图库中的结果，不自动加载来源站图片。" },
   (id: string, signal?: AbortSignal, limit = 20) => request<ResearchHistory>(`/api/pn/${encodeURIComponent(id)}/runs?limit=${limit}`, { signal }),
 );
 export const getAgentRun = endpoint(
@@ -33,6 +36,6 @@ export const getAgentRun = endpoint(
 );
 
 export const retryResearch = endpoint(
-  { method: "POST", path: "/api/pn/{id}/retry-research", summary: "明确重试已失败的资料任务", pages: ["PN 详情"], request: "{ job_id }", response: "202，{ job, created, message }", notes: "原记录保留；同一失败任务重复请求只建立一个后续任务，不受24小时去重阻塞。" },
-  (id: string, jobId: string, signal?: AbortSignal) => request<{ job: ResearchJob; created: boolean; message: string }>(`/api/pn/${encodeURIComponent(id)}/retry-research`, { method: "POST", body: { job_id: jobId }, signal }),
+  { method: "POST", path: "/api/pn/{id}/retry-research", summary: "明确重试已失败的资料任务", pages: ["PN 详情"], request: "{ job_id: UUID, request_id: UUID, capabilities: [text] | [images], budget_tokens: 24000, max_searches: 2 }", response: "202，{ job, created, message }", notes: "人工选择本次重试能力，原记录保留；断线重试沿用原request_id与内容，不同内容返回409；重试不自动授权其他能力。" },
+  (id: string, input: ManualResearchInput & { job_id: string }, signal?: AbortSignal) => request<{ job: ResearchJob; created: boolean; message: string }>(`/api/pn/${encodeURIComponent(id)}/retry-research`, { method: "POST", body: input, signal }),
 );

@@ -248,11 +248,14 @@ class AgentJob(Base):
     __tablename__ = "agent_job"
     priority: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     retry_of_id: Mapped[UUID | None] = mapped_column(ForeignKey("agent_job.id"), unique=True)
+    manual_request_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("manual_research_request.request_id"), unique=True
+    )
     __table_args__ = (
         UniqueConstraint("kind", "image_id"),
         Index("ix_agent_job_pn_kind_created", "pn_id", "kind", "created_at"),
         CheckConstraint(
-            "status IN ('queued','running','done','failed','cancelled')", name="status"
+            "status IN ('queued','running','done','failed','cancelled','paused')", name="status"
         ),
         CheckConstraint("attempts >= 0", name="attempts"),
     )
@@ -356,4 +359,5 @@ from app.collaboration_models import (  # noqa: E402, F401
 )
 from app.inbox_models import ImageInbox, InboxJob  # noqa: E402, F401
 from app.inventory_models import ImportBatch, ImportRow, StockTxn  # noqa: E402, F401
+from app.manual_research_models import ManualResearchRequest  # noqa: E402, F401
 from app.nocodb_bridge_models import NocoRowState, NocoSheet  # noqa: E402, F401

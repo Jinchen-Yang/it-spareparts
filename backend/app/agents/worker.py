@@ -26,6 +26,7 @@ from app.agents.jobs import (
     owned_research,
     renew_research,
 )
+from app.agents.manual_requests import ManualExecution, execution_context
 from app.config import get_settings
 from app.db import Database
 from app.models import AgentJob
@@ -107,10 +108,19 @@ async def _heartbeat(sessions, claim):
 
 
 async def process_claim(sessions, claim, adapter, image_importer=None, *, settings=None):
+    execution = ManualExecution(sessions, claim)
+    with execution_context(execution):
+        await _process_claim(sessions, claim, adapter, image_importer, settings=settings)
+
+
+async def _process_claim(sessions, claim, adapter, image_importer=None, *, settings=None):
     heartbeat = asyncio.create_task(_heartbeat(sessions, claim))
     failed_node = "search"
     try:
         async with asyncio.timeout(600):
+            from app.agents.manual_requests import check_outbound
+
+            capabilities = check_outbound()
             if settings is not None:
                 await asyncio.to_thread(sync_catalog, sessions, settings, pn_ids=[claim.pn_id])
             with sessions.begin() as session:
@@ -128,6 +138,7 @@ async def process_claim(sessions, claim, adapter, image_importer=None, *, settin
                     **(checkpoint.get("state", {}) if checkpoint else {}),
                 }
                 state["steps"] = list(run.steps)
+                state["capabilities"] = capabilities
                 next_node = checkpoint["next_node"] if checkpoint else "search"
                 if hasattr(adapter, "with_context"):
                     adapter = adapter.with_context(context)
@@ -324,12 +335,6 @@ def run_worker(
                         wait(futures, timeout=0.5, return_when=FIRST_COMPLETED)
                         continue
                     try:
-                        if image_importer is not None:
-                            ensure = getattr(
-                                getattr(image_importer, "cloud", None), "ensure_available", None
-                            )
-                            if ensure is not None:
-                                ensure()
                         if monotonic() - last_sync > 60:
                             sync_catalog(database.sessions, settings, pn_ids=pn_ids)
                             last_sync = monotonic()

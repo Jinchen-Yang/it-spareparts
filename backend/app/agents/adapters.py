@@ -68,14 +68,18 @@ def _json(value):
     return json.loads(value, object_pairs_hook=pairs, parse_constant=invalid)
 
 
-def _tokens(data):
+def _measured_tokens(data):
     usage = data.get("usage", {})
     total = usage.get("total_tokens") if isinstance(usage, dict) else None
     if total is None and isinstance(usage, dict):
         parts = [usage.get("input_tokens"), usage.get("output_tokens")]
         if all(type(value) is int and value >= 0 for value in parts):
             total = sum(parts)
-    return total if type(total) is int and 0 <= total <= 1_000_000_000 else 0
+    return total if type(total) is int and 0 <= total <= 1_000_000_000 else None
+
+
+def _tokens(data):
+    return _measured_tokens(data) or 0
 
 
 def _analysis_result(payload) -> AnalysisResult:
@@ -263,6 +267,9 @@ class HTTPResearch:
         return provider, name, key, base + path, protocol
 
     async def _request(self, role, payload):
+        from app.agents.manual_requests import current_execution
+
+        execution = current_execution()
         provider, name, key, url, protocol = self._configuration(role)
         payload["model"] = name
         timeout = (
@@ -279,6 +286,31 @@ class HTTPResearch:
         try:
             async with asyncio.timeout(timeout):
                 async with provider_slot(self.settings, provider, key):
+                    if execution is not None:
+                        # 拿到供应商槽以后再复核，排队期间撤权不能继续付费。
+                        searches = 0
+                        if role == "search":
+                            with execution.sessions() as session:
+                                from app.models import ManualResearchRequest
+
+                                request = session.get(
+                                    ManualResearchRequest, execution.claim.manual_request_id
+                                )
+                                searches = request.max_searches
+                            for tool in payload.get("tools", []):
+                                if tool.get("name") == "web_search":
+                                    tool["max_uses"] = searches
+                        payload.setdefault("max_tokens", 4096)
+                        reserved = (
+                            len(json.dumps(payload, ensure_ascii=False).encode())
+                            + payload["max_tokens"]
+                        )
+                        execution.check(
+                            "images" if role == "vision" else None,
+                            reserve_tokens=reserved,
+                            searches=searches,
+                            external=True,
+                        )
                     async with httpx.AsyncClient(
                         transport=self.transport,
                         follow_redirects=False,
@@ -302,6 +334,8 @@ class HTTPResearch:
             envelope = _json(data)
             if not isinstance(envelope, dict):
                 raise ValueError
+            if execution is not None and (measured := _measured_tokens(envelope)) is not None:
+                execution.settle(reserved, measured)
             return provider, name, envelope
         except ModelBudgetBusy:
             raise ResearchError("模型并发繁忙，请稍后继续") from None

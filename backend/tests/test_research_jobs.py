@@ -7,6 +7,7 @@ from uuid import UUID
 import httpx
 import pytest
 from catalog_test_helpers import edit_pn
+from research_test_helpers import request_body, request_research
 from sqlalchemy import func, select
 
 from app.agents.adapters import HTTPResearch
@@ -20,7 +21,6 @@ from app.agents.contracts import (
 from app.agents.jobs import (
     apply_fields,
     claim_research,
-    enqueue_research,
     renew_research,
 )
 from app.agents.worker import run_once as execute_once
@@ -69,6 +69,7 @@ class RecordedResearch:
 def create(client, **extra):
     result = client.post("/api/pn", json={"pn_display": "AI-PN-123", **extra})
     assert result.status_code == 201, result.text
+    request_research(client, result.json()["id"])
     return UUID(result.json()["id"])
 
 
@@ -203,13 +204,14 @@ def test_missing_fields_contract_includes_copy_and_excludes_existing_or_manual_c
         assert "qty_on_hand" not in str(run.snapshot["catalog"])
 
 
-def test_creation_atomically_queues_once_and_refill_reuses_24h(login_client, postgres_database):
+def test_only_manual_click_queues_once_and_same_request_replays(login_client, postgres_database):
     client = login_client()
-    pn_id = create(client)
-    first = client.post(f"/api/pn/{pn_id}/refill")
-    second = client.post(f"/api/pn/{pn_id}/refill")
+    pn_id = UUID(client.post("/api/pn", json={"pn_display": "AI-PN-123"}).json()["id"])
+    payload = request_body()
+    first = client.post(f"/api/pn/{pn_id}/refill", json=payload)
+    second = client.post(f"/api/pn/{pn_id}/refill", json=payload)
     assert first.status_code == second.status_code == 202
-    assert not first.json()["created"] and first.json()["job"]["id"] == second.json()["job"]["id"]
+    assert first.json()["created"] and first.json()["job"]["id"] == second.json()["job"]["id"]
     with postgres_database.sessions() as session:
         assert (
             session.scalar(
@@ -317,24 +319,28 @@ def test_failure_records_node_and_partial_tokens_then_retries(login_client, post
         assert session.get(AgentJob, run.job_id).status == "queued"
 
 
-def test_finished_job_can_requeue_after_24h_only(login_client, postgres_database):
-    pn_id = create(login_client())
+def test_finished_job_requires_another_explicit_request(login_client, postgres_database):
+    client = login_client()
+    pn_id = create(client)
     run_once(postgres_database.sessions, RecordedResearch())
-    with postgres_database.sessions.begin() as session:
-        pn = session.scalar(select(PN).where(PN.id == pn_id).with_for_update())
-        old, created = enqueue_research(session, pn)
-        assert not created
-        new, created = enqueue_research(session, pn, now=now_utc() + timedelta(hours=24, seconds=1))
-        assert created and new.id != old.id
+    second = request_research(client, pn_id)
+    assert second["created"] is True
+    with postgres_database.sessions() as session:
+        assert session.scalar(select(func.count()).select_from(AgentJob)) == 2
 
 
 def test_auth_csrf_and_missing_pn(client, login_client):
     assert client.get("/api/pn/00000000-0000-0000-0000-000000000001/runs").status_code == 401
     user = login_client()
-    assert user.post("/api/pn/00000000-0000-0000-0000-000000000001/refill").status_code == 404
+    assert (
+        user.post(
+            "/api/pn/00000000-0000-0000-0000-000000000001/refill", json=request_body()
+        ).status_code
+        == 404
+    )
     pn_id = create(user)
     user.headers.pop("X-CSRF-Token")
-    assert user.post(f"/api/pn/{pn_id}/refill").status_code == 403
+    assert user.post(f"/api/pn/{pn_id}/refill", json=request_body()).status_code == 403
 
 
 def test_valid_text_is_committed_before_cloud_image_failure(login_client, postgres_database):

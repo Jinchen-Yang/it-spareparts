@@ -7,6 +7,7 @@ from datetime import timedelta
 from threading import Event, Lock
 
 import pytest
+from research_test_helpers import enqueue_manual
 from sqlalchemy import select
 
 from app.agents import worker
@@ -17,7 +18,7 @@ from app.agents.contracts import (
     ResearchError,
     SearchResult,
 )
-from app.agents.jobs import claim_research, enqueue_research
+from app.agents.jobs import claim_research
 from app.models import PN, SKU, AgentJob, AgentRun, now_utc
 
 
@@ -34,7 +35,7 @@ def enqueue(database, users, count):
             )
             session.add(pn)
             session.flush()
-            enqueue_research(session, pn)
+            enqueue_manual(session, pn)
             items.append(pn.id)
         return items
 
@@ -98,11 +99,11 @@ def no_upstream(monkeypatch):
     monkeypatch.setattr(worker, "sync_catalog", lambda *args, **kwargs: None)
 
 
-def test_ten_task_pool_reaches_but_never_exceeds_glm_limit(
+def test_manual_pool_runs_two_requests_and_keeps_rest_queued(
     postgres_database, postgres_settings, users, no_upstream
 ):
     enqueue(postgres_database, users, 12)
-    adapter = BlockingResearch(10)
+    adapter = BlockingResearch(2)
     with ThreadPoolExecutor(max_workers=1) as driver:
         run = driver.submit(
             worker.run_worker,
@@ -116,13 +117,13 @@ def test_ten_task_pool_reaches_but_never_exceeds_glm_limit(
             assert adapter.entered.wait(10)
             with postgres_database.sessions() as session:
                 jobs = session.scalars(select(AgentJob)).all()
-                assert sum(job.status == "running" for job in jobs) == 10
-                assert sum(job.status == "queued" for job in jobs) == 2
-                assert sum(job.attempts for job in jobs) == 10
+                assert sum(job.status == "running" for job in jobs) == 2
+                assert sum(job.status == "queued" for job in jobs) == 10
+                assert sum(job.attempts for job in jobs) == 2
         finally:
             adapter.release.set()
         assert run.result(timeout=15) == 12
-    assert adapter.peak == 10 and adapter.calls == 12 and adapter.active == 0
+    assert adapter.peak == 2 and adapter.calls == 12 and adapter.active == 0
     with postgres_database.sessions() as session:
         assert all(
             job.status == "done" and job.attempts == 1 for job in session.scalars(select(AgentJob))
@@ -136,7 +137,7 @@ def test_once_and_attempt_budget_do_not_prefetch_extra_jobs(
     postgres_database, postgres_settings, users, no_upstream, once, maximum, expected
 ):
     ids = enqueue(postgres_database, users, 8)
-    adapter = BlockingResearch(expected)
+    adapter = BlockingResearch(min(2, expected))
     with ThreadPoolExecutor(max_workers=1) as driver:
         run = driver.submit(
             worker.run_worker,
@@ -153,7 +154,7 @@ def test_once_and_attempt_budget_do_not_prefetch_extra_jobs(
         finally:
             adapter.release.set()
         assert run.result(timeout=15) == expected
-    assert adapter.calls == adapter.peak == expected
+    assert adapter.calls == expected and adapter.peak == min(2, expected)
     with postgres_database.sessions() as session:
         started = [job for job in session.scalars(select(AgentJob)) if job.attempts]
         assert len(started) == expected

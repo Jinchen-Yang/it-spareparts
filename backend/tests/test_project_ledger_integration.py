@@ -174,9 +174,7 @@ def test_real_xlsx_preview_confirm_and_revert_with_default_adapter(login_client,
     assert all(sku["description"] == "" for sku in pn["skus"])
     with postgres_database.sessions() as database:
         assert database.scalar(select(func.count()).select_from(PN)) == 1
-        assert database.scalar(select(func.count()).select_from(AgentJob)) == 1
-        job = database.scalar(select(AgentJob))
-        assert str(job.pn_id) == pn["id"] and job.kind == "research" and job.status == "queued"
+        assert database.scalar(select(func.count()).select_from(AgentJob)) == 0
         rows = database.scalars(select(ImportRow).order_by(ImportRow.row_number)).all()
         transactions = database.scalars(select(StockTxn).order_by(StockTxn.row_number)).all()
         assert len(transactions) == 4
@@ -209,7 +207,7 @@ def test_real_xlsx_preview_confirm_and_revert_with_default_adapter(login_client,
     with postgres_database.sessions() as database:
         assert database.scalar(select(func.sum(SKU.qty_on_hand))) == 0
         assert database.scalar(select(func.count()).select_from(ImportBatch)) == 1
-        assert database.scalar(select(func.count()).select_from(AgentJob)) == 1
+        assert database.scalar(select(func.count()).select_from(AgentJob)) == 0
         assert (
             database.scalar(select(func.sum(StockTxn.qty)).where(StockTxn.kind == "revert")) == -4
         )

@@ -1,41 +1,40 @@
-"""员工可以触发补全并追查来源，同 PN 24 小时复用已有任务。"""
+"""员工明确请求研究并追查来源；相同 request_id 只入队一次。"""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import Field
 from sqlalchemy import select
 
 from app.agent_schemas import AgentRunResponse, RefillResponse, ResearchHistoryResponse
 from app.agents.jobs import enqueue_research, retry_research
 from app.auth import AuthDep, SessionDep
-from app.models import PN, AgentJob, AgentRun, AiImageRecovery, AuditLog
+from app.models import PN, AgentJob, AgentRun, AiImageRecovery
 from app.schema_base import StrictInput
 from app.services.ai_image_recovery import public_recovery_status
-from app.services.gallery import lock_pn
 
 router = APIRouter(tags=["智能补全"])
 
 
+class ManualResearchInput(StrictInput):
+    request_id: UUID
+    capabilities: list[Literal["text", "images"]] = Field(min_length=1, max_length=2)
+    budget_tokens: int = Field(default=24000, ge=1, le=100000)
+    max_searches: int = Field(default=2, ge=1, le=2)
+
+
 @router.post("/pn/{pn_id}/refill", response_model=RefillResponse, status_code=202)
-def refill(pn_id: UUID, database: SessionDep, auth: AuthDep):
-    pn = lock_pn(database, pn_id)
-    job, created = enqueue_research(database, pn)
-    if created:
-        database.add(
-            AuditLog(
-                actor_id=auth.user.id,
-                action="research_enqueue",
-                entity="pn",
-                entity_id=pn.id,
-                detail={"job_id": str(job.id)},
-            )
-        )
+def refill(pn_id: UUID, payload: ManualResearchInput, database: SessionDep, auth: AuthDep):
+    pn = database.get(PN, pn_id)
+    if pn is None:
+        raise HTTPException(404, "PN 不存在")
+    job, created = enqueue_research(database, pn, actor_id=auth.user.id, **payload.model_dump())
     database.commit()
     return {
         "job": job,
         "created": created,
-        "message": "已排队补全" if created else "24 小时内已有补全任务，已返回该任务",
+        "message": "人工研究已排队" if created else "已返回同一次人工请求",
     }
 
 
@@ -85,27 +84,25 @@ def get_run(run_id: UUID, database: SessionDep, auth: AuthDep):
     return run
 
 
-class RetryInput(StrictInput):
+class RetryInput(ManualResearchInput):
     job_id: UUID
 
 
 @router.post("/pn/{pn_id}/retry-research", response_model=RefillResponse, status_code=202)
 def retry(pn_id: UUID, payload: RetryInput, database: SessionDep, auth: AuthDep):
-    pn = lock_pn(database, pn_id)
-    job, created = retry_research(database, pn, payload.job_id)
-    if created:
-        database.add(
-            AuditLog(
-                actor_id=auth.user.id,
-                action="research_retry",
-                entity="pn",
-                entity_id=pn.id,
-                detail={"job_id": str(job.id), "previous_job_id": str(payload.job_id)},
-            )
-        )
+    pn = database.get(PN, pn_id)
+    if pn is None:
+        raise HTTPException(404, "PN 不存在")
+    job, created = retry_research(
+        database,
+        pn,
+        payload.job_id,
+        actor_id=auth.user.id,
+        **payload.model_dump(exclude={"job_id"}),
+    )
     database.commit()
     return {
         "job": job,
         "created": created,
-        "message": "已保留原记录并重新排队" if created else "已返回同一次重试任务",
+        "message": "人工重试已排队" if created else "已返回同一次人工重试",
     }

@@ -6,9 +6,10 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from research_test_helpers import enqueue_manual
 from sqlalchemy import select
 
-from app.agents.jobs import apply_fields, claim_research, enqueue_research
+from app.agents.jobs import apply_fields, claim_research
 from app.config import Settings
 from app.models import PN, AgentJob, now_utc
 from app.services.catalog import (
@@ -195,9 +196,9 @@ def test_cancelled_job_does_not_block_requeue_and_inactive_is_not_claimed(postgr
     identifier = create_pn(postgres_database, users)
     with postgres_database.sessions.begin() as session:
         pn = session.get(PN, identifier)
-        old, _ = enqueue_research(session, pn)
+        old, _ = enqueue_manual(session, pn)
         old.status = "cancelled"
-        new, created = enqueue_research(session, pn)
+        new, created = enqueue_manual(session, pn)
         assert created and new.id != old.id
         pn.catalog_active = False
     with postgres_database.sessions.begin() as session:
@@ -211,7 +212,7 @@ def test_cancelled_job_does_not_block_requeue_and_inactive_is_not_claimed(postgr
 def test_ai_rechecks_current_upstream_and_only_fills_missing_spec_keys(postgres_database, users):
     identifier = create_pn(postgres_database, users)
     with postgres_database.sessions.begin() as session:
-        enqueue_research(session, session.get(PN, identifier))
+        enqueue_manual(session, session.get(PN, identifier))
     with postgres_database.sessions.begin() as session:
         claim = claim_research(session, 0.7)
     with postgres_database.sessions.begin() as session:
@@ -326,7 +327,7 @@ def test_ai_cannot_decide_conflicting_excel_parameter(postgres_database, users):
         pn = session.get(PN, identifier)
         add_applied_rows(session, pn, users["admin"], ["H3C 内存 8GB DDR4", "H3C 内存 16GB DDR4"])
         refresh_catalog(session, pn)
-        enqueue_research(session, pn)
+        enqueue_manual(session, pn)
     with postgres_database.sessions.begin() as session:
         claim = claim_research(session, 0.7)
         apply_fields(
@@ -505,7 +506,7 @@ def test_ai_does_not_publish_copy_derived_from_outdated_catalog(postgres_databas
         pn.skus = [SKU(grade="good"), SKU(grade="bad")]
         pn.itsp_snapshot = {"status": "exact", "fields": {"specs": {"容量": "8 GB"}}}
         refresh_catalog(session, pn)
-        enqueue_research(session, pn)
+        enqueue_manual(session, pn)
     with postgres_database.sessions.begin() as session:
         claim = claim_research(session, 0.7)
     with postgres_database.sessions.begin() as session:

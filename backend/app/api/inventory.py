@@ -11,7 +11,6 @@ from fastapi.responses import Response
 from sqlalchemy import func, select, true
 from sqlalchemy.orm import selectinload
 
-from app.agents.jobs import enqueue_research
 from app.auth import AdminDep, AuthDep, SessionDep
 from app.inventory_models import WorkbookArchive, WorkbookArchiveRow
 from app.inventory_schemas import (
@@ -154,14 +153,10 @@ def get_skipped_import_rows(
 
 @router.post("/imports/{batch_id}/confirm", response_model=ImportBatchResponse)
 def confirm(batch_id: UUID, database: SessionDep, auth: AuthDep):
-    def enqueue_new_pn(session, pn):
-        enqueue_research(session, pn)
-
     return confirm_import(
         database,
         batch_id=batch_id,
         actor_id=auth.user.id,
-        on_pn_created=enqueue_new_pn,
     )
 
 

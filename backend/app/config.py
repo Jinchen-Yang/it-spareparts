@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     itsp_catalog_refresh_hours: int = Field(default=24, ge=1, le=168)
     ai_paused: bool = False
     # 每个研究任务的模型请求串行执行；同库只允许一个 research worker。
-    ai_worker_concurrency: int = Field(default=10, ge=1, le=10)
+    ai_worker_concurrency: int = Field(default=2, ge=1, le=10)
 
     # 仅独立 Noco 桥接进程持有 owner DSN；Noco editor 凭据不进入 Shop。
     nocodb_projection_database_url: SecretStr = SecretStr("")

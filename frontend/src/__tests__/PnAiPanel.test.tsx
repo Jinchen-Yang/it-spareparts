@@ -10,8 +10,10 @@ import { useCloudService } from "../components/CloudServiceProvider";
 import { json, product } from "./export-fixtures";
 
 vi.mock("../components/CloudServiceProvider", () => ({ useCloudService: vi.fn() }));
+const session = vi.hoisted(() => ({ userId: "staff-one" }));
+vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ user: { id: session.userId } }) }));
 const cloudReady: CloudServiceStatus = { state: "ready", reason_code: null, message: "", paused_at: null, next_probe_at: null, last_probe_at: null, recovered_at: "2026-10-12T00:19:36Z" };
-const job: ResearchJob = { id: "job-one", pn_id: product.id, status: "done", attempts: 1, error: null, created_at: "2026-10-11T00:00:00Z", started_at: "2026-10-11T00:00:01Z", finished_at: "2026-10-11T00:00:02Z" };
+const job: ResearchJob = { id: "job-one", pn_id: product.id, status: "done", attempts: 1, manual_request_id: "manual-request-one", error: null, created_at: "2026-10-11T00:00:00Z", started_at: "2026-10-11T00:00:01Z", finished_at: "2026-10-11T00:00:02Z" };
 const run: AgentRun = {
   id: "run-one", job_id: job.id, pn_id: product.id, attempt: 1, status: "done", threshold: 0.7, pn_revision: 1, cost_tokens: 123,
   steps: [{ node: "search", input: { pn: product.pn_display }, output: "<img src=x onerror=alert(1)>" }], models: { search: { provider: "stub", model: "offline" } }, error: null,
@@ -39,11 +41,11 @@ it("云等待沿原尝试显示等待原因而不是假装持续补全", async (
   await screen.findByText("第 1 次 · 等待云服务恢复", { exact: false });
   expect(screen.getByText("已完成的资料和图片进度已保留，云服务恢复后继续本次任务。")).toBeTruthy();
   expect(screen.queryByText("补全中")).toBeNull();
-  expect(screen.getByRole("button", { name: "补全资料并找图" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(true);
 });
 const history: ResearchHistory = { latest_job: job, runs: [run], threshold: 0.8 };
 beforeEach(() => {
-  configure({ asyncUtilTimeout: 5_000 }); setCsrfToken("offline-csrf");
+  configure({ asyncUtilTimeout: 5_000 }); setCsrfToken("offline-csrf"); session.userId = "staff-one";
   vi.mocked(useCloudService).mockReturnValue(null);
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() })));
 });
@@ -66,7 +68,7 @@ it("云服务恢复后原尝试显示排队续跑，实际运行和完成只跟�
   expect(screen.queryByText(/等待云服务恢复/)).toBeNull();
   expect(screen.queryByText("已完成")).toBeNull();
   expect(screen.queryByText("补全中")).toBeNull();
-  expect(screen.getByRole("button", { name: "补全资料并找图" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(true);
   expect(state.onPnChange).not.toHaveBeenCalled();
 
   current = { ...current, latest_job: { ...job, status: "running", finished_at: null }, runs: [{ ...current.runs[0], status: "running" }] };
@@ -124,8 +126,8 @@ it("按实际生效状态区分已写入、人工资料保留和待核对，不�
   await waitFor(() => expect(mock.mock.calls.some(([path]) => path === "/api/agent-runs/run-one")).toBe(true));
 }, 30_000);
 
-it("补全请求携带CSRF，无force或自造阈值，并明确显示24小时复用消息", async () => {
-  const message = "24 小时内已有补全任务，已返回该任务";
+it("仅点击才提交文字能力与稳定请求ID，携带CSRF且无force或自造阈值", async () => {
+  const message = "同一人工请求已受理，已返回原任务";
   const mock = vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
     if (String(path).endsWith("/refill")) return json({ job, created: false, message }, 202);
     if (path === "/api/pn/pn-export") return json(product);
@@ -133,10 +135,11 @@ it("补全请求携带CSRF，无force或自造阈值，并明确显示24小时�
   });
   vi.stubGlobal("fetch", mock); view();
   await screen.findByText(/第 1 次 · 已完成/);
-  fireEvent.click(screen.getByRole("button", { name: "补全资料并找图" }));
+  fireEvent.click(screen.getByRole("button", { name: "补全文字资料" }));
   await screen.findByText(message);
   const call = mock.mock.calls.find(([path]) => String(path).endsWith("/refill"))!;
-  expect(call[1]?.method).toBe("POST"); expect(call[1]?.body).toBeUndefined();
+  expect(call[1]?.method).toBe("POST");
+  expect(JSON.parse(String(call[1]?.body))).toEqual({ request_id: expect.stringMatching(/^[0-9a-f-]{36}$/), capabilities: ["text"], budget_tokens: 24000, max_searches: 2 });
   expect(new Headers(call[1]?.headers).get("X-CSRF-Token")).toBe("offline-csrf");
 }, 20_000);
 
@@ -149,11 +152,11 @@ it("失败任务使用原任务ID显式重试，不走24小时普通复用入口
     return json({ ...history, latest_job: failed, runs: [{ ...run, status: "failed" }] });
   });
   vi.stubGlobal("fetch", mock); view();
-  fireEvent.click(await screen.findByRole("button", { name: "重试失败任务" }));
+  fireEvent.click(await screen.findByRole("button", { name: "重试文字补全" }));
   await screen.findByText("已创建失败重试任务");
   const call = mock.mock.calls.find(([path]) => String(path).endsWith("/retry-research"))!;
   expect(call[1]?.method).toBe("POST");
-  expect(JSON.parse(String(call[1]?.body))).toEqual({ job_id: "job-one" });
+  expect(JSON.parse(String(call[1]?.body))).toEqual({ job_id: "job-one", request_id: expect.stringMatching(/^[0-9a-f-]{36}$/), capabilities: ["text"], budget_tokens: 24000, max_searches: 2 });
   expect(new Headers(call[1]?.headers).get("X-CSRF-Token")).toBe("offline-csrf");
   expect(mock.mock.calls.some(([path]) => String(path).endsWith("/refill"))).toBe(false);
 }, 20_000);
@@ -186,7 +189,7 @@ it("未配置或401只显示实际错误，未读取阈值时不能发起请求�
   vi.stubGlobal("fetch", vi.fn(async () => json({ detail: "请重新登录" }, 401)));
   view(); await screen.findByText("请重新登录");
   expect(expired).toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "补全资料并找图" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(true);
   expect(screen.queryByText("已完成")).toBeNull();
   expect(screen.queryByText(/严格大于 70%/)).toBeNull();
 }, 20_000);
@@ -212,4 +215,154 @@ it("编辑期间暂缓的资料不会被记为已同步，下一次刷新重新�
 it("来源地址拒绝脚本、文件、相对地址与带凭据URL", () => {
   for (const url of ["javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd", "/local", "https://user:pass@example.com"]) expect(safeSourceUrl(url)).toBeNull();
   expect(safeSourceUrl("https://official.example/source")).toBe("https://official.example/source");
+});
+
+
+it("新建后不自动请求研究，旧自动任务暂停后可以人工补文字", async () => {
+  const mock = vi.fn(async (_path: RequestInfo | URL, init?: RequestInit) => {
+    expect(init?.method).toBe("GET");
+    return json({ latest_job: { ...job, status: "paused", manual_request_id: null, error: "旧自动研究任务已暂停，请人工点击发起新请求" }, runs: [], threshold: 0.7 });
+  });
+  vi.stubGlobal("fetch", mock); view();
+  await screen.findByText("旧自动研究任务已暂停，请人工点击发起新请求");
+  expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "查找图片" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.queryByText(/新建 PN 会自动排队/)).toBeNull();
+  expect(screen.queryByText("补全中")).toBeNull();
+});
+
+it("新人工请求排队时不沿用旧任务的云等待状态", async () => {
+  vi.mocked(useCloudService).mockReturnValue(cloudReady);
+  vi.stubGlobal("fetch", vi.fn(async () => json({ ...history, latest_job: { ...job, id: "new-manual-job", status: "queued" }, runs: [{ ...run, status: "waiting_cloud", finished_at: null, result: {} }] })));
+  view();
+  await screen.findByText("等待处理");
+  expect(screen.queryByText("云服务已恢复，等待继续原任务；已完成的资料和图片进度已保留。")).toBeNull();
+});
+
+it("断线后重放同一人工请求内容，另选图片使用独立请求", async () => {
+  const writes: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
+    if (String(path).endsWith("/refill")) {
+      writes.push(JSON.parse(String(init?.body)));
+      if (writes.length === 1) throw new TypeError("offline");
+      return json({ job, created: false, message: "人工请求已处理" }, 202);
+    }
+    return json(path === "/api/pn/pn-export" ? product : history);
+  }));
+  view();
+  fireEvent.click(await screen.findByRole("button", { name: "补全文字资料" }));
+  await screen.findByText("连接失败，请检查网络后重试");
+  fireEvent.click(screen.getByRole("button", { name: "补全文字资料" }));
+  await screen.findByText("人工请求已处理");
+  await waitFor(() => expect(screen.getByRole("button", { name: "查找图片" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "查找图片" }));
+  await waitFor(() => expect(writes).toHaveLength(3));
+  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[2]).toEqual({ request_id: expect.stringMatching(/^[0-9a-f-]{36}$/), capabilities: ["images"], budget_tokens: 24000, max_searches: 2 });
+  expect(writes[2].request_id).not.toBe(writes[0].request_id);
+});
+
+it("快速重复点击只提交一次，切换账号取消旧请求并使用新请求ID", async () => {
+  const writes: { body: Record<string, unknown>; signal: AbortSignal }[] = [];
+  let finish: ((response: Response) => void) | undefined;
+  vi.stubGlobal("fetch", vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
+    if (String(path).endsWith("/refill")) {
+      writes.push({ body: JSON.parse(String(init?.body)), signal: init?.signal as AbortSignal });
+      return new Promise<Response>((resolve) => { finish = resolve; });
+    }
+    return json({ latest_job: null, runs: [], threshold: 0.7 });
+  }));
+  const state = view();
+  const button = await screen.findByRole("button", { name: "补全文字资料" });
+  await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(button); fireEvent.click(button);
+  expect(writes).toHaveLength(1);
+  const oldFinish = finish;
+  session.userId = "staff-two";
+  state.rerender(<ConfigProvider theme={{ token: { motion: false } }}><PnAiPanel pnId={product.id} onPnChange={state.onPnChange} /></ConfigProvider>);
+  expect(writes[0].signal.aborted).toBe(true);
+  await waitFor(() => expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "补全文字资料" }));
+  expect(writes).toHaveLength(2);
+  expect(writes[1].body.request_id).not.toBe(writes[0].body.request_id);
+  await act(async () => { oldFinish!(json({ job, created: true, message: "旧账号请求" }, 202)); });
+  expect(screen.queryByText("旧账号请求")).toBeNull();
+  expect(state.onPnChange).not.toHaveBeenCalled();
+  state.unmount();
+});
+
+it("切换PN后不重放前一PN网络失败的请求ID", async () => {
+  const writes: { path: string; body: Record<string, unknown> }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
+    if (String(path).endsWith("/refill")) {
+      writes.push({ path: String(path), body: JSON.parse(String(init?.body)) });
+      throw new TypeError("offline");
+    }
+    return json({ latest_job: null, runs: [], threshold: 0.7 });
+  }));
+  const state = view();
+  await waitFor(() => expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "补全文字资料" }));
+  await screen.findByText("连接失败，请检查网络后重试");
+  state.rerender(<ConfigProvider theme={{ token: { motion: false } }}><PnAiPanel pnId="pn-other" onPnChange={state.onPnChange} /></ConfigProvider>);
+  await waitFor(() => expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "补全文字资料" }));
+  await screen.findByText("连接失败，请检查网络后重试");
+  expect(writes[0].path).toBe("/api/pn/pn-export/refill");
+  expect(writes[1].path).toBe("/api/pn/pn-other/refill");
+  expect(writes[1].body.request_id).not.toBe(writes[0].body.request_id);
+});
+
+it("图片云暂停只禁用找图，不阻止人工文字请求或误报云等待", async () => {
+  vi.mocked(useCloudService).mockReturnValue({ ...cloudReady, state: "paused", reason_code: "unavailable" });
+  const writes: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
+    if (String(path).endsWith("/refill")) {
+      writes.push(JSON.parse(String(init?.body)));
+      return json({ job: { ...job, status: "queued" }, created: true, message: "文字请求已排队" }, 202);
+    }
+    return json({ latest_job: writes.length ? { ...job, status: "queued" } : null, runs: [], threshold: 0.7 });
+  }));
+  view();
+  await waitFor(() => expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(false));
+  expect(screen.getByRole("button", { name: "查找图片" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "补全文字资料" }));
+  await screen.findByText("文字请求已排队");
+  expect(writes[0].capabilities).toEqual(["text"]);
+  expect(screen.getByText("等待处理")).toBeTruthy();
+  expect(screen.queryByText("等待云服务恢复")).toBeNull();
+});
+
+it("另一员工先重试后的409刷新历史，再次点击不再重放旧失败任务", async () => {
+  const writes: { path: string; body: Record<string, unknown> }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      writes.push({ path: String(path), body: JSON.parse(String(init.body)) });
+      if (String(path).endsWith("/retry-research")) return json({ detail: "原任务已有人工重试记录，请打开该记录或重新选择研究能力" }, 409);
+      return json({ job: { ...job, id: "new-click-job", status: "queued" }, created: true, message: "新人工请求已排队" }, 202);
+    }
+    return json({ latest_job: writes.length ? { ...job, id: "other-staff-finished-job" } : { ...job, status: "failed" }, runs: [], threshold: 0.7 });
+  }));
+  view();
+  await waitFor(() => expect(screen.getByRole("button", { name: "重试文字补全" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "重试文字补全" }));
+  await screen.findByText("原任务已有人工重试记录，请打开该记录或重新选择研究能力");
+  fireEvent.click(screen.getByRole("button", { name: "刷新记录" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(false));
+  expect(writes).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "补全文字资料" }));
+  await waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes[1].path).toBe("/api/pn/pn-export/refill");
+  expect(writes[1].body.job_id).toBeUndefined();
+  expect(writes[1].body.request_id).not.toBe(writes[0].body.request_id);
+});
+
+
+it("合法已取消历史任务显示已取消，不冒充暂停且可人工重新发起", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => json({ latest_job: { ...job, status: "cancelled", manual_request_id: null }, runs: [], threshold: 0.7 })));
+  view();
+  await waitFor(() => expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(false));
+  expect(screen.queryByText("已取消")).not.toBeNull();
+  expect(screen.queryByText("待人工触发")).toBeNull();
+  expect(screen.queryByText("补全中")).toBeNull();
 });

@@ -195,7 +195,7 @@ def test_mixed_skips_survive_preview_confirm_revert_and_reopening(
             "good": 2,
             "bad": 1,
         }
-        assert session.scalar(select(func.count()).select_from(AgentJob)) == 1
+        assert session.scalar(select(func.count()).select_from(AgentJob)) == 0
         transactions = session.scalars(select(StockTxn).order_by(StockTxn.row_number)).all()
         assert [transaction.row_number for transaction in transactions] == [2, 4, 5]
         assert all(
@@ -212,7 +212,7 @@ def test_mixed_skips_survive_preview_confirm_revert_and_reopening(
     with postgres_database.sessions() as session:
         assert session.scalar(select(func.sum(SKU.qty_on_hand))) == 0
         assert session.scalar(select(func.count()).select_from(ImportRow)) == 3
-        assert session.scalar(select(func.count()).select_from(AgentJob)) == 1
+        assert session.scalar(select(func.count()).select_from(AgentJob)) == 0
         assert session.scalar(select(func.count()).select_from(PN)) == 1
         assert session.scalar(select(func.count()).select_from(SKU)) == 2
         assert session.scalar(select(func.sum(StockTxn.qty)).where(StockTxn.kind == "revert")) == -3

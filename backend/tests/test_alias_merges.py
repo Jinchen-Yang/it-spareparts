@@ -11,6 +11,7 @@ import pytest
 from catalog_test_helpers import edit_pn
 from fastapi import HTTPException
 from PIL import Image as PillowImage
+from research_test_helpers import enqueue_manual, request_body
 from sqlalchemy import func, select
 
 from app.alias_schemas import MergeCreate
@@ -54,7 +55,7 @@ def product(client, name):
     result = client.post("/api/pn", json={"pn_display": name})
     assert result.status_code == 201, result.text
     pn = result.json()
-    # 整合 AI 模块后，新建 PN 会排任务；合并用例明确从这些任务已完成开始。
+    # 合并基础夹具从没有活动研究任务的状态开始；新建 PN 本身不入研究队列。
     with client.app.state.database.sessions.begin() as database:
         for job in database.scalars(
             select(AgentJob).where(
@@ -554,19 +555,18 @@ def test_reserved_pn_blocks_refill_and_existing_bundle_reuse(
         ]
     start(client, source, target)
     for pn in (source, target):
-        assert client.post(f"/api/pn/{pn['id']}/refill").status_code == 409
+        assert client.post(f"/api/pn/{pn['id']}/refill", json=request_body()).status_code == 409
         assert client.post(f"/api/pn/{pn['id']}/bundle", json=request).status_code == 409
     # 已生成的只读结果仍可查看，不能借复用接口绕过写屏障。
     assert client.get(f"/api/bundles/{bundle_id}").status_code == 200
     run_merge(postgres_database, storage, cloud)
-    assert client.post(f"/api/pn/{source['id']}/refill").status_code == 409
+    assert client.post(f"/api/pn/{source['id']}/refill", json=request_body()).status_code == 409
     assert client.post(f"/api/pn/{source['id']}/bundle", json=request).status_code == 409
 
 
 def test_concurrent_ai_enqueue_and_merge_cannot_both_acquire_same_pn(
     login_client, postgres_database, users
 ):
-    from app.agents.jobs import enqueue_research
 
     client = login_client()
     source, target = product(client, "RACE-AI-SOURCE"), product(client, "RACE-AI-TARGET")
@@ -578,7 +578,7 @@ def test_concurrent_ai_enqueue_and_merge_cannot_both_acquire_same_pn(
             barrier.wait()
             try:
                 pn = database.scalar(select(PN).where(PN.id == body.source_pn_id).with_for_update())
-                _, created = enqueue_research(database, pn, now=now_utc() + timedelta(hours=25))
+                _, created = enqueue_manual(database, pn, now=now_utc() + timedelta(hours=25))
                 assert created
                 database.commit()
                 return "ai"
@@ -614,7 +614,7 @@ def test_stale_jobs_cannot_claim_renew_or_publish_into_blocked_pn(
     client = login_client()
     source, target = product(client, "FENCE-SOURCE"), product(client, "FENCE-TARGET")
     with postgres_database.sessions.begin() as database:
-        old_research = database.scalar(select(AgentJob).where(AgentJob.pn_id == UUID(source["id"])))
+        old_research, _ = enqueue_manual(database, database.get(PN, UUID(source["id"])))
         old_research.status = "queued"
         database.add(AgentJob(kind="bundle", pn_id=UUID(source["id"])))
     with postgres_database.sessions.begin() as database:
@@ -665,7 +665,7 @@ def pending_crawl(database, storage, cloud, pn):
     storage.put_if_absent(key, output.getvalue(), "image/png")
     info = cloud.inspect(key, "image/png")
     with database.sessions.begin() as session:
-        job = session.scalar(select(AgentJob).where(AgentJob.pn_id == UUID(pn["id"])))
+        job, _ = enqueue_manual(session, session.get(PN, UUID(pn["id"])))
         job.status, job.attempts = "queued", 2
     with database.sessions.begin() as session:
         claim = claim_research(session, 0.7)
@@ -885,7 +885,7 @@ def test_merge_does_not_ignore_live_or_non_crawl_processing_images(
         image = session.get(Image, image_id)
         if protected == "active_research":
             image.source = "crawl"
-            session.scalar(select(AgentJob).where(AgentJob.pn_id == image.pn_id)).status = "queued"
+            enqueue_manual(session, session.get(PN, image.pn_id))
         session.commit()
     assert_pending_merge_blocked(client, source, target)
     with postgres_database.sessions() as session:

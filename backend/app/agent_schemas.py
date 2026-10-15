@@ -11,7 +11,8 @@ class ResearchJobResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     pn_id: UUID
-    status: Literal["queued", "running", "done", "failed", "cancelled"]
+    status: Literal["queued", "running", "done", "failed", "cancelled", "paused"]
+    manual_request_id: UUID | None
     attempts: int
     error: str | None
     created_at: datetime

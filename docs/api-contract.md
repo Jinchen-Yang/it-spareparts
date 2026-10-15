@@ -36,10 +36,10 @@
 | GET | `/api/pn/{id}/bundle` | 读取当前好坏件的图片导出数量、资源限制与水印可用性 | query: grade=good\|bad | BundleOptions { pn_id, grade, gallery_revision, image_count, total_bytes, watermark_available, limits } | 数量限制只针对一次任务，不限制图库总张数。好件不含瑕疵，坏件含瑕疵；不导出候选或已删除图片。 | 手机商品 |
 | POST | `/api/pn/{id}/bundle` | 创建图片 ZIP 导出任务 | { grade, expected_revision, watermark, image_ids?: UUID[] } | 202，ImageBundle | 省略 image_ids 表示该视图全部图片；可选子集分批导出。409 需刷新图集后重新选择。水印仅作用于导出副本，默认关闭。 | 手机商品 |
 | GET | `/api/bundles/{id}` | 查询本人的图片导出进度和分包下载链接 | — | ImageBundle { id, status, grade, gallery_revision, image_count, total_bytes, archives, error, expires_at } | 完成后逐包直接打开临时 OSS 签名地址，不把 ZIP 读入前端内存；过期 410 后可重新生成。 | 手机商品 |
-| POST | `/api/pn/{id}/refill` | 请求补全 PN 资料并查找图片 | — | 202，{ job: ResearchJob, created, message } | 无请求体；同 PN 24 小时内复用已有任务，不支持强制绕过。新建 PN 会自动排队。 | PN 详情、手机商品 |
-| GET | `/api/pn/{id}/runs` | 查看 PN 最近补全任务及运行记录 | query: limit=20（1–100） | ResearchHistory { latest_job, runs, threshold, image_recoveries } | 记录阈值、来源、实际生效和跳过字段、候选图片、节点过程及 token 用量。waiting_cloud 表示保留当前尝试等待云服务恢复，不等同仍在执行。image_recoveries 最多100条安全恢复状态与中文原因，不返回内部对象位置；图片只展示 OSS 图库中的结果，不自动加载来源站图片。 | PN 详情、手机商品 |
+| POST | `/api/pn/{id}/refill` | 人工请求补全 PN 文字或查找图片 | { request_id: UUID, capabilities: [text] \| [images], budget_tokens: 24000, max_searches: 2 } | 202，{ job: ResearchJob, created, message } | 只在人工点击后发起；同 request_id、同内容重放返回原请求，不同内容返回409。文字和图片分别授权；无人工来源的旧待执行任务暂停保留，不因建档、上传或页面读取重新入队。 | PN 详情、手机商品 |
+| GET | `/api/pn/{id}/runs` | 查看 PN 最近补全任务及运行记录 | query: limit=20（1–100） | ResearchHistory { latest_job, runs, threshold, image_recoveries } | 记录阈值、来源、实际生效和跳过字段、候选图片、节点过程及 token 用量。job.status=paused表示旧自动任务暂停等待人工触发；manual_request_id记录人工请求来源。waiting_cloud 表示保留当前尝试等待云服务恢复，不等同仍在执行。image_recoveries 最多100条安全恢复状态与中文原因，不返回内部对象位置；图片只展示 OSS 图库中的结果，不自动加载来源站图片。 | PN 详情、手机商品 |
 | GET | `/api/agent-runs/{id}` | 读取单次补全运行详情 | — | AgentRun { status, steps, result, models, cost_tokens, threshold, error } | — | PN 详情、手机商品 |
-| POST | `/api/pn/{id}/retry-research` | 明确重试已失败的资料任务 | { job_id } | 202，{ job, created, message } | 原记录保留；同一失败任务重复请求只建立一个后续任务，不受24小时去重阻塞。 | PN 详情 |
+| POST | `/api/pn/{id}/retry-research` | 明确重试已失败的资料任务 | { job_id: UUID, request_id: UUID, capabilities: [text] \| [images], budget_tokens: 24000, max_searches: 2 } | 202，{ job, created, message } | 人工选择本次重试能力，原记录保留；断线重试沿用原request_id与内容，不同内容返回409；重试不自动授权其他能力。 | PN 详情 |
 | GET | `/api/imports/config` | 读取 Excel 模板配置状态 | — | ImportConfiguration | 默认支持项目回收台账 .xlsx 的「备件明细」；含维保订单号的模板暂不支持。停用适配器时 configured=false，禁止提交。 | 库存导入 |
 | GET | `/api/imports` | 查询导入批次 | query: page, page_size | PageResult&lt;ImportBatch&gt; | total_rows 为非空明细总行数，rows 为有效入库行数，skipped_count 为跳过行数；仅汇总数量，不返回 SN、来源和原表明细。 | 库存导入 |
 | GET | `/api/imports/{id}` | 查看批次预览和当前状态 | — | ImportBatch | — | 库存导入 |
@@ -96,7 +96,7 @@
 - `DELETE /api/images/{id}` — 软删除 PN 图片或候选图
 - `GET /api/system/cloud-images` — 读取图片服务暂停与恢复状态
 - `GET /api/pn/{id}/catalog-audit` — 查看逐字段人工修改记录
-- `POST /api/pn/{id}/refill` — 请求补全 PN 资料并查找图片
+- `POST /api/pn/{id}/refill` — 人工请求补全 PN 文字或查找图片
 - `GET /api/pn/{id}/runs` — 查看 PN 最近补全任务及运行记录
 - `GET /api/agent-runs/{id}` — 读取单次补全运行详情
 - `POST /api/pn/{id}/retry-research` — 明确重试已失败的资料任务
@@ -196,7 +196,7 @@
 - `GET /api/pn/{id}/bundle` — 读取当前好坏件的图片导出数量、资源限制与水印可用性
 - `POST /api/pn/{id}/bundle` — 创建图片 ZIP 导出任务
 - `GET /api/bundles/{id}` — 查询本人的图片导出进度和分包下载链接
-- `POST /api/pn/{id}/refill` — 请求补全 PN 资料并查找图片
+- `POST /api/pn/{id}/refill` — 人工请求补全 PN 文字或查找图片
 - `GET /api/pn/{id}/runs` — 查看 PN 最近补全任务及运行记录
 - `GET /api/agent-runs/{id}` — 读取单次补全运行详情
 - `GET /api/pn` — 查询 PN 商品列表
