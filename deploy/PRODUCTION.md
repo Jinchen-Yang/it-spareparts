@@ -117,6 +117,66 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 
 新代码的紧急停止可在商城数据库设置 `UPDATE catalog_queue_state SET research_paused=true WHERE id=1`；领取、阶段和出网检查都会复核：已领取（运行中）的请求被取消并释放租约，保留已有结果；尚未领取的排队请求不会被领取、保持 `queued`。已发出的外部调用无法撤回。解除停止设置为 `false` 后，已取消请求不会自动恢复，须由员工重新点击；仍在排队的请求会被正常领取执行，若不希望执行须在解除前另行处理。该数据库开关与 `AI_PAUSED`／`--pause-file` 的停领排空用途不同，不暂停上传、缩略图或只读目录刷新。回退时保持人工闸门，关闭新研究能力并使用兼容代码或前向修复；不回到自动研究旧版，不删除请求、预算或运行审计。
 
+
+## 升级 0021 NocoDB 增量投影
+
+以下是未来获准发布时的必做前置，本交付未执行。0021 在核心库加 dirty/死信表、完整度函数，以及 `pn`/`sku`/`image`/`import_row`/`import_batch`/`nocodb_row_state` 上的 `nocodb_dirty` 触发器，并一次性种子当前 PN 与已登记原行。须在维护窗口执行；旧 bridge 与新触发器不可并行。
+
+**窗口前准备**：
+
+- 先完成 0020（或确认 `alembic_version` 已是 `0020_manual_research`）。`SHOP_RELEASE` 设为含 0021 的审核提交，并回读镜像标签。
+- 停桥接前备份（见“备份”），记录当前镜像标签作回退目标。
+
+**停止旧 bridge**：
+
+```bash
+docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge stop --timeout 60 nocodb-bridge
+docker ps --filter name=nocodb-bridge --format '{{.Names}} {{.Status}}'
+# 输出应为空或 Exited
+```
+
+**迁移前硬核对**：`alembic_version` 恰为 `0020_manual_research`。本批迁移尚无内置 `lock_timeout`；迁移会话须显式设置，避免长时间等锁：
+
+```bash
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select version_num from alembic_version"'
+# 输出必须恰为一行：0020_manual_research
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "ALTER DATABASE \"$POSTGRES_DB\" SET lock_timeout = '"'"'5s'"'"'"'
+```
+
+**运行 migrate**：
+
+```bash
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next --profile migration run --rm migrate
+```
+
+**迁移后硬核对**：版本为 `0021_nocodb_incremental`，且 dirty/死信表、触发器、完整度函数存在：
+
+```bash
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select version_num from alembic_version"'
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select count(*) from information_schema.tables where table_schema=current_schema() and table_name in ('"'"'nocodb_projection_dirty'"'"','"'"'nocodb_projection_dead_letter'"'"')" '
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select count(*) from pg_trigger where not tgisinternal and tgname='"'"'nocodb_dirty'"'"'"'
+# 第二行输出必须为 2；第三行输出必须为 6
+```
+
+核对通过后相邻更新含 0021 的 backend／worker／frontend（`SHOP_RELEASE` 不变）。
+
+**重新 bootstrap 并观察积压**：对已登记原档重新 `--bootstrap`（补缺、不覆盖草稿），再 `--grant-editor`，详见 [`nocodb/README.md`](nocodb/README.md)。启用常驻 bridge 后观察 dirty 积压与死信：
+
+```bash
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select kind, count(*) from nocodb_projection_dirty group by 1; select count(*) as dead from nocodb_projection_dead_letter"'
+# 可选全量重发（保留原生草稿与死信审计）：
+docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge run --rm --no-deps -T nocodb-bridge python -m app.nocodb_worker --republish --batch-size 250
+docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge up -d nocodb-bridge
+```
+
+积压应持续下降；死信需人工分类，不得为排空而删审计。
+
+**回退时的触发器处理**：
+
+- 业务回退优先停 bridge、保留 0021 结构与队列，使用兼容代码或前向修复；不要破坏性降级。
+- `downgrade` 要求 `nocodb_projection_dirty` 与 `nocodb_projection_dead_letter` 皆空，否则拒绝。若必须降级：先停 bridge，排空或显式处理队列与死信，再 `alembic downgrade 0020_manual_research`（会 DROP 六个 `nocodb_dirty` 触发器及函数/表）。
+- 临时禁用触发器（仅排障，须业务授权）：`ALTER TABLE <表> DISABLE TRIGGER nocodb_dirty;` 完成后立即 `ENABLE`；禁用期间核心写不会入队，恢复后须 `--republish` 或按实体补投影。
+
 ## 旧数据迁移
 
 [迁移工具说明](migrate_legacy/README.md)列出仅允许读取的旧表、文件根目录和幂等规则。优先在隔离机器恢复旧库备份，文件卷只读挂载；执行端一次性把照片传到 OSS，不让新应用服务器承接图片处理流量。
