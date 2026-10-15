@@ -135,18 +135,17 @@ docker ps --filter name=nocodb-bridge --format '{{.Names}} {{.Status}}'
 # 输出应为空或 Exited
 ```
 
-**迁移前硬核对**：`alembic_version` 恰为 `0020_manual_research`。本批迁移尚无内置 `lock_timeout`；迁移会话须显式设置，避免长时间等锁：
+**迁移前硬核对**：`alembic_version` 恰为 `0020_manual_research`。本批迁移尚无内置 `lock_timeout`，见下方运行命令：
 
 ```bash
 docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select version_num from alembic_version"'
 # 输出必须恰为一行：0020_manual_research
-docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "ALTER DATABASE \"$POSTGRES_DB\" SET lock_timeout = '"'"'5s'"'"'"'
 ```
 
-**运行 migrate**：
+**运行 migrate**（仅本次迁移会话设 `lock_timeout`，通过 libpq 的 `PGOPTIONS`，不改数据库全局配置；等锁超时即失败退出，查清占锁会话后重试）：
 
 ```bash
-docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next --profile migration run --rm migrate
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next --profile migration run --rm -e PGOPTIONS='-c lock_timeout=5s' migrate
 ```
 
 **迁移后硬核对**：版本为 `0021_nocodb_incremental`，且 dirty/死信表、触发器、完整度函数存在：
