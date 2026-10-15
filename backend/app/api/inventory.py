@@ -21,6 +21,7 @@ from app.inventory_schemas import (
     ImportBatchResponse,
     ImportConfiguration,
     ImportPage,
+    PriceReferenceResponse,
     RevertInput,
     SkippedImportPage,
     StockAdjust,
@@ -38,7 +39,6 @@ from app.services.import_adapter import (
 from app.services.inventory import adjust_stock, confirm_import, preview_import, revert_import
 from app.services.price_reference import (
     PriceReferenceProvider,
-    PriceReferenceResult,
     PriceReferenceUnavailable,
     get_price_provider,
 )
@@ -339,17 +339,27 @@ def export_csv(
     )
 
 
-@router.get("/pn/{pn_id}/price-ref", response_model=PriceReferenceResult)
+@router.get("/pn/{pn_id}/price-ref", response_model=PriceReferenceResponse)
 def price_ref(pn_id: UUID, database: SessionDep, auth: AuthDep, provider: PriceDep):
     pn = database.get(PN, pn_id)
     if pn is None:
         raise HTTPException(404, "PN 不存在")
     pn_norm = pn.pn_norm
+    # 当前只有 admin/user，无独立采购价授权；在 rollback 使 ORM 过期前读取权限。
+    purchase_restricted = auth.user.role != "admin"
     database.rollback()
     try:
-        return provider.get_prices(pn_norm)
+        result = provider.get_prices(pn_norm)
     except PriceReferenceUnavailable:
         raise HTTPException(503, "参考价只读数据源未配置或暂不可用；参考价不等于定价") from None
+    return PriceReferenceResponse(
+        pn=result.pn,
+        prices=[
+            price for price in result.prices if not purchase_restricted or price.kind == "sale"
+        ],
+        reference_only=result.reference_only,
+        purchase_restricted=purchase_restricted,
+    )
 
 
 @router.get("/import-archives", response_model=ArchivePage)
