@@ -47,6 +47,23 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 
 以下是未来获准发布时的必做前置，本交付未执行。先在独立验收副本完成迁移和兼容回退演练、保存备份并验证可读，再进入维护窗口。迁移 `0020_manual_research` 尚未上线，不可让旧 `agent` 与新人工请求同时运行：旧代码会领取新请求，数据库加列本身不会让旧进程获得人工门禁。
 
+**窗口前准备（先于第 0 步）**：
+
+- `SHOP_RELEASE` 必须先设为本次审核通过的提交或发布标签（`deploy/prod.compose.yml` 的 backend/worker/agent/migrate/frontend 镜像都取自它）。只在本次发布的 shell 中导出或写入 `next.env`，执行任何 `build`／`run migrate`／`up` 前先回读确认；未设或设错会用错镜像。
+
+  ```bash
+  export SHOP_RELEASE=<审核通过的提交SHA或发布标签>
+  docker image inspect it-shop-next-backend:$SHOP_RELEASE it-shop-next-frontend:$SHOP_RELEASE --format '{{.RepoTags}} {{.Id}}'
+  ```
+
+- 停服前做一次独立备份并确认可读（见下文“备份”）；同时记录当前在线镜像标签作为回退目标。
+
+  ```bash
+  bash deploy/backup-next.sh /root/IT-shop/private/next.env /root/IT-shop/backups/next
+  ls -lt /root/IT-shop/backups/next | head -3
+  docker ps --filter name=it-shop-next --format '{{.Names}} {{.Image}}'
+  ```
+
 0. **先停旧 API。** 旧 `backend` 没有人工闸门，仍可能为新建／导入的 PN 自动排研究任务；维护窗口开始即停止旧 `backend` 写入，直到第 4 步迁移成功后再相邻启动含人工闸门的新 `backend`。窗口内员工上传暂不可用，提前通知。
 
    ```bash
@@ -70,7 +87,13 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
    # 输出必须恰为一行：0019_catalog_tasks
    ```
 
-   用审核过的新镜像显式运行 `migrate`。**迁移后硬核对**：`alembic_version` 为 `0020_manual_research`（或本次审批包含的后续 revision），且 `catalog_queue_state.research_paused` 列存在；该列不存在说明新版 0020 未实际执行，停止发布并回到备份核查。
+   用审核过的新镜像显式运行 `migrate`：
+
+   ```bash
+   docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next --profile migration run --rm migrate
+   ```
+
+   **迁移后硬核对**：`alembic_version` 为 `0020_manual_research`（或本次审批包含的后续 revision），且 `catalog_queue_state.research_paused` 列存在；该列不存在说明新版 0020 未实际执行，停止发布并回到备份核查。
 
    ```bash
    docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select version_num from alembic_version"'
@@ -78,8 +101,19 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
    # 第二条输出必须为 1
    ```
 
-   核对通过后，旧无人工来源的研究任务为 `paused`，已有结果保留。相邻更新含人工闸门的 backend／frontend；保留已有静态分层和懒加载资源。
-5. 确认 backend 与待启动的 `agent` 都是包含人工闸门的审核 SHA，才启动 `agent` 并恢复人工研究入口。按 PN 点一次文字、一次找图，回读人工来源、能力、预算和任务；未点击的商品不应生成研究任务。不要重新启动旧镜像来“恢复队列”。
+   核对通过后，旧无人工来源的研究任务为 `paused`，已有结果保留。相邻更新含人工闸门的 backend／frontend；保留已有静态分层和懒加载资源（`agent` 留到第 5 步）：
+
+   ```bash
+   docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next up -d --no-deps backend worker frontend
+   docker ps --filter name=it-shop-next --format '{{.Names}} {{.Image}} {{.Status}}'
+   ```
+5. 确认 backend 与待启动的 `agent` 都是包含人工闸门的审核 SHA，才启动 `agent` 并恢复人工研究入口：
+
+   ```bash
+   docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next up -d --no-deps agent
+   ```
+
+   按 PN 点一次文字、一次找图，回读人工来源、能力、预算和任务；未点击的商品不应生成研究任务。不要重新启动旧镜像来“恢复队列”。
 
 新代码的紧急停止可在商城数据库设置 `UPDATE catalog_queue_state SET research_paused=true WHERE id=1`；领取、阶段和出网检查都会复核：已领取（运行中）的请求被取消并释放租约，保留已有结果；尚未领取的排队请求不会被领取、保持 `queued`。已发出的外部调用无法撤回。解除停止设置为 `false` 后，已取消请求不会自动恢复，须由员工重新点击；仍在排队的请求会被正常领取执行，若不希望执行须在解除前另行处理。该数据库开关与 `AI_PAUSED`／`--pause-file` 的停领排空用途不同，不暂停上传、缩略图或只读目录刷新。回退时保持人工闸门，关闭新研究能力并使用兼容代码或前向修复；不回到自动研究旧版，不删除请求、预算或运行审计。
 
