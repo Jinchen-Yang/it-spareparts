@@ -120,63 +120,165 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 新代码的紧急停止可在商城数据库设置 `UPDATE catalog_queue_state SET research_paused=true WHERE id=1`；领取、阶段和出网检查都会复核：已领取（运行中）的请求被取消并释放租约，保留已有结果；尚未领取的排队请求不会被领取、保持 `queued`。已发出的外部调用无法撤回。解除停止设置为 `false` 后，已取消请求不会自动恢复，须由员工重新点击；仍在排队的请求会被正常领取执行，若不希望执行须在解除前另行处理。该数据库开关与 `AI_PAUSED`／`--pause-file` 的停领排空用途不同，不暂停上传、缩略图或只读目录刷新。回退时保持人工闸门，关闭新研究能力并使用兼容代码或前向修复；不回到自动研究旧版，不删除请求、预算或运行审计。
 
 
-## 升级 0021 NocoDB 增量投影
+## 升级 0021 NocoDB 增量投影（合并说明，未执行）
 
-以下是未来获准发布时的必做前置，本交付未执行。0021 在核心库加 dirty/死信表、完整度函数，以及 `pn`/`sku`/`image`/`import_row`/`import_batch`/`nocodb_row_state` 上的 `nocodb_dirty` 触发器，并一次性种子当前 PN 与已登记原行。须在维护窗口执行；旧 bridge 与新触发器不可并行。
+以下是获准发布时的必做步骤，本交付未执行。0021 在核心库新增：
 
-**窗口前准备**：
+- dirty 队列 `nocodb_projection_dirty`（含 `failure_count`、`last_error_code`、`last_failed_at` 三项失败元数据）和死信表 `nocodb_projection_dead_letter`（含 `failure_count`）；
+- 完整度函数；
+- `pn`/`sku`/`image`/`import_row`/`import_batch`/`nocodb_row_state` 六张表上的 `nocodb_dirty` 触发器；
+- 一次性种子：当前 PN 与已登记原行；
+- `ix_pn_norm_c_id` 索引，定义为 `(pn_norm COLLATE "C", id)`。
 
-- 先完成 0020（或确认 `alembic_version` 已是 `0020_manual_research`）。`SHOP_RELEASE` 设为含 0021 的审核提交，并回读镜像标签。
-- 停桥接前备份（见“备份”），记录当前镜像标签作回退目标。
+0021 的升级和降级都在迁移内执行 `SET LOCAL lock_timeout='3s'`。须在维护窗口执行，旧 bridge 与新触发器不可并行。
 
-**停止旧 bridge**：
+0021 尚未在任何生产库执行。PR #52 是在同一 revision 内修订的，没有新增分叉。**若现场 `alembic_version` 已显示 `0021_nocodb_incremental`，停止**：旧版 0021 可能已执行过，`upgrade head` 会静默跳过修订，必须先查清结构，再制定前向迁移方案。
 
-```bash
-docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge stop --timeout 60 nocodb-bridge
-docker ps --filter name=nocodb-bridge --format '{{.Names}} {{.Status}}'
-# 输出应为空或 Exited
-```
+### 现场配置（2026-10-15 只读核实，未打印密钥）
 
-**迁移前硬核对**：`alembic_version` 恰为 `0020_manual_research`。本批迁移尚无内置 `lock_timeout`，见下方运行命令：
+- `NOCODB_ENV_FILE=/root/IT-shop/private/nocodb-production-7c7c231ab27141488efa2ef69c3c3544/nocodb.env`。依据是 it-shop-nocodb 项目容器的 compose 标签 `environment_file`。
+- `NOCODB_BRIDGE_ENV_FILE=/root/IT-shop/private/nocodb-production-7c7c231ab27141488efa2ef69c3c3544/bridge.env`。由 nocodb.env 设置，bridge 用 `env_file` 读取。
+- `NOCODB_FRONTEND_NETWORK`：
+  - nocodb.env 显式设为 `it-shop-nocodb-frontend`；
+  - next.env 未设置，`deploy/prod.compose.yml` 取默认值，同为 `it-shop-nocodb-frontend`，两边一致；
+  - 该网络已存在，成员为 `it-shop-nocodb-nocodb-1` 和 `it-shop-next-frontend`。
+  - 网络只按需幂等创建（`docker network inspect it-shop-nocodb-frontend >/dev/null 2>&1 || docker network create it-shop-nocodb-frontend`），任何时候都不删除。
+- `SHOP_RELEASE` 同时出现在 next.env（backend/worker/agent/migrate/frontend 镜像）和 nocodb.env（bridge 镜像）中。发布时两处必须指向同一个审核提交。只在本次发布 shell 中导出覆盖（shell 环境优先于 `--env-file`），先回读再执行；不改写含密钥的 env 文件。
 
-```bash
-docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select version_num from alembic_version"'
-# 输出必须恰为一行：0020_manual_research
-```
+### 迁移会话的超时（2026-10-15 生产规模副本实测）
 
-**运行 migrate**（仅本次迁移会话设 `lock_timeout`，通过 libpq 的 `PGOPTIONS`，不改数据库全局配置；等锁超时即失败退出，查清占锁会话后重试）：
+- `backend/app/db.py` 的连接参数显式带 `options=-c timezone=UTC -c statement_timeout=5000`，迁移经 `alembic/env.py` 复用同一引擎。libpq 只在未显式给 `options` 时才读 `PGOPTIONS`，所以 **`-e PGOPTIONS=...` 对迁移不生效**：已用同样的连接参数验证，`SHOW statement_timeout` 仍为 5s，`lock_timeout` 仍为 0。此前文档里"用 PGOPTIONS 设 lock_timeout"的写法无效，已删除。
+- 锁等待由 0021 内的 `SET LOCAL lock_timeout='3s'` 保证（3s 短于 5s 的 statement_timeout）。0020 没有内置 lock_timeout，依靠先停 agent/worker/bridge 以及 0020 自带的守护。
+- 实测环境：生产 it-shop-next 库的隔离副本，取自 2026-10-15T20:54Z 的 `pg_dump`，在 ybwznt 上 internal 网络中的独立 postgres:15 tmpfs 容器里恢复。数据量为 1687 PN、3374 SKU、1537 图片、4353 原行，用 PR #52 head d457bd0 的镜像迁移。
+  - 0019→0020 整个容器耗时 3.9s，0020→0021 为 6.2s，两者都含容器启动约 3s。
+  - 开启 `log_min_duration_statement=100` 后，没有任何单条语句达到 100ms，种子插入和 `ix_pn_norm_c_id` 建索引都在 100ms 以内。
+  - 种子写入 6046 条 dirty，6 个触发器和索引齐全。
+  - 现行 5s statement_timeout 的余量大于 50 倍，本次不需要调高。
+- 数据量增长一个数量级以上时须重测。若确需调高，只能改代码，在 env.py 为迁移会话单独设置；改 PGOPTIONS 或数据库/角色级全局配置都不行。
 
-```bash
-docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next --profile migration run --rm -e PGOPTIONS='-c lock_timeout=5s' migrate
-```
+### 步骤
 
-**迁移后硬核对**：版本为 `0021_nocodb_incremental`，且 dirty/死信表、触发器、完整度函数存在：
+1. **窗口前准备**：
+   - 先完成 0020（或确认 `alembic_version` 恰为 `0020_manual_research`）。
+   - 记录审核提交 SHA、当前镜像标签（作回退参考）、已登记 `nocodb_sheet` 的准确 archive ID。
+   - 备份核心库和投影库，并在隔离库核验可读。
+   - 回退制品 `rb-dd9625f` 的镜像须已在主机上（见下文“回退制品”）。
+2. **暂停商城写入与原生协作编辑，只停旧 bridge**（不停数据库，不碰其他服务）：
 
-```bash
-docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select version_num from alembic_version"'
-docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select count(*) from information_schema.tables where table_schema=current_schema() and table_name in ('"'"'nocodb_projection_dirty'"'"','"'"'nocodb_projection_dead_letter'"'"')" '
-docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select count(*) from pg_trigger where not tgisinternal and tgname='"'"'nocodb_dirty'"'"'"'
-# 第二行输出必须为 2；第三行输出必须为 6
-```
+   ```bash
+   docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge stop --timeout 60 nocodb-bridge
+   docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge ps -a nocodb-bridge
+   # 输出应为空或 Exited
+   ```
 
-核对通过后相邻更新含 0021 的 backend／worker／frontend（`SHOP_RELEASE` 不变）。
+3. **迁移前硬核对**：
 
-**重新 bootstrap 并观察积压**：对已登记原档重新 `--bootstrap`（补缺、不覆盖草稿），再 `--grant-editor`，详见 [`nocodb/README.md`](nocodb/README.md)。启用常驻 bridge 后观察 dirty 积压与死信：
+   ```bash
+   docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select version_num from alembic_version"'
+   # 输出必须恰为一行：0020_manual_research
+   ```
 
-```bash
-docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select kind, count(*) from nocodb_projection_dirty group by 1; select count(*) as dead from nocodb_projection_dead_letter"'
-# 可选全量重发（保留原生草稿与死信审计）：
-docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge run --rm --no-deps -T nocodb-bridge python -m app.nocodb_worker --republish --batch-size 250
-docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge up -d nocodb-bridge
-```
+4. **运行 migrate**（不加 PGOPTIONS，理由见上）。锁等待超过 3 秒或迁移失败即停止，查清占锁事务后重试，不靠提高超时硬闯：
 
-积压应持续下降；死信需人工分类，不得为排空而删审计。
+   ```bash
+   docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next --profile migration run --rm migrate
+   ```
 
-**回退时的触发器处理**：
+5. **迁移后硬核对**，全部通过才继续：
 
-- 业务回退优先停 bridge、保留 0021 结构与队列，使用兼容代码或前向修复；不要破坏性降级。
-- `downgrade` 要求 `nocodb_projection_dirty` 与 `nocodb_projection_dead_letter` 皆空，否则拒绝。若必须降级：先停 bridge，排空或显式处理队列与死信，再 `alembic downgrade 0020_manual_research`（会 DROP 六个 `nocodb_dirty` 触发器及函数/表）。
-- 临时禁用触发器（仅排障，须业务授权）：`ALTER TABLE <表> DISABLE TRIGGER nocodb_dirty;` 完成后立即 `ENABLE`；禁用期间核心写不会入队，恢复后须 `--republish` 或按实体补投影。
+   ```bash
+   Q() { docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -tAc \"$1\""; }
+   Q "select version_num from alembic_version"                                   # 0021_nocodb_incremental
+   Q "select count(*) from information_schema.columns where table_name='nocodb_projection_dirty' and column_name in ('failure_count','last_error_code','last_failed_at')"   # 3
+   Q "select count(*) from information_schema.columns where table_name='nocodb_projection_dead_letter' and column_name='failure_count'"   # 1
+   Q "select count(*) from pg_trigger where not tgisinternal and tgname='nocodb_dirty'"   # 6
+   Q "select indexdef from pg_indexes where indexname='ix_pn_norm_c_id'"          # ... (pn_norm COLLATE \"C\", id)
+   ```
+
+6. 核对通过后，相邻更新含 0021 的 backend/worker/frontend（`SHOP_RELEASE` 不变）。前后端必须一起切换。
+7. **重新 bootstrap**：用新代码，对**每个已登记的 archive ID**执行 `python -m app.nocodb_worker --bootstrap <archive-id>`，再执行 `--grant-editor`，详见 [`nocodb/README.md`](nocodb/README.md)。
+   - 这一步只补齐原生关联与映射，不自动发布所有档案，也不覆盖员工草稿。
+   - 缺少准确 ID 的档案，停止发布该档案。
+8. **只启动新的 `nocodb-bridge`，观察至少 5 分钟**：
+
+   ```bash
+   docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge up -d nocodb-bridge
+   docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge run --rm --no-deps -T nocodb-bridge python -m app.nocodb_worker --status
+   # 可选全量重发（保留原生草稿与死信审计）：
+   docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge run --rm --no-deps -T nocodb-bridge python -m app.nocodb_worker --republish --batch-size 250
+   ```
+
+   - pending_count 应持续下降；
+   - 原格和未提交草稿保留；
+   - 库存与原行关联一致，没有重复入库。
+9. **告警**：
+   - worker 每 60 秒读取一次状态：积压 ≥1000 或最老事件 ≥300 秒时告警，出现任意死信也告警。
+   - 日志只含安全分类和事件身份，不含原格、SQL 正文或 DSN。
+   - 事件级可恢复失败累计 3 次进入死信；连接、事务、权限或结构类的整体故障保留在队列中。
+   - 压缩独立提交。
+
+**队列保留**：
+- 未成功投影的事件不按年龄删除；压缩只删除已有更新代表的重复事件。
+- 死信审计默认无限保留，纳入每日核心库备份。修复后显式执行 `--republish --batch-size 250`；重发不删死信，不能清表让告警变绿。
+- 归档或清理死信须另行审批。
+
+### 回退制品（不 downgrade）
+
+迁移 downgrade 有破坏性，不作为回退方案：
+- 0020 降级会删除人工请求表和暂停列，并在已有请求时拒绝；
+- 0021 降级会删除触发器、函数和队列表，并在 dirty 或死信非空时拒绝。
+
+在 0020/0021 上恢复原版 ae658b2 也不安全：`agent_schemas.py:14` 不接受 `paused`，旧 claimant 还会绕过 0020 人工门禁。
+
+回退制品使用 `rollback/ae658b2-compat-0021` 分支，提交 dd9625f，即 ae658b2 加最小兼容补丁：
+- 只在检测到 `manual_research_request` 表时生效：
+  - 研究任务响应接受 `paused`，前端显示"已暂停"，并禁用旧补全按钮；
+  - 自动入队不建任务，但不影响建 PN、入库等事务；refill/retry 返回 409；
+  - 旧代码不领取、不续租研究任务；
+  - 图片 worker 不重排 research。
+- 0019 上行为不变。
+
+镜像：
+- `it-shop-next-backend:rb-dd9625f`（sha256:d780cd42…）
+- `it-shop-next-frontend:rb-dd9625f`（sha256:6466146a…）
+- 源码目录 `/root/IT-shop/releases/next-rb-dd9625f`
+
+2026-10-15 演练：上述生产副本升到 0021（PR #52 版）后运行 rb-dd9625f 后端。
+- `/api/health`、`/api/ready` 均 200。
+- 把一个研究任务置为 `paused` 后，`/pn/{id}/runs` 返回 200，状态为 `paused`；`refill` 返回 409；`agent_job` 未新增。
+- `/catalog-tasks`、`/imports` 均 200。
+- 新建 PN 返回 201，库存调整返回 200，0021 触发器正常写入 dirty（+4），无 500。
+- `/pn` 列表和详情返回 503，原因是演练容器有意未配置 OSS（"图片存储尚未配置"），与 schema 无关；回退到生产时使用生产 OSS 配置。
+
+回退步骤：
+1. 停 agent，停新 bridge 并**保持停止**；暂停 NocoDB 编辑，或告知员工自动同步已暂停。
+2. 导出 `SHOP_RELEASE=rb-dd9625f`，用 `/root/IT-shop/releases/next-rb-dd9625f/deploy/prod.compose.yml` 相邻更新 backend/worker/frontend。**不运行 migrate**，不改 `alembic_version`，agent 保持停止。
+3. 回读 health/ready、任务列表与详情、建 PN/库存写入。监控 dirty 数量、表/索引大小和磁盘：旧代码不消费 dirty，回退期间队列只增不减，须尽快前向修复。
+4. 不 TRUNCATE 队列，不禁用触发器，不删死信。
+
+**仅在必须改回不认识增量的旧 bridge 时**（须业务授权）：
+1. 先停止核心写入和原生编辑，备份核心库与投影库。
+2. 在核心事务中对六张表分别只禁用 `nocodb_dirty`，不要用 `DISABLE TRIGGER ALL`：
+
+   ```sql
+   BEGIN;
+   SET LOCAL lock_timeout = '3s';
+   ALTER TABLE pn DISABLE TRIGGER nocodb_dirty;
+   ALTER TABLE sku DISABLE TRIGGER nocodb_dirty;
+   ALTER TABLE image DISABLE TRIGGER nocodb_dirty;
+   ALTER TABLE import_row DISABLE TRIGGER nocodb_dirty;
+   ALTER TABLE import_batch DISABLE TRIGGER nocodb_dirty;
+   ALTER TABLE nocodb_row_state DISABLE TRIGGER nocodb_dirty;
+   COMMIT;
+   ```
+
+3. 核对 `pg_trigger.tgenabled='D'`，保留待处理事件。
+4. 恢复时：先停旧 bridge，再 `ENABLE TRIGGER nocodb_dirty`，然后重新 bootstrap 或 republish，对账后再启动新 bridge。
+
+**容量限制**：
+- 资料待办的 COUNT 要扫描所有符合条件的行，深页 OFFSET 也要先计算再丢弃前面的结果；C 索引主要服务 CSV keyset，不能消除这部分成本。
+- CSV 每 200 PN 读取一次，整个下载在一个 REPEATABLE READ 事务里持续到结束；浏览器最长等 20 分钟，并占用 Blob 内存。
+- 须观察连接数、长事务、积压和磁盘。
 
 ## 旧数据迁移
 
@@ -223,42 +325,3 @@ bash deploy/backup-next.sh /root/IT-shop/private/next.env /root/IT-shop/backups/
 步骤6远程抓图、网页发现和清理链路需在相应功能合入、离线测试及真实账号验收后才宣称可用；不能把配置入口作为上线完成证据。
 
 云环境仅做 Python、离线 PostgreSQL 和配置结构测试；没有 Docker，未声称容器构建、真实 OSS、TLS 或生产切换已通过。
-
-## 0021 增量投影发布窗口（PR45，未执行）
-
-0021 尚未上线，本 PR 在同一 revision 内修订失败次数列、3秒 `lock_timeout`、降级守护及 `(pn_norm COLLATE "C", id)` 索引，保持唯一 head，不新增分叉。3秒锁等待短于应用默认5秒statement_timeout，避免相同时限竞争。PostgreSQL反射不保留索引collation，因此ORM索引元数据仅登记列名；迁移显式建C索引，测试另查pg_indexes核对真实定义。下面是供现场经授权执行的步骤，不表示已部署。保留前文0020人工研究闸门和静态分层保护。
-
-1. 先在资源受限独立副本完整验证。记录审核代码 SHA、当前 schema、已登记 `nocodb_sheet` 的准确 archive ID、核心/投影库连接和 bridge 服务账号。备份两个数据库并在隔离库核验可读性。当前应为现场确认的0019或0020；若0019，先完整遵守上面的0020排空/迁移守护。若已显示0021，**停止**：同 revision 旧版可能已执行，不能靠 `upgrade head` 静默跳过修订；先查清结构并制定前向迁移或恢复方案。
-2. 暂停商城写入和原生协作编辑；只停止独立 `deploy/nocodb/compose.yml` 栈（默认项目 `it-shop-nocodb`）的旧 `nocodb-bridge` 服务并确认已退出，不停数据库，不触碰旧系统及其他保护服务。不得让旧 bridge 继续消费新队列结构。用审核镜像运行既有 `migrate`，确认唯一版本为 `0021_nocodb_incremental`、dirty表三项失败元数据、dead表failure_count、6个捕获触发器及 `ix_pn_norm_c_id` 存在。锁等待超3秒或迁移失败即停止，排查事务后重试，不提高超时硬闯。
-   桥接使用独立 Compose 文件，现场先核实 `NOCODB_ENV_FILE`（仓库外私有文件）和 `NOCODB_COMPOSE_PROJECT`，按明确服务操作：
-
-   ```sh
-   docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge stop --timeout 60 nocodb-bridge
-   docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge ps -a nocodb-bridge
-   ```
-
-3. 使用新代码，**逐个已登记 archive ID** 执行 `python -m app.nocodb_worker --bootstrap <archive-id>`。此步补齐原生关联索引/既有映射，不自动发布所有档案，不重建或覆盖员工草稿；缺少准确ID时停止该档案的发布。核对 cNN 原格、draft_version、已接受快照与最后成功归属。
-4. 只启动新的 `nocodb-bridge`，恢复已验证入口。通过 `python -m app.nocodb_worker --status` 回读 pending_count / oldest_pending_seconds / dead_letter_count，并核对实际进程、配置的投影库和服务账号。观察至少5分钟：积压应持续下降，原格/未提交草稿保留，库存/原行关联一致，无重复入库。与无关服务分别记录状态，构建、合并不等于发布。
-5. worker 每60秒读取状态：积压≥1000或最老事件≥300秒告警；任意死信告警。日志仅安全分类和事件身份，不含原格、SQL正文、DSN。监控应采集这些告警和 bridge 存活；本代码提供日志与只读状态，不自动安装外部通知。事件级可恢复失败累计3次进死信，连接/事务/权限/结构整体故障保留队列。压缩独立提交，不能因投影连不上而回滚压缩。
-
-队列保留：未成功投影事件不按年龄删除，压缩仅删除已有较新代表的重复事件；压缩后事件仍可能反复重试，以最新核心状态重建。死信审计默认无限保留，纳入每日核心库备份；每周核查并定位安全类别，修复后显式 `--republish --batch-size 250` 再观察消费。重发不删死信，历史告警需人工确认处理，不能清表使告警变绿。归档/清理死信另行审批，先导出不可变审计与备份并确认修复，不自动按天清空。投影库现有快照继续保留。
-
-紧急回退优先停新 bridge、保留0021和队列，用兼容0020人工闸门的代码或前向修复。若确需退回不认识增量的 bridge，先停止核心写入/原生编辑，备份核心与投影库，再在核心事务中对六表分别禁用 **`nocodb_dirty`**（不是 `DISABLE TRIGGER ALL`）：
-
-```sql
-BEGIN;
-SET LOCAL lock_timeout = '3s';
-ALTER TABLE pn DISABLE TRIGGER nocodb_dirty;
-ALTER TABLE sku DISABLE TRIGGER nocodb_dirty;
-ALTER TABLE image DISABLE TRIGGER nocodb_dirty;
-ALTER TABLE import_row DISABLE TRIGGER nocodb_dirty;
-ALTER TABLE import_batch DISABLE TRIGGER nocodb_dirty;
-ALTER TABLE nocodb_row_state DISABLE TRIGGER nocodb_dirty;
-COMMIT;
-```
-
-核对 `pg_trigger.tgenabled='D'`，保留待处理事件，不删审计。禁用期间不会捕获变化，恢复时停旧 bridge，执行对应 `ENABLE TRIGGER nocodb_dirty`、显式重新 bootstrap／republish 并对账后再启动新 bridge。不要在禁用捕获时声称增量已完整同步。
-
-schema downgrade 到0020另要求停止所有核心写入/原生编辑和 bridge，并且 **dirty及dead均为空**。降级先以NOWAIT锁捕获表再检查空队列，其他锁等待上限3秒，非空明确拒绝；不得删除队列绕过守护。已有死信时优先兼容回退或前向修复。恢复旧备份只能到独立库验明差量后处理，不覆盖已经产生后续业务的在线库。
-
-容量限制：资料待办的 COUNT 要扫描符合条件的数据，深页 OFFSET 仍需计算/丢弃前面结果；新增 C 索引主要服务 CSV keyset，不消除此成本。待办单请求 RR不固定多次翻页。CSV每200 PN读取、单次独立 REPEATABLE READ 持续到下载结束；浏览器最长等20分钟且收妥后仍使用Blob内存，慢下载会占数据库连接并延迟MVCC旧版本回收。观察连接数、长事务、积压和磁盘；取消/失败后重下，不能承诺20分钟内任意规模都能完成。
