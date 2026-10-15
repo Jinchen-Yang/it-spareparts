@@ -17,6 +17,12 @@ pytestmark = pytest.mark.postgres
 def test_existing_images_get_actual_safe_pn_names_and_independent_counters(
     postgres_database, users
 ):
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    # 先在空队列时退至0020，再构造旧图库；0021禁止丢弃待投影事件。
+    with postgres_database.engine.connect() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0020_manual_research")
+        connection.commit()
     names = [' .PN/\\:*?"<>|\t设备 .', "型号" * 100, " . ", "EMPTY"]
     original = {}
     pn_ids = []
@@ -45,7 +51,6 @@ def test_existing_images_get_actual_safe_pn_names_and_independent_counters(
                 session.add(image)
                 session.flush()
                 original[image.id] = image.oss_key
-    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     with postgres_database.engine.connect() as connection:
         config.attributes["connection"] = connection
         command.downgrade(config, "0003_images_queue")

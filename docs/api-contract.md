@@ -28,7 +28,7 @@
 | POST | `/api/inbox/{id}/confirm` | 人工确认共享照片归入已有或新建 PN | {expected_revision,idempotency_key,pn_id? \| new_pn?,is_defect?} | InboxItem，202 | 目标二选一；未知结果重试相同键与目标。接收后后台登记，不能把 assigning 当成已归档。新 PN 冲突需人工选择已有商品。 | 共享图片收件箱、手机拍照建档、批量上传 |
 | POST | `/api/inbox/{id}/retry` | 重试共享图片后台失败步骤 | {expected_revision} | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
 | DELETE | `/api/inbox/{id}` | 有审计地移除尚未归类的共享图片 | query: expected_revision | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
-| GET | `/api/catalog-tasks` | 按PN查看资料缺项和负责人 | q,status=incomplete\|complete\|all,assignee=me\|unassigned\|UUID,reason=missing\|conflict,page,page_size | PageResult&lt;CatalogTask&gt; | 完整度实时计算，独立于AI任务与图片状态，不返回工作簿个人业务字段。 | 资料待办 |
+| GET | `/api/catalog-tasks` | 按PN查看资料缺项和负责人 | q,status=incomplete\|complete\|all,assignee=me\|unassigned\|UUID,reason=missing\|conflict,page,page_size | PageResult&lt;CatalogTask&gt; | 数据库先按完整度、缺项、冲突和负责人筛选，再按好坏库存合计降序、PN唯一键分页，计数和页面共用读取快照；主数据库销售记录数尚未发布，暂未参与排序；完整度独立于AI任务与图片状态，不返回工作簿个人业务字段。 | 资料待办 |
 | GET | `/api/catalog-tasks/assignees` | 读取可分派资料的员工 | — | { items: CatalogAssignee[] } | 所有员工可读，仅有效员工id和显示名。 | 资料待办 |
 | POST | `/api/pn/{id}/catalog-assignment` | 认领、分派或释放PN资料待办 | { expected_revision, assignee_id: UUID\|null } | { pn_id, assignee_id, revision } | 负责人版本不一致返回409，审计操作者和前后负责人。 | 资料待办 |
 | GET | `/api/pn/{id}/catalog-audit` | 查看逐字段人工修改记录 | — | PageResult&lt;CatalogAudit&gt; | 包含操作者、前后值与资料版本，AI原始来源记录另行保留。 | PN 详情、资料待办 |
@@ -50,7 +50,7 @@
 | POST | `/api/sku/{id}/adjust` | 按盘点结果修正数量 | { quantity, expected_revision, reason } | Sku | 所有登录员工可修正，必须写原因。版本冲突后重新读取数量，由员工重新确认。 | PN 详情 |
 | GET | `/api/sku/{id}/ledger` | 读取数量变动流水 | query: page, page_size | PageResult&lt;StockLedgerItem&gt; | 仅数量、原因、操作人和时间，不含 SN。 | PN 详情 |
 | GET | `/api/pn/{id}/price-ref` | 只读查询有权查看的历史售价与采购价 | — | PriceReference { pn, prices, reference_only, purchase_restricted } | 所有登录员工可查售价，当前仅管理员可查采购价。无权时整条过滤 purchase 记录且 purchase_restricted=true，即使上游无采购记录也明确受限；false 时无记录才表示暂无数据。参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。 | PN 详情 |
-| GET | `/api/exports/{kind}.csv` | 导出库存、商品或待填 PN | kind: stock / products / pending-pn | 带 BOM 的 CSV 文件 | 上限 10000 个 PN，超限明确报错；不含 SN，转义公式前缀，商品主图链接会过期。 | 库存导入 |
+| GET | `/api/exports/{kind}.csv` | 导出库存、商品或待填 PN | kind: stock / products / pending-pn | 带 BOM 的流式 CSV 文件 | 固定读取快照，每批200个PN，按COLLATE C字节序PN升序；库存与待填导出不查询图库，商品导出每PN只查一张通用主图。不含SN；前导空白后=、@以及正负号后的函数/引用运算公式加单引号，保留正负号后紧跟数字的值（-48V、+5V、负数）及所有负号开头PN；前导tab/CR/LF仍转义。下载最多等待20分钟，浏览器收妥Blob后保存，文件仍受本机可用内存限制；商品主图链接会过期。 | 库存导入 |
 | GET | `/api/import-archives` | 管理员查询原始工作簿档案 | query: page, page_size | PageResult&lt;ImportArchive&gt; | 含业务校验失败但工作簿可读取的档案；只在管理员页面展示。 | 原始导入档案 |
 | GET | `/api/import-archives/{id}/raw-rows` | 管理员逐行查看原始工作簿 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 保留表头、无表头列、原始类型、格式、公式及缓存值。 | 原始导入档案 |
 | GET | `/api/imports/{id}/raw-rows` | 管理员查看批次原始单元格 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 原始业务字段不进入商品搜索或 AI 上下文。 | 库存导入、原始导入档案 |

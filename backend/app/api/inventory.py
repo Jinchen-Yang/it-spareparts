@@ -2,14 +2,15 @@
 
 import csv
 import io
+import re
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response
-from sqlalchemy import func, select, true
-from sqlalchemy.orm import selectinload
+from fastapi.responses import StreamingResponse
+from sqlalchemy import and_, func, or_, select, true
+from sqlalchemy.orm import load_only, selectinload, sessionmaker
 
 from app.auth import AdminDep, AuthDep, SessionDep
 from app.inventory_models import WorkbookArchive, WorkbookArchiveRow
@@ -192,12 +193,25 @@ def ledger(
     )
 
 
-def _cell(value) -> str:
+def _cell(value, *, pn=False) -> str:
     text = str(value)
-    # 防 Excel 把商品描述/PN 解释为公式；制表和回车也会触发电子表格公式解析。
+    stripped = text.lstrip()
+    # 正负电压及普通短横线PN保留；仅转义函数、引用或运算等公式样式。
+    signed_formula = (
+        len(stripped) > 1
+        and stripped[0] in "+-"
+        and not (pn and stripped[0] == "-")
+        and not stripped[1].isdecimal()
+        and not stripped[1].isspace()
+        and (
+            any(character in stripped[1:] for character in "()[]=|!*/^&<>\"'")
+            or re.search(r"\$?[A-Za-z]{1,3}\$?[1-9][0-9]*[+-]", stripped[1:])
+        )
+    )
+    # 外沿空格不绕过公式检查；原值及前导tab/CR/LF防护继续保留。
     return (
         "'" + text
-        if text.lstrip().startswith(("=", "+", "-", "@")) or text.startswith(("\t", "\r", "\n"))
+        if stripped.startswith(("=", "@")) or signed_formula or text.startswith(("\t", "\r", "\n"))
         else text
     )
 
@@ -209,83 +223,114 @@ def export_csv(
     auth: AuthDep,
     storage: StorageDep,
 ):
-    statement = (
-        select(PN)
-        .where(PN.merged_into_id.is_(None), PN.catalog_active.is_(True))
-        .options(selectinload(PN.skus))
-        .order_by(PN.pn_norm)
-    )
-    # 有界导出防止全库意外占满内存；后续大批量可改后台导出，不静默截断。
-    products = database.scalars(statement.limit(10001)).all()
-    if len(products) > 10000:
-        raise HTTPException(413, "导出超过 10000 个 PN，请联系管理员分批导出")
-    if kind == "pending-pn":
-        from app.services.catalog_tasks import completeness
+    # 流开始后请求会话可能已关闭，使用独立快照；每批只保留200个PN。
+    sessions = sessionmaker(bind=database.get_bind(), expire_on_commit=False)
 
-        products = [pn for pn in products if not completeness(pn)["complete"]]
-    main_by_pn = {}
-    if kind == "products" and products:
-        # 数据库窗口函数每个 PN 最多返回一张通用主图，库存导出不读取图库。
-        ranked = (
-            select(
-                Image.id,
-                func.row_number()
-                .over(
-                    partition_by=Image.pn_id,
-                    order_by=(Image.sort_order, Image.created_at, Image.id),
-                )
-                .label("position"),
-            )
-            .where(
-                Image.pn_id.in_([pn.id for pn in products]),
-                Image.status == "gallery",
-                Image.is_defect.is_(False),
-            )
-            .subquery()
+    def stream():
+        from app.services.catalog_tasks import completeness_conditions
+
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(
+            [
+                "PN",
+                "好坏件",
+                "在库数量",
+                "品牌",
+                "品类",
+                "标题",
+                "描述",
+                "补全状态",
+                "主图链接（临时有效）",
+            ]
         )
-        main_by_pn = {
-            image.pn_id: image
-            for image in database.scalars(
-                select(Image).join(ranked, ranked.c.id == Image.id).where(ranked.c.position == 1)
-            ).all()
-        }
-    output = io.StringIO(newline="")
-    writer = csv.writer(output)
-    writer.writerow(
-        [
-            "PN",
-            "好坏件",
-            "在库数量",
-            "品牌",
-            "品类",
-            "标题",
-            "描述",
-            "补全状态",
-            "主图链接（临时有效）",
-        ]
-    )
-    for pn in products:
-        main = main_by_pn.get(pn.id)
-        image_url = storage.signed_get(main.oss_key) if main else ""
-        for sku in pn.skus:
-            writer.writerow(
-                [
-                    _cell(value)
-                    for value in [
-                        pn.pn_norm,
-                        "好件" if sku.grade == "good" else "坏件",
-                        sku.qty_on_hand,
-                        pn.brand,
-                        pn.category_major,
-                        sku.title,
-                        sku.description,
-                        pn.fill_status,
-                        image_url,
-                    ]
-                ]
+        yield "\ufeff" + output.getvalue()
+        output.seek(0)
+        output.truncate(0)
+        with sessions() as session:
+            session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            pn_order = PN.pn_norm.collate("C")
+            statement = (
+                select(PN)
+                .where(PN.merged_into_id.is_(None), PN.catalog_active.is_(True))
+                .options(
+                    load_only(PN.pn_norm, PN.brand, PN.category_major, PN.fill_status),
+                    selectinload(PN.skus).load_only(
+                        SKU.grade, SKU.qty_on_hand, SKU.title, SKU.description
+                    ),
+                )
+                .order_by(pn_order, PN.id)
             )
-    return Response(
-        content="\ufeff" + output.getvalue(),
+            if kind == "pending-pn":
+                missing, conflict = completeness_conditions()
+                statement = statement.where(missing | conflict)
+            cursor = None
+            while True:
+                page = statement
+                if cursor:
+                    page = page.where(
+                        or_(pn_order > cursor[0], and_(pn_order == cursor[0], PN.id > cursor[1]))
+                    )
+                products = session.scalars(page.limit(200)).all()
+                if not products:
+                    break
+                main_by_pn = {}
+                if kind == "products":
+                    # 每批每PN最多一张通用主图；库存/待填导出不读取图库。
+                    ranked = (
+                        select(
+                            Image.pn_id,
+                            Image.oss_key,
+                            func.row_number()
+                            .over(
+                                partition_by=Image.pn_id,
+                                order_by=(Image.sort_order, Image.created_at, Image.id),
+                            )
+                            .label("position"),
+                        )
+                        .where(
+                            Image.pn_id.in_([pn.id for pn in products]),
+                            Image.status == "gallery",
+                            Image.is_defect.is_(False),
+                            Image.deleted_at.is_(None),
+                        )
+                        .subquery()
+                    )
+                    main_by_pn = dict(
+                        session.execute(
+                            select(ranked.c.pn_id, ranked.c.oss_key).where(ranked.c.position == 1)
+                        ).all()
+                    )
+                for pn in products:
+                    main_key = main_by_pn.get(pn.id)
+                    image_url = storage.signed_get(main_key) if main_key else ""
+                    for sku in pn.skus:
+                        writer.writerow(
+                            [
+                                _cell(value, pn=index == 0)
+                                for index, value in enumerate(
+                                    [
+                                        pn.pn_norm,
+                                        "好件" if sku.grade == "good" else "坏件",
+                                        sku.qty_on_hand,
+                                        pn.brand,
+                                        pn.category_major,
+                                        sku.title,
+                                        sku.description,
+                                        pn.fill_status,
+                                        image_url,
+                                    ]
+                                )
+                            ]
+                        )
+                    yield output.getvalue()
+                    output.seek(0)
+                    output.truncate(0)
+                cursor = (products[-1].pn_norm, products[-1].id)
+                session.expunge_all()
+
+    return StreamingResponse(
+        stream(),
         media_type="text/csv; charset=utf-8",
         headers={
             "Content-Disposition": f'attachment; filename="{kind}.csv"',
