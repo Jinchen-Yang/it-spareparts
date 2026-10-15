@@ -305,6 +305,82 @@ it("参考价按需只读加载，不可用时保留说明，退出后丢弃旧�
   await waitFor(() => expect(getPriceReference).toHaveBeenCalledTimes(2));
   const signal = vi.mocked(getPriceReference).mock.calls[1][1];
   unmount(); expect(signal?.aborted).toBe(true);
-  await act(async () => pending.resolve({ pn: "PN-1", prices: [{ kind: "purchase", amount: "100.00", currency: "CNY", occurred_at: "2026-10-11T00:00:00Z", source: "历史记录" }], reference_only: true }));
+  await act(async () => pending.resolve({ pn: "PN-1", prices: [{ kind: "purchase", amount: "100.00", currency: "CNY", occurred_at: "2026-10-11T00:00:00Z", source: "历史记录" }], reference_only: true, purchase_restricted: false }));
   expect(screen.queryByText("100.00 CNY")).toBeNull();
+}, 60_000);
+
+it("采购价受限时明确显示无权查看，并保留历史售价", async () => {
+  vi.mocked(getPriceReference).mockResolvedValue({
+    pn: "PN-1", purchase_restricted: true, reference_only: true,
+    prices: [{ kind: "sale", amount: "250.00", currency: "CNY", occurred_at: "2026-10-11T00:00:00Z", source: "历史销售记录" }],
+  });
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText("采购价：无权查看");
+  expect(screen.getByText("250.00 CNY")).toBeTruthy();
+  expect(screen.getByText("历史销售记录")).toBeTruthy();
+  expect(screen.queryByText("采购价：暂无数据")).toBeNull();
+  expect(screen.queryByText("售价：暂无数据")).toBeNull();
+}, 60_000);
+
+it.each([true, false])("参考价记录为空时区分采购权限与售价无数据（采购受限：%s）", async (purchaseRestricted) => {
+  vi.mocked(getPriceReference).mockResolvedValue({ pn: "PN-1", purchase_restricted: purchaseRestricted, reference_only: true, prices: [] });
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText(purchaseRestricted ? "采购价：无权查看" : "采购价：暂无数据");
+  expect(screen.getByText("售价：暂无数据")).toBeTruthy();
+  expect(screen.queryByText(purchaseRestricted ? "采购价：暂无数据" : "采购价：无权查看")).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.queryByText("暂无历史价格")).toBeNull();
+}, 60_000);
+
+it.each([
+  { kind: "sale" as const, missing: "采购价：暂无数据", present: "售价：暂无数据" },
+  { kind: "purchase" as const, missing: "售价：暂无数据", present: "采购价：暂无数据" },
+])("有权查询但只有 $kind 记录时分别显示另一类价格暂无数据", async ({ kind, missing, present }) => {
+  vi.mocked(getPriceReference).mockResolvedValue({
+    pn: "PN-1", purchase_restricted: false, reference_only: true,
+    prices: [{ kind, amount: "123.00", currency: "CNY", occurred_at: "2026-10-11T00:00:00Z", source: "历史价格记录" }],
+  });
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText(missing);
+  expect(screen.getByText("123.00 CNY")).toBeTruthy();
+  expect(screen.getByText("历史价格记录")).toBeTruthy();
+  expect(screen.queryByText(present)).toBeNull();
+  expect(screen.queryByText("采购价：无权查看")).toBeNull();
+}, 60_000);
+
+it("刷新为采购价受限后清除旧采购记录并保留新售价", async () => {
+  const pending = deferred<PriceResult>();
+  vi.mocked(getPriceReference).mockResolvedValueOnce({
+    pn: "PN-1", purchase_restricted: false, reference_only: true,
+    prices: [
+      { kind: "purchase", amount: "100.00", currency: "CNY", occurred_at: "2026-10-11T00:00:00Z", source: "管理员可见采购记录" },
+      { kind: "sale", amount: "250.00", currency: "CNY", occurred_at: "2026-10-12T00:00:00Z", source: "旧销售记录" },
+    ],
+  }).mockReturnValueOnce(pending.promise);
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText("100.00 CNY");
+  expect(screen.getByText("250.00 CNY")).toBeTruthy();
+  expect(screen.queryByText("采购价：无权查看")).toBeNull();
+  expect(screen.queryByText("采购价：暂无数据")).toBeNull();
+  expect(screen.queryByText("售价：暂无数据")).toBeNull();
+  const refresh = screen.getByRole("button", { name: /刷\s*新/ });
+  await waitFor(() => expect(refresh.classList.contains("ant-btn-loading")).toBe(false));
+  fireEvent.click(refresh);
+  await waitFor(() => expect(screen.queryByText("100.00 CNY")).toBeNull());
+  expect(screen.queryByText("管理员可见采购记录")).toBeNull();
+  await act(async () => pending.resolve({
+    pn: "PN-1", purchase_restricted: true, reference_only: true,
+    prices: [{ kind: "sale", amount: "300.00", currency: "CNY", occurred_at: "2026-10-13T00:00:00Z", source: "刷新后的销售记录" }],
+  }));
+  await screen.findByText("采购价：无权查看");
+  expect(screen.getByText("300.00 CNY")).toBeTruthy();
+  expect(screen.getByText("刷新后的销售记录")).toBeTruthy();
+  expect(screen.queryByText("100.00 CNY")).toBeNull();
+  expect(screen.queryByText("管理员可见采购记录")).toBeNull();
+  expect(screen.queryByText("旧销售记录")).toBeNull();
+  expect(screen.queryByText("采购价：暂无数据")).toBeNull();
 }, 60_000);

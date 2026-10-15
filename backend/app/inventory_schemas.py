@@ -8,12 +8,23 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from app.schema_base import StrictInput
 from app.services.pn import normalize_pn
+from app.services.price_reference import ReferencePrice
 
 MAX_IMPORT_ROWS = 5000
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_QUANTITY = 2_000_000_000
 Grade = Literal["good", "bad"]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class PriceReferenceResponse(BaseModel):
+    """商城按当前用户过滤后的结果；权限字段不属于上游解析契约。"""
+
+    model_config = ConfigDict(extra="forbid")
+    pn: str
+    prices: list[ReferencePrice] = Field(max_length=100)
+    reference_only: Literal[True] = True
+    purchase_restricted: bool = Field(description="当前用户无权查看采购价，与记录是否存在无关")
 
 
 class NormalizedImportRow(StrictInput):
