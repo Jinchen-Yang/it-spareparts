@@ -162,7 +162,7 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
    - 先完成 0020（或确认 `alembic_version` 恰为 `0020_manual_research`）。
    - 记录审核提交 SHA、当前镜像标签（作回退参考）、已登记 `nocodb_sheet` 的准确 archive ID。
    - 备份核心库和投影库，并在隔离库核验可读。
-   - 回退制品 `rb-dd9625f` 的镜像须已在主机上（见下文“回退制品”）。
+   - 回退制品 `rb-dd9625f` 的镜像须已在主机上，并通过下文“回退制品”中的**发布门禁 1～4**（迁移 blob、镜像 ID、源码与镜像内容）；任一不符停止发布。
 2. **暂停商城写入与原生协作编辑，只停旧 bridge**（不停数据库，不碰其他服务）：
 
    ```bash
@@ -243,6 +243,31 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 - `it-shop-next-frontend:rb-dd9625f`（sha256:6466146a…）
 - 源码目录 `/root/IT-shop/releases/next-rb-dd9625f`
 
+**本节以 main 为准**：回退分支 `rollback/ae658b2-compat-0021` 里自带的 `deploy/PRODUCTION.md` 是 ae658b2 基线版本，没有本节内容。回退一律按 main 的本节执行（main 85ae2a1 中为 `deploy/PRODUCTION.md:226-277`，即“回退制品（不 downgrade）”整节），不要读回退分支里的那份。
+
+**发布门禁：回退制品核对**（窗口前在主机上执行，任一项不符即停止发布，不得带着不可用的回退制品上线）：
+
+1. 本次发布提交里的迁移 blob 必须与回退制品验证过的一致：
+
+   ```bash
+   git rev-parse <发布提交>:backend/alembic/versions/0020_manual_research.py   # 07c556e35f11dc7e6a50d3f9edd2f150cc457e2b
+   git rev-parse <发布提交>:backend/alembic/versions/0021_nocodb_incremental.py # 28e2e3d66a1b5565250e94b32e49f15e17fbfc4c
+   ```
+
+   不一致说明 0020/0021 又改过，rb-dd9625f 没在这个 schema 上验证过，**不能作回退制品**；须先在新 schema 上重做兼容验证。
+2. 镜像 ID 与记录一致：
+
+   ```bash
+   docker image inspect it-shop-next-backend:rb-dd9625f it-shop-next-frontend:rb-dd9625f --format '{{.RepoTags}} {{.Id}}'
+   # backend  sha256:d780cd422fc893d39119eb245d3b0f742396dd02cf1092f8783a9d4fe44512f7
+   # frontend sha256:6466146a4fb225af71e974b7c5e9b89f63d8bb1657dbad14ae7a390710856917
+   ```
+
+3. 主机源码目录与提交一致：`/root/IT-shop/releases/next-rb-dd9625f` 下 `backend/app`、`backend/alembic`、`frontend` 逐文件 sha256 与 `git archive dd9625f` 相同；在该目录 `docker build -q backend` 和 `docker build -q frontend` 输出的 ID 必须仍是上面两个值（不打标签，只比对）。
+4. 镜像内容与提交一致：在 `--network none` 的一次性容器里对 `/app/app`、`/app/alembic`、`/app/alembic.ini` 逐文件 sha256，须与 `git archive dd9625f` 的同名文件完全相同（不含 `*.pyc`）。
+
+2026-10-15 22:33Z 已按 1～4 核对通过：发布提交 85ae2a1 的两个 blob 相符；两个镜像 ID 相符；源码目录逐文件相同；重建 ID 不变；backend 镜像 117 个文件与 dd9625f 完全一致。合并后的回退分支（5971aeb）相对 dd9625f 只多了测试，不进镜像（`.dockerignore` 排除 tests），镜像仍有效。
+
 2026-10-15 演练：上述生产副本升到 0021（PR #52 版）后运行 rb-dd9625f 后端。
 - `/api/health`、`/api/ready` 均 200。
 - 把一个研究任务置为 `paused` 后，`/pn/{id}/runs` 返回 200，状态为 `paused`；`refill` 返回 409；`agent_job` 未新增。
@@ -251,10 +276,24 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 - `/pn` 列表和详情返回 503，原因是演练容器有意未配置 OSS（"图片存储尚未配置"），与 schema 无关；回退到生产时使用生产 OSS 配置。
 
 回退步骤：
+
+0. **先停研究，再停 agent**。在商城数据库执行 `UPDATE catalog_queue_state SET research_paused=true WHERE id=1`，然后等待在途研究释放租约，确认后才停 agent：
+
+   ```bash
+   # Q() 的定义见上文 0021 步骤 5（compose exec db psql，不打印 env）
+   Q "select count(*) from agent_job where kind='research' and (status='running' or lease_token is not null)"   # 须为 0
+   ```
+
+   直接停 agent 会让运行中的研究任务停在 running、租约要等 `locked_until` 过期；旧代码不领取也不续租研究任务，这些任务就一直卡住，期间 `alias_merges` 对涉及这些 PN 的合并返回 409。等待超过 10 分钟仍不为 0，记录任务 ID 后再停 agent，并把它们列入前向修复的处理清单（不手工改状态）。
 1. 停 agent，停新 bridge 并**保持停止**；暂停 NocoDB 编辑，或告知员工自动同步已暂停。
 2. 导出 `SHOP_RELEASE=rb-dd9625f`，用 `/root/IT-shop/releases/next-rb-dd9625f/deploy/prod.compose.yml` 相邻更新 backend/worker/frontend。**不运行 migrate**，不改 `alembic_version`，agent 保持停止。
-3. 回读 health/ready、任务列表与详情、建 PN/库存写入。监控 dirty 数量、表/索引大小和磁盘：旧代码不消费 dirty，回退期间队列只增不减，须尽快前向修复。
-4. 不 TRUNCATE 队列，不禁用触发器，不删死信。
+3. 回读 health/ready、任务列表与详情、建 PN/库存写入。
+4. **监控 dirty 队列（旧代码从不消费 dirty，回退期间只增不减）**。开始回退时记录基线 `select count(*) from nocodb_projection_dirty` 与 `pg_total_relation_size('nocodb_projection_dirty')`，之后每 30 分钟记录一次：
+   - 告警阈值：比基线多 20000 条，或表加索引超过 256 MiB，或数据盘可用低于 20%，任一满足即告警并升级给金臣；
+   - 前向修复时限：24 小时内上线修复版本（新代码 + 新 bridge 重新 bootstrap 后开始消费）；超过 24 小时或已触发告警，由金臣决定继续等待还是按下文“改回旧 bridge”的授权流程处理。不得为压低数字而清表或停触发器。
+   - 新 bridge 必须保持停止：它就是这次回退要撤下的 0021 版代码，继续运行等于让出问题的版本在核心库旧代码之下继续读写 NocoDB（含原生编辑回写核心库），两套代码同时写同一批行。停止不会丢事件：队列和死信原样保留，前向修复后重新 bootstrap 即从队列继续投影。
+   - **警告**：next.env 和 nocodb.env 都设了 `SHOP_RELEASE`，shell 中导出的值优先于 `--env-file`。在已 `export SHOP_RELEASE=rb-dd9625f` 的 shell 里**绝不能运行 nocodb compose**（`deploy/nocodb/compose.yml` 的任何 up/run/restart），否则 bridge 会以 rb-dd9625f 镜像启动，即不认识增量队列的旧 bridge。处理 nocodb 时开新 shell，先 `unset SHOP_RELEASE` 并回读。
+5. 不 TRUNCATE 队列，不禁用触发器，不删死信。
 
 **仅在必须改回不认识增量的旧 bridge 时**（须业务授权）：
 1. 先停止核心写入和原生编辑，备份核心库与投影库。
