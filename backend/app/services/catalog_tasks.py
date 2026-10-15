@@ -2,6 +2,7 @@
 
 import re
 from copy import deepcopy
+from decimal import Decimal
 
 from fastapi import HTTPException
 from sqlalchemy import and_, case, cast, exists, func, literal, or_, select
@@ -62,10 +63,29 @@ def completeness_conditions():
             )
         )
     category = PN.category_major + literal(" ") + PN.category_minor
+    english_category = func.catalog_word_text(category).collate("C")
     rule = case(
-        (category.op("~*")(r"处理器|\m(CPU|processor|processors)\M"), "cpu"),
-        (category.op("~*")(r"内存|\m(memory|RAM|DIMM)\M"), "memory"),
-        (category.op("~*")(r"硬盘|固态|\m(HDD|SSD|disk|hard drive)\M"), "disk"),
+        (
+            or_(
+                category.op("~")("处理器"),
+                english_category.op("~")(r"(^|[^a-z0-9_])(cpu|processor|processors)($|[^a-z0-9_])"),
+            ),
+            "cpu",
+        ),
+        (
+            or_(
+                category.op("~")("内存"),
+                english_category.op("~")(r"(^|[^a-z0-9_])(memory|ram|dimm)($|[^a-z0-9_])"),
+            ),
+            "memory",
+        ),
+        (
+            or_(
+                category.op("~")("硬盘|固态"),
+                english_category.op("~")(r"(^|[^a-z0-9_])(hdd|ssd|disk|hard drive)($|[^a-z0-9_])"),
+            ),
+            "disk",
+        ),
         else_="general",
     )
     raw_specs = (
@@ -73,9 +93,7 @@ def completeness_conditions():
         .table_valued("key", "value", with_ordinality="position")
         .render_derived()
     )
-    normalized = func.regexp_replace(
-        func.lower(func.catalog_space(raw_specs.c.key)), r"[\s_-]+", "", "g"
-    )
+    normalized = func.catalog_spec_key(raw_specs.c.key)
     # 与详情的字典归一一致：同一规范键保留持久JSONB遍历顺序最后一项。
     specs = (
         select(normalized.label("normalized"), raw_specs.c.value)
@@ -84,7 +102,9 @@ def completeness_conditions():
         .correlate(PN)
         .lateral()
     )
+    parameter_missing = {}
     for category_rule, requirements in RULES.items():
+        required_missing = []
         for label, aliases in requirements:
             valid = exists(
                 select(literal(1))
@@ -94,7 +114,10 @@ def completeness_conditions():
                     func.catalog_parameter_valid(label, cast(specs.c.value, JSONB)),
                 )
             )
-            missing.append(and_(rule == category_rule, ~valid))
+            required_missing.append(~valid)
+        parameter_missing[category_rule] = or_(*required_missing)
+    # 简单CASE每行只计算一次类目，避免8个参数重复执行完整Unicode类目规则。
+    missing.append(case(parameter_missing, value=rule, else_=False))
     conflicts = func.jsonb_object_keys(PN.source_conflicts).table_valued("field").render_derived()
     manual = PN.manual_catalog
     conflict = exists(
@@ -136,11 +159,15 @@ def present(value):
 
 
 def value_text(value):
-    return (
-        f"{value.get('value', '')} {value.get('unit', '')}".strip()
-        if isinstance(value, dict)
-        else str(value).strip()
-    )
+    def decimal_text(number):
+        # 与JSONB数值的固定十进制文本一致，避免1e-06等科学记数改变校验结果。
+        if isinstance(number, (int, float)) and not isinstance(number, bool):
+            return format(Decimal(str(number)), "f")
+        return str(number)
+
+    if isinstance(value, dict):
+        return f"{decimal_text(value.get('value', ''))} {value.get('unit') or ''}".strip()
+    return decimal_text(value).strip()
 
 
 def valid_parameter(label, value):
@@ -151,7 +178,7 @@ def valid_parameter(label, value):
         return bool(re.fullmatch(r"[1-9]\d*(?:\.0+)?\s*(?:核(?:心)?|cores?)?", text, re.I))
     if label == "容量":
         match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:[KMGTPE]i?B|兆|吉字节|太字节)", text, re.I)
-        return bool(match and float(match[1]) > 0)
+        return bool(match and Decimal(match[1]) > 0)
     if label == "内存代际":
         return bool(re.search(r"\b(?:LP)?DDR[2-6]\b", text, re.I))
     if label == "频率":

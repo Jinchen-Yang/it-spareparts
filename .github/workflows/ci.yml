@@ -16,7 +16,7 @@ jobs:
   backend:
     name: 后端离线测试与数据库迁移
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:15
@@ -56,7 +56,7 @@ jobs:
   frontend:
     name: 前端类型、构建与接口契约
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: frontend

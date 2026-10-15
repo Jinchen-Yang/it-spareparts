@@ -2,26 +2,34 @@
 
 import hashlib
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid5
 
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import and_, case, or_, select, text, update
+from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import DataError, IntegrityError
 
 from app.collaboration_models import WorkbookCollaboration
 from app.collaboration_schemas import CellChange, EditPreviewInput
 from app.inventory_models import ImportBatch, ImportRow, WorkbookArchive, WorkbookArchiveRow
 from app.models import PN, SKU, Image, User
-from app.nocodb_bridge_models import NocoProjectionDirty, NocoRowState, NocoSheet
+from app.nocodb_bridge_models import (
+    NocoProjectionDeadLetter,
+    NocoProjectionDirty,
+    NocoRowState,
+    NocoSheet,
+)
 from app.services import collaboration
 from app.services.import_adapter import InvalidImportFile
 from app.services.nocodb_projection import SCHEMA, initialize, tables
 from app.services.project_ledger import _text
 
 PROJECTION_LOCK = 714260017
+logger = logging.getLogger(__name__)
 
 
 def now():
@@ -510,6 +518,133 @@ def _memberships(session, row_ids):
     }
 
 
+def republish_projection(sessions, actor_id, *, batch_size=250):
+    """显式重新入队当前目录和已登记原行；按键分批提交，不创建任何档案映射。
+
+    中途失败可重复执行：事件只是重建投影的提示，不生成库存流水；旧死信审计保留。
+    分页期间新增/删除实体仍由事务触发器捕获，不依赖本轮扫描充当变化水位。
+    """
+    batch_size = max(1, min(batch_size, 1000))
+    counts = {"pn": 0, "row": 0, "dead_letter": 0}
+    with sessions.begin() as session:
+        _actor(session, actor_id)
+        # 固定本次重放的事件ID上界，避免常驻worker的新失败令显式命令无限追赶。
+        last_failed = session.scalar(select(func.max(NocoProjectionDeadLetter.event_id)))
+    for kind, identity in (("pn", PN.id), ("row", NocoRowState.row_id)):
+        after = None
+        while True:
+            with sessions.begin() as session:
+                _actor(session, actor_id)
+                query = select(identity).order_by(identity).limit(batch_size)
+                if after is not None:
+                    query = query.where(identity > after)
+                identities = session.scalars(query).all()
+                if not identities:
+                    break
+                session.execute(
+                    NocoProjectionDirty.__table__.insert(),
+                    [{"kind": kind, "entity_id": value} for value in identities],
+                )
+            counts[kind] += len(identities)
+            after = identities[-1]
+    # 死信可能指向已删除实体，单扫当前目录无法修正其残留投影；重入队但保留审计。
+    after = None
+    while last_failed is not None:
+        with sessions.begin() as session:
+            _actor(session, actor_id)
+            query = (
+                select(
+                    NocoProjectionDeadLetter.event_id,
+                    NocoProjectionDeadLetter.kind,
+                    NocoProjectionDeadLetter.entity_id,
+                )
+                .where(NocoProjectionDeadLetter.event_id <= last_failed)
+                .order_by(NocoProjectionDeadLetter.event_id)
+                .limit(batch_size)
+            )
+            if after is not None:
+                query = query.where(NocoProjectionDeadLetter.event_id > after)
+            failed = session.execute(query).all()
+            if not failed:
+                break
+            session.execute(
+                NocoProjectionDirty.__table__.insert(),
+                [{"kind": kind, "entity_id": entity_id} for _, kind, entity_id in failed],
+            )
+        counts["dead_letter"] += len(failed)
+        after = failed[-1].event_id
+    return counts
+
+
+def _project_dirty(session, connection, mappings, item, *, schema, shop_origin):
+    pn_ids = {item.entity_id} if item.kind == "pn" else set()
+    row_ids = {item.entity_id} if item.kind == "row" else set()
+    origin = shop_origin
+    _project_stocks(session, connection, pn_ids, schema=schema, shop_origin=origin)
+    for mapping in mappings:
+        _, _, target = tables(mapping.table_name, mapping.columns, schema=schema)
+        query = select(
+            target.c.row_id,
+            target.c.synced_pn_id,
+            target.c.good_unit,
+            target.c.bad_unit,
+            target.c.sync_status,
+        ).where(or_(target.c.row_id.in_(row_ids), target.c.synced_pn_id.in_(pn_ids)))
+        for chunk in (
+            connection.execute(query.execution_options(yield_per=250)).mappings().partitions(250)
+        ):
+            desired_by_row = _memberships(session, [row["row_id"] for row in chunk])
+            identities = {
+                value
+                for row in chunk
+                for value in (
+                    row["synced_pn_id"],
+                    desired_by_row.get(row["row_id"], (None, 0, 0))[0],
+                )
+                if value
+            }
+            # 新PN必须先存在，才能切换原行外键；旧组保留供重新计数。
+            _project_stocks(
+                session,
+                connection,
+                identities - pn_ids,
+                schema=schema,
+                shop_origin=origin,
+            )
+            for row in chunk:
+                desired = desired_by_row.get(row["row_id"], (None, 0, 0))
+                if desired == (row["synced_pn_id"], row["good_unit"], row["bad_unit"]):
+                    continue
+                patch = dict(
+                    synced_pn_id=desired[0],
+                    good_unit=desired[1],
+                    bad_unit=desired[2],
+                    synced_at=now(),
+                )
+                # 原生用户可能在SELECT之后编辑原格。按UPDATE锁后当前状态判断，
+                # 不用旧快照把并发产生的pending/error覆盖成已同步。
+                settled = target.c.sync_status.in_({"synced", "not_in_inventory"})
+                patch.update(
+                    sync_status=case(
+                        (settled, "synced" if desired[0] else "not_in_inventory"),
+                        else_=target.c.sync_status,
+                    ),
+                    sync_error=case(
+                        (
+                            settled,
+                            None if desired[0] else "此行未入库或批次已撤销，不计入库存。",
+                        ),
+                        else_=target.c.sync_error,
+                    ),
+                )
+                connection.execute(
+                    update(target).where(target.c.row_id == row["row_id"]).values(**patch)
+                )
+            # 同一旧PN可能拆到大量新PN，每个分块即重计数，避免累计全目录ID。
+            _recount(connection, mappings, schema=schema, pn_ids=identities)
+    _recount(connection, mappings, schema=schema, pn_ids=pn_ids)
+
+
 def refresh_projection(
     sessions, engine, *, schema=SCHEMA, shop_origin="", batch_size=250, after_projection_commit=None
 ):
@@ -525,16 +660,28 @@ def refresh_projection(
             text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": PROJECTION_LOCK + 1}
         ):
             return 0
+        # 业务事务继续无争用地append；仅消费者删除单语句快照内已被较新事件代表的ID。
+        # 每轮删除有界，即使尚无映射，也逐轮压缩至每(kind,entity_id)一条，不丢首轮种子。
+        compacted = len(
+            session.execute(
+                text("""DELETE FROM nocodb_projection_dirty WHERE id IN (
+                  SELECT older.id FROM nocodb_projection_dirty older WHERE EXISTS (
+                    SELECT 1 FROM nocodb_projection_dirty newer
+                    WHERE newer.kind=older.kind AND newer.entity_id=older.entity_id
+                      AND newer.id>older.id
+                  ) ORDER BY older.id LIMIT :batch_size
+                ) RETURNING id"""),
+                {"batch_size": batch_size},
+            ).all()
+        )
         mappings = _mappings(session)
         if not mappings:
-            return 0
+            return compacted
         dirty = session.scalars(
             select(NocoProjectionDirty).order_by(NocoProjectionDirty.id).limit(batch_size)
         ).all()
         if not dirty:
-            return 0
-        pn_ids = {item.entity_id for item in dirty if item.kind == "pn"}
-        row_ids = {item.entity_id for item in dirty if item.kind == "row"}
+            return compacted
         origin = shop_origin.rstrip("/")
         with engine.begin() as connection:
             # 与原生编辑同步共用投影锁，避免覆盖刚完成的关联。
@@ -542,71 +689,35 @@ def refresh_projection(
                 text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": PROJECTION_LOCK}
             ):
                 return 0
-            _project_stocks(session, connection, pn_ids, schema=schema, shop_origin=origin)
-            for mapping in mappings:
-                _, _, target = tables(mapping.table_name, mapping.columns, schema=schema)
-                query = select(
-                    target.c.row_id,
-                    target.c.synced_pn_id,
-                    target.c.good_unit,
-                    target.c.bad_unit,
-                    target.c.sync_status,
-                ).where(or_(target.c.row_id.in_(row_ids), target.c.synced_pn_id.in_(pn_ids)))
-                for chunk in (
-                    connection.execute(query.execution_options(yield_per=250))
-                    .mappings()
-                    .partitions(250)
-                ):
-                    desired_by_row = _memberships(session, [row["row_id"] for row in chunk])
-                    identities = {
-                        value
-                        for row in chunk
-                        for value in (
-                            row["synced_pn_id"],
-                            desired_by_row.get(row["row_id"], (None, 0, 0))[0],
+            for item in dirty:
+                try:
+                    # 核心读取与独立投影均以实体隔离；一个确定性坏事件不撤销其他实体。
+                    with session.begin_nested(), connection.begin_nested():
+                        _project_dirty(
+                            session, connection, mappings, item, schema=schema, shop_origin=origin
                         )
-                        if value
-                    }
-                    # 新PN必须先存在，才能切换原行外键；旧组保留供重新计数。
-                    _project_stocks(
-                        session,
-                        connection,
-                        identities - pn_ids,
-                        schema=schema,
-                        shop_origin=origin,
+                except (DataError, IntegrityError, ValueError, TypeError, KeyError) as error:
+                    if isinstance(error, (DataError, IntegrityError)):
+                        code = getattr(error.orig, "sqlstate", None)
+                        if error.connection_invalidated or not code or code[:2] not in {"22", "23"}:
+                            raise
+                        category = "sqlstate_" + code
+                    else:
+                        category = type(error).__name__
+                    session.add(
+                        NocoProjectionDeadLetter(
+                            event_id=item.id,
+                            kind=item.kind,
+                            entity_id=item.entity_id,
+                            error_code=category,
+                        )
                     )
-                    for row in chunk:
-                        desired = desired_by_row.get(row["row_id"], (None, 0, 0))
-                        if desired == (row["synced_pn_id"], row["good_unit"], row["bad_unit"]):
-                            continue
-                        patch = dict(
-                            synced_pn_id=desired[0],
-                            good_unit=desired[1],
-                            bad_unit=desired[2],
-                            synced_at=now(),
-                        )
-                        # 原生用户可能在SELECT之后编辑原格。按UPDATE锁后当前状态判断，
-                        # 不用旧快照把并发产生的pending/error覆盖成已同步。
-                        settled = target.c.sync_status.in_({"synced", "not_in_inventory"})
-                        patch.update(
-                            sync_status=case(
-                                (settled, "synced" if desired[0] else "not_in_inventory"),
-                                else_=target.c.sync_status,
-                            ),
-                            sync_error=case(
-                                (
-                                    settled,
-                                    None if desired[0] else "此行未入库或批次已撤销，不计入库存。",
-                                ),
-                                else_=target.c.sync_error,
-                            ),
-                        )
-                        connection.execute(
-                            update(target).where(target.c.row_id == row["row_id"]).values(**patch)
-                        )
-                    # 同一旧PN可能拆到大量新PN，每个分块即重计数，避免累计全目录ID。
-                    _recount(connection, mappings, schema=schema, pn_ids=identities)
-            _recount(connection, mappings, schema=schema, pn_ids=pn_ids)
+                    logger.warning(
+                        "投影事件已转入死信：kind=%s entity_id=%s category=%s",
+                        item.kind,
+                        item.entity_id,
+                        category,
+                    )
         if after_projection_commit:
             after_projection_commit()
         session.execute(
@@ -614,4 +725,4 @@ def refresh_projection(
                 NocoProjectionDirty.id.in_([item.id for item in dirty])
             )
         )
-        return len(dirty)
+        return compacted + len(dirty)

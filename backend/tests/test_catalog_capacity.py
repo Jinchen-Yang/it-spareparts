@@ -2,13 +2,14 @@
 
 import csv
 import io
+import random
 from uuid import uuid4
 
 from sqlalchemy import event, insert, select
 from sqlalchemy.orm import selectinload
 
 from app.models import PN, SKU
-from app.services.catalog_tasks import completeness
+from app.services.catalog_tasks import completeness, completeness_conditions
 
 
 def seed(database, actor, count):
@@ -70,7 +71,6 @@ def test_full_catalog_tasks_filter_before_sql_page_and_only_hydrate_page(
 
 
 def test_sql_completeness_matches_public_detail_rules(login_client, postgres_database, users):
-    ids = seed(postgres_database, users["admin"].id, 16)
     variants = [
         dict(category_major="CPU", specs={"核心数": "24核", "socket": "LGA3647"}),
         dict(category_major="CPU", specs={"核心数": "0核", "socket": "LGA3647"}),
@@ -104,7 +104,15 @@ def test_sql_completeness_matches_public_detail_rules(login_client, postgres_dat
             specs={"cores": "8 cores", "core-s": "0 cores", "socket": "LGA3647"},
         ),
         dict(category_major="CPU", specs={"cpu\u00a0cores": "24\u00a0cores", "socket": "LGA3647"}),
+        dict(
+            category_major="CPU", specs={"cores": {"value": 8, "unit": None}, "socket": "LGA3647"}
+        ),
+        dict(category_major="CPU", specs={"cores": {"value": 8}, "socket": "LGA3647"}),
+        dict(
+            category_major="CPU", specs={"cores": {"value": 8, "unit": "None"}, "socket": "LGA3647"}
+        ),
     ]
+    ids = seed(postgres_database, users["admin"].id, len(variants))
     with postgres_database.sessions.begin() as session:
         for identity, values in zip(ids, variants):
             pn = session.get(PN, identity)
@@ -177,21 +185,111 @@ def test_sql_completeness_preserves_python_whitespace_rules(login_client, postgr
     assert {item["pn_id"] for item in response.json()["items"]} == {str(ids[0])}
 
 
-def test_catalog_tasks_keep_pn_ascending_even_for_an_exact_search_match(
+def test_sql_completeness_unicode_and_seeded_differential(postgres_database, users):
+    # 固定反例 + 固定随机种子，对照已有详情规则；不按SQL重算期望。
+    rng = random.Random(450021)
+    variants = [
+        ("CPU", {"cores": "8２ cores", "socket": "LGA3647"}),
+        ("CPU", {"cores": "8", "ſocket": "LGA3647"}),
+        ("内存", {"capacity": "３２GB", "generation": "DDR4", "frequency": "３２００MHz"}),
+        ("硬盘", {"capacity": "１.５TB", "interface": "SAS", "尺寸": "２.５英寸"}),
+    ]
+    for _ in range(160):
+        category = rng.choice(["CPU", "CPU中文", "中CPU", "diſk", "DİMM", "内存", "SSD", "其他"])
+        specs = {
+            rng.choice(["cores", "COREſ", "核心数", "core-s"]): rng.choice(
+                ["8 cores", "8２核", {"value": 8, "unit": None}, "0 cores", "8 None"]
+            ),
+            rng.choice(["socket", "ſocket", "插槽"]): "LGA3647",
+            "capacity": rng.choice(
+                ["32GB", "３２GB", "０GB", "1e3GB", {"value": 32, "unit": "GB"}]
+            ),
+            "generation": rng.choice(["DDR4", "中DDR4", "DDR4中", "DDR4_", "LPDDR5"]),
+            "frequency": rng.choice(["3200MT/s", "３２００MHz", "3200", True, None]),
+            "interface": "SAS",
+            "尺寸": rng.choice(["SFF", "ſff", "SFF中", "２.５英寸", "2.5英寸"]),
+        }
+        variants.append((category, specs))
+    ids = seed(postgres_database, users["admin"].id, len(variants))
+    with postgres_database.sessions.begin() as session:
+        for identity, (category, specs) in zip(ids, variants):
+            pn = session.get(PN, identity)
+            pn.category_major, pn.specs = category, specs
+    with postgres_database.sessions() as session:
+        missing, conflict = completeness_conditions()
+        rows = session.execute(select(PN, missing, conflict).options(selectinload(PN.skus))).all()
+        differences = []
+        for pn, sql_missing, sql_conflict in rows:
+            detail = completeness(pn)
+            if (bool(sql_missing), bool(sql_conflict)) != (
+                bool(detail["missing_fields"]),
+                bool(detail["conflicts"]),
+            ):
+                differences.append((pn.category_major, pn.specs, detail, sql_missing, sql_conflict))
+        assert not differences, "\n".join(
+            str(
+                (
+                    cat,
+                    specs,
+                    detail["rule"],
+                    [x["field"] for x in detail["missing_fields"]],
+                    missing,
+                )
+            )
+            for cat, specs, detail, missing, _ in differences
+        )
+
+
+def test_catalog_tasks_order_by_stock_then_unique_id_even_for_exact_search(
     login_client, postgres_database, users
 ):
-    ids = seed(postgres_database, users["admin"].id, 3)
+    ids = seed(postgres_database, users["admin"].id, 4)
     with postgres_database.sessions.begin() as session:
-        for identity, name in zip(ids, ("A-PN", "QUERY", "Z-PN")):
+        for identity, name, quantities in zip(
+            ids, ("A-PN", "QUERY", "Z-PN", "B-PN"), ((2, 3), (1, 0), (4, 1), (0, 0))
+        ):
             pn = session.get(PN, identity)
             pn.pn_norm = pn.pn_display = name
             pn.search_text = "QUERY"
+            for sku in session.scalars(select(SKU).where(SKU.pn_id == identity)):
+                sku.qty_on_hand = quantities[0 if sku.grade == "good" else 1]
+    expected = sorted(ids[:1] + ids[2:3]) + [ids[1], ids[3]]
     client = login_client()
     for query in ("", "QUERY"):
-        response = client.get("/api/catalog-tasks", params={"q": query, "status": "all"})
-        assert response.status_code == 200, response.text
-        assert [item["pn_display"] for item in response.json()["items"]] == [
-            "A-PN",
-            "QUERY",
-            "Z-PN",
-        ]
+        seen = []
+        for page in (1, 2):
+            response = client.get(
+                "/api/catalog-tasks",
+                params={"q": query, "status": "all", "page_size": 2, "page": page},
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["total"] == 4
+            seen.extend(item["pn_id"] for item in response.json()["items"])
+        assert seen == [str(identity) for identity in expected]
+
+
+def test_catalog_tasks_count_and_page_share_snapshot(login_client, postgres_database, users):
+    ids = seed(postgres_database, users["admin"].id, 2)
+    with postgres_database.sessions.begin() as session:
+        for identity in ids:
+            session.get(PN, identity).summary = ""
+    fired = False
+
+    def write_after_count(connection, cursor, statement, parameters, context, many):
+        nonlocal fired
+        if not fired and "SELECT count(*)" in statement and "FROM pn" in statement:
+            fired = True
+            with postgres_database.sessions.begin() as writer:
+                writer.get(PN, ids[0]).summary = "另一人刚补完的资料"
+
+    client = login_client()
+    event.listen(postgres_database.engine, "after_cursor_execute", write_after_count)
+    try:
+        response = client.get("/api/catalog-tasks?status=incomplete")
+    finally:
+        event.remove(postgres_database.engine, "after_cursor_execute", write_after_count)
+    assert fired
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 2
+    assert len(response.json()["items"]) == 2
+    assert all(item["summary"] == "" for item in response.json()["items"])

@@ -7,11 +7,12 @@ import signal
 from threading import Event
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import get_settings
 from app.db import Database
-from app.services.nocodb_bridge import bootstrap, refresh_projection, sync_one
+from app.services.nocodb_bridge import bootstrap, refresh_projection, republish_projection, sync_one
 from app.services.nocodb_projection import grant_mapped_editor, projection_engine
 
 logger = logging.getLogger(__name__)
@@ -25,9 +26,17 @@ def main():
     )
     action.add_argument("--once", action="store_true", help="同步至多一行并刷新库存投影")
     action.add_argument(
+        "--republish",
+        action="store_true",
+        help="显式重新入队全量PN、已登记原行及死信；不bootstrap新档案，不删除审计",
+    )
+    action.add_argument(
         "--grant-editor", metavar="ROLE", help="显式重设已初始化投影的列权限；仅允许原始cNN列编辑"
     )
+    parser.add_argument("--batch-size", type=int, default=250, help="重发布每批1至1000个实体")
     args = parser.parse_args()
+    if not 1 <= args.batch_size <= 1000:
+        parser.error("batch-size必须在1至1000之间")
     settings = get_settings()
     if not settings.nocodb_projection_database_url.get_secret_value() or (
         args.grant_editor is None and not settings.nocodb_bridge_actor_id
@@ -44,6 +53,16 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: stopping.set())
     signal.signal(signal.SIGINT, lambda *_: stopping.set())
     try:
+        if args.republish:
+            try:
+                result = republish_projection(
+                    database.sessions, settings.nocodb_bridge_actor_id, batch_size=args.batch_size
+                )
+            except (HTTPException, SQLAlchemyError, ValueError):
+                logger.error("全量重发布未完成；已入队批次保留，可在核对服务账号和数据库后重试")
+                raise SystemExit(1) from None
+            print(json.dumps(result, ensure_ascii=False))
+            return
         if args.grant_editor is not None:
             try:
                 result = grant_mapped_editor(database.sessions, projection, args.grant_editor)
@@ -60,21 +79,31 @@ def main():
             print(json.dumps({"sheets": result}, ensure_ascii=False))
             return
         while not stopping.is_set():
+            projected = 0
             try:
                 projected = refresh_projection(
                     database.sessions, projection, shop_origin=shop_origin
                 )
-                worked = sync_one(
-                    database.sessions, projection, settings.nocodb_bridge_actor_id, settle_seconds=2
+            except SQLAlchemyError:
+                logger.warning("库存投影暂时无法访问数据库；待投影事件保留")
+            except Exception as error:
+                logger.warning("库存投影暂缓，异常类别=%s", type(error).__name__)
+            worked = bool(projected)
+            try:
+                worked = (
+                    sync_one(
+                        database.sessions,
+                        projection,
+                        settings.nocodb_bridge_actor_id,
+                        settle_seconds=2,
+                    )
+                    or worked
                 )
-                worked = worked or bool(projected)
             except SQLAlchemyError:
                 # 只记录固定分类；SQL参数可能包含原始人员/合同，不记录异常正文。
                 logger.warning("表格同步暂时无法访问数据库；当前草稿及已同步库存保留")
-                worked = False
             except Exception as error:
                 logger.warning("表格同步暂缓，异常类别=%s", type(error).__name__)
-                worked = False
             if args.once:
                 return
             if not worked:

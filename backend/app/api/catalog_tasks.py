@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 
 from app.auth import AuthDep, SessionDep
 from app.catalog_task_models import CatalogFieldAudit, CatalogTask
-from app.models import PN, User
+from app.models import PN, SKU, User
 from app.schema_base import StrictInput
 from app.services.catalog_search import active_catalog, query_parts
 from app.services.catalog_tasks import assign, completeness, completeness_conditions
@@ -42,6 +42,10 @@ def tasks(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
+    # 鉴权已使用当前会话读取；先结束只读事务，再为count、页面和详情建立同一快照。
+    actor_id = auth.user.id
+    database.rollback()
+    database.connection(execution_options={"isolation_level": "REPEATABLE READ"})
     predicate, _ = query_parts(database, q)
     conditions = list(active_catalog())
     if predicate is not None:
@@ -50,7 +54,7 @@ def tasks(
         conditions.append(CatalogTask.assignee_id.is_(None))
     elif assignee:
         try:
-            identity = auth.user.id if assignee == "me" else UUID(assignee)
+            identity = actor_id if assignee == "me" else UUID(assignee)
         except ValueError:
             raise HTTPException(422, "负责人无效") from None
         conditions.append(CatalogTask.assignee_id == identity)
@@ -67,9 +71,15 @@ def tasks(
         .where(*conditions)
     )
     total = database.scalar(select(func.count()).select_from(statement.subquery()))
+    stock_quantity = (
+        select(func.coalesce(func.sum(SKU.qty_on_hand), 0))
+        .where(SKU.pn_id == PN.id)
+        .correlate(PN)
+        .scalar_subquery()
+    )
     rows = database.execute(
         statement.options(selectinload(PN.skus))
-        .order_by(PN.pn_norm, PN.id)
+        .order_by(stock_quantity.desc(), PN.id)
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()

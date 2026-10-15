@@ -2,6 +2,7 @@
 
 import csv
 import io
+import re
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -192,12 +193,25 @@ def ledger(
     )
 
 
-def _cell(value) -> str:
+def _cell(value, *, pn=False) -> str:
     text = str(value)
-    # 防 Excel 把商品描述/PN 解释为公式；制表和回车也会触发电子表格公式解析。
+    stripped = text.lstrip()
+    # 正负电压及普通短横线PN保留；仅转义函数、引用或运算等公式样式。
+    signed_formula = (
+        len(stripped) > 1
+        and stripped[0] in "+-"
+        and not (pn and stripped[0] == "-")
+        and not stripped[1].isdecimal()
+        and not stripped[1].isspace()
+        and (
+            any(character in stripped[1:] for character in "()[]=|!*/^&<>\"'")
+            or re.search(r"\$?[A-Za-z]{1,3}\$?[1-9][0-9]*[+-]", stripped[1:])
+        )
+    )
+    # 外沿空格不绕过公式检查；原值及前导tab/CR/LF防护继续保留。
     return (
         "'" + text
-        if text.lstrip().startswith(("=", "+", "-", "@")) or text.startswith(("\t", "\r", "\n"))
+        if stripped.startswith(("=", "@")) or signed_formula or text.startswith(("\t", "\r", "\n"))
         else text
     )
 
@@ -235,6 +249,7 @@ def export_csv(
         output.truncate(0)
         with sessions() as session:
             session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            pn_order = PN.pn_norm.collate("C")
             statement = (
                 select(PN)
                 .where(PN.merged_into_id.is_(None), PN.catalog_active.is_(True))
@@ -244,7 +259,7 @@ def export_csv(
                         SKU.grade, SKU.qty_on_hand, SKU.title, SKU.description
                     ),
                 )
-                .order_by(PN.pn_norm, PN.id)
+                .order_by(pn_order, PN.id)
             )
             if kind == "pending-pn":
                 missing, conflict = completeness_conditions()
@@ -254,9 +269,7 @@ def export_csv(
                 page = statement
                 if cursor:
                     page = page.where(
-                        or_(
-                            PN.pn_norm > cursor[0], and_(PN.pn_norm == cursor[0], PN.id > cursor[1])
-                        )
+                        or_(pn_order > cursor[0], and_(pn_order == cursor[0], PN.id > cursor[1]))
                     )
                 products = session.scalars(page.limit(200)).all()
                 if not products:
@@ -294,18 +307,20 @@ def export_csv(
                     for sku in pn.skus:
                         writer.writerow(
                             [
-                                _cell(value)
-                                for value in [
-                                    pn.pn_norm,
-                                    "好件" if sku.grade == "good" else "坏件",
-                                    sku.qty_on_hand,
-                                    pn.brand,
-                                    pn.category_major,
-                                    sku.title,
-                                    sku.description,
-                                    pn.fill_status,
-                                    image_url,
-                                ]
+                                _cell(value, pn=index == 0)
+                                for index, value in enumerate(
+                                    [
+                                        pn.pn_norm,
+                                        "好件" if sku.grade == "good" else "坏件",
+                                        sku.qty_on_hand,
+                                        pn.brand,
+                                        pn.category_major,
+                                        sku.title,
+                                        sku.description,
+                                        pn.fill_status,
+                                        image_url,
+                                    ]
+                                )
                             ]
                         )
                     yield output.getvalue()
