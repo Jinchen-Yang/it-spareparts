@@ -12,7 +12,7 @@ def request_body(**changes):
     return {
         "request_id": str(uuid4()),
         "capabilities": ["text", "images"],
-        "budget_tokens": 100000,
+        "budget_tokens": 24000,
         "max_searches": 2,
         **changes,
     }
@@ -44,6 +44,6 @@ def enqueue_manual(session, pn, **changes):
         actor_id=actor.id,
         request_id=uuid4(),
         capabilities=["text", "images"],
-        budget_tokens=100000,
+        budget_tokens=24000,
         **changes,
     )

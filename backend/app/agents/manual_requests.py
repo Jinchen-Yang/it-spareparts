@@ -8,11 +8,12 @@ from contextvars import ContextVar
 from fastapi import HTTPException
 from sqlalchemy import select, text
 
-from app.agents.contracts import ResearchError
+from app.agents.contracts import ResearchBudgetExceeded, ResearchError, ResearchStopped
 from app.models import PN, AgentJob, AuditLog, ManualResearchRequest, User, now_utc
 from app.services.alias_guard import assert_pn_writable
 
 _execution = ContextVar("manual_research_execution", default=None)
+DEFAULT_BUDGET_TOKENS = 24000
 
 
 def request_manual(
@@ -33,7 +34,7 @@ def request_manual(
     capabilities = sorted(set(capabilities))
     if not capabilities or set(capabilities) - {"text", "images"}:
         raise HTTPException(422, "请选择补文字或找图片")
-    if not 1 <= budget_tokens <= 100000 or not 1 <= max_searches <= 2:
+    if budget_tokens != DEFAULT_BUDGET_TOKENS or not 1 <= max_searches <= 2:
         raise HTTPException(422, "研究额度无效")
     body = {
         "actor_id": str(actor_id),
@@ -60,7 +61,12 @@ def request_manual(
     assert_pn_writable(session, pn)
     if not pn.catalog_active:
         raise HTTPException(409, "该编号仅作为下单 PN 留档，请打开对应实收商品")
-    actor = session.scalar(select(User).where(User.id == actor_id).with_for_update())
+    actor = session.scalar(
+        select(User)
+        .where(User.id == actor_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if actor is None or not actor.active:
         raise HTTPException(403, "仅有效员工可以请求研究")
     active = session.scalar(
@@ -70,11 +76,14 @@ def request_manual(
             ManualResearchRequest.status.in_(["queued", "running"]),
             AgentJob.status.in_(["queued", "running"]),
             (ManualResearchRequest.actor_id == actor_id) | (ManualResearchRequest.pn_id == pn.id),
+            ManualResearchRequest.capabilities.contains(capabilities[:1])
+            if len(capabilities) == 1
+            else True,
         )
         .limit(1)
     )
     if active is not None:
-        raise HTTPException(409, "操作人或该 PN 已有人工研究请求，请等待完成")
+        raise HTTPException(409, "操作人或该 PN 已有相同能力的人工研究请求，请等待完成")
     if retry_of_id:
         old = session.get(AgentJob, retry_of_id)
         if (
@@ -129,6 +138,47 @@ def request_manual(
     return job, True
 
 
+def cancel_job(session, job, request, message):
+    """调用方先锁 job 再锁 request；撤销不依赖旧 worker 的租约。"""
+    from app.models import AgentRun
+
+    if request is not None and request.status in {"queued", "running"}:
+        request.status = "cancelled"
+    if job.status not in {"queued", "running"}:
+        return
+    job.status = "cancelled" if job.manual_request_id else "paused"
+    job.error, job.finished_at = message, now_utc()
+    job.lease_token, job.locked_until = None, None
+    for run in session.scalars(
+        select(AgentRun).where(
+            AgentRun.job_id == job.id, AgentRun.status.in_(["running", "waiting_cloud"])
+        )
+    ):
+        run.status, run.error, run.finished_at = "expired", message, job.finished_at
+
+
+def cancel_actor_requests(session, actor_id):
+    """停用账号事务持有人锁；不反向拿 PN 锁，避免与点击/领取锁序成环。"""
+    jobs = session.scalars(
+        select(AgentJob)
+        .join(ManualResearchRequest, ManualResearchRequest.request_id == AgentJob.manual_request_id)
+        .where(
+            ManualResearchRequest.actor_id == actor_id,
+            ManualResearchRequest.status.in_(["queued", "running"]),
+        )
+        .order_by(AgentJob.id)
+        .with_for_update(of=AgentJob)
+    ).all()
+    for job in jobs:
+        request = session.scalar(
+            select(ManualResearchRequest)
+            .where(ManualResearchRequest.request_id == job.manual_request_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        cancel_job(session, job, request, "发起账号已停用，人工研究请求已取消")
+
+
 def request_for_job(session, job, *, claim=None):
     if job.manual_request_id is None or (
         claim and claim.manual_request_id != job.manual_request_id
@@ -139,16 +189,41 @@ def request_for_job(session, job, *, claim=None):
         .where(
             ManualResearchRequest.request_id == job.manual_request_id,
             ManualResearchRequest.pn_id == job.pn_id,
-            ManualResearchRequest.status.in_(["queued", "running"]),
         )
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if request is None or not session.scalar(
-        select(User.active).where(User.id == request.actor_id)
+    if (
+        request is None
+        or request.status not in {"queued", "running"}
+        or not session.scalar(select(User.active).where(User.id == request.actor_id))
     ):
+        cancel_job(session, job, request, "人工研究授权已失效，请人工点击发起新请求")
         return None
     return request
+
+
+def finalize_revoked(session, claim):
+    """只终结授权确已撤销的原请求；租约变化不能撤销仍有效的新领取。"""
+    from app.catalog_task_models import CatalogQueueState
+
+    session.scalar(select(PN).where(PN.id == claim.pn_id).with_for_update())
+    job = session.scalar(
+        select(AgentJob)
+        .where(AgentJob.id == claim.id, AgentJob.kind == "research", AgentJob.pn_id == claim.pn_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if job is None or job.manual_request_id != claim.manual_request_id:
+        return False
+    request = request_for_job(session, job, claim=claim)
+    if request is None:
+        cancel_job(session, job, None, "人工研究授权已失效，请人工点击发起新请求")
+        return True
+    if session.scalar(select(CatalogQueueState.research_paused).where(CatalogQueueState.id == 1)):
+        cancel_job(session, job, request, "研究已紧急暂停，本次人工请求已取消；已有结果保留")
+        return True
+    return False
 
 
 class ManualExecution:
@@ -157,11 +232,16 @@ class ManualExecution:
 
     def check(self, capability=None, *, reserve_tokens=0, searches=0, external=False):
         from app.agents.jobs import owned_research
+        from app.catalog_task_models import CatalogQueueState
 
         with self.sessions.begin() as session:
+            if session.scalar(
+                select(CatalogQueueState.research_paused).where(CatalogQueueState.id == 1)
+            ):
+                raise ResearchStopped("研究已紧急暂停，已停止后续联网")
             owned = owned_research(session, self.claim)
             if owned is None:
-                raise ResearchError("人工研究授权或任务租约已失效，已停止后续联网")
+                raise ResearchStopped("人工研究授权或任务租约已失效，已停止后续联网")
             request = request_for_job(session, owned[1], claim=self.claim)
             if capability and capability not in request.capabilities:
                 raise ResearchError("本次点击未授权这项研究能力")
@@ -169,11 +249,11 @@ class ManualExecution:
                 request.reserved_tokens + request.settled_tokens + reserve_tokens
                 > request.budget_tokens
             ):
-                raise ResearchError("人工请求 token 预算不足，已停止后续调用")
+                raise ResearchBudgetExceeded("人工请求 token 预算不足，已停止后续调用")
             if request.searches + searches > request.max_searches or (
                 external and request.external_calls >= 100
             ):
-                raise ResearchError("人工请求联网次数已达上限")
+                raise ResearchBudgetExceeded("人工请求联网次数已达上限")
             request.reserved_tokens += reserve_tokens
             request.searches += searches
             request.external_calls += int(external)

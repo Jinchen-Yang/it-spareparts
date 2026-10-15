@@ -16,7 +16,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.agents.adapters import create_research
-from app.agents.contracts import ResearchError
+from app.agents.contracts import ResearchBudgetExceeded, ResearchError, ResearchStopped
 from app.agents.graph import build_graph
 from app.agents.jobs import (
     apply_fields,
@@ -26,7 +26,7 @@ from app.agents.jobs import (
     owned_research,
     renew_research,
 )
-from app.agents.manual_requests import ManualExecution, execution_context
+from app.agents.manual_requests import ManualExecution, execution_context, finalize_revoked
 from app.config import get_settings
 from app.db import Database
 from app.models import AgentJob
@@ -217,7 +217,7 @@ async def _process_claim(sessions, claim, adapter, image_importer=None, *, setti
                     if image_importer is None:
                         raise ResearchError("云端抓图尚未配置，候选资料已保留")
                     image_results.append(await image_importer.import_image(claim, item))
-                except CloudPaused:
+                except (CloudPaused, ResearchBudgetExceeded, ResearchStopped):
                     raise
                 except Exception as error:
                     message = (
@@ -256,7 +256,8 @@ async def _process_claim(sessions, claim, adapter, image_importer=None, *, setti
                     )
     except CloudPaused as error:
         with sessions.begin() as session:
-            defer_research(session, claim, error)
+            if not finalize_revoked(session, claim):
+                defer_research(session, claim, error)
     except Exception as error:
         message = (
             str(error)
@@ -266,10 +267,14 @@ async def _process_claim(sessions, claim, adapter, image_importer=None, *, setti
             else f"补全暂未完成（{type(error).__name__}）"
         )
         with sessions.begin() as session:
+            if finalize_revoked(session, claim):
+                return
             owned = owned_research(session, claim)
             if owned is not None:
                 owned[2].steps = [*owned[2].steps, {"node": failed_node, "error": message}]
-                fail_research(session, claim, message)
+                fail_research(
+                    session, claim, message, terminal=isinstance(error, ResearchBudgetExceeded)
+                )
     finally:
         heartbeat.cancel()
         with suppress(asyncio.CancelledError):

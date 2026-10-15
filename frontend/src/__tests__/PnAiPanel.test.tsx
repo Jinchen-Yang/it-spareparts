@@ -13,7 +13,7 @@ vi.mock("../components/CloudServiceProvider", () => ({ useCloudService: vi.fn() 
 const session = vi.hoisted(() => ({ userId: "staff-one" }));
 vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ user: { id: session.userId } }) }));
 const cloudReady: CloudServiceStatus = { state: "ready", reason_code: null, message: "", paused_at: null, next_probe_at: null, last_probe_at: null, recovered_at: "2026-10-12T00:19:36Z" };
-const job: ResearchJob = { id: "job-one", pn_id: product.id, status: "done", attempts: 1, manual_request_id: "manual-request-one", error: null, created_at: "2026-10-11T00:00:00Z", started_at: "2026-10-11T00:00:01Z", finished_at: "2026-10-11T00:00:02Z" };
+const job: ResearchJob = { id: "job-one", pn_id: product.id, capabilities: ["text"], status: "done", attempts: 1, manual_request_id: "manual-request-one", error: null, created_at: "2026-10-11T00:00:00Z", started_at: "2026-10-11T00:00:01Z", finished_at: "2026-10-11T00:00:02Z" };
 const run: AgentRun = {
   id: "run-one", job_id: job.id, pn_id: product.id, attempt: 1, status: "done", threshold: 0.7, pn_revision: 1, cost_tokens: 123,
   steps: [{ node: "search", input: { pn: product.pn_display }, output: "<img src=x onerror=alert(1)>" }], models: { search: { provider: "stub", model: "offline" } }, error: null,
@@ -139,7 +139,7 @@ it("仅点击才提交文字能力与稳定请求ID，携带CSRF且无force或�
   await screen.findByText(message);
   const call = mock.mock.calls.find(([path]) => String(path).endsWith("/refill"))!;
   expect(call[1]?.method).toBe("POST");
-  expect(JSON.parse(String(call[1]?.body))).toEqual({ request_id: expect.stringMatching(/^[0-9a-f-]{36}$/), capabilities: ["text"], budget_tokens: 24000, max_searches: 2 });
+  expect(JSON.parse(String(call[1]?.body))).toEqual({ request_id: expect.stringMatching(/^[0-9a-f-]{36}$/), capabilities: ["text"], max_searches: 2 });
   expect(new Headers(call[1]?.headers).get("X-CSRF-Token")).toBe("offline-csrf");
 }, 20_000);
 
@@ -156,7 +156,7 @@ it("失败任务使用原任务ID显式重试，不走24小时普通复用入口
   await screen.findByText("已创建失败重试任务");
   const call = mock.mock.calls.find(([path]) => String(path).endsWith("/retry-research"))!;
   expect(call[1]?.method).toBe("POST");
-  expect(JSON.parse(String(call[1]?.body))).toEqual({ job_id: "job-one", request_id: expect.stringMatching(/^[0-9a-f-]{36}$/), capabilities: ["text"], budget_tokens: 24000, max_searches: 2 });
+  expect(JSON.parse(String(call[1]?.body))).toEqual({ job_id: "job-one", request_id: expect.stringMatching(/^[0-9a-f-]{36}$/), capabilities: ["text"], max_searches: 2 });
   expect(new Headers(call[1]?.headers).get("X-CSRF-Token")).toBe("offline-csrf");
   expect(mock.mock.calls.some(([path]) => String(path).endsWith("/refill"))).toBe(false);
 }, 20_000);
@@ -258,7 +258,7 @@ it("断线后重放同一人工请求内容，另选图片使用独立请求", a
   fireEvent.click(screen.getByRole("button", { name: "查找图片" }));
   await waitFor(() => expect(writes).toHaveLength(3));
   expect(writes[1]).toEqual(writes[0]);
-  expect(writes[2]).toEqual({ request_id: expect.stringMatching(/^[0-9a-f-]{36}$/), capabilities: ["images"], budget_tokens: 24000, max_searches: 2 });
+  expect(writes[2]).toEqual({ request_id: expect.stringMatching(/^[0-9a-f-]{36}$/), capabilities: ["images"], max_searches: 2 });
   expect(writes[2].request_id).not.toBe(writes[0].request_id);
 });
 
@@ -365,4 +365,234 @@ it("合法已取消历史任务显示已取消，不冒充暂停且可人工重�
   expect(screen.queryByText("已取消")).not.toBeNull();
   expect(screen.queryByText("待人工触发")).toBeNull();
   expect(screen.queryByText("补全中")).toBeNull();
+});
+
+it("文字与图片各自按活动任务禁用，最新历史完成也不解锁仍活动的文字", async () => {
+  const textJob = { ...job, id: "active-text", status: "running", finished_at: null };
+  const mock = vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "POST") return json({ job: { ...job, id: "active-images", capabilities: ["images"], status: "queued" }, created: true, message: "图片请求已排队" }, 202);
+    return json({ latest_job: job, active_jobs: [textJob], runs: [], threshold: 0.7 });
+  });
+  vi.stubGlobal("fetch", mock); view();
+  await waitFor(() => expect(screen.getByRole("button", { name: "查找图片" }).hasAttribute("disabled")).toBe(false));
+  expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "查找图片" }));
+  await screen.findByText("图片请求已排队");
+  const call = mock.mock.calls.find(([, init]) => init?.method === "POST")!;
+  expect(JSON.parse(String(call[1]?.body))).toEqual({ request_id: expect.any(String), capabilities: ["images"], max_searches: 2 });
+});
+
+it("同一PN两种能力均有活动请求时两按钮都禁用", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => json({ latest_job: job, active_jobs: [{ ...job, id: "active-text", status: "running" }, { ...job, id: "active-images", capabilities: ["images"], status: "queued" }], runs: [], threshold: 0.7 })));
+  view();
+  await screen.findByText("文字 · 补全中");
+  expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "查找图片" }).hasAttribute("disabled")).toBe(true);
+});
+
+it("旧响应缺少活动任务列表时仍保守禁用两个入口", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => json({ latest_job: { ...job, status: "running" }, runs: [], threshold: 0.7 })));
+  view(); await screen.findByText("补全中");
+  expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "查找图片" }).hasAttribute("disabled")).toBe(true);
+});
+
+it.each([["text"], ["text", "images"]])("失败历史能力%s不冒充另一能力重试或共用双能力retry_of", async (...capabilities) => {
+  const writes: { path: string; body: Record<string, unknown> }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      writes.push({ path: String(path), body: JSON.parse(String(init.body)) });
+      return json({ job, created: true, message: "新图片请求已排队" }, 202);
+    }
+    return json({ latest_job: { ...job, capabilities, status: "failed" }, active_jobs: [], runs: [], threshold: 0.7 });
+  }));
+  view();
+  fireEvent.click(await screen.findByRole("button", { name: "查找图片" }));
+  await screen.findByText("新图片请求已排队");
+  expect(writes).toHaveLength(1);
+  expect(writes[0].path).toBe("/api/pn/pn-export/refill");
+  expect(writes[0].body.capabilities).toEqual(["images"]);
+  expect(writes[0].body.job_id).toBeUndefined();
+});
+
+it("两种能力的在途点击分别幂等且离开时都取消", async () => {
+  const writes: { body: Record<string, unknown>; signal: AbortSignal }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_path: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      writes.push({ body: JSON.parse(String(init.body)), signal: init.signal as AbortSignal });
+      return new Promise<Response>(() => {});
+    }
+    return json({ latest_job: null, active_jobs: [], runs: [], threshold: 0.7 });
+  }));
+  const state = view();
+  await waitFor(() => expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(false));
+  const imageButton = screen.getByRole("button", { name: "查找图片" });
+  fireEvent.click(screen.getByRole("button", { name: "补全文字资料" }));
+  fireEvent.click(imageButton);
+  fireEvent.click(imageButton);
+  expect(writes).toHaveLength(2);
+  expect(writes.map(({ body }) => body.capabilities)).toEqual([["text"], ["images"]]);
+  expect(writes[0].body.request_id).not.toBe(writes[1].body.request_id);
+  state.unmount();
+  expect(writes.every(({ signal }) => signal.aborted)).toBe(true);
+});
+
+it("两条新图片尝试挤掉旧文字运行后，轮询仍准确回读结束的文字并刷新商品", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const textJob: ResearchJob = { ...job, id: "old-text-job", status: "running", finished_at: null };
+  const imageJob: ResearchJob = { ...job, id: "new-image-job", capabilities: ["images"], status: "running", attempts: 3, finished_at: null };
+  const textRun: AgentRun = { ...run, id: "old-text-run", job_id: textJob.id, status: "running", result: {}, finished_at: null };
+  const imageRuns: AgentRun[] = [
+    { ...run, id: "image-attempt-3", job_id: imageJob.id, attempt: 3, status: "running", result: {}, finished_at: null },
+    { ...run, id: "image-attempt-2", job_id: imageJob.id, attempt: 2, status: "failed", result: {} },
+  ];
+  let historyReads = 0, textFinished = false;
+  const detailReads: string[] = [];
+  const mock = vi.fn(async (path: RequestInfo | URL) => {
+    const url = String(path);
+    if (url === "/api/pn/pn-export") return json({ ...product, summary: textFinished ? "完成后的文字" : "原商品文字" });
+    if (url === "/api/agent-runs/old-text-run") {
+      detailReads.push(url);
+      return json({ ...textRun, status: "done", finished_at: run.finished_at, result: { applied_fields: ["summary"] } });
+    }
+    historyReads += 1;
+    return json({ latest_job: imageJob, active_jobs: textFinished ? [imageJob] : [textJob, imageJob], runs: historyReads === 1 ? [...imageRuns, textRun] : imageRuns, threshold: 0.7 });
+  });
+  vi.stubGlobal("fetch", mock);
+  vi.useFakeTimers();
+  let state!: ReturnType<typeof view>;
+  await act(async () => { state = view(); });
+  expect(screen.getByText(/第 1 次 · 进行中/)).toBeTruthy();
+  expect(state.onPnChange).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(historyReads).toBe(2);
+  const previousProductReads = state.onPnChange.mock.calls.length;
+  textFinished = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(historyReads).toBe(3);
+  expect(detailReads).toEqual(["/api/agent-runs/old-text-run"]);
+  expect(state.onPnChange.mock.calls.length).toBeGreaterThan(previousProductReads);
+  expect(state.onPnChange).toHaveBeenLastCalledWith(expect.objectContaining({ summary: "完成后的文字" }));
+  expect(screen.queryByText(/第 1 次 · 进行中/)).toBeNull();
+  expect(screen.getByText(/第 1 次 · 已完成/)).toBeTruthy();
+  expect(mock.mock.calls.filter(([path]) => String(path).endsWith("/runs?limit=2"))).toHaveLength(2);
+});
+
+it("活动文字没有捕获到运行记录也刷新商品，编辑暂缓后仍可再次同步", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const textJob: ResearchJob = { ...job, id: "unseen-text-job", status: "running", finished_at: null };
+  const imageJob: ResearchJob = { ...job, id: "image-job", capabilities: ["images"], status: "running", finished_at: null };
+  const imageRun: AgentRun = { ...run, job_id: imageJob.id, status: "running", result: {}, finished_at: null };
+  let textFinished = false;
+  const mock = vi.fn(async (path: RequestInfo | URL) => String(path) === "/api/pn/pn-export"
+    ? json({ ...product, summary: "新文字资料" })
+    : json({ latest_job: imageJob, active_jobs: textFinished ? [imageJob] : [textJob, imageJob], runs: [imageRun], threshold: 0.7 }));
+  vi.stubGlobal("fetch", mock);
+  const accept = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  vi.useFakeTimers();
+  await act(async () => { view(accept); });
+  expect(screen.getByText("文字 · 补全中")).toBeTruthy();
+  expect(accept).not.toHaveBeenCalled();
+  textFinished = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(accept).toHaveBeenCalledTimes(1);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "刷新记录" })); });
+  expect(accept).toHaveBeenCalledTimes(2);
+  expect(accept).toHaveBeenLastCalledWith(expect.objectContaining({ summary: "新文字资料" }));
+  expect(mock.mock.calls.some(([path]) => String(path).includes("/api/agent-runs/"))).toBe(false);
+  expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(false);
+});
+
+it("消失任务的精确运行回读失败时保留原状态，手动刷新再读取真实失败结果", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const textJob: ResearchJob = { ...job, id: "text-job", status: "running", finished_at: null };
+  const imageJob: ResearchJob = { ...job, id: "image-job", capabilities: ["images"], status: "running", attempts: 3, finished_at: null };
+  const textRun: AgentRun = { ...run, id: "text-run", job_id: textJob.id, status: "waiting_cloud", result: {}, finished_at: null };
+  const imageRuns: AgentRun[] = [3, 2].map((attempt) => ({ ...run, id: `image-run-${attempt}`, job_id: imageJob.id, attempt, status: "running", result: {}, finished_at: null }));
+  let textFinished = false, failDetail = true;
+  const detailReads: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: RequestInfo | URL) => {
+    const url = String(path);
+    if (url === "/api/pn/pn-export") return json(product);
+    if (url === "/api/agent-runs/text-run") {
+      detailReads.push(url);
+      return failDetail ? json({ detail: "读取旧文字记录失败" }, 503) : json({ ...textRun, status: "failed", finished_at: run.finished_at, error: "文字任务未完成" });
+    }
+    return json({ latest_job: imageJob, active_jobs: textFinished ? [imageJob] : [textJob, imageJob], runs: textFinished ? imageRuns : [...imageRuns, textRun], threshold: 0.7 });
+  }));
+  vi.useFakeTimers();
+  await act(async () => { view(); });
+  expect(screen.getByText(/第 1 次 · 等待续跑/)).toBeTruthy();
+  textFinished = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(screen.getByText("读取旧文字记录失败")).toBeTruthy();
+  expect(screen.getByText(/第 1 次 · 等待续跑/)).toBeTruthy();
+  expect(screen.queryByText(/第 1 次 · 已完成/)).toBeNull();
+  failDetail = false;
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "刷新记录" })); });
+  expect(detailReads).toHaveLength(2);
+  expect(screen.getByText(/第 1 次 · 本次未完成/)).toBeTruthy();
+  expect(screen.queryByText(/第 1 次 · 等待续跑/)).toBeNull();
+});
+
+it("活动列表回到已同步签名时，编辑暂缓的商品回读仍独立继续", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const imageJob: ResearchJob = { ...job, id: "image-job", capabilities: ["images"], status: "running", finished_at: null };
+  const textJob: ResearchJob = { ...job, id: "unseen-text-job", status: "queued", finished_at: null };
+  const imageRun: AgentRun = { ...run, id: "image-run", job_id: imageJob.id, status: "running", result: {}, finished_at: null };
+  const oldRun: AgentRun = { ...run, id: "history-done-run", job_id: "history-done-job", result: {} };
+  let phase: "initial" | "queued" | "finished" = "initial", historyReads = 0;
+  const mock = vi.fn(async (path: RequestInfo | URL) => {
+    if (String(path) === "/api/pn/pn-export") return json({ ...product, summary: phase === "finished" ? "结束后最新文字" : "已有文字" });
+    historyReads += 1;
+    return json({ latest_job: imageJob, active_jobs: phase === "queued" ? [textJob, imageJob] : [imageJob], runs: [imageRun, oldRun], threshold: 0.7 });
+  });
+  vi.stubGlobal("fetch", mock);
+  const accept = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false).mockReturnValueOnce(false).mockReturnValue(true);
+  vi.useFakeTimers();
+  await act(async () => { view(accept); });
+  expect(historyReads).toBe(1);
+  expect(accept).toHaveBeenCalledTimes(1);
+  phase = "queued";
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(historyReads).toBe(2);
+  expect(accept).toHaveBeenCalledTimes(2);
+  phase = "finished";
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(historyReads).toBe(3);
+  expect(accept).toHaveBeenCalledTimes(3);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "刷新记录" })); });
+  expect(accept).toHaveBeenCalledTimes(4);
+  expect(accept).toHaveBeenLastCalledWith(expect.objectContaining({ summary: "结束后最新文字" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "刷新记录" })); });
+  expect(accept).toHaveBeenCalledTimes(4);
+  expect(mock.mock.calls.some(([path]) => String(path).includes("/api/agent-runs/"))).toBe(false);
+});
+
+it("同次历史读取的旧running记录与空活动列表不一致时精确回读，不残留补全中标签", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const textJob: ResearchJob = { ...job, status: "running", finished_at: null };
+  const textRun: AgentRun = { ...run, status: "running", finished_at: null, result: {} };
+  let historyReads = 0;
+  const detailReads: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: RequestInfo | URL) => {
+    const url = String(path);
+    if (url === "/api/pn/pn-export") return json(product);
+    if (url === "/api/agent-runs/run-one") {
+      detailReads.push(url);
+      return json({ ...textRun, status: "done", finished_at: run.finished_at, result: { applied_fields: ["summary"] } });
+    }
+    historyReads += 1;
+    return json({ latest_job: textJob, active_jobs: historyReads === 1 ? [textJob] : [], runs: [textRun], threshold: 0.7 });
+  }));
+  vi.useFakeTimers();
+  await act(async () => { view(); });
+  expect(screen.getByText("文字 · 补全中")).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(historyReads).toBe(2);
+  expect(detailReads).toEqual(["/api/agent-runs/run-one"]);
+  expect(screen.getByText(/第 1 次 · 已完成/)).toBeTruthy();
+  expect(screen.queryByText(/第 1 次 · 进行中/)).toBeNull();
+  expect(screen.queryByText("文字 · 补全中")).toBeNull();
+  expect(screen.getByRole("button", { name: "补全文字资料" }).hasAttribute("disabled")).toBe(false);
 });

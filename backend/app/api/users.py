@@ -82,6 +82,10 @@ def update_user(user_id: UUID, payload: UserUpdate, database: SessionDep, auth: 
         setattr(user, key, value)
     if revoked:
         revoke_sessions(database, user)
+    if not new_active:
+        from app.agents.manual_requests import cancel_actor_requests
+
+        cancel_actor_requests(database, user.id)
     database.commit()
     return user
 

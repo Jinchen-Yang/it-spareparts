@@ -91,7 +91,6 @@ def claim_research(
     session: Session, threshold: float, *, now=None, pn_ids=None
 ) -> ResearchClaim | None:
     from app.agents.manual_requests import request_for_job
-    from app.models import ManualResearchRequest, User
 
     # 隔离旧应用遗留队列，绝不补造人工来源。
     legacy = session.scalars(
@@ -133,6 +132,8 @@ def claim_research(
     queue_state = session.scalar(
         select(CatalogQueueState).where(CatalogQueueState.id == 1).with_for_update()
     )
+    if queue_state.research_paused:
+        return None
     prefer_new = queue_state.claims % 5 != 4
     if (
         session.scalar(
@@ -148,23 +149,15 @@ def claim_research(
         >= 2
     ):
         return None
+    cloud_waiting = []
     while True:
         job = session.scalar(
             select(AgentJob)
             .join(PN, PN.id == AgentJob.pn_id)
-            .join(
-                ManualResearchRequest,
-                ManualResearchRequest.request_id == AgentJob.manual_request_id,
-            )
-            .join(User, User.id == ManualResearchRequest.actor_id)
             .where(
                 AgentJob.kind == "research",
-                ManualResearchRequest.pn_id == PN.id,
-                ManualResearchRequest.status.in_(["queued", "running"]),
-                User.active.is_(True),
-                ~ManualResearchRequest.capabilities.contains(["images"])
-                if is_paused(session)
-                else True,
+                AgentJob.manual_request_id.is_not(None),
+                ~AgentJob.id.in_(cloud_waiting),
                 due,
                 PN.merged_into_id.is_(None),
                 PN.catalog_active.is_(True),
@@ -195,9 +188,10 @@ def claim_research(
             return None
         manual = request_for_job(session, job)
         if manual is None:
-            job.status = "paused"
-            job.error = "人工研究授权已失效，请人工点击发起新请求"
             session.flush()
+            continue
+        if "images" in manual.capabilities and is_paused(session):
+            cloud_waiting.append(job.id)
             continue
         # SELECT 的快照可能早于恢复器提交；拿到PN锁后以新语句再次核对。
         if (
@@ -327,9 +321,13 @@ def owned_research(session: Session, claim: ResearchClaim, *, now=None):
     )
     if job is None or job.locked_until is None or job.locked_until <= (now or now_utc()):
         return None
-    from app.agents.manual_requests import request_for_job
+    from app.agents.manual_requests import cancel_job, request_for_job
 
-    if request_for_job(session, job, claim=claim) is None:
+    manual = request_for_job(session, job, claim=claim)
+    if manual is None:
+        return None
+    if session.scalar(select(CatalogQueueState.research_paused).where(CatalogQueueState.id == 1)):
+        cancel_job(session, job, manual, "研究已紧急暂停，本次人工请求已取消；已有结果保留")
         return None
     run = session.get(AgentRun, claim.run_id)
     if run is None or run.job_id != job.id or run.pn_id != pn.id:
@@ -371,7 +369,9 @@ def defer_research(session, claim, error, *, now=None):
     return True
 
 
-def fail_research(session: Session, claim: ResearchClaim, message: str, *, now=None):
+def fail_research(
+    session: Session, claim: ResearchClaim, message: str, *, now=None, terminal=False
+):
     owned = owned_research(session, claim, now=now)
     if owned is None:
         return False
@@ -384,7 +384,7 @@ def fail_research(session: Session, claim: ResearchClaim, message: str, *, now=N
     job.priority = 0  # 普通失败重试回到公平历史队列，不持续抢占新建任务。
     job.lease_token = None
     job.locked_until = None
-    if job.attempts >= 3:
+    if terminal or job.attempts >= 3:
         from app.models import ManualResearchRequest
 
         session.get(ManualResearchRequest, job.manual_request_id).status = "failed"
