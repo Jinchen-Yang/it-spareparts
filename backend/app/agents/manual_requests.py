@@ -9,11 +9,11 @@ from fastapi import HTTPException
 from sqlalchemy import select, text
 
 from app.agents.contracts import ResearchBudgetExceeded, ResearchError, ResearchStopped
+from app.config import get_settings
 from app.models import PN, AgentJob, AuditLog, ManualResearchRequest, User, now_utc
 from app.services.alias_guard import assert_pn_writable
 
 _execution = ContextVar("manual_research_execution", default=None)
-DEFAULT_BUDGET_TOKENS = 24000
 
 
 def request_manual(
@@ -23,7 +23,8 @@ def request_manual(
     actor_id,
     request_id,
     capabilities,
-    budget_tokens=24000,
+    budget_tokens=None,
+    settings=None,
     max_searches=2,
     retry_of_id=None,
     now=None,
@@ -34,8 +35,16 @@ def request_manual(
     capabilities = sorted(set(capabilities))
     if not capabilities or set(capabilities) - {"text", "images"}:
         raise HTTPException(422, "请选择补文字或找图片")
-    if budget_tokens != DEFAULT_BUDGET_TOKENS or not 1 <= max_searches <= 2:
+    if not 1 <= max_searches <= 2:
         raise HTTPException(422, "研究额度无效")
+    # 同键跨 PN/账号也串行校验；摘要只用于锁命名，最终以完整 UUID/正文校验。
+    key = int.from_bytes(hashlib.sha256(request_id.bytes).digest()[:8], "big", signed=True)
+    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+    previous = session.get(ManualResearchRequest, request_id)
+    # 客户端预算在所有入口均忽略；重放沿原快照，兼容 #44 已含预算的摘要。
+    budget_tokens = (
+        previous.budget_tokens if previous else (settings or get_settings()).research_budget_tokens
+    )
     body = {
         "actor_id": str(actor_id),
         "pn_id": str(pn.id),
@@ -45,13 +54,9 @@ def request_manual(
         "retry_of_id": str(retry_of_id) if retry_of_id else None,
     }
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
-    # 同键跨 PN/账号也串行校验；摘要只用于锁命名，最终以完整 UUID/正文校验。
-    key = int.from_bytes(hashlib.sha256(request_id.bytes).digest()[:8], "big", signed=True)
-    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
-    previous = session.get(ManualResearchRequest, request_id)
     if previous is not None:
         if previous.body_hash != digest:
-            raise HTTPException(409, "同一人工请求的商品、操作人、能力或预算已变化")
+            raise HTTPException(409, "同一人工请求的商品、操作人、能力或重试参数已变化")
         return session.scalar(
             select(AgentJob).where(AgentJob.manual_request_id == request_id)
         ), False

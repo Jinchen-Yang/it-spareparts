@@ -48,3 +48,29 @@ def test_research_concurrency_defaults_to_two_and_reads_environment(monkeypatch)
 def test_research_concurrency_cannot_exceed_glm_budget(concurrency):
     with pytest.raises(ValidationError):
         Settings(ai_worker_concurrency=concurrency)
+
+
+def test_research_budget_defaults_and_environment(monkeypatch):
+    monkeypatch.delenv("RESEARCH_BUDGET_TOKENS", raising=False)
+    assert Settings().research_budget_tokens == 24000
+    monkeypatch.setenv("RESEARCH_BUDGET_TOKENS", "48000")
+    assert Settings().research_budget_tokens == 48000
+
+
+@pytest.mark.parametrize("budget", [0, -1, 2147483648])
+def test_research_budget_must_fit_positive_database_integer(budget):
+    with pytest.raises(ValidationError):
+        Settings(research_budget_tokens=budget)
+
+
+def test_unknown_image_reservation_can_be_increased_by_server(monkeypatch):
+    monkeypatch.delenv("RESEARCH_UNKNOWN_IMAGE_TOKENS", raising=False)
+    assert Settings().research_unknown_image_tokens == 16386
+    monkeypatch.setenv("RESEARCH_UNKNOWN_IMAGE_TOKENS", "24000")
+    assert Settings().research_unknown_image_tokens == 24000
+
+
+@pytest.mark.parametrize("tokens", [0, 16385, 2147483648])
+def test_unknown_image_reservation_cannot_lower_conservative_default(tokens):
+    with pytest.raises(ValidationError):
+        Settings(research_unknown_image_tokens=tokens)
