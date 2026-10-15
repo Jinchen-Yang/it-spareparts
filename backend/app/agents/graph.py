@@ -7,7 +7,13 @@ from urllib.parse import urlsplit
 
 from langgraph.graph import END, START, StateGraph
 
-from app.agents.contracts import ResearchAdapter, ResearchError, SearchResult
+from app.agents.contracts import (
+    ResearchAdapter,
+    ResearchBudgetExceeded,
+    ResearchError,
+    ResearchStopped,
+    SearchResult,
+)
 from app.agents.manual_requests import check_outbound
 from app.agents.relevance import product_image_url, product_page
 from app.services.cloud_service import CloudPaused
@@ -116,7 +122,7 @@ class ResearchNodes:
                     "source_url": entry["url"],
                     "images": [url for url in images if product_image_url(url)][:20],
                 }
-            except CloudPaused:
+            except (CloudPaused, ResearchBudgetExceeded, ResearchStopped):
                 raise
             except Exception as error:
                 message = (

@@ -8,9 +8,33 @@ revision = "0020_manual_research"
 down_revision = "0019_catalog_tasks"
 branch_labels = None
 depends_on = None
+WORKER_LOCK_KEY = 0x495453484F504149
 
 
 def upgrade():
+    # 先取得旧 research worker 的同一个进程锁；转交事务锁后直到提交才放行。
+    # 不能只在 upgrade() 返回时解锁，也不能让会话锁残留在连接池中。
+    op.execute(f"""
+        DO $guard$
+        BEGIN
+          IF NOT pg_try_advisory_lock({WORKER_LOCK_KEY}) THEN
+            RAISE EXCEPTION '请先停止旧 research worker，再执行 0020 人工研究迁移';
+          END IF;
+          PERFORM pg_advisory_xact_lock({WORKER_LOCK_KEY});
+          PERFORM pg_advisory_unlock({WORKER_LOCK_KEY});
+          IF EXISTS (
+            SELECT 1 FROM agent_job
+            WHERE kind='research' AND status='running' AND locked_until > now()
+          ) THEN
+            RAISE EXCEPTION '仍有未到期的研究任务，请先停止旧进程并等待租约到期';
+          END IF;
+        END
+        $guard$;
+    """)
+    op.add_column(
+        "catalog_queue_state",
+        sa.Column("research_paused", sa.Boolean(), nullable=False, server_default=sa.false()),
+    )
     op.create_table(
         "manual_research_request",
         sa.Column("request_id", sa.Uuid(), primary_key=True),
@@ -79,3 +103,4 @@ def downgrade():
     )
     op.drop_column("agent_job", "manual_request_id")
     op.drop_table("manual_research_request")
+    op.drop_column("catalog_queue_state", "research_paused")

@@ -78,38 +78,57 @@ function ManualResearchPanel({ pnId, onPnChange }: PnAiPanelProps) {
   const cloudService = useCloudService();
   const [history, setHistory] = useState<ResearchHistory | null>(null);
   const [loading, setLoading] = useState(true);
-  const [creating, setCreating] = useState<ResearchCapability | null>(null);
+  const [creating, setCreating] = useState<Partial<Record<ResearchCapability, boolean>>>({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pollStopped, setPollStopped] = useState(false);
   const [pollVersion, setPollVersion] = useState(0);
   const controller = useRef<AbortController | null>(null);
-  const createController = useRef<AbortController | null>(null);
+  const createControllers = useRef<Partial<Record<ResearchCapability, AbortController>>>({});
   // 网络结果不明时保留原请求，下一次人工点击只重放同一内容。
   const pendingRequests = useRef<Partial<Record<ResearchCapability, { input: ManualResearchInput; jobId?: string }>>>({});
   const callback = useRef(onPnChange); callback.current = onPnChange;
   const lastSynced = useRef("");
-  const active = history?.latest_job?.status === "queued" || history?.latest_job?.status === "running";
+  const historyRef = useRef<ResearchHistory | null>(null);
+  const productSyncPending = useRef(false);
+  const latestActive = history?.latest_job?.status === "queued" || history?.latest_job?.status === "running";
+  const activeJobs = history?.active_jobs ?? (latestActive && history?.latest_job ? [history.latest_job] : []);
+  const active = activeJobs.length > 0;
+  const visibleJobs = active ? activeJobs : history?.latest_job && !(history.active_jobs && latestActive) ? [history.latest_job] : [];
+  // 旧响应只知道一条任务，不能据此承诺另一能力空闲。
+  const capabilityActive = (capability: ResearchCapability) => activeJobs.some((item) => !history?.active_jobs || !item.capabilities?.length || item.capabilities.includes(capability));
+  const retryJob = (capability: ResearchCapability) => history?.latest_job?.status === "failed" && history.latest_job.capabilities?.length === 1 && history.latest_job.capabilities[0] === capability ? history.latest_job : undefined;
   const recoveryActive = history?.image_recoveries?.some((item) => item.status === "pending" || item.status === "running");
   const cloudPaused = cloudService?.state === "paused";
-  const currentRun = history?.runs.find((run) => run.job_id === history.latest_job?.id);
-  const waitingCloud = active && cloudPaused && currentRun?.status === "waiting_cloud";
-  const waitingResume = active && currentRun?.status === "waiting_cloud";
+  const waitingResume = activeJobs.some((item) => history?.runs.some((run) => run.job_id === item.id && run.status === "waiting_cloud"));
+  const waitingCloud = cloudPaused && waitingResume;
 
   const refresh = useCallback(async (recentOnly = false) => {
     controller.current?.abort(); const request = new AbortController(); controller.current = request;
     setError(null);
     try {
-      const result = await getResearchHistory(pnId, request.signal, recentOnly ? 1 : 20);
+      const result = await getResearchHistory(pnId, request.signal, recentOnly ? 2 : 20);
       if (request.signal.aborted) return false;
-      setHistory((previous) => recentOnly && previous ? { ...result, runs: [...result.runs, ...previous.runs.filter((run) => !result.runs.some((latest) => latest.id === run.id))].slice(0, 20) } : result);
-      const latest = result.runs[0];
-      const signature = JSON.stringify([result.latest_job?.id, result.latest_job?.status, latest?.id, latest?.status, latest?.result.applied_fields, latest?.result.image_results?.length, result.image_recoveries]);
-      if (signature !== lastSynced.current && (latest?.result.applied_fields?.length || latest?.result.image_results?.length || latest?.finished_at || result.image_recoveries?.some((item) => item.status === "done"))) {
+      const previous = historyRef.current;
+      const activity = (value: ResearchHistory | null) => value?.active_jobs?.map((item) => [item.id, item.status, item.capabilities]);
+      const activityChanged = !!previous && !!result.active_jobs && JSON.stringify(activity(previous)) !== JSON.stringify(activity(result));
+      const disappearedJobs = new Set(previous?.active_jobs?.filter((item) => result.active_jobs && !result.active_jobs.some((active) => active.id === item.id)).map((item) => item.id));
+      // 新尝试可能占满最近两条；按已知 run 精确回读，不能把离开活动列表猜成成功。
+      const knownRuns = [...result.runs, ...(previous?.runs.filter((run) => !result.runs.some((current) => current.id === run.id)) ?? [])];
+      const missingRuns = knownRuns.filter((run) => disappearedJobs.has(run.job_id) && ["running", "waiting_cloud"].includes(run.status));
+      const details = await Promise.all(missingRuns.filter((run, index) => missingRuns.findIndex((item) => item.job_id === run.job_id) === index).slice(0, 2).map((run) => getAgentRun(run.id, request.signal)));
+      if (request.signal.aborted) return false;
+      const freshRuns = [...result.runs.filter((run) => !details.some((detail) => detail.id === run.id)), ...details];
+      const current = { ...result, runs: [...freshRuns, ...(recentOnly && previous ? previous.runs.filter((run) => !freshRuns.some((fresh) => fresh.id === run.id)) : [])].sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at)).slice(0, 20) };
+      historyRef.current = current;
+      setHistory(current);
+      productSyncPending.current ||= activityChanged;
+      const signature = JSON.stringify([result.latest_job?.id, result.latest_job?.status, activity(result), current.runs.map((run) => [run.id, run.status, run.result.applied_fields, run.result.image_results?.length]), result.image_recoveries]);
+      if (productSyncPending.current || signature !== lastSynced.current && (current.runs.some((run) => run.result.applied_fields?.length || run.result.image_results?.length || run.finished_at) || result.image_recoveries?.some((item) => item.status === "done"))) {
         const pn = await getPn(pnId, request.signal);
         if (request.signal.aborted) return false;
         // 编辑中的页面可暂缓接收；保留待同步状态，后续刷新重新读取最新 PN。
-        if (callback.current(pn) !== false) lastSynced.current = signature;
+        if (callback.current(pn) !== false) { lastSynced.current = signature; productSyncPending.current = false; }
       }
       return true;
     } catch (reason) {
@@ -118,7 +137,7 @@ function ManualResearchPanel({ pnId, onPnChange }: PnAiPanelProps) {
     } finally { if (!request.signal.aborted) setLoading(false); }
   }, [pnId]);
 
-  useEffect(() => { setLoading(true); setHistory(null); lastSynced.current = ""; void refresh(); return () => { controller.current?.abort(); createController.current?.abort(); }; }, [refresh]);
+  useEffect(() => { setLoading(true); setHistory(null); historyRef.current = null; productSyncPending.current = false; lastSynced.current = ""; void refresh(); return () => { controller.current?.abort(); Object.values(createControllers.current).forEach((request) => request.abort()); }; }, [refresh]);
   useEffect(() => {
     if (!active && !recoveryActive) return;
     let stopped = false, count = 0;
@@ -134,21 +153,21 @@ function ManualResearchPanel({ pnId, onPnChange }: PnAiPanelProps) {
   }, [active, recoveryActive, refresh, pollVersion, cloudPaused]);
 
   async function refill(capability: ResearchCapability) {
-    if (createController.current || active || !history || capability === "images" && cloudPaused) return;
+    if (createControllers.current[capability] || capabilityActive(capability) || !history || capability === "images" && cloudPaused) return;
     const pending: { input: ManualResearchInput; jobId?: string } = pendingRequests.current[capability] ?? {
-      input: { request_id: crypto.randomUUID(), capabilities: [capability], budget_tokens: 24000, max_searches: 2 },
-      ...(history.latest_job?.status === "failed" ? { jobId: history.latest_job.id } : {}),
+      input: { request_id: crypto.randomUUID(), capabilities: [capability], max_searches: 2 },
+      ...(retryJob(capability) ? { jobId: retryJob(capability)!.id } : {}),
     };
     pendingRequests.current[capability] = pending;
-    const request = new AbortController(); createController.current = request;
-    setCreating(capability); setError(null); setNotice(null);
+    const request = new AbortController(); createControllers.current[capability] = request;
+    setCreating((value) => ({ ...value, [capability]: true })); setError(null); setNotice(null);
     try {
       const result = pending.jobId
         ? await retryResearch(pnId, { ...pending.input, job_id: pending.jobId }, request.signal)
         : await refillPn(pnId, pending.input, request.signal);
       if (request.signal.aborted) return;
       delete pendingRequests.current[capability];
-      setNotice(result.message); setHistory((value) => value ? { ...value, latest_job: result.job } : value);
+      setNotice(result.message); setHistory((value) => value ? { ...value, latest_job: result.job, ...(value.active_jobs ? { active_jobs: [...value.active_jobs.filter((item) => item.id !== result.job.id), ...(["queued", "running"].includes(result.job.status) ? [result.job] : [])] } : {}) } : value);
       setPollVersion((value) => value + 1); await refresh();
     } catch (reason) {
       if (!request.signal.aborted) {
@@ -162,14 +181,17 @@ function ManualResearchPanel({ pnId, onPnChange }: PnAiPanelProps) {
       }
     }
     finally {
-      if (createController.current === request) createController.current = null;
-      if (!request.signal.aborted) setCreating(null);
+      if (createControllers.current[capability] === request) delete createControllers.current[capability];
+      if (!request.signal.aborted) setCreating((value) => ({ ...value, [capability]: false }));
     }
   }
 
   return <Card title="智能补全与找图" className="pn-ai-panel" extra={<Button icon={<ReloadOutlined aria-hidden="true" />} size="small" onClick={() => { setPollVersion((value) => value + 1); void refresh(); }}>刷新记录</Button>}>
     <Typography.Paragraph type="secondary">{history ? `可信度严格大于 ${percent(history.threshold)} 的资料才可自动填入` : "达到配置的可信度要求后，资料才可自动填入"}，人工确认的字段优先保留。只有点击才联网研究；补文字与找图片分别发起，结果只保存在商城，不自动提交主数据库。图片经复核后进入图集或候选区，原研究记录保留。</Typography.Paragraph>
-    <Space wrap><Button icon={<ThunderboltOutlined aria-hidden="true" />} loading={creating === "text"} disabled={loading || !!creating || active || !history} onClick={() => void refill("text")}>{history?.latest_job?.status === "failed" ? "重试文字补全" : "补全文字资料"}</Button><Button loading={creating === "images"} disabled={loading || !!creating || active || !history || cloudPaused} onClick={() => void refill("images")}>{history?.latest_job?.status === "failed" ? "重试找图" : "查找图片"}</Button>{history?.latest_job && <Tag color={waitingCloud ? "warning" : active ? "processing" : history.latest_job.status === "failed" ? "red" : "default"}>{waitingCloud ? "等待云服务恢复" : waitingResume ? runLabel("waiting_cloud", cloudService?.state) : jobLabels[history.latest_job.status]}</Tag>}</Space>
+    <Space wrap><Button icon={<ThunderboltOutlined aria-hidden="true" />} loading={creating.text} disabled={loading || creating.text || capabilityActive("text") || !history} onClick={() => void refill("text")}>{retryJob("text") ? "重试文字补全" : "补全文字资料"}</Button><Button loading={creating.images} disabled={loading || creating.images || capabilityActive("images") || !history || cloudPaused} onClick={() => void refill("images")}>{retryJob("images") ? "重试找图" : "查找图片"}</Button>{visibleJobs.map((item) => {
+      const waiting = ["queued", "running"].includes(item.status) && history?.runs.some((run) => run.job_id === item.id && run.status === "waiting_cloud");
+      return <Tag key={item.id} color={waiting && cloudPaused ? "warning" : ["queued", "running"].includes(item.status) ? "processing" : item.status === "failed" ? "red" : "default"}>{history?.active_jobs && item.capabilities?.length ? `${item.capabilities.map((capability) => capability === "text" ? "文字" : "图片").join("、")} · ` : ""}{waiting ? runLabel("waiting_cloud", cloudService?.state) : jobLabels[item.status]}</Tag>;
+    })}</Space>
     {cloudPaused && <Typography.Paragraph type="secondary">图片云服务暂停，暂不能发起找图；文字补全仍可单独发起。</Typography.Paragraph>}
     {loading && <div className="ai-loading" role="status"><Spin size="small" /> 正在读取补全记录…</div>}
     {notice && <Alert className="ai-alert" type="info" showIcon message={notice} />}

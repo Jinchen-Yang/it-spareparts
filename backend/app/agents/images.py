@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from sqlalchemy import select
 
 from app.agents.adapters import HTTPResearch, _content, _json, _tokens
-from app.agents.contracts import ResearchError
+from app.agents.contracts import ResearchBudgetExceeded, ResearchError, ResearchStopped
 from app.agents.jobs import owned_research
 from app.models import Image
 from app.services.cloud_service import CloudPaused
@@ -307,7 +307,7 @@ class CloudResearchImages:
                 },
             )
             return visual, url
-        except CloudPaused:
+        except (CloudPaused, ResearchBudgetExceeded, ResearchStopped):
             raise
         except Exception as error:
             self._record(
@@ -592,7 +592,7 @@ class CloudResearchImages:
                 claim, clean_item, cleaned, clean_key, reviewed, original_image_id=raw["image_id"]
             )
             return {**derived, "preserved_original_image_id": raw["image_id"]}
-        except CloudPaused:
+        except (CloudPaused, ResearchBudgetExceeded, ResearchStopped):
             raise
         except Exception as error:
             self._record(

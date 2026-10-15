@@ -13,6 +13,7 @@ class ResearchJobResponse(BaseModel):
     pn_id: UUID
     status: Literal["queued", "running", "done", "failed", "cancelled", "paused"]
     manual_request_id: UUID | None
+    capabilities: list[Literal["text", "images"]] = Field(default_factory=list)
     attempts: int
     error: str | None
     created_at: datetime
@@ -55,6 +56,7 @@ class ImageRecoveryResponse(BaseModel):
 
 class ResearchHistoryResponse(BaseModel):
     latest_job: ResearchJobResponse | None
+    active_jobs: list[ResearchJobResponse] = Field(default_factory=list)
     runs: list[AgentRunResponse]
     threshold: float
     image_recoveries: list[ImageRecoveryResponse] = Field(default_factory=list)

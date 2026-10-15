@@ -128,7 +128,8 @@ def test_upgrade_pauses_existing_research_but_keeps_inventory_and_thumbnail(
             status="running",
             attempts=1,
             lease_token=uuid4(),
-            locked_until=now_utc() + timedelta(seconds=120),
+            # 有效租约必须先停 worker/等待收尾；本例只验证过期旧任务隔离。
+            locked_until=now_utc() - timedelta(seconds=1),
         )
         thumbnail = AgentJob(pn_id=pn.id, kind="thumbnail")
         session.add_all([research, thumbnail])
@@ -286,7 +287,10 @@ def test_budget_is_checked_after_provider_slot_before_http(
 
     client = login_client()
     pn_id = client.post("/api/pn", json={"pn_display": "BUDGET"}).json()["id"]
-    job = click(client, pn_id, budget_tokens=1)
+    job = click(client, pn_id)
+    with postgres_database.sessions.begin() as session:
+        # 服务端额度耗尽的旧记录；API 不能自行扩大或缩小固定预算。
+        session.get(ManualResearchRequest, UUID(job["manual_request_id"])).settled_tokens = 24000
     calls = []
 
     @asynccontextmanager
@@ -306,6 +310,7 @@ def test_budget_is_checked_after_provider_slot_before_http(
     assert calls == []
     with postgres_database.sessions() as session:
         assert session.get(AgentJob, UUID(job["id"])).attempts == 1
+        assert session.get(AgentJob, UUID(job["id"])).status == "failed"
         assert (
             session.get(ManualResearchRequest, UUID(job["manual_request_id"])).external_calls == 0
         )
@@ -325,7 +330,6 @@ def test_unknown_usage_keeps_reservation(login_client, postgres_database):
         json={
             "request_id": request_id,
             "capabilities": ["text"],
-            "budget_tokens": 1000,
         },
     )
     assert result.status_code == 202
@@ -506,7 +510,6 @@ def test_checkpoint_retry_preserves_original_catalog_baseline(login_client, post
         json={
             "request_id": str(uuid4()),
             "capabilities": ["text", "images"],
-            "budget_tokens": 100000,
         },
     )
     assert response.status_code == 202

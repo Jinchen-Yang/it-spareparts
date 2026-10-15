@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -36,3 +36,4 @@ class CatalogQueueState(Base):
     __table_args__ = (CheckConstraint("id = 1", name="singleton"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     claims: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    research_paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")

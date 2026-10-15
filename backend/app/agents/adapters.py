@@ -82,6 +82,21 @@ def _tokens(data):
     return _measured_tokens(data) or 0
 
 
+def _estimated_input_tokens(payload):
+    """以 token 而非 UTF-8 字节估算输入；真实 usage 收妥后仍按供应商计量结算。
+
+    无本地供应商 tokenizer：常用中文按字计，ASCII 单词/编号每 3 字符向上
+    取整（比常见每 4 字符保守），标点/空白逐个计；四字节字符按 2 计。
+    包含 JSON、工具配置及额外 32 token 的协议余量。这是预留估算，不是账单
+    或任意模型 token 数的绝对上界；未知 usage 不释放预留。
+    """
+    serialized = json.dumps(payload, ensure_ascii=False)
+    tokens = 32
+    for piece in re.findall(r"[A-Za-z0-9_]+|.", serialized, re.DOTALL):
+        tokens += (len(piece) + 2) // 3 if piece.isascii() else 1 + (len(piece.encode()) == 4)
+    return tokens
+
+
 def _analysis_result(payload) -> AnalysisResult:
     # 完整 JSON、顶层契约及文字字段仍须全部通过。图片错误不撤销合法文字，
     # 也不能由模型伪造诊断来绕过图片校验。
@@ -272,6 +287,14 @@ class HTTPResearch:
         execution = current_execution()
         provider, name, key, url, protocol = self._configuration(role)
         payload["model"] = name
+        # DashScope 原生参数在 parameters；兼容模式/Anthropic 在顶层。
+        # 文字结构最多含十个字段，非 GLM-5.3 不沿用搜索的 4096 输出限制。
+        output_parameters = (
+            payload.setdefault("parameters", {})
+            if role == "search" and provider == "qwen"
+            else payload
+        )
+        output_limit = output_parameters.setdefault("max_tokens", 8192 if role == "text" else 4096)
         timeout = (
             self.settings.vision_model_timeout_seconds
             if role == "vision"
@@ -288,23 +311,13 @@ class HTTPResearch:
                 async with provider_slot(self.settings, provider, key):
                     if execution is not None:
                         # 拿到供应商槽以后再复核，排队期间撤权不能继续付费。
-                        searches = 0
-                        if role == "search":
-                            with execution.sessions() as session:
-                                from app.models import ManualResearchRequest
-
-                                request = session.get(
-                                    ManualResearchRequest, execution.claim.manual_request_id
-                                )
-                                searches = request.max_searches
+                        searches = int(role == "search")
+                        if searches:
                             for tool in payload.get("tools", []):
                                 if tool.get("name") == "web_search":
-                                    tool["max_uses"] = searches
-                        payload.setdefault("max_tokens", 4096)
-                        reserved = (
-                            len(json.dumps(payload, ensure_ascii=False).encode())
-                            + payload["max_tokens"]
-                        )
+                                    # 一次出网仅授权一次搜索，剩余次数可用于预算内补偿。
+                                    tool["max_uses"] = 1
+                        reserved = _estimated_input_tokens(payload) + output_limit
                         execution.check(
                             "images" if role == "vision" else None,
                             reserve_tokens=reserved,

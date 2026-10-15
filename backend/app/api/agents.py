@@ -7,10 +7,15 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import Field
 from sqlalchemy import select
 
-from app.agent_schemas import AgentRunResponse, RefillResponse, ResearchHistoryResponse
+from app.agent_schemas import (
+    AgentRunResponse,
+    RefillResponse,
+    ResearchHistoryResponse,
+    ResearchJobResponse,
+)
 from app.agents.jobs import enqueue_research, retry_research
 from app.auth import AuthDep, SessionDep
-from app.models import PN, AgentJob, AgentRun, AiImageRecovery
+from app.models import PN, AgentJob, AgentRun, AiImageRecovery, ManualResearchRequest
 from app.schema_base import StrictInput
 from app.services.ai_image_recovery import public_recovery_status
 
@@ -20,8 +25,21 @@ router = APIRouter(tags=["智能补全"])
 class ManualResearchInput(StrictInput):
     request_id: UUID
     capabilities: list[Literal["text", "images"]] = Field(min_length=1, max_length=2)
-    budget_tokens: int = Field(default=24000, ge=1, le=100000)
+    budget_tokens: Literal[24000] = 24000
     max_searches: int = Field(default=2, ge=1, le=2)
+
+
+def public_job(database, job):
+    if job is None:
+        return None
+    manual = (
+        database.get(ManualResearchRequest, job.manual_request_id)
+        if job.manual_request_id
+        else None
+    )
+    return ResearchJobResponse.model_validate(job).model_copy(
+        update={"capabilities": list(manual.capabilities) if manual else []}
+    )
 
 
 @router.post("/pn/{pn_id}/refill", response_model=RefillResponse, status_code=202)
@@ -32,7 +50,7 @@ def refill(pn_id: UUID, payload: ManualResearchInput, database: SessionDep, auth
     job, created = enqueue_research(database, pn, actor_id=auth.user.id, **payload.model_dump())
     database.commit()
     return {
-        "job": job,
+        "job": public_job(database, job),
         "created": created,
         "message": "人工研究已排队" if created else "已返回同一次人工请求",
     }
@@ -61,7 +79,19 @@ def history(
         .limit(limit)
     ).all()
     return {
-        "latest_job": job,
+        "latest_job": public_job(database, job),
+        "active_jobs": [
+            public_job(database, active)
+            for active in database.scalars(
+                select(AgentJob)
+                .where(
+                    AgentJob.pn_id == pn_id,
+                    AgentJob.kind == "research",
+                    AgentJob.status.in_(["queued", "running"]),
+                )
+                .order_by(AgentJob.created_at, AgentJob.id)
+            )
+        ],
         "runs": runs,
         "threshold": request.app.state.settings.ai_confidence_threshold,
         "image_recoveries": [
@@ -102,7 +132,7 @@ def retry(pn_id: UUID, payload: RetryInput, database: SessionDep, auth: AuthDep)
     )
     database.commit()
     return {
-        "job": job,
+        "job": public_job(database, job),
         "created": created,
         "message": "人工重试已排队" if created else "已返回同一次人工重试",
     }
