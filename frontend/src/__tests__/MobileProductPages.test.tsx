@@ -9,6 +9,8 @@ import OriginalPhotosPage from "../pages/OriginalPhotosPage";
 import { setCsrfToken } from "../api/client";
 import { json, product } from "./export-fixtures";
 
+vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ user: { id: "detail-employee" } }) }));
+
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 beforeEach(() => {
   configure({ asyncUtilTimeout: 8_000 }); setCsrfToken("offline-csrf");

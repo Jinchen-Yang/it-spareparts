@@ -8,6 +8,7 @@ from uuid import UUID
 
 import pytest
 from PIL import Image as PillowImage
+from research_test_helpers import request_research
 from sqlalchemy import select
 
 from app.agents.images import (
@@ -122,6 +123,7 @@ def test_visual_publish_and_cleanup_cannot_bypass_minimum_threshold():
 def setup(login_client, database, results):
     client = login_client()
     pn_id = UUID(client.post("/api/pn", json={"pn_display": "AI-IMAGE-1"}).json()["id"])
+    request_research(client, pn_id)
     with database.sessions.begin() as session:
         claim = claim_research(session, 0.7)
     storage = MemoryStorage("https://offline-oss.example")

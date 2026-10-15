@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 from PIL import Image as PillowImage
+from research_test_helpers import enqueue_manual
 from sqlalchemy import func, select
 
 from app.models import PN, SKU, AuditLog, Image, StockTxn, User
@@ -218,7 +219,7 @@ def test_dry_run_review_blocks_candidate_or_overflow_without_writes(
         review_target(database, snapshot, "another-source")
 
 
-def test_new_pn_research_is_atomic_once_and_preserves_legacy_fields(
+def test_legacy_migration_does_not_research_until_manual_request_and_preserves_fields(
     target_database, migration_input
 ):
     from app.agents.jobs import apply_fields, claim_research
@@ -234,8 +235,9 @@ def test_new_pn_research_is_atomic_once_and_preserves_legacy_fields(
             session.scalar(
                 select(func.count()).select_from(AgentJob).where(AgentJob.kind == "research")
             )
-            == 1
+            == 0
         )
+        enqueue_manual(session, session.scalar(select(PN)))
         claim = claim_research(session, 0.7)
         assert claim is not None
         run = session.get(AgentRun, claim.run_id)
@@ -326,7 +328,7 @@ def test_migration_rechecks_after_preflight_and_image_copy(target_database, migr
         assert session.scalar(select(func.count()).select_from(StockTxn)) == 0
 
 
-def test_research_enqueue_failure_rolls_back_new_pn_and_skus(
+def test_research_unavailability_does_not_block_legacy_pn_and_skus(
     target_database, migration_input, monkeypatch
 ):
     from app.agents import jobs
@@ -334,18 +336,13 @@ def test_research_enqueue_failure_rolls_back_new_pn_and_skus(
 
     database, actor = target_database
     snapshot, _ = migration_input
-    enqueue = jobs.enqueue_research
 
-    def fail_after_enqueue(session, pn):
-        assert {sku.grade for sku in pn.skus} == {"good", "bad"}
-        assert session.scalar(select(func.count()).select_from(SKU).where(SKU.pn_id == pn.id)) == 2
-        enqueue(session, pn)
-        raise MigrationError("合成入队后事务故障")
+    def unavailable(*args, **kwargs):
+        raise MigrationError("研究不可用，迁移不应调用")
 
-    monkeypatch.setattr(jobs, "enqueue_research", fail_after_enqueue)
-    with pytest.raises(MigrationError, match="事务故障"):
-        upsert_pns(database, snapshot, "test-snapshot", actor)
+    monkeypatch.setattr(jobs, "enqueue_research", unavailable)
+    upsert_pns(database, snapshot, "test-snapshot", actor)
     with database.sessions() as session:
-        assert session.scalar(select(func.count()).select_from(PN)) == 0
-        assert session.scalar(select(func.count()).select_from(SKU)) == 0
+        assert session.scalar(select(func.count()).select_from(PN)) == 1
+        assert session.scalar(select(func.count()).select_from(SKU)) == 2
         assert session.scalar(select(func.count()).select_from(AgentJob)) == 0

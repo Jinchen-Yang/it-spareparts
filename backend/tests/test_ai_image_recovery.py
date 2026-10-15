@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from PIL import Image as PillowImage
+from research_test_helpers import request_research
 from sqlalchemy import select
 
 from app.agents.jobs import claim_research
@@ -32,6 +33,7 @@ def picture(color="red"):
 def seed(login_client, postgres_database):
     client = login_client()
     pn_id = UUID(client.post("/api/pn", json={"pn_display": "RECOVERY-PN"}).json()["id"])
+    request_research(client, pn_id)
     sessions = postgres_database.sessions
     with sessions.begin() as session:
         claim = claim_research(session, 0.7)

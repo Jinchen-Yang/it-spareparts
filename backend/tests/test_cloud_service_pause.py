@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
+from research_test_helpers import enqueue_manual
 from sqlalchemy import func, select
 
 from app.agents.contracts import (
@@ -18,7 +19,6 @@ from app.agents.contracts import (
 from app.agents.jobs import (
     claim_research,
     defer_research,
-    enqueue_research,
     fail_research,
     record_manual_fields,
 )
@@ -58,7 +58,7 @@ def new_pn(database, users):
         )
         session.add(pn)
         session.flush()
-        enqueue_research(session, pn)
+        enqueue_manual(session, pn)
         return pn.id
 
 
@@ -279,16 +279,9 @@ def old_ordinary_jobs(database, users, at, *, count=1):
         session.add_all(pns)
         session.flush()
         jobs = [
-            AgentJob(
-                kind="research",
-                pn_id=pn.id,
-                created_at=at + timedelta(microseconds=index),
-                available_at=at + timedelta(microseconds=index),
-            )
+            enqueue_manual(session, pn, now=at + timedelta(microseconds=index))[0]
             for index, pn in enumerate(pns)
         ]
-        session.add_all(jobs)
-        session.flush()
         return [(job.id, job.pn_id) for job in jobs]
 
 

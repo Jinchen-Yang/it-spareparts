@@ -37,9 +37,9 @@ def test_confidence_threshold_rejects_values_outside_probability_range(threshold
         Settings(ai_confidence_threshold=threshold)
 
 
-def test_research_concurrency_defaults_to_ten_and_reads_environment(monkeypatch):
+def test_research_concurrency_defaults_to_two_and_reads_environment(monkeypatch):
     monkeypatch.delenv("AI_WORKER_CONCURRENCY", raising=False)
-    assert Settings().ai_worker_concurrency == 10
+    assert Settings().ai_worker_concurrency == 2
     monkeypatch.setenv("AI_WORKER_CONCURRENCY", "3")
     assert Settings().ai_worker_concurrency == 3
 

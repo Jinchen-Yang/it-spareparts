@@ -7,6 +7,7 @@ from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
+from research_test_helpers import enqueue_manual, request_body, request_research
 from sqlalchemy import func, select
 
 from app.agents.jobs import apply_fields, claim_research, fail_research
@@ -226,20 +227,30 @@ def test_queue_four_new_to_one_history_and_failure_loses_new_priority(
     client = login_client()
     old = create(client, "OLD")
     with postgres_database.sessions.begin() as session:
+        enqueue_manual(session, session.get(PN, UUID(old["id"])))
+    with postgres_database.sessions.begin() as session:
         job = session.scalar(select(AgentJob).where(AgentJob.pn_id == UUID(old["id"])))
         job.priority = 0
         job.created_at = now_utc() - timedelta(days=2)
         job.available_at = job.created_at
     fresh = [create(client, f"NEW-{i}")["id"] for i in range(5)]
+    with postgres_database.sessions.begin() as session:
+        for pn_id in fresh:
+            enqueue_manual(session, session.get(PN, UUID(pn_id)))
     claims = []
     for _ in range(6):
         with postgres_database.sessions.begin() as session:
-            claims.append(claim_research(session, 0.7))
+            claim = claim_research(session, 0.7)
+            claims.append(claim)
+            apply_fields(session, claim, {"fields": []})
     assert {str(x.pn_id) for x in claims[:4]} <= set(fresh)
     assert str(claims[4].pn_id) == old["id"]
     with postgres_database.sessions.begin() as session:
-        fail_research(session, claims[0], "可重试错误")
-        assert session.get(AgentJob, claims[0].id).priority == 0
+        product = session.get(PN, claims[0].pn_id)
+        enqueue_manual(session, product)
+        claim = claim_research(session, 0.7, pn_ids=[product.id])
+        fail_research(session, claim, "可重试错误")
+        assert session.get(AgentJob, claim.id).priority == 0
 
 
 def test_failed_retry_is_explicit_idempotent_and_keeps_original_attempts(
@@ -247,14 +258,16 @@ def test_failed_retry_is_explicit_idempotent_and_keeps_original_attempts(
 ):
     client = login_client()
     pn = create(client)
+    request_research(client, pn["id"])
     with postgres_database.sessions.begin() as session:
         old = session.scalar(select(AgentJob).where(AgentJob.pn_id == UUID(pn["id"])))
         old.status = "failed"
         old.attempts = 3
         old_id = str(old.id)
-    response = client.post(f"/api/pn/{pn['id']}/retry-research", json={"job_id": old_id})
+    payload = request_body(job_id=old_id)
+    response = client.post(f"/api/pn/{pn['id']}/retry-research", json=payload)
     assert response.status_code == 202, response.text
-    repeated = client.post(f"/api/pn/{pn['id']}/retry-research", json={"job_id": old_id})
+    repeated = client.post(f"/api/pn/{pn['id']}/retry-research", json=payload)
     assert repeated.json()["job"]["id"] == response.json()["job"]["id"]
     with postgres_database.sessions() as session:
         assert session.get(AgentJob, UUID(old_id)).attempts == 3
@@ -281,7 +294,9 @@ def test_threshold_below_seventy_percent_is_configuration_error():
 def test_internal_claim_and_commit_cannot_bypass_strict_minimum_confidence(
     login_client, postgres_database
 ):
-    pn = create(login_client())
+    client = login_client()
+    pn = create(client)
+    request_research(client, pn["id"])
     with postgres_database.sessions.begin() as session:
         claim = claim_research(session, 0.1)
         run = session.get(AgentRun, claim.run_id)

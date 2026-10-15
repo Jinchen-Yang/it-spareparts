@@ -21,11 +21,10 @@ def pn_from_filename(filename: str) -> tuple[str, str]:
 
 
 def create_pending_pn(session, pn_display, actor_id, source="manual", fields=None):
-    """统一事务入口：明确选择新 PN 后创建零库存两规格并排队；调用方提交。"""
+    """明确选择新 PN 后只创建零库存两规格和资料待办；调用方提交。"""
     from fastapi import HTTPException
     from sqlalchemy import select
 
-    from app.agents.jobs import enqueue_research
     from app.models import PN, SKU
     from app.services.catalog import flatten, record_manual_catalog_fields, refresh_catalog
     from app.services.catalog_tasks import ensure_task, record_edits
@@ -58,5 +57,4 @@ def create_pending_pn(session, pn_display, actor_id, source="manual", fields=Non
     refresh_catalog(session, pn)
     record_edits(session, pn, actor_id, before, flatten(changes))
     ensure_task(session, pn)
-    enqueue_research(session, pn, priority=10)
     return pn

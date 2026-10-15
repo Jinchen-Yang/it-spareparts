@@ -183,16 +183,15 @@ def test_backfill_preserves_original_in_counts_idempotency_and_revert(postgres_d
             actor_id=actor,
             adapter=ProjectLedgerImportAdapter(),
         )
-        from app.agents.jobs import enqueue_research
 
-        confirm_import(db, batch_id=revived.id, actor_id=actor, on_pn_created=enqueue_research)
+        confirm_import(db, batch_id=revived.id, actor_id=actor)
         assert (
             db.scalar(
                 select(func.count())
                 .select_from(AgentJob)
                 .where(AgentJob.pn_id == c_pn.id, AgentJob.status == "queued")
             )
-            == 1
+            == 0
         )
         assert db.scalar(select(PN.catalog_active).where(PN.pn_norm == "C")) is True
 

@@ -142,7 +142,7 @@ TEST_DATABASE_URL=postgresql+psycopg://shop:shop@localhost:5432/shop_test uv run
 
 ## 智能补全与抓图
 
-`python -m app.agents.worker` 独立消费 research 任务，与图片/打包 worker 分开。`POST /api/pn/{id}/refill` 复用 24 小时内已有有效任务；取消任务不会阻止重新入队；`GET /api/pn/{id}/runs` 和 `/api/agent-runs/{id}` 返回来源、逐节点输入输出、实际写入/保留字段、token 用量和图片处理结果。最多尝试 3 次，180 秒租约、每 30 秒续约，整次运行预算 600 秒；失租禁止发布。
+`python -m app.agents.worker` 独立消费 research 任务，与图片/打包 worker 分开。`POST /api/pn/{id}/refill` 需要显式人工请求正文，同 `request_id`／同正文返回原任务，不按新建或时间窗口隐式触发；旧无来源任务暂停保留历史；`GET /api/pn/{id}/runs` 和 `/api/agent-runs/{id}` 返回来源、逐节点输入输出、实际写入/保留字段、token 用量和图片处理结果。最多尝试 3 次，180 秒租约、每 30 秒续约，整次运行预算 600 秒；失租禁止发布。
 
 文字模型和内置联网搜索分别配置；GLM、Qwen 纯文本 Generation 与 DeepSeek 原生 Anthropic 搜索均已适配结构化来源；DeepSeek 搜索使用 `/anthropic/v1/messages`，不使用 Responses 工具路径。每字段严格数值置信度大于阈值才可能应用，只有闲鱼引用时该字段减 0.1。模型返回布尔/字符串评分一律拒绝。迁移前人工值与运行中人工变更均受保护；提交前重查上游和字段来源，冲突字段不擅自裁决。模型上下文只包括实收 PN、辅助 PN、商品资料及缺项，不发送原始工作簿、SN、人员或合同数据。AI 不修改库存。
 
@@ -182,7 +182,7 @@ python -m app.services.catalog_sync --all --force
 
 参考价仍使用独立的 HTTPS GET `PRICE_REFERENCE_URL`、`PRICE_REFERENCE_TOKEN` 适配器，返回历史售价和采购价，标记 `reference_only=true`，不写商品定价。商品主数据同步不意味着参考价全部字段已验收。
 
-AI worker 在单个 agent 进程内使用有界线程池，`AI_WORKER_CONCURRENCY=10` 为默认值，允许 1–10。没有额外的预取队列：只有空闲槽位才领取一个 PostgreSQL research 任务。每个任务依次调用搜索、GLM 文字和图片视觉，任务内的模型请求不并行，因此 **10 个任务使本 worker 的 GLM 同时请求最多为 10**。DeepSeek 的可用容量不等于本系统必须发满的并发，本轮同样受 10 个任务限制；网页候选发现的并行请求仅访问 FC，不占 GLM 请求数。
+AI worker 在单个 agent 进程内使用有界线程池，`AI_WORKER_CONCURRENCY=2` 为默认值，线程配置允许 1–10，数据库领取始终硬限 2 个活动人工请求。没有额外的预取队列：只有空闲槽位才领取一个 PostgreSQL research 任务。只有带人工请求来源的任务可领取；本次选择文字或图片能力后再分别执行搜索、文字分析或图片视觉，任务内的模型请求不并行，因此 **本阶段最多 2 个研究请求并发**。DeepSeek 的可用容量不等于本系统必须发满的并发，本轮同样受 2 个研究请求限制；网页候选发现的并行请求仅访问 FC，不占 GLM 请求数。
 
 同一数据库通过 PostgreSQL advisory lock 只允许一个 research 任务池；第二个 agent 容器或手动启动的进程会明确退出。锁连接丢失后停止领取，已有任务正常收尾；旧任务仍持有效租约时，新进程也拒绝启动，避免重启窗口叠加模型调用。不要通过复制 agent 进程扩大并发。重试仍最多三次，各任务独立续约；模型及上游请求在短事务之外，文字和图片保持分阶段提交。
 

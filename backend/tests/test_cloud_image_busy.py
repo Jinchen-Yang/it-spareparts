@@ -116,17 +116,41 @@ def test_busy_backoff_is_inside_original_total_timeout():
 
 
 def test_retry_request_cannot_restart_total_timeout(monkeypatch):
-    calls = []
+    calls, cancelled = [], []
+    clock = 0.0
+    new_event_loop = asyncio.events.new_event_loop
+
+    def loop_factory():
+        loop = new_event_loop()
+        monkeypatch.setattr(loop, "time", lambda: clock)
+        return loop
+
+    async def sleep(delay):
+        nonlocal clock
+        clock += delay
+        loop = asyncio.get_running_loop()
+        wakeup = loop.create_future()
+        # 先让到期的真实 asyncio.timeout 回调执行，再恢复等待任务。
+        loop.call_soon(wakeup.set_result, None)
+        await wakeup
 
     async def transport(request):
         calls.append(request)
-        await asyncio.sleep(0.015 if len(calls) == 1 else 0.04)
+        try:
+            await asyncio.sleep(15 if len(calls) == 1 else 30)
+        except asyncio.CancelledError:
+            cancelled.append(len(calls))
+            raise
         return response(429, {"error": "busy"}) if len(calls) == 1 else response(200, {"ok": True})
 
-    monkeypatch.setattr(cloud_images, "BUSY_RETRY_DELAYS", (0.001,))
+    # 虚拟时间：15 + 1 + 30 > 40，但每次请求均 < 40；重置预算会错误成功。
+    monkeypatch.setattr(asyncio.events, "new_event_loop", loop_factory)
+    monkeypatch.setattr(cloud_images.asyncio, "sleep", sleep)
+    monkeypatch.setattr(cloud_images, "BUSY_RETRY_DELAYS", (1,))
     with pytest.raises(StorageUnavailable, match="超时"):
-        client(transport, timeout=0.04).thumbnail("img/pn/original", "thumb/pn/image.webp")
+        client(transport, timeout=40).thumbnail("img/pn/original", "thumb/pn/image.webp")
     assert len(calls) == 2
+    assert cancelled == [2]
 
 
 @pytest.mark.parametrize("error", [httpx.ReadTimeout("unknown result"), OSError("offline")])

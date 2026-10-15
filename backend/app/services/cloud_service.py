@@ -155,6 +155,7 @@ def park_expired_jobs(sessions, *, now=None):
             .join(PN, PN.id == AgentJob.pn_id)
             .where(
                 AgentJob.status == "running",
+                or_(AgentJob.kind != "research", AgentJob.manual_request_id.is_not(None)),
                 or_(AgentJob.locked_until <= now, AgentJob.locked_until.is_(None)),
             )
             .with_for_update(skip_locked=True, of=[PN, AgentJob])

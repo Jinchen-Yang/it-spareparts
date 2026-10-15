@@ -118,6 +118,14 @@ class ResearchError(Exception):
     """异常消息不带模型密钥、请求体或原始签名 URL。"""
 
 
+class ResearchBudgetExceeded(ResearchError):
+    """本次人工请求额度已耗尽，不能靠重试增加额度。"""
+
+
+class ResearchStopped(ResearchError):
+    """撤权、紧急停止或租约失效，禁止继续后续阶段。"""
+
+
 def safe_record(value: Any) -> Any:
     """模型结构由 Pydantic 限长后才进入运行记录。"""
     if isinstance(value, BaseModel):

@@ -43,11 +43,51 @@ docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.
 
 Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登记200秒、识别240秒的前端等待预算）、同源代理；访问日志关闭以免签名查询串进入日志。后端与前端相邻更新，避免 Nginx 缓存旧后端地址。不要用 `down -v`、全局 prune 或对已有服务执行 restart。
 
+## 升级 0020 人工研究闸门的停止顺序
+
+以下是未来获准发布时的必做前置，本交付未执行。先在独立验收副本完成迁移和兼容回退演练、保存备份并验证可读，再进入维护窗口。迁移 `0020_manual_research` 尚未上线，不可让旧 `agent` 与新人工请求同时运行：旧代码会领取新请求，数据库加列本身不会让旧进程获得人工门禁。
+
+0. **先停旧 API。** 旧 `backend` 没有人工闸门，仍可能为新建／导入的 PN 自动排研究任务；维护窗口开始即停止旧 `backend` 写入，直到第 4 步迁移成功后再相邻启动含人工闸门的新 `backend`。窗口内员工上传暂不可用，提前通知。
+
+   ```bash
+   docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next stop --timeout 60 backend
+   docker inspect --format '{{.State.Running}} {{.State.Pid}}' it-shop-next-backend
+   ```
+
+1. 暂停商城研究入口的人工提交，在发布窗口停止旧 `agent` 领取并等待在途调用收尾。`AI_PAUSED=true` 只对读取该配置的进程生效，已配置的 `--pause-file` 只停止领取；修改环境文件不会让正在运行的进程立刻暂停。部署仍必须执行下一步停止进程。
+2. 只停止新系统的 AI 消费者，确认 `Running=false`、PID 为 0。普通图片 `worker` 和缩略图独立保留（上传已随第 0 步旧 API 停止而暂停）；不停止数据库或任何保护服务。
+
+   ```bash
+   docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next stop --timeout 660 agent
+   docker inspect --format '{{.State.Running}} {{.State.Pid}}' it-shop-next-agent
+   ```
+
+3. 核对没有遗留的 `python -m app.agents.worker` 进程（包括额外手工启动的 `--once`），并等待所有 `kind='research' AND status='running' AND locked_until>now()` 的有效租约归零。不能手工清租约伪造已收尾。0020 的第一条 SQL 尝试获取研究进程锁 `0x495453484F504149`，随后检查有效研究租约；锁被占用或仍有有效租约时会直接拒绝，尚未变更结构和任务，查清并停止旧进程后再重试。锁在迁移事务提交／回滚时释放。
+4. **迁移前硬核对**（不满足即停止，不运行 `migrate`）：当前版本必须恰为 `0019_catalog_tasks`。0020 在未发布前曾在同一 revision id 下修订；若某环境已跑过旧版 0020，`alembic_version` 已是 `0020_manual_research`，`migrate` 会静默跳过新版结构，必须先查清并按备份恢复，不得继续。
+
+   ```bash
+   docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select version_num from alembic_version"'
+   # 输出必须恰为一行：0019_catalog_tasks
+   ```
+
+   用审核过的新镜像显式运行 `migrate`。**迁移后硬核对**：`alembic_version` 为 `0020_manual_research`（或本次审批包含的后续 revision），且 `catalog_queue_state.research_paused` 列存在；该列不存在说明新版 0020 未实际执行，停止发布并回到备份核查。
+
+   ```bash
+   docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select version_num from alembic_version"'
+   docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select count(*) from information_schema.columns where table_schema=current_schema() and table_name='"'"'catalog_queue_state'"'"' and column_name='"'"'research_paused'"'"'"'
+   # 第二条输出必须为 1
+   ```
+
+   核对通过后，旧无人工来源的研究任务为 `paused`，已有结果保留。相邻更新含人工闸门的 backend／frontend；保留已有静态分层和懒加载资源。
+5. 确认 backend 与待启动的 `agent` 都是包含人工闸门的审核 SHA，才启动 `agent` 并恢复人工研究入口。按 PN 点一次文字、一次找图，回读人工来源、能力、预算和任务；未点击的商品不应生成研究任务。不要重新启动旧镜像来“恢复队列”。
+
+新代码的紧急停止可在商城数据库设置 `UPDATE catalog_queue_state SET research_paused=true WHERE id=1`；领取、阶段和出网检查都会复核：已领取（运行中）的请求被取消并释放租约，保留已有结果；尚未领取的排队请求不会被领取、保持 `queued`。已发出的外部调用无法撤回。解除停止设置为 `false` 后，已取消请求不会自动恢复，须由员工重新点击；仍在排队的请求会被正常领取执行，若不希望执行须在解除前另行处理。该数据库开关与 `AI_PAUSED`／`--pause-file` 的停领排空用途不同，不暂停上传、缩略图或只读目录刷新。回退时保持人工闸门，关闭新研究能力并使用兼容代码或前向修复；不回到自动研究旧版，不删除请求、预算或运行审计。
+
 ## 旧数据迁移
 
 [迁移工具说明](migrate_legacy/README.md)列出仅允许读取的旧表、文件根目录和幂等规则。优先在隔离机器恢复旧库备份，文件卷只读挂载；执行端一次性把照片传到 OSS，不让新应用服务器承接图片处理流量。
 
-**整个迁移窗口保持新系统 `agent` 停止。** 新PN会与AI研究任务在同一事务入队，旧照片却在后续步骤上传；提前运行AI可能抢先设置主图或生成同SHA候选图，不能依赖迁移速度避开竞争。首次启动命令因此只启动backend、worker和frontend。
+**整个迁移窗口保持新系统 `agent` 停止。** 0020 和人工闸门代码启用后，新 PN 和历史迁移只建商品／资料待办，不自动排研究。旧照片迁移及核对完成前也不开放人工找图，防止研究图与迁移图竞争主图或生成同 SHA 候选；首次启动命令因此只启动 backend、worker 和 frontend。已有系统先遵循上面的 0020 停止顺序。
 
 若 `it-shop-next-agent` 此前已经启动，业务方在预检/迁移前只停止这个新系统AI进程，并等命令完成、确认进程已经退出：
 
@@ -58,11 +98,11 @@ docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.
 docker inspect --format '{{.State.Running}} {{.State.Pid}}' it-shop-next-agent
 ```
 
-停止进程不会撤销此前已生成的AI图片；若曾运行，先按dry-run冲突报告核对已有图库/候选图，不自动删除或挪图。排队任务保留，恢复后由租约机制继续处理，不手工删除任务记录。
+停止进程不会撤销此前已生成的 AI 图片；若曾运行，先按 dry-run 冲突报告核对已有图库／候选图，不自动删除或挪图。0020 将旧无人工来源的排队和过期运行任务保留为暂停，不会恢复自动研究；有效人工请求按当前门禁和租约处理，不手工删除任务或清空租约。
 
 先 dry-run，核对报告与旧系统显示；旧系统冻结写入并再次备份后，针对同一不可变快照执行显式 `--apply`。工具仅迁移 PN、未删除的 PN 层图片、旧 PN 数量账余额。**旧数量账仅坏件**，不把旧单件档案、待确认候选、SN 条数或历史流水当期初重复增加。任何负余额、缺文件、哈希不符、归一冲突都阻止整批预检通过。
 
-**全部旧PN、照片和数量迁移成功，且报告与图库/期初核对通过后**，再由业务方显式启动AI消费者。任何中断、失败或重跑期间都保持agent停止，不能先启动它“继续补全”再回来重跑迁移：
+**全部旧 PN、照片和数量迁移成功，且报告与图库／期初核对通过后**，再由业务方显式启动含人工闸门的 AI 消费者并开放人工点击。任何中断、失败或重跑期间都保持 agent 停止，不能先启动它“继续补全”再回来重跑迁移：
 
 ```bash
 # 只在迁移与核对全部成功后执行；仅启动新系统agent，不重建其他服务。

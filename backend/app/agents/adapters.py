@@ -68,14 +68,33 @@ def _json(value):
     return json.loads(value, object_pairs_hook=pairs, parse_constant=invalid)
 
 
-def _tokens(data):
+def _measured_tokens(data):
     usage = data.get("usage", {})
     total = usage.get("total_tokens") if isinstance(usage, dict) else None
     if total is None and isinstance(usage, dict):
         parts = [usage.get("input_tokens"), usage.get("output_tokens")]
         if all(type(value) is int and value >= 0 for value in parts):
             total = sum(parts)
-    return total if type(total) is int and 0 <= total <= 1_000_000_000 else 0
+    return total if type(total) is int and 0 <= total <= 1_000_000_000 else None
+
+
+def _tokens(data):
+    return _measured_tokens(data) or 0
+
+
+def _estimated_input_tokens(payload):
+    """以 token 而非 UTF-8 字节估算输入；真实 usage 收妥后仍按供应商计量结算。
+
+    无本地供应商 tokenizer：常用中文按字计，ASCII 单词/编号每 3 字符向上
+    取整（比常见每 4 字符保守），标点/空白逐个计；四字节字符按 2 计。
+    包含 JSON、工具配置及额外 32 token 的协议余量。这是预留估算，不是账单
+    或任意模型 token 数的绝对上界；未知 usage 不释放预留。
+    """
+    serialized = json.dumps(payload, ensure_ascii=False)
+    tokens = 32
+    for piece in re.findall(r"[A-Za-z0-9_]+|.", serialized, re.DOTALL):
+        tokens += (len(piece) + 2) // 3 if piece.isascii() else 1 + (len(piece.encode()) == 4)
+    return tokens
 
 
 def _analysis_result(payload) -> AnalysisResult:
@@ -263,8 +282,19 @@ class HTTPResearch:
         return provider, name, key, base + path, protocol
 
     async def _request(self, role, payload):
+        from app.agents.manual_requests import current_execution
+
+        execution = current_execution()
         provider, name, key, url, protocol = self._configuration(role)
         payload["model"] = name
+        # DashScope 原生参数在 parameters；兼容模式/Anthropic 在顶层。
+        # 文字结构最多含十个字段，非 GLM-5.3 不沿用搜索的 4096 输出限制。
+        output_parameters = (
+            payload.setdefault("parameters", {})
+            if role == "search" and provider == "qwen"
+            else payload
+        )
+        output_limit = output_parameters.setdefault("max_tokens", 8192 if role == "text" else 4096)
         timeout = (
             self.settings.vision_model_timeout_seconds
             if role == "vision"
@@ -279,6 +309,21 @@ class HTTPResearch:
         try:
             async with asyncio.timeout(timeout):
                 async with provider_slot(self.settings, provider, key):
+                    if execution is not None:
+                        # 拿到供应商槽以后再复核，排队期间撤权不能继续付费。
+                        searches = int(role == "search")
+                        if searches:
+                            for tool in payload.get("tools", []):
+                                if tool.get("name") == "web_search":
+                                    # 一次出网仅授权一次搜索，剩余次数可用于预算内补偿。
+                                    tool["max_uses"] = 1
+                        reserved = _estimated_input_tokens(payload) + output_limit
+                        execution.check(
+                            "images" if role == "vision" else None,
+                            reserve_tokens=reserved,
+                            searches=searches,
+                            external=True,
+                        )
                     async with httpx.AsyncClient(
                         transport=self.transport,
                         follow_redirects=False,
@@ -302,6 +347,8 @@ class HTTPResearch:
             envelope = _json(data)
             if not isinstance(envelope, dict):
                 raise ValueError
+            if execution is not None and (measured := _measured_tokens(envelope)) is not None:
+                execution.settle(reserved, measured)
             return provider, name, envelope
         except ModelBudgetBusy:
             raise ResearchError("模型并发繁忙，请稍后继续") from None

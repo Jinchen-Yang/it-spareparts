@@ -516,7 +516,7 @@ def test_concurrent_opening_external_reference_is_exactly_once(
         )
 
 
-def test_confirm_api_queues_only_new_pn_once_and_keeps_source_notes(
+def test_confirm_api_never_queues_research_and_keeps_source_notes(
     login_client, test_app, postgres_database
 ):
     from app.models import PN, AgentJob
@@ -538,10 +538,10 @@ def test_confirm_api_queues_only_new_pn_once_and_keeps_source_notes(
         response = client.post(f"/api/imports/{batch['id']}/confirm")
         assert response.status_code == 200, response.text
     with postgres_database.sessions() as database:
-        assert database.scalar(select(func.count()).select_from(AgentJob)) == before + 1
+        assert database.scalar(select(func.count()).select_from(AgentJob)) == before
         pn = database.scalar(select(PN).where(PN.pn_norm == "NEW-PN"))
         job = database.scalar(select(AgentJob).where(AgentJob.pn_id == pn.id))
-        assert job.kind == "research" and job.status == "queued"
+        assert job is None
         assert len(pn.skus) == 2 and sum(sku.qty_on_hand for sku in pn.skus) == 2
         assert pn.summary == "仅为源表附记" and all(sku.description == "" for sku in pn.skus)
         assert database.get(PN, UUID(existing["id"])).ai_field_revisions["brand"] > 0
@@ -549,10 +549,10 @@ def test_confirm_api_queues_only_new_pn_once_and_keeps_source_notes(
         assert "仅为源表附记" in notes
 
 
-def test_confirm_api_enqueue_failure_rolls_back_quantity_and_new_pn(
+def test_research_outage_does_not_block_confirm_quantity_and_new_pn(
     login_client, test_app, postgres_database, monkeypatch
 ):
-    from app.api import inventory
+    from app.agents import jobs
     from app.models import AgentJob
 
     client = login_client()
@@ -561,10 +561,10 @@ def test_confirm_api_enqueue_failure_rolls_back_quantity_and_new_pn(
     def unavailable(session, pn):
         raise HTTPException(503, "模拟补全入队失败")
 
-    monkeypatch.setattr(inventory, "enqueue_research", unavailable)
-    assert client.post(f"/api/imports/{batch['id']}/confirm").status_code == 503
-    assert client.get(f"/api/imports/{batch['id']}").json()["status"] == "previewed"
-    assert client.get("/api/pn/lookup?raw=DEMO-PN").status_code == 404
+    monkeypatch.setattr(jobs, "enqueue_research", unavailable)
+    assert client.post(f"/api/imports/{batch['id']}/confirm").status_code == 200
+    assert client.get(f"/api/imports/{batch['id']}").json()["status"] == "applied"
+    assert client.get("/api/pn/lookup?raw=DEMO-PN").status_code == 200
     with postgres_database.sessions() as database:
-        assert database.scalar(select(func.count()).select_from(StockTxn)) == 0
+        assert database.scalar(select(func.count()).select_from(StockTxn)) > 0
         assert database.scalar(select(func.count()).select_from(AgentJob)) == 0

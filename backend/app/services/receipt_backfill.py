@@ -233,11 +233,6 @@ def backfill_receipts(
                 )
                 job.lease_token = job.locked_until = None
     refresh_import_catalog(database, affected)
-    from app.agents.jobs import enqueue_research
-
-    for pn in affected:
-        if pn.catalog_active:
-            enqueue_research(database, pn)
     report["inactive_pns"] = sum(not pn.catalog_active for pn in affected)
     audit(database, actor_id, "import.receipt_backfill", batch_id, report)
     database.flush()
