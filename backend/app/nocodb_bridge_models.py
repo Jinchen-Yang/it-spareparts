@@ -3,7 +3,17 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -32,3 +42,33 @@ class NocoRowState(Base):
     applied_revision: Mapped[int] = mapped_column(Integer, default=0)
     last_edit_id: Mapped[UUID | None] = mapped_column(ForeignKey("workbook_edit.id"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class NocoProjectionDirty(Base):
+    """核心提交与 dirty 同事务，投影提交后按事件确认，允许安全重放。"""
+
+    __tablename__ = "nocodb_projection_dirty"
+    __table_args__ = (
+        CheckConstraint("kind IN ('pn','row')", name="kind"),
+        Index("ix_nocodb_projection_dirty_entity", "kind", "entity_id", "id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(8))
+    entity_id: Mapped[UUID] = mapped_column()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("clock_timestamp()")
+    )
+
+
+class NocoProjectionDeadLetter(Base):
+    """确定性坏事件审计，仅记录身份与安全分类，不保存原单元格或SQL正文。"""
+
+    __tablename__ = "nocodb_projection_dead_letter"
+    __table_args__ = (CheckConstraint("kind IN ('pn','row')", name="kind"),)
+    event_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8))
+    entity_id: Mapped[UUID] = mapped_column()
+    error_code: Mapped[str] = mapped_column(String(64))
+    failed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("clock_timestamp()")
+    )

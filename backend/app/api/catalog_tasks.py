@@ -5,15 +5,15 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from app.auth import AuthDep, SessionDep
 from app.catalog_task_models import CatalogFieldAudit, CatalogTask
-from app.models import PN, User
+from app.models import PN, SKU, User
 from app.schema_base import StrictInput
 from app.services.catalog_search import active_catalog, query_parts
-from app.services.catalog_tasks import assign, completeness
+from app.services.catalog_tasks import assign, completeness, completeness_conditions
 from app.services.gallery import lock_pn
 
 router = APIRouter(tags=["资料待办"])
@@ -42,7 +42,11 @@ def tasks(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
-    predicate, rank = query_parts(database, q)
+    # 鉴权已使用当前会话读取；先结束只读事务，再为count、页面和详情建立同一快照。
+    actor_id = auth.user.id
+    database.rollback()
+    database.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+    predicate, _ = query_parts(database, q)
     conditions = list(active_catalog())
     if predicate is not None:
         conditions.append(predicate)
@@ -50,28 +54,43 @@ def tasks(
         conditions.append(CatalogTask.assignee_id.is_(None))
     elif assignee:
         try:
-            identity = auth.user.id if assignee == "me" else UUID(assignee)
+            identity = actor_id if assignee == "me" else UUID(assignee)
         except ValueError:
             raise HTTPException(422, "负责人无效") from None
         conditions.append(CatalogTask.assignee_id == identity)
-    rows = database.execute(
+    missing, conflict = completeness_conditions()
+    if status == "complete":
+        conditions.extend([~missing, ~conflict])
+    elif status == "incomplete":
+        conditions.append(missing | conflict)
+    if reason:
+        conditions.append(missing if reason == "missing" else conflict)
+    statement = (
         select(PN, CatalogTask)
         .outerjoin(CatalogTask, CatalogTask.pn_id == PN.id)
         .where(*conditions)
-        .options(selectinload(PN.skus))
-        .order_by(rank, PN.created_at, PN.id)
-        .limit(10001)
+    )
+    total = database.scalar(select(func.count()).select_from(statement.subquery()))
+    stock_quantity = (
+        select(func.coalesce(func.sum(SKU.qty_on_hand), 0))
+        .where(SKU.pn_id == PN.id)
+        .correlate(PN)
+        .scalar_subquery()
+    )
+    rows = database.execute(
+        statement.options(selectinload(PN.skus))
+        .order_by(stock_quantity.desc(), PN.id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
     ).all()
-    if len(rows) > 10000:
-        raise HTTPException(413, "请先按PN或负责人缩小筛选范围")
-    users = {user.id: user.display_name for user in database.scalars(select(User))}
+    assignees = {task.assignee_id for _, task in rows if task and task.assignee_id}
+    users = {
+        user.id: user.display_name
+        for user in database.scalars(select(User).where(User.id.in_(assignees)))
+    }
     items = []
     for pn, task in rows:
         complete = completeness(pn)
-        if status != "all" and complete["complete"] != (status == "complete"):
-            continue
-        if reason and not complete["missing_fields" if reason == "missing" else "conflicts"]:
-            continue
         items.append(
             {
                 "pn_id": pn.id,
@@ -92,8 +111,8 @@ def tasks(
             }
         )
     return {
-        "items": items[(page - 1) * page_size : page * page_size],
-        "total": len(items),
+        "items": items,
+        "total": total,
         "page": page,
         "page_size": page_size,
     }
