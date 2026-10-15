@@ -289,7 +289,7 @@ def test_budget_is_checked_after_provider_slot_before_http(
     pn_id = client.post("/api/pn", json={"pn_display": "BUDGET"}).json()["id"]
     job = click(client, pn_id)
     with postgres_database.sessions.begin() as session:
-        # 服务端额度耗尽的旧记录；API 不能自行扩大或缩小固定预算。
+        # 服务端额度耗尽的旧记录；客户端不能改变请求创建时固化的预算。
         session.get(ManualResearchRequest, UUID(job["manual_request_id"])).settled_tokens = 24000
     calls = []
 

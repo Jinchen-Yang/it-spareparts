@@ -25,7 +25,7 @@ router = APIRouter(tags=["智能补全"])
 class ManualResearchInput(StrictInput):
     request_id: UUID
     capabilities: list[Literal["text", "images"]] = Field(min_length=1, max_length=2)
-    budget_tokens: Literal[24000] = 24000
+    budget_tokens: int | None = Field(default=None, description="兼容旧客户端，忽略此值")
     max_searches: int = Field(default=2, ge=1, le=2)
 
 
@@ -43,11 +43,19 @@ def public_job(database, job):
 
 
 @router.post("/pn/{pn_id}/refill", response_model=RefillResponse, status_code=202)
-def refill(pn_id: UUID, payload: ManualResearchInput, database: SessionDep, auth: AuthDep):
+def refill(
+    pn_id: UUID, payload: ManualResearchInput, database: SessionDep, auth: AuthDep, request: Request
+):
     pn = database.get(PN, pn_id)
     if pn is None:
         raise HTTPException(404, "PN 不存在")
-    job, created = enqueue_research(database, pn, actor_id=auth.user.id, **payload.model_dump())
+    job, created = enqueue_research(
+        database,
+        pn,
+        actor_id=auth.user.id,
+        settings=request.app.state.settings,
+        **payload.model_dump(exclude={"budget_tokens"}),
+    )
     database.commit()
     return {
         "job": public_job(database, job),
@@ -119,7 +127,7 @@ class RetryInput(ManualResearchInput):
 
 
 @router.post("/pn/{pn_id}/retry-research", response_model=RefillResponse, status_code=202)
-def retry(pn_id: UUID, payload: RetryInput, database: SessionDep, auth: AuthDep):
+def retry(pn_id: UUID, payload: RetryInput, database: SessionDep, auth: AuthDep, request: Request):
     pn = database.get(PN, pn_id)
     if pn is None:
         raise HTTPException(404, "PN 不存在")
@@ -128,7 +136,8 @@ def retry(pn_id: UUID, payload: RetryInput, database: SessionDep, auth: AuthDep)
         pn,
         payload.job_id,
         actor_id=auth.user.id,
-        **payload.model_dump(exclude={"job_id"}),
+        settings=request.app.state.settings,
+        **payload.model_dump(exclude={"job_id", "budget_tokens"}),
     )
     database.commit()
     return {

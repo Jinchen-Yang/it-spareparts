@@ -24,7 +24,7 @@ export interface AiImageRecovery {
 }
 export interface ResearchHistory { latest_job: ResearchJob | null; active_jobs?: ResearchJob[]; runs: AgentRun[]; threshold: number; image_recoveries?: AiImageRecovery[] }
 export const refillPn = endpoint(
-  { method: "POST", path: "/api/pn/{id}/refill", summary: "人工请求补全 PN 文字或查找图片", pages: ["PN 详情", "手机商品"], request: "{ request_id: UUID, capabilities: [text] | [images], max_searches: 2 }", response: "202，{ job: ResearchJob, created, message }", notes: "只在人工点击后发起；token预算由服务端固定为24000，客户端不能提高。同 request_id、同内容重放返回原请求，不同内容返回409。文字和图片分别授权，每种能力各允许一个活动请求；无人工来源的旧待执行任务暂停保留，不因建档、上传或页面读取重新入队。" },
+  { method: "POST", path: "/api/pn/{id}/refill", summary: "人工请求补全 PN 文字或查找图片", pages: ["PN 详情", "手机商品"], request: "{ request_id: UUID, capabilities: [text] | [images], max_searches: 2 }", response: "202，{ job: ResearchJob, created, message }", notes: "只在人工点击后发起；token预算取服务端RESEARCH_BUDGET_TOKENS配置，默认24000，客户端不能提高；兼容可选整数budget_tokens（或null）接受后忽略，不影响幂等。已有请求沿创建时预算快照，配置变化只影响新请求。估算逐张计入视觉输入。同 request_id、同内容重放返回原请求，不同内容返回409。文字和图片分别授权，每种能力各允许一个活动请求；无人工来源的旧待执行任务暂停保留，不因建档、上传或页面读取重新入队。" },
   (id: string, input: ManualResearchInput, signal?: AbortSignal) => request<{ job: ResearchJob; created: boolean; message: string }>(`/api/pn/${encodeURIComponent(id)}/refill`, { method: "POST", body: input, signal }),
 );
 export const getResearchHistory = endpoint(
@@ -37,6 +37,6 @@ export const getAgentRun = endpoint(
 );
 
 export const retryResearch = endpoint(
-  { method: "POST", path: "/api/pn/{id}/retry-research", summary: "明确重试已失败的资料任务", pages: ["PN 详情"], request: "{ job_id: UUID, request_id: UUID, capabilities: [text] | [images], max_searches: 2 }", response: "202，{ job, created, message }", notes: "token预算由服务端固定为24000。人工选择本次重试能力，原记录保留；断线重试沿用原request_id与内容，不同内容返回409；重试不自动授权其他能力。" },
+  { method: "POST", path: "/api/pn/{id}/retry-research", summary: "明确重试已失败的资料任务", pages: ["PN 详情"], request: "{ job_id: UUID, request_id: UUID, capabilities: [text] | [images], max_searches: 2 }", response: "202，{ job, created, message }", notes: "token预算取服务端RESEARCH_BUDGET_TOKENS配置，默认24000；兼容可选整数budget_tokens（或null）接受后忽略，不影响幂等。新重试保存当时服务端预算，重放沿原快照。估算逐张计入视觉输入。人工选择本次重试能力，原记录保留；断线重试沿用原request_id与内容，不同内容返回409；重试不自动授权其他能力。" },
   (id: string, input: ManualResearchInput & { job_id: string }, signal?: AbortSignal) => request<{ job: ResearchJob; created: boolean; message: string }>(`/api/pn/${encodeURIComponent(id)}/retry-research`, { method: "POST", body: input, signal }),
 );

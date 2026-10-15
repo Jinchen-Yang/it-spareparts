@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     search_model_api_key: SecretStr = SecretStr("")
     search_model_base_url: str = ""
     research_timeout_seconds: float = Field(default=60, ge=1, le=120)
+    # 金臣 2026-10-15 17:47Z 裁定默认值；新人工请求保存创建时的服务端额度。
+    research_budget_tokens: int = Field(default=24000, ge=1, le=2147483647)
+    # GLM/未知模型无确定视觉计费上界；保守逐图预留，只允许上调。
+    research_unknown_image_tokens: int = Field(default=16386, ge=16386, le=2147483647)
     price_reference_url: AnyHttpUrl | None = None
     price_reference_token: SecretStr = SecretStr("")
 
