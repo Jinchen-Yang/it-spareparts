@@ -9,7 +9,7 @@ export interface CatalogTask { pn_id: string; pn_display: string; summary: strin
 export interface CatalogTaskQuery { q?: string; status?: "incomplete" | "complete" | "all"; assignee?: string; reason?: "missing" | "conflict"; page?: number; page_size?: number }
 export interface CatalogAudit { id: string; field: string; before: unknown; after: unknown; actor: CatalogAssignee; catalog_revision: number; created_at: string }
 export const listCatalogTasks = endpoint(
-  { method: "GET", path: "/api/catalog-tasks", summary: "按PN查看资料缺项和负责人", pages: ["资料待办"], request: "q,status=incomplete|complete|all,assignee=me|unassigned|UUID,reason=missing|conflict,page,page_size", response: "PageResult<CatalogTask>", notes: "数据库先按完整度、缺项、冲突和负责人筛选，再按好坏库存合计降序、PN唯一键分页，计数和页面共用读取快照；主数据库销售记录数尚未发布，暂未参与排序；完整度独立于AI任务与图片状态，不返回工作簿个人业务字段。" },
+  { method: "GET", path: "/api/catalog-tasks", summary: "按PN查看资料缺项和负责人", pages: ["资料待办"], request: "q,status=incomplete|complete|all,assignee=me|unassigned|UUID,reason=missing|conflict,page,page_size", response: "PageResult<CatalogTask>", notes: "数据库先筛选，再按好坏库存合计降序、销售记录数降序（NULL最后）、PN.id升序分页；搜索只筛选，精确匹配不越过裁定排序。计数和当前页共用REPEATABLE READ快照，多次翻页不固定为同一快照。销售记录数只消费主数据库v1 /snapshots可信聚合值，旧版缺字段保持NULL；仅用于排序，不返回计数或销售明细。完整度独立于AI任务与图片状态，不返回工作簿个人业务字段。" },
   (query: CatalogTaskQuery = {}, signal?: AbortSignal) => { const params = new URLSearchParams(); for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== "") params.set(key, String(value)); return request<PageResult<CatalogTask>>(`/api/catalog-tasks?${params}`, { signal }); },
 );
 export const getCatalogAssignees = endpoint(

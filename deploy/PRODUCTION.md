@@ -128,3 +128,42 @@ bash deploy/backup-next.sh /root/IT-shop/private/next.env /root/IT-shop/backups/
 步骤6远程抓图、网页发现和清理链路需在相应功能合入、离线测试及真实账号验收后才宣称可用；不能把配置入口作为上线完成证据。
 
 云环境仅做 Python、离线 PostgreSQL 和配置结构测试；没有 Docker，未声称容器构建、真实 OSS、TLS 或生产切换已通过。
+
+## 0021 增量投影发布窗口（PR45，未执行）
+
+0021 尚未上线，本 PR 在同一 revision 内修订失败次数列、3秒 `lock_timeout`、降级守护及 `(pn_norm COLLATE "C", id)` 索引，保持唯一 head，不新增分叉。3秒锁等待短于应用默认5秒statement_timeout，避免相同时限竞争。PostgreSQL反射不保留索引collation，因此ORM索引元数据仅登记列名；迁移显式建C索引，测试另查pg_indexes核对真实定义。下面是供现场经授权执行的步骤，不表示已部署。保留前文0020人工研究闸门和静态分层保护。
+
+1. 先在资源受限独立副本完整验证。记录审核代码 SHA、当前 schema、已登记 `nocodb_sheet` 的准确 archive ID、核心/投影库连接和 bridge 服务账号。备份两个数据库并在隔离库核验可读性。当前应为现场确认的0019或0020；若0019，先完整遵守上面的0020排空/迁移守护。若已显示0021，**停止**：同 revision 旧版可能已执行，不能靠 `upgrade head` 静默跳过修订；先查清结构并制定前向迁移或恢复方案。
+2. 暂停商城写入和原生协作编辑；只停止独立 `deploy/nocodb/compose.yml` 栈（默认项目 `it-shop-nocodb`）的旧 `nocodb-bridge` 服务并确认已退出，不停数据库，不触碰旧系统及其他保护服务。不得让旧 bridge 继续消费新队列结构。用审核镜像运行既有 `migrate`，确认唯一版本为 `0021_nocodb_incremental`、dirty表三项失败元数据、dead表failure_count、6个捕获触发器及 `ix_pn_norm_c_id` 存在。锁等待超3秒或迁移失败即停止，排查事务后重试，不提高超时硬闯。
+   桥接使用独立 Compose 文件，现场先核实 `NOCODB_ENV_FILE`（仓库外私有文件）和 `NOCODB_COMPOSE_PROJECT`，按明确服务操作：
+
+   ```sh
+   docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge stop --timeout 60 nocodb-bridge
+   docker compose --env-file "$NOCODB_ENV_FILE" -f deploy/nocodb/compose.yml --profile bridge ps -a nocodb-bridge
+   ```
+
+3. 使用新代码，**逐个已登记 archive ID** 执行 `python -m app.nocodb_worker --bootstrap <archive-id>`。此步补齐原生关联索引/既有映射，不自动发布所有档案，不重建或覆盖员工草稿；缺少准确ID时停止该档案的发布。核对 cNN 原格、draft_version、已接受快照与最后成功归属。
+4. 只启动新的 `nocodb-bridge`，恢复已验证入口。通过 `python -m app.nocodb_worker --status` 回读 pending_count / oldest_pending_seconds / dead_letter_count，并核对实际进程、配置的投影库和服务账号。观察至少5分钟：积压应持续下降，原格/未提交草稿保留，库存/原行关联一致，无重复入库。与无关服务分别记录状态，构建、合并不等于发布。
+5. worker 每60秒读取状态：积压≥1000或最老事件≥300秒告警；任意死信告警。日志仅安全分类和事件身份，不含原格、SQL正文、DSN。监控应采集这些告警和 bridge 存活；本代码提供日志与只读状态，不自动安装外部通知。事件级可恢复失败累计3次进死信，连接/事务/权限/结构整体故障保留队列。压缩独立提交，不能因投影连不上而回滚压缩。
+
+队列保留：未成功投影事件不按年龄删除，压缩仅删除已有较新代表的重复事件；压缩后事件仍可能反复重试，以最新核心状态重建。死信审计默认无限保留，纳入每日核心库备份；每周核查并定位安全类别，修复后显式 `--republish --batch-size 250` 再观察消费。重发不删死信，历史告警需人工确认处理，不能清表使告警变绿。归档/清理死信另行审批，先导出不可变审计与备份并确认修复，不自动按天清空。投影库现有快照继续保留。
+
+紧急回退优先停新 bridge、保留0021和队列，用兼容0020人工闸门的代码或前向修复。若确需退回不认识增量的 bridge，先停止核心写入/原生编辑，备份核心与投影库，再在核心事务中对六表分别禁用 **`nocodb_dirty`**（不是 `DISABLE TRIGGER ALL`）：
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+ALTER TABLE pn DISABLE TRIGGER nocodb_dirty;
+ALTER TABLE sku DISABLE TRIGGER nocodb_dirty;
+ALTER TABLE image DISABLE TRIGGER nocodb_dirty;
+ALTER TABLE import_row DISABLE TRIGGER nocodb_dirty;
+ALTER TABLE import_batch DISABLE TRIGGER nocodb_dirty;
+ALTER TABLE nocodb_row_state DISABLE TRIGGER nocodb_dirty;
+COMMIT;
+```
+
+核对 `pg_trigger.tgenabled='D'`，保留待处理事件，不删审计。禁用期间不会捕获变化，恢复时停旧 bridge，执行对应 `ENABLE TRIGGER nocodb_dirty`、显式重新 bootstrap／republish 并对账后再启动新 bridge。不要在禁用捕获时声称增量已完整同步。
+
+schema downgrade 到0020另要求停止所有核心写入/原生编辑和 bridge，并且 **dirty及dead均为空**。降级先以NOWAIT锁捕获表再检查空队列，其他锁等待上限3秒，非空明确拒绝；不得删除队列绕过守护。已有死信时优先兼容回退或前向修复。恢复旧备份只能到独立库验明差量后处理，不覆盖已经产生后续业务的在线库。
+
+容量限制：资料待办的 COUNT 要扫描符合条件的数据，深页 OFFSET 仍需计算/丢弃前面结果；新增 C 索引主要服务 CSV keyset，不消除此成本。待办单请求 RR不固定多次翻页。CSV每200 PN读取、单次独立 REPEATABLE READ 持续到下载结束；浏览器最长等20分钟且收妥后仍使用Blob内存，慢下载会占数据库连接并延迟MVCC旧版本回收。观察连接数、长事务、积压和磁盘；取消/失败后重下，不能承诺20分钟内任意规模都能完成。

@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import DataError, IntegrityError
+from sqlalchemy.exc import DBAPIError
 
 from app.collaboration_models import WorkbookCollaboration
 from app.collaboration_schemas import CellChange, EditPreviewInput
@@ -29,6 +29,7 @@ from app.services.nocodb_projection import SCHEMA, initialize, tables
 from app.services.project_ledger import _text
 
 PROJECTION_LOCK = 714260017
+PROJECTION_FAILURE_LIMIT = 3
 logger = logging.getLogger(__name__)
 
 
@@ -645,16 +646,8 @@ def _project_dirty(session, connection, mappings, item, *, schema, shop_origin):
     _recount(connection, mappings, schema=schema, pn_ids=pn_ids)
 
 
-def refresh_projection(
-    sessions, engine, *, schema=SCHEMA, shop_origin="", batch_size=250, after_projection_commit=None
-):
-    """消费一个有界dirty批次；投影先提交，再确认本批准确事件ID。
-
-    核心事务锁只串行化消费者；业务事务只追加事件，不争用dirty实体锁。崩溃或并发新事件
-    保留队列重放。只写保护列，不碰原字段、草稿版本或已接受原格基线。
-    """
-    if not 1 <= batch_size <= 500:
-        raise ValueError("投影批次必须为1至500")
+def _compact_projection_queue(sessions, batch_size):
+    """压缩先独立提交，投影断线或ACK失败不会撤销已经完成的有界压缩。"""
     with sessions.begin() as session:
         if not session.scalar(
             text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": PROJECTION_LOCK + 1}
@@ -662,7 +655,7 @@ def refresh_projection(
             return 0
         # 业务事务继续无争用地append；仅消费者删除单语句快照内已被较新事件代表的ID。
         # 每轮删除有界，即使尚无映射，也逐轮压缩至每(kind,entity_id)一条，不丢首轮种子。
-        compacted = len(
+        return len(
             session.execute(
                 text("""DELETE FROM nocodb_projection_dirty WHERE id IN (
                   SELECT older.id FROM nocodb_projection_dirty older WHERE EXISTS (
@@ -674,6 +667,54 @@ def refresh_projection(
                 {"batch_size": batch_size},
             ).all()
         )
+
+
+def projection_status(sessions):
+    """只返回运维计数与滞后，不输出PN、人员、原格、SQL或连接信息。"""
+    with sessions() as session:
+        pending, oldest = session.execute(
+            select(func.count(), func.min(NocoProjectionDirty.updated_at))
+        ).one()
+        dead = session.scalar(select(func.count()).select_from(NocoProjectionDeadLetter))
+    return {
+        "pending_count": pending,
+        "oldest_pending_seconds": max(0, int((now() - oldest).total_seconds())) if oldest else 0,
+        "dead_letter_count": dead,
+    }
+
+
+def _event_error_category(error):
+    if isinstance(error, DBAPIError):
+        code = getattr(error.orig, "sqlstate", None)
+        # 连接/事务/权限/结构故障可能影响整个队列，不能消耗每个事件的预算。
+        # 数据约束、行锁及单语句超时可由savepoint恢复，其余SQL故障保留队列。
+        if (
+            error.connection_invalidated
+            or not code
+            or (code[:2] not in {"22", "23"} and code not in {"55P03", "57014"})
+        ):
+            return None
+        return "sqlstate_" + code
+    return type(error).__name__[:64]
+
+
+def refresh_projection(
+    sessions, engine, *, schema=SCHEMA, shop_origin="", batch_size=250, after_projection_commit=None
+):
+    """消费有界dirty批次；压缩独立提交，投影先提交，再确认成功/死信事件ID。
+
+    核心事务锁只串行化消费者；业务事务只追加事件，不争用dirty实体锁。崩溃或并发新事件
+    保留队列重放。只写保护列，不碰原字段、草稿版本或已接受原格基线。每事件失败三次后
+    保留死信审计，失败未达上限的事件不ACK；连接等全局故障不消耗事件失败预算。
+    """
+    if not 1 <= batch_size <= 500:
+        raise ValueError("投影批次必须为1至500")
+    compacted = _compact_projection_queue(sessions, batch_size)
+    with sessions.begin() as session:
+        if not session.scalar(
+            text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": PROJECTION_LOCK + 1}
+        ):
+            return compacted
         mappings = _mappings(session)
         if not mappings:
             return compacted
@@ -683,12 +724,13 @@ def refresh_projection(
         if not dirty:
             return compacted
         origin = shop_origin.rstrip("/")
+        acknowledged = []
         with engine.begin() as connection:
             # 与原生编辑同步共用投影锁，避免覆盖刚完成的关联。
             if not connection.scalar(
                 text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": PROJECTION_LOCK}
             ):
-                return 0
+                return compacted
             for item in dirty:
                 try:
                     # 核心读取与独立投影均以实体隔离；一个确定性坏事件不撤销其他实体。
@@ -696,20 +738,29 @@ def refresh_projection(
                         _project_dirty(
                             session, connection, mappings, item, schema=schema, shop_origin=origin
                         )
-                except (DataError, IntegrityError, ValueError, TypeError, KeyError) as error:
-                    if isinstance(error, (DataError, IntegrityError)):
-                        code = getattr(error.orig, "sqlstate", None)
-                        if error.connection_invalidated or not code or code[:2] not in {"22", "23"}:
-                            raise
-                        category = "sqlstate_" + code
-                    else:
-                        category = type(error).__name__
+                except Exception as error:
+                    category = _event_error_category(error)
+                    if category is None:
+                        raise
+                    item.failure_count += 1
+                    item.last_error_code = category
+                    item.last_failed_at = now()
+                    if item.failure_count < PROJECTION_FAILURE_LIMIT:
+                        logger.warning(
+                            "投影事件暂缓：kind=%s entity_id=%s category=%s failure_count=%s",
+                            item.kind,
+                            item.entity_id,
+                            category,
+                            item.failure_count,
+                        )
+                        continue
                     session.add(
                         NocoProjectionDeadLetter(
                             event_id=item.id,
                             kind=item.kind,
                             entity_id=item.entity_id,
                             error_code=category,
+                            failure_count=item.failure_count,
                         )
                     )
                     logger.warning(
@@ -718,11 +769,10 @@ def refresh_projection(
                         item.entity_id,
                         category,
                     )
+                acknowledged.append(item.id)
         if after_projection_commit:
             after_projection_commit()
         session.execute(
-            NocoProjectionDirty.__table__.delete().where(
-                NocoProjectionDirty.id.in_([item.id for item in dirty])
-            )
+            NocoProjectionDirty.__table__.delete().where(NocoProjectionDirty.id.in_(acknowledged))
         )
         return compacted + len(dirty)

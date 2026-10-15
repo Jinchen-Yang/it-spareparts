@@ -19,6 +19,7 @@ _SEARCH_CATALOG_FIELDS = (
     "field_sources",
     "source_conflicts",
     "ai_field_revisions",
+    "specs_validation_text",
 )
 
 

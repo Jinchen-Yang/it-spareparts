@@ -229,11 +229,30 @@ def refresh_search_text(pn: PN) -> None:
 
 
 def catalog_sources(pn: PN) -> dict:
+    # 上游快照含仅供内部排序的销售聚合；对外只发布既有商品来源白名单。
+    snapshot = pn.itsp_snapshot or {}
+    public_snapshot = {
+        key: snapshot[key]
+        for key in (
+            "status",
+            "part_id",
+            "pn",
+            "upstream_updated_at",
+            "needs_review",
+            "fields",
+            "spec_details",
+            "checked_at",
+            "attempted_at",
+            "fetch_started_at",
+            "error",
+        )
+        if key in snapshot
+    }
     return {
         "field_sources": pn.field_sources or {},
         "source_conflicts": pn.source_conflicts or {},
         "excel_descriptions": pn.excel_descriptions or [],
-        "itsp_snapshot": pn.itsp_snapshot or {},
+        "itsp_snapshot": public_snapshot,
     }
 
 

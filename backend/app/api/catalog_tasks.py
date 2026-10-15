@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import Field
-from sqlalchemy import func, select
+from sqlalchemy import Numeric, and_, case, cast, func, select
 from sqlalchemy.orm import selectinload
 
 from app.auth import AuthDep, SessionDep
@@ -17,6 +17,29 @@ from app.services.catalog_tasks import assign, completeness, completeness_condit
 from app.services.gallery import lock_pn
 
 router = APIRouter(tags=["资料待办"])
+
+
+def sales_record_count_order():
+    """只采用绑定当前 PN 与稳定 part_id 的可信聚合；脏 JSON 不触发强转异常。"""
+    snapshot = PN.itsp_snapshot
+    count = snapshot["sales_record_count"]
+    part = snapshot["part_id"]
+    trusted = and_(
+        snapshot["status"].as_string() == "exact",
+        func.jsonb_typeof(count) == "number",
+        count.as_string().op("~")(r"^[0-9]+$"),
+        func.jsonb_typeof(part) == "number",
+        part.as_string().op("~")(r"^[1-9][0-9]*$"),
+        part == snapshot["sales_record_count_part_id"],
+        snapshot["sales_record_count_pn_norm"].as_string() == PN.pn_norm,
+        func.jsonb_typeof(snapshot["sales_record_count_as_of"]) == "string",
+        # 日历和UTC由输入适配器验证；SQL只接受其规范化UTC形状，缺失/脏值不排序。
+        snapshot["sales_record_count_as_of"]
+        .as_string()
+        .op("~")(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{6})?Z$"),
+    )
+    # COUNT 来自 bigint；用无精度限制 NUMERIC 保留整数，避免浮点/整数溢出。
+    return case((trusted, cast(count.as_string(), Numeric))).desc().nulls_last()
 
 
 @router.get("/catalog-tasks/assignees")
@@ -79,7 +102,7 @@ def tasks(
     )
     rows = database.execute(
         statement.options(selectinload(PN.skus))
-        .order_by(stock_quantity.desc(), PN.id)
+        .order_by(stock_quantity.desc(), sales_record_count_order(), PN.id)
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
