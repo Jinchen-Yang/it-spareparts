@@ -41,6 +41,8 @@ docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.
 
 图片/打包编排由 `worker` 处理；迁移期间保留普通worker，但暂不运行AI消费者。LangGraph 研究由独立 `agent` 进程（`python -m app.agents.worker`）处理，两者共享新库与镜像且不发布端口。`RESEARCH_TIMEOUT_SECONDS` 默认60、最大120秒；模型/搜索请求失败留运行记录，不影响图库上传。
 
+人工研究整请求额度由服务端 `RESEARCH_BUDGET_TOKENS` 配置（1–2147483647，默认 24000；默认来源为金臣 2026-10-15 17:47Z 裁定）。发送前预留文本、每张图片及输出上限，不能只按图片 URL 文本估算。GLM／未知模型／自定义端点的每图保守预留由 `RESEARCH_UNKNOWN_IMAGE_TOKENS` 配置（默认 16386，只允许上调至2147483647），已知官方模型规则与限制见 [P6-1A](../docs/development/P6-1A-人工研究.md)。默认整请求额度可能无法容纳两张高分辨率图片；预算不足时发送前停止，不自动提高额度。配置应在 backend 与 agent 的运行环境保持一致，修改后重建对应服务；新请求保存创建时额度，旧请求和幂等重放保持原额度。客户端可选 `budget_tokens` 接受后忽略，不能覆盖配置；本变更不新增迁移，当前唯一 head 仍为 `0020_manual_research`。
+
 Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登记200秒、识别240秒的前端等待预算）、同源代理；访问日志关闭以免签名查询串进入日志。后端与前端相邻更新，避免 Nginx 缓存旧后端地址。不要用 `down -v`、全局 prune 或对已有服务执行 restart。
 
 ## 升级 0020 人工研究闸门的停止顺序

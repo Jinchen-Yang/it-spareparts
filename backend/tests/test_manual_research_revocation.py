@@ -218,9 +218,14 @@ def test_text_and_images_can_run_concurrently_with_separate_idempotency(
     )
 
 
-@pytest.mark.parametrize("budget", [1, 100000])
-def test_api_rejects_client_selected_token_budget(login_client, postgres_database, budget):
+@pytest.mark.parametrize("budget", [-1, 0, 1, 100000])
+def test_api_ignores_client_selected_token_budget(
+    login_client, postgres_database, test_app, budget
+):
     client = login_client("staff")
+    test_app.state.settings = test_app.state.settings.model_copy(
+        update={"research_budget_tokens": 12000}
+    )
     pn_id = client.post("/api/pn", json={"pn_display": "FIXED-BUDGET"}).json()["id"]
     response = client.post(
         f"/api/pn/{pn_id}/refill",
@@ -230,9 +235,9 @@ def test_api_rejects_client_selected_token_budget(login_client, postgres_databas
             "budget_tokens": budget,
         },
     )
-    assert response.status_code == 422
+    assert response.status_code == 202, response.text
     with postgres_database.sessions() as session:
-        assert session.scalar(select(ManualResearchRequest)) is None
+        assert session.scalar(select(ManualResearchRequest)).budget_tokens == 12000
 
 
 def test_cloud_parking_does_not_requeue_source_less_research(login_client, postgres_database):
