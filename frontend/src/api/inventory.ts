@@ -8,7 +8,7 @@ export interface SkippedImportRow { row_number: number; reason_code: "missing_pn
 export interface ImportBatch { id: string; file_name: string; file_sha256: string; adapter_version: string; rows: number; total_rows: number; skipped_count: number; summary: ImportSummary[]; original_summary?: ImportSummary[] | null; receipt_backfilled_at?: string | null; status: "previewed" | "applied" | "reverted"; created_at: string; applied_at: string | null; reverted_at: string | null }
 export interface StockLedgerItem { id: string; sku_id: string; kind: "in" | "adjust" | "revert" | "opening" | "merge" | "reassign_out" | "reassign_in"; qty: number; balance_after: number; reason: string; batch_id: string | null; operator_id: string; created_at: string }
 export interface ReferencePrice { kind: "purchase" | "sale"; amount: string; currency: string; occurred_at: string; source: string }
-export interface PriceReference { pn: string; prices: ReferencePrice[]; reference_only: true }
+export interface PriceReference { pn: string; prices: ReferencePrice[]; reference_only: true; purchase_restricted: boolean }
 export type ExportKind = "stock" | "products" | "pending-pn";
 
 export const getImportConfiguration = endpoint(
@@ -48,7 +48,7 @@ export const getStockLedger = endpoint(
   (id: string, page = 1, signal?: AbortSignal) => request<PageResult<StockLedgerItem>>(`/api/sku/${encodeURIComponent(id)}/ledger?page=${page}&page_size=20`, { signal }),
 );
 export const getPriceReference = endpoint(
-  { method: "GET", path: "/api/pn/{id}/price-ref", summary: "只读查询历史售价与采购价", pages: ["PN 详情"], response: "PriceReference", notes: "参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。" },
+  { method: "GET", path: "/api/pn/{id}/price-ref", summary: "只读查询有权查看的历史售价与采购价", pages: ["PN 详情"], response: "PriceReference { pn, prices, reference_only, purchase_restricted }", notes: "所有登录员工可查售价，当前仅管理员可查采购价。无权时整条过滤 purchase 记录且 purchase_restricted=true，即使上游无采购记录也明确受限；false 时无记录才表示暂无数据。参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。" },
   (id: string, signal?: AbortSignal) => request<PriceReference>(`/api/pn/${encodeURIComponent(id)}/price-ref`, { signal }),
 );
 export const exportInventory = endpoint(

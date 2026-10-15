@@ -49,7 +49,7 @@
 | POST | `/api/imports/{id}/revert` | 按原因撤销整批入库 | { reason } | ImportBatch | 任一 SKU 库存不足则整批拒绝，不部分撤销。 | 库存导入 |
 | POST | `/api/sku/{id}/adjust` | 按盘点结果修正数量 | { quantity, expected_revision, reason } | Sku | 所有登录员工可修正，必须写原因。版本冲突后重新读取数量，由员工重新确认。 | PN 详情 |
 | GET | `/api/sku/{id}/ledger` | 读取数量变动流水 | query: page, page_size | PageResult&lt;StockLedgerItem&gt; | 仅数量、原因、操作人和时间，不含 SN。 | PN 详情 |
-| GET | `/api/pn/{id}/price-ref` | 只读查询历史售价与采购价 | — | PriceReference | 参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。 | PN 详情 |
+| GET | `/api/pn/{id}/price-ref` | 只读查询有权查看的历史售价与采购价 | — | PriceReference { pn, prices, reference_only, purchase_restricted } | 所有登录员工可查售价，当前仅管理员可查采购价。无权时整条过滤 purchase 记录且 purchase_restricted=true，即使上游无采购记录也明确受限；false 时无记录才表示暂无数据。参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。 | PN 详情 |
 | GET | `/api/exports/{kind}.csv` | 导出库存、商品或待填 PN | kind: stock / products / pending-pn | 带 BOM 的 CSV 文件 | 上限 10000 个 PN，超限明确报错；不含 SN，转义公式前缀，商品主图链接会过期。 | 库存导入 |
 | GET | `/api/import-archives` | 管理员查询原始工作簿档案 | query: page, page_size | PageResult&lt;ImportArchive&gt; | 含业务校验失败但工作簿可读取的档案；只在管理员页面展示。 | 原始导入档案 |
 | GET | `/api/import-archives/{id}/raw-rows` | 管理员逐行查看原始工作簿 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 保留表头、无表头列、原始类型、格式、公式及缓存值。 | 原始导入档案 |
@@ -102,7 +102,7 @@
 - `POST /api/pn/{id}/retry-research` — 明确重试已失败的资料任务
 - `POST /api/sku/{id}/adjust` — 按盘点结果修正数量
 - `GET /api/sku/{id}/ledger` — 读取数量变动流水
-- `GET /api/pn/{id}/price-ref` — 只读查询历史售价与采购价
+- `GET /api/pn/{id}/price-ref` — 只读查询有权查看的历史售价与采购价
 - `GET /api/auth/me` — 恢复当前登录状态
 - `POST /api/auth/logout` — 注销当前会话
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述

@@ -180,7 +180,9 @@ python -m app.services.catalog_sync --all
 python -m app.services.catalog_sync --all --force
 ```
 
-参考价仍使用独立的 HTTPS GET `PRICE_REFERENCE_URL`、`PRICE_REFERENCE_TOKEN` 适配器，返回历史售价和采购价，标记 `reference_only=true`，不写商品定价。商品主数据同步不意味着参考价全部字段已验收。
+参考价仍使用独立的 HTTPS GET `PRICE_REFERENCE_URL`、`PRICE_REFERENCE_TOKEN` 适配器，标记 `reference_only=true`，不写商品定价。按金臣 2026-10-15 18:16Z 裁定 (c)，历史采购价属于成本，仅管理员和明确授权员工可见；当前没有单独授权机制，先仅 `admin` 可见，不加迁移。`GET /api/pn/{id}/price-ref` 继续允许所有登录员工读取售价，对无权用户整条过滤 `kind=purchase`，包括金额、币种、时间和来源。
+
+上游解析 DTO 继续严格禁止额外字段；商城使用独立响应 DTO，必填 `purchase_restricted`。`true` 表示当前用户无权查看采购价，与上游是否存在采购记录无关；`false` 表示允许查看，空记录才代表暂无数据。该字段不加入上游契约。此门禁为本地候选，未部署；商品主数据同步不意味着参考价全部字段已验收。
 
 AI worker 在单个 agent 进程内使用有界线程池，`AI_WORKER_CONCURRENCY=2` 为默认值，线程配置允许 1–10，数据库领取始终硬限 2 个活动人工请求。没有额外的预取队列：只有空闲槽位才领取一个 PostgreSQL research 任务。只有带人工请求来源的任务可领取；本次选择文字或图片能力后再分别执行搜索、文字分析或图片视觉，任务内的模型请求不并行，因此 **本阶段最多 2 个研究请求并发**。DeepSeek 的可用容量不等于本系统必须发满的并发，本轮同样受 2 个研究请求限制；网页候选发现的并行请求仅访问 FC，不占 GLM 请求数。
 

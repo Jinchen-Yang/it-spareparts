@@ -11,6 +11,113 @@ from app.services import price_reference
 from app.services.price_reference import HttpPriceReferenceProvider, PriceReferenceUnavailable
 
 
+def test_price_ref_filters_whole_purchase_records_for_staff_and_preserves_sales(
+    login_client, test_app, client
+):
+    admin = login_client("admin")
+    created = admin.post("/api/pn", json={"pn_display": "DEMO-PN"})
+    assert created.status_code == 201, created.text
+    pn_id = created.json()["id"]
+    assert client.get(f"/api/pn/{pn_id}/price-ref").status_code == 401
+    upstream = price_reference.PriceReferenceResult.model_validate(
+        {
+            "pn": "DEMO-PN",
+            "prices": [
+                {
+                    "kind": "purchase",
+                    "amount": "98765.4321",
+                    "currency": "USD",
+                    "occurred_at": "2025-01-02T03:04:05Z",
+                    "source": "采购私有来源",
+                },
+                {
+                    "kind": "sale",
+                    "amount": "123.50",
+                    "currency": "CNY",
+                    "occurred_at": "2026-10-11T00:00:00Z",
+                    "source": "销售历史",
+                },
+                {
+                    "kind": "sale",
+                    "amount": "0",
+                    "currency": "CNY",
+                    "occurred_at": "2026-10-12T00:00:00Z",
+                    "source": "零价销售历史",
+                },
+            ],
+        }
+    )
+
+    class Provider:
+        def get_prices(self, pn):
+            assert pn == "DEMO-PN"
+            return upstream
+
+    test_app.state.price_provider = Provider()
+    expected = upstream.model_dump(mode="json")
+    staff = login_client("staff")
+    response = staff.get(f"/api/pn/{pn_id}/price-ref")
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        **expected,
+        "prices": expected["prices"][1:],
+        "purchase_restricted": True,
+    }
+    for secret in ("98765.4321", "USD", "2025-01-02", "采购私有来源"):
+        assert secret not in response.text
+    admin_response = admin.get(f"/api/pn/{pn_id}/price-ref")
+    assert admin_response.status_code == 200, admin_response.text
+    assert admin_response.json() == {**expected, "purchase_restricted": False}
+    assert upstream.model_dump(mode="json") == expected
+    for caller in (admin, staff):
+        missing = caller.get("/api/pn/00000000-0000-0000-0000-000000000000/price-ref")
+        assert missing.status_code == 404
+    test_app.state.price_provider = price_reference.UnconfiguredPriceReferenceProvider()
+    for caller in (admin, staff):
+        unavailable = caller.get(f"/api/pn/{pn_id}/price-ref")
+        assert unavailable.status_code == 503
+        assert "暂不可用" in unavailable.json()["detail"]
+
+
+@pytest.mark.parametrize("kind", [None, "purchase", "sale"])
+def test_price_ref_access_marker_is_independent_of_available_records(kind, login_client, test_app):
+    admin = login_client("admin")
+    created = admin.post("/api/pn", json={"pn_display": "DEMO-PN"})
+    assert created.status_code == 201, created.text
+    prices = (
+        [
+            dict(
+                kind=kind,
+                amount="10.00",
+                currency="CNY",
+                occurred_at="2026-10-11T00:00:00Z",
+                source="只读历史",
+            )
+        ]
+        if kind
+        else []
+    )
+    upstream = price_reference.PriceReferenceResult.model_validate(
+        {"pn": "DEMO-PN", "prices": prices}
+    )
+
+    class Provider:
+        def get_prices(self, pn):
+            assert pn == "DEMO-PN"
+            return upstream
+
+    test_app.state.price_provider = Provider()
+    expected = upstream.model_dump(mode="json")
+    for caller, restricted in ((login_client("staff"), True), (admin, False)):
+        response = caller.get(f"/api/pn/{created.json()['id']}/price-ref")
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            **expected,
+            "prices": [] if restricted and kind == "purchase" else expected["prices"],
+            "purchase_restricted": restricted,
+        }
+
+
 def response(status=200, *, data=None, body=b"", headers=None):
     if data is not None:
         body = json.dumps(data).encode()
@@ -54,6 +161,22 @@ def test_price_provider_only_get_and_reference_only():
         response(data={"pn": "WRONG", "prices": []}),
         response(body=b"X" * (256 * 1024 + 1)),
         response(data={"pn": "DEMO-PN", "prices": [], "reference_only": False}),
+        response(data={"pn": "DEMO-PN", "prices": [], "purchase_restricted": False}),
+        response(data={"pn": "DEMO-PN", "prices": [], "unexpected": "拒绝新增字段"}),
+        response(
+            data={
+                "pn": "DEMO-PN",
+                "prices": [
+                    dict(
+                        kind="sale",
+                        amount="1",
+                        occurred_at="2026-10-11T00:00:00Z",
+                        source="历史",
+                        purchase_restricted=False,
+                    )
+                ],
+            }
+        ),
         response(body=b"X", headers={"Content-Length": "-1"}),
         response(body=b"X", headers={"Content-Length": "not-an-integer"}),
         response(body=b"X", headers={"Content-Length": str(256 * 1024 + 1)}),
