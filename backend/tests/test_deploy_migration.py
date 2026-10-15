@@ -289,12 +289,17 @@ def test_production_preflight_and_isolation():
             assert service.get("networks") == ["private"]
     # 协作表上线后仅允许 NocoDB 前端网络作为外部依赖（/nc 反代按容器名解析 nocodb）；
     # 其余网络仍不得外连，防止误接既有入口或宿主机网络。
-    external_networks = {name for name, network in compose["networks"].items() if network.get("external")}
+    external_networks = {
+        name for name, network in compose["networks"].items() if network.get("external")
+    }
     assert external_networks == {"nocodb-frontend"}
     assert "nocodb-frontend" in compose["services"]["frontend"]["networks"]
     # 两栈网络名表达式必须一致，否则 frontend 解析不到 nocodb；单侧改名时该断言失败。
     nocodb_compose = yaml.safe_load((ROOT / "deploy/nocodb/compose.yml").read_text())
-    assert nocodb_compose["networks"]["frontend"]["name"] == compose["networks"]["nocodb-frontend"]["name"]
+    assert (
+        nocodb_compose["networks"]["frontend"]["name"]
+        == compose["networks"]["nocodb-frontend"]["name"]
+    )
     assert compose["services"]["migrate"]["profiles"] == ["migration"]
     assert "alembic" not in str(compose["services"]["backend"]["command"])
     assert "cloud" not in " ".join(compose["services"])
@@ -351,6 +356,11 @@ def test_migration_oss_uses_v4_and_rejects_existing_mismatched_content(monkeypat
         ("BUNDLE_JOB_TIMEOUT_SECONDS", "1.5"),
         ("VISION_MODEL_TIMEOUT_SECONDS", "46"),
         ("RESEARCH_TIMEOUT_SECONDS", "121"),
+        ("RESEARCH_BUDGET_TOKENS", "0"),
+        ("RESEARCH_BUDGET_TOKENS", "2147483648"),
+        ("RESEARCH_BUDGET_TOKENS", "1.5"),
+        ("RESEARCH_UNKNOWN_IMAGE_TOKENS", "16385"),
+        ("RESEARCH_UNKNOWN_IMAGE_TOKENS", "2147483648"),
         ("AI_CONFIDENCE_THRESHOLD", "nan"),
         ("AI_CONFIDENCE_THRESHOLD", "inf"),
         ("AI_WORKER_CONCURRENCY", "0"),

@@ -39,6 +39,8 @@ def validate(values: dict) -> list[str]:
         "BUNDLE_JOB_TIMEOUT_SECONDS": (900, 60, 1800, True),
         "VISION_MODEL_TIMEOUT_SECONDS": (45, 1, 45, False),
         "RESEARCH_TIMEOUT_SECONDS": (60, 1, 120, False),
+        "RESEARCH_BUDGET_TOKENS": (24000, 1, 2147483647, True),
+        "RESEARCH_UNKNOWN_IMAGE_TOKENS": (16386, 16386, 2147483647, True),
         "AI_CONFIDENCE_THRESHOLD": (0.7, 0.7, 1, False),
         "AI_WORKER_CONCURRENCY": (10, 1, 10, True),
     }

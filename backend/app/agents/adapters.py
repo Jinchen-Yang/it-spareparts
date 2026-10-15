@@ -82,18 +82,64 @@ def _tokens(data):
     return _measured_tokens(data) or 0
 
 
-def _estimated_input_tokens(payload):
+def _image_token_reserve(provider, model, url, fallback):
+    """逐图运维预留；官方依据和未知模型限制见 P6-1A「视觉输入依据」。
+
+    2026-10-16 核对：DeepSeek Flash 官方上限 1024；Qwen3-VL 最大
+    16384 视觉 token + 2 边界 token。自定义端点不假定沿用官方计费。
+    """
+    host = urlsplit(url).hostname or ""
+    if (
+        provider == "deepseek"
+        and host == "api.deepseek.com"
+        and model
+        in {
+            "deepseek-flash",
+            "deepseek-v4-flash-vision-exp",
+        }
+    ):
+        return 1024
+    if (
+        provider == "qwen"
+        and (
+            host
+            in {
+                "dashscope.aliyuncs.com",
+                "dashscope-intl.aliyuncs.com",
+                "dashscope-us.aliyuncs.com",
+                "cn-hongkong.dashscope.aliyuncs.com",
+            }
+            or host.endswith(".maas.aliyuncs.com")
+        )
+        and model
+        in {
+            "qwen3-vl-plus",
+            "qwen3-vl-flash",
+        }
+    ):
+        return 16386
+    return fallback
+
+
+def _estimated_input_tokens(payload, *, image_tokens):
     """以 token 而非 UTF-8 字节估算输入；真实 usage 收妥后仍按供应商计量结算。
 
     无本地供应商 tokenizer：常用中文按字计，ASCII 单词/编号每 3 字符向上
     取整（比常见每 4 字符保守），标点/空白逐个计；四字节字符按 2 计。
-    包含 JSON、工具配置及额外 32 token 的协议余量。这是预留估算，不是账单
-    或任意模型 token 数的绝对上界；未知 usage 不释放预留。
+    包含 JSON、工具配置及额外 32 token 的协议余量；实际发送的每个
+    image_url 块另加视觉预留，同 URL 多次出现也逐个计。证据中的文本 URL
+    不算图片。这是预留估算，不是任意模型的绝对上界；未知 usage 不释放预留。
     """
     serialized = json.dumps(payload, ensure_ascii=False)
     tokens = 32
     for piece in re.findall(r"[A-Za-z0-9_]+|.", serialized, re.DOTALL):
         tokens += (len(piece) + 2) // 3 if piece.isascii() else 1 + (len(piece.encode()) == 4)
+    for message in payload.get("messages", []):
+        content = message.get("content", [])
+        if isinstance(content, list):
+            tokens += image_tokens * sum(
+                isinstance(part, dict) and part.get("type") == "image_url" for part in content
+            )
     return tokens
 
 
@@ -317,7 +363,13 @@ class HTTPResearch:
                                 if tool.get("name") == "web_search":
                                     # 一次出网仅授权一次搜索，剩余次数可用于预算内补偿。
                                     tool["max_uses"] = 1
-                        reserved = _estimated_input_tokens(payload) + output_limit
+                        image_tokens = _image_token_reserve(
+                            provider, name, url, self.settings.research_unknown_image_tokens
+                        )
+                        reserved = (
+                            _estimated_input_tokens(payload, image_tokens=image_tokens)
+                            + output_limit
+                        )
                         execution.check(
                             "images" if role == "vision" else None,
                             reserve_tokens=reserved,
