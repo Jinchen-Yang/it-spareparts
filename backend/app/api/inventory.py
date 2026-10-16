@@ -6,7 +6,7 @@ import re
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from sqlalchemy import and_, func, or_, select, true
@@ -339,11 +339,19 @@ def export_csv(
     )
 
 
+# 采购价按人可见且授权随请求即时变化（含从可见变为不可见），任何中间缓存
+# 不得存储该接口的响应；与 CSV 导出同为 no-store，再加 private 禁止共享缓存。
+PRICE_REF_NO_STORE_HEADERS = {"Cache-Control": "no-store, private"}
+
+
 @router.get("/pn/{pn_id}/price-ref", response_model=PriceReferenceResponse)
-def price_ref(pn_id: UUID, database: SessionDep, auth: AuthDep, provider: PriceDep):
+def price_ref(
+    pn_id: UUID, database: SessionDep, auth: AuthDep, provider: PriceDep, response: Response
+):
+    response.headers["Cache-Control"] = "no-store, private"
     pn = database.get(PN, pn_id)
     if pn is None:
-        raise HTTPException(404, "PN 不存在")
+        raise HTTPException(404, "PN 不存在", headers=PRICE_REF_NO_STORE_HEADERS)
     pn_norm = pn.pn_norm
     # 管理员或被授权员工可见采购价；在 rollback 使 ORM 过期前读取权限。
     purchase_restricted = not can_view_purchase_prices(auth.user)
@@ -351,7 +359,11 @@ def price_ref(pn_id: UUID, database: SessionDep, auth: AuthDep, provider: PriceD
     try:
         result = provider.get_prices(pn_norm)
     except PriceReferenceUnavailable:
-        raise HTTPException(503, "参考价只读数据源未配置或暂不可用；参考价不等于定价") from None
+        raise HTTPException(
+            503,
+            "参考价只读数据源未配置或暂不可用；参考价不等于定价",
+            headers=PRICE_REF_NO_STORE_HEADERS,
+        ) from None
     return PriceReferenceResponse(
         pn=result.pn,
         prices=[
