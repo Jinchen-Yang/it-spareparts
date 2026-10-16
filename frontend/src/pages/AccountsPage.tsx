@@ -133,12 +133,17 @@ function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
     setError(null);
     try {
       const role = isCurrentUser ? user.role : values.role;
+      // 仅当开关被实际改动过（touched 且值不同于打开弹窗时的初始值）才发送授权字段，
+      // 避免两个管理员并发编辑时用未改动的旧值静默覆盖对方刚授予/撤销的权限；
+      // 目标角色为管理员时仍不发送，由后端清除残留标志并写提升撤销审计。
+      const purchaseChanged = role !== "admin"
+        && form.isFieldTouched("can_view_purchase")
+        && values.can_view_purchase !== user.can_view_purchase;
       const updated = await updateUser(user.id, {
         display_name: values.display_name.trim(),
         role,
         active: isCurrentUser ? user.active : values.active,
-        // 目标角色为管理员时默认可见采购价，提交不带授权字段，由后端清除残留标志并写提升撤销审计。
-        ...(role === "admin" ? {} : { can_view_purchase: values.can_view_purchase }),
+        ...(purchaseChanged ? { can_view_purchase: values.can_view_purchase } : {}),
       });
       onSaved(updated);
     } catch (cause) {

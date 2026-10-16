@@ -208,6 +208,58 @@ describe("账号管理", () => {
     expect(await screen.findAllByText("已授权")).not.toBeNull();
   }, 30_000);
 
+  it("编辑员工未触碰采购价开关时只改显示名，提交不含授权字段", async () => {
+    const renamed = { ...staffMember, display_name: "改名员工" };
+    let list = [administrator, staffMember];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") {
+        list = [administrator, renamed];
+        return jsonResponse(renamed);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    // 并发编辑防护：未改动授权开关时不能用弹窗打开时的旧值覆盖别人刚授予/撤销的权限。
+    fireEvent.change(within(dialog).getByLabelText("显示名"), { target: { value: "改名员工" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    const body = JSON.parse(String(patchRequest?.[1]?.body));
+    expect(body).toEqual({ display_name: "改名员工", role: "user", active: true });
+    expect(body).not.toHaveProperty("can_view_purchase");
+  }, 30_000);
+
+  it("编辑员工触碰采购价开关后改回原值，提交仍不含授权字段", async () => {
+    let list = [administrator, staffMember];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") return jsonResponse(staffMember);
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    const purchaseSwitch = within(dialog).getByRole("switch", { name: "查看采购价" });
+    fireEvent.click(purchaseSwitch);
+    fireEvent.click(purchaseSwitch);
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    const body = JSON.parse(String(patchRequest?.[1]?.body));
+    expect(body).not.toHaveProperty("can_view_purchase");
+  }, 30_000);
+
   it("已授权员工提升为管理员时开关禁用，提交不带授权字段", async () => {
     const granted = { ...staffMember, can_view_purchase: true };
     const promoted = { ...granted, role: "admin" as const, can_view_purchase: false };
