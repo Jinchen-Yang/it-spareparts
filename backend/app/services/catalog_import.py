@@ -134,17 +134,48 @@ def _parse_upstream_time(value):
         return None
 
 
-def _lock_by_snapshot_part(session, part_id):
-    return session.scalar(
-        select(PN)
-        .where(
-            PN.itsp_snapshot["status"].as_string() == "exact",
-            PN.itsp_snapshot["part_id"].as_string() == str(part_id),
-        )
-        .order_by(PN.id)
-        .with_for_update()
-        .limit(1)
+def _prefetch_page(session, items):
+    """单页批量预取映射与快照身份候选，避免逐行 JSONB 扫描全表。"""
+    ids = sorted(
+        {
+            entry["partId"]
+            for entry in items
+            if type(entry.get("partId")) is int and entry["partId"] >= 1
+        }
     )
+    links = {
+        link.part_id: link
+        for link in session.scalars(
+            select(CatalogPartLink).where(
+                CatalogPartLink.source_namespace == NAMESPACE,
+                CatalogPartLink.part_id.in_(ids),
+            )
+        )
+    }
+    candidates = {}
+    for pn_id, raw_part in session.execute(
+        select(PN.id, PN.itsp_snapshot["part_id"].as_string()).where(
+            PN.itsp_snapshot["status"].as_string() == "exact",
+            PN.itsp_snapshot["part_id"].as_string().in_([str(part) for part in ids]),
+        )
+    ).all():
+        try:
+            candidates.setdefault(int(raw_part), []).append(pn_id)
+        except (TypeError, ValueError):
+            continue
+    return links, candidates
+
+
+def _lock_by_snapshot_part(session, part_id, candidates):
+    """锁定并复核快照身份：并发改写快照后不再指向该 part 的行不采用。"""
+    for pn_id in sorted(candidates.get(part_id, [])):
+        pn = session.scalar(select(PN).where(PN.id == pn_id).with_for_update())
+        if pn is None:
+            continue
+        snapshot = pn.itsp_snapshot or {}
+        if snapshot.get("status") == "exact" and snapshot.get("part_id") == part_id:
+            return pn
+    return None
 
 
 def _vcode_conflict_exists(session, normalized) -> bool:
@@ -247,7 +278,7 @@ def _link_upsert(
     return link
 
 
-def _apply_active(session, item, part_id, link, actor, counts, now):
+def _apply_active(session, item, part_id, link, page_snapshot, actor, counts, now):
     pn_std = item["pnStd"]
     upstream_at = _parse_upstream_time(item.get("updatedAt")) or now
     normalized = normalize_pn(pn_std)
@@ -257,7 +288,7 @@ def _apply_active(session, item, part_id, link, actor, counts, now):
         if pn is not None:
             source = "link"
     if pn is None:
-        pn = _lock_by_snapshot_part(session, part_id)
+        pn = _lock_by_snapshot_part(session, part_id, page_snapshot)
         if pn is not None:
             source = "snapshot"
     if pn is None:
@@ -288,9 +319,7 @@ def _apply_active(session, item, part_id, link, actor, counts, now):
             now,
             counts,
         )
-        link = _link_upsert(
-            session, part_id, pn_std, upstream_at, now, pn_id=None, status="active"
-        )
+        link = _link_upsert(session, part_id, pn_std, upstream_at, now, pn_id=None, status="active")
         link.pn_id = None
         counts["skipped"] += 1
         return
@@ -346,7 +375,7 @@ def _apply_active(session, item, part_id, link, actor, counts, now):
         _resolve_conflicts(session, part_id, now)
 
 
-def _apply_merged(session, item, part_id, link, actor, counts, now):
+def _apply_merged(session, item, part_id, link, page_snapshot, actor, counts, now):
     pn_std = item["pnStd"]
     upstream_at = _parse_upstream_time(item.get("updatedAt")) or now
     merged_into = item.get("mergedIntoId")
@@ -376,7 +405,7 @@ def _apply_merged(session, item, part_id, link, actor, counts, now):
         if pn is not None:
             source = "link"
     if pn is None:
-        pn = _lock_by_snapshot_part(session, part_id)
+        pn = _lock_by_snapshot_part(session, part_id, page_snapshot)
         if pn is not None:
             source = "snapshot"
     if pn is None:
@@ -428,7 +457,7 @@ def _apply_merged(session, item, part_id, link, actor, counts, now):
         _resolve_conflicts(session, part_id, now)
 
 
-def _apply_item(session, item, actor, counts, now):
+def _apply_item(session, item, actor, counts, now, page_links, page_snapshot):
     part_id = item.get("partId")
     pn_std = item.get("pnStd")
     status = item.get("status")
@@ -452,11 +481,13 @@ def _apply_item(session, item, actor, counts, now):
         counts["skipped"] += 1
         return
     item = {**item, "pnStd": pn_std.strip()}
-    link = session.get(CatalogPartLink, {"source_namespace": NAMESPACE, "part_id": part_id})
+    link = page_links.get(part_id) or session.get(
+        CatalogPartLink, {"source_namespace": NAMESPACE, "part_id": part_id}
+    )
     if status == "merged":
-        _apply_merged(session, item, part_id, link, actor, counts, now)
+        _apply_merged(session, item, part_id, link, page_snapshot, actor, counts, now)
     else:
-        _apply_active(session, item, part_id, link, actor, counts, now)
+        _apply_active(session, item, part_id, link, page_snapshot, actor, counts, now)
 
 
 def _apply_page(sessions, envelope, cursor_sent, run_id, mode) -> tuple[Counter, bool]:
@@ -476,10 +507,11 @@ def _apply_page(sessions, envelope, cursor_sent, run_id, mode) -> tuple[Counter,
         if state is None or state.cursor != cursor_sent:
             raise _StaleCursor()
         actor = _ensure_actor(session)
+        page_links, page_snapshot = _prefetch_page(session, items)
         for item in sorted(
             items, key=lambda entry: entry.get("partId") if type(entry.get("partId")) is int else 0
         ):
-            _apply_item(session, item, actor, counts, now)
+            _apply_item(session, item, actor, counts, now, page_links, page_snapshot)
         if items:
             # 契约：非空页 nextCursor 恒非空；空页保留原水位。
             state.cursor = next_cursor
