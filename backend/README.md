@@ -180,6 +180,15 @@ python -m app.services.catalog_sync --all
 python -m app.services.catalog_sync --all --force
 ```
 
+### 目录导入（D-36，resale v1 `/list`）
+
+同一根地址与凭据下，`app.services.catalog_import` 按服务鉴权 POST `/list` 消费主数据库整目录（契约见 [`docs/integrations/resale-catalog-v1-list.md`](../docs/integrations/resale-catalog-v1-list.md)）：keyset 水位分页、每页建议锁内幂等应用、24 小时到期全量对账。active 行保证商城存在好坏两条零库存 SKU（不写数量流水、不排研究任务）；merged 墓碑只镜像映射；纯目录壳商品可逆停用，有人工历史的转冲突开放报表。导入只写快照的 `list_seen_at`，不覆盖 `checked_at`／`attempted_at`——它们归 `/snapshots` 刷新所有；因此新建 PN 的销售聚合由 `/snapshots` 按每轮 100 条逐步补齐（3 万新建约 300 轮，属预期行为）。`CATALOG_IMPORT_ENABLED` 默认关闭，上游 `/list` 生产者发布前不要开启；页大小、响应字节上限、tick 间隔、每 tick 页数与全量对账周期分别由 `CATALOG_IMPORT_PAGE_SIZE`／`CATALOG_IMPORT_MAX_BYTES`／`CATALOG_IMPORT_INTERVAL_SECONDS`／`CATALOG_IMPORT_PAGES_PER_TICK`／`CATALOG_IMPORT_FULL_RESCAN_HOURS` 控制。CLI 支持 `--once`、`--max-pages`、`--dry-run` 与 `--report`（输出 open 冲突按类别计数），输出只含计数，不打印 PN 或凭据：
+
+```bash
+python -m app.services.catalog_import --dry-run --max-pages 1
+python -m app.services.catalog_import --max-pages 10
+```
+
 参考价仍使用独立的 HTTPS GET `PRICE_REFERENCE_URL`、`PRICE_REFERENCE_TOKEN` 适配器，标记 `reference_only=true`，不写商品定价。按金臣 2026-10-15 18:16Z 裁定 (c)，历史采购价属于成本，仅管理员和明确授权员工可见；当前没有单独授权机制，先仅 `admin` 可见，不加迁移。`GET /api/pn/{id}/price-ref` 继续允许所有登录员工读取售价，对无权用户整条过滤 `kind=purchase`，包括金额、币种、时间和来源。
 
 上游解析 DTO 继续严格禁止额外字段；商城使用独立响应 DTO，必填 `purchase_restricted`。`true` 表示当前用户无权查看采购价，与上游是否存在采购记录无关；`false` 表示允许查看，空记录才代表暂无数据。该字段不加入上游契约。此门禁为本地候选，未部署；商品主数据同步不意味着参考价全部字段已验收。

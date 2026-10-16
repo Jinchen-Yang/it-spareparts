@@ -294,6 +294,7 @@ published_sequence仅供观察，不是checkpoint。只在 source／part_id／id
 | 生产者／消费者 | 可用能力 | 兼容处理 |
 |---|---|---|
 | 现有resale v1／现有v1客户端 | `/api/integrations/resale/parts/{resolve,snapshots,price-evidence,search}` 原camelCase、schemaVersion=1、认证／错误 | 完全保留；不往旧响应塞v2或用旧读token写；v2关停不影响旧链路。 |
+| resale v1 `/list`／商城目录导入 | 整目录 keyset 分页列举（见 [`resale-catalog-v1-list.md`](resale-catalog-v1-list.md)），schemaVersion=1 | v2 定稿前，目录导入的读取接口以 v1 `/list` 为准；v2 上线后按其兼容闸门另行切换，不影响 `/list` 既有消费。 |
 | catalog v2／尚未升级的商城 | v2独立URL与凭据 | 不启新消费；v1继续。 |
 | 本文v2.0-draft双方模拟／实现 | 本文节点、快照、批次、哈希、命令及错误 | 同副本、golden与真实PG契约通过后才能逐项开关；本文不是已实现OpenAPI。 |
 | schema_version>2／v2消费者 | 不受支持 | 停批、告警、留原已应用水位；先规范升级，再消费者与生产者兼容启用。 |
