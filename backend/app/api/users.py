@@ -112,28 +112,43 @@ def update_user(user_id: UUID, payload: UserUpdate, database: SessionDep, auth: 
         )
         if active_admins <= 1:
             raise HTTPException(409, "必须保留至少一个有效管理员")
-    revoked = (user.active and not new_active) or (user.role == "admin" and new_role != "admin")
+    deactivating = user.active and not new_active
+    revoked = deactivating or (user.role == "admin" and new_role != "admin")
     # 与创建同理：目标角色是 admin 时不接受授权，标志只对普通员工有意义。
     if changes.get("can_view_purchase") and new_role == "admin":
         raise HTTPException(422, "管理员默认可查看采购价，无需单独授权")
+    # 停用即撤销采购价授权（见下），同一请求再显式授予 true 与停用语义自相矛盾：
+    # 与上面"admin 不能被授予"同规则，直接 422 拒绝，不落任何修改或审计。
+    if changes.get("can_view_purchase") and deactivating:
+        raise HTTPException(422, "停用账号会撤销采购价授权，不能同时授予")
     granted_before = user.can_view_purchase
     was_admin = user.role == "admin"
     for key, value in changes.items():
         setattr(user, key, value)
-    if granted_before and "can_view_purchase" not in changes and (new_role == "admin" or was_admin):
-        # 授权标志只对普通员工有意义：提升为目标 admin 或 admin 账号（含降级）的
-        # 更新都同事务清除残留标志并恰写一条 revoke，避免降级后无声恢复且缺少审计；
-        # 请求显式传 can_view_purchase 时以显式值为准，走下面的常规审计。
+    if granted_before and "can_view_purchase" not in changes and (
+        new_role == "admin" or was_admin or deactivating
+    ):
+        # 授权标志只对普通员工、且只对启用账号有意义：提升为目标 admin、admin 账号
+        # （含降级）的更新、以及停用账号，都同事务清除标志并恰写一条 revoke，避免
+        # 降级或重新启用后无声恢复且缺少审计；请求显式传 can_view_purchase 时以
+        # 显式值为准，走下面的常规审计。重新启用不会走到这里，授权不自动恢复。
         user.can_view_purchase = False
+        if was_admin:
+            reason = "admin_flag_cleanup"
+        elif new_role == "admin":
+            reason = "promoted_to_admin"
+        else:
+            reason = "deactivated"
+        audit_purchase_grant(database, auth.user.id, user, False, reason=reason)
+    elif "can_view_purchase" in changes and changes["can_view_purchase"] != granted_before:
         audit_purchase_grant(
             database,
             auth.user.id,
             user,
-            False,
-            reason="admin_flag_cleanup" if was_admin else "promoted_to_admin",
+            changes["can_view_purchase"],
+            # 停用请求里显式传 false 撤销同样归因于停用，便于按原因追溯。
+            reason="deactivated" if deactivating and not changes["can_view_purchase"] else None,
         )
-    elif "can_view_purchase" in changes and changes["can_view_purchase"] != granted_before:
-        audit_purchase_grant(database, auth.user.id, user, changes["can_view_purchase"])
     if revoked:
         revoke_sessions(database, user)
     if not new_active:

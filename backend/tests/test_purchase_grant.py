@@ -341,6 +341,89 @@ def test_dormant_flag_on_admin_cleared_by_demotion(login_client, postgres_databa
         assert secret not in view.text
 
 
+def test_deactivation_clears_grant_with_revoke_audit(login_client, postgres_database, users):
+    # 停用已授权员工：标志同事务清为 false 并恰写一条 reason=deactivated 的撤销审计；
+    # 重新启用不自动恢复授权，也不再追加审计。
+    admin = login_client("admin")
+    staff_id = users["staff"].id
+    granted = admin.patch(f"/api/users/{staff_id}", json={"can_view_purchase": True})
+    assert granted.status_code == 200, granted.text
+
+    deactivated = admin.patch(f"/api/users/{staff_id}", json={"active": False})
+    assert deactivated.status_code == 200, deactivated.text
+    assert deactivated.json()["active"] is False
+    assert deactivated.json()["can_view_purchase"] is False
+    actions = audit_actions(postgres_database, staff_id)
+    assert sorted(action for action, _, _ in actions) == [
+        "user.purchase_grant",
+        "user.purchase_revoke",
+    ]
+    revoke_detail = next(
+        detail for action, _, detail in actions if action == "user.purchase_revoke"
+    )
+    assert revoke_detail["reason"] == "deactivated"
+
+    reactivated = admin.patch(f"/api/users/{staff_id}", json={"active": True})
+    assert reactivated.status_code == 200, reactivated.text
+    assert reactivated.json()["active"] is True
+    assert reactivated.json()["can_view_purchase"] is False
+    with postgres_database.sessions() as session:
+        assert session.get(User, staff_id).can_view_purchase is False
+    assert sorted(action for action, _, _ in audit_actions(postgres_database, staff_id)) == [
+        "user.purchase_grant",
+        "user.purchase_revoke",
+    ]
+
+
+def test_deactivate_without_grant_writes_no_audit(login_client, postgres_database, users):
+    # 未授权员工停用不涉及授权变化，不写任何采购价审计。
+    admin = login_client("admin")
+    staff_id = users["staff"].id
+    deactivated = admin.patch(f"/api/users/{staff_id}", json={"active": False})
+    assert deactivated.status_code == 200, deactivated.text
+    assert deactivated.json()["can_view_purchase"] is False
+    assert audit_actions(postgres_database, staff_id) == []
+
+
+def test_deactivate_with_explicit_grant_rejected(login_client, postgres_database, users):
+    # 同一请求停用又显式授予 true：与"admin 不能被授予"同规则 422，不落修改或审计。
+    admin = login_client("admin")
+    staff_id = users["staff"].id
+    denied = admin.patch(
+        f"/api/users/{staff_id}", json={"active": False, "can_view_purchase": True}
+    )
+    assert denied.status_code == 422, denied.text
+    with postgres_database.sessions() as session:
+        stored = session.get(User, staff_id)
+        assert stored.active is True
+        assert stored.can_view_purchase is False
+    assert audit_actions(postgres_database, staff_id) == []
+
+
+def test_deactivate_with_explicit_revoke_attributed_to_deactivation(
+    login_client, postgres_database, users
+):
+    # 停用请求里显式传 false 撤销：值变化仍恰写一条 revoke，并归因 reason=deactivated。
+    admin = login_client("admin")
+    staff_id = users["staff"].id
+    granted = admin.patch(f"/api/users/{staff_id}", json={"can_view_purchase": True})
+    assert granted.status_code == 200, granted.text
+    deactivated = admin.patch(
+        f"/api/users/{staff_id}", json={"active": False, "can_view_purchase": False}
+    )
+    assert deactivated.status_code == 200, deactivated.text
+    assert deactivated.json()["can_view_purchase"] is False
+    actions = audit_actions(postgres_database, staff_id)
+    assert sorted(action for action, _, _ in actions) == [
+        "user.purchase_grant",
+        "user.purchase_revoke",
+    ]
+    revoke_detail = next(
+        detail for action, _, detail in actions if action == "user.purchase_revoke"
+    )
+    assert revoke_detail["reason"] == "deactivated"
+
+
 def test_upgrade_0022_lock_timeout_on_users_key_share(postgres_database, users):
     # ADD COLUMN 需要 users ACCESS EXCLUSIVE；业务事务持有 FOR KEY SHARE 时，
     # 3s lock_timeout 以 55P03 失败且不推进 revision，释放后可重试。
