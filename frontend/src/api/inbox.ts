@@ -25,7 +25,7 @@ export const receiveInbox = endpoint({ method: "POST", path: "/api/inbox", pages
 export const listInbox = endpoint({ method: "GET", path: "/api/inbox", pages, summary: "分页读取员工共享图片待办", request: "query: status, mine, group_id, page, page_size", response: "{items: InboxItem[],total,page,page_size}", notes: "浏览器本地未传完文件不在共享待办中；mine 按上传人筛选；指定 group_id 后按不可变 client_order、创建时间和 ID 升序。" },
   (query: InboxQuery = {}, signal?: AbortSignal) => { const params = new URLSearchParams(); for (const [key,value] of Object.entries(query)) if (value !== undefined) params.set(key,String(value)); return request<InboxPageResult>(`/api/inbox?${params}`, { signal }); });
 export const getInbox = endpoint({ method: "GET", path: "/api/inbox/{id}", pages, summary: "读取共享图片状态、候选与领取信息", response: "InboxItem" },
-  (id: string, signal?: AbortSignal) => request<InboxItem>(`/api/inbox/${encodeURIComponent(id)}`, { signal }));
+  (id: string, signal?: AbortSignal, timeoutMs?: number) => request<InboxItem>(`/api/inbox/${encodeURIComponent(id)}`, { signal, timeoutMs }));
 export const recognizeInbox = endpoint({ method: "POST", path: "/api/inbox/{id}/recognize", pages, summary: "明确请求后台识别 PN", request: "{expected_revision}", response: "InboxItem", notes: "服务端保存结果，离页继续；必须人工确认归属。" },
   (id: string, revision: number, signal?: AbortSignal) => request<InboxItem>(`/api/inbox/${encodeURIComponent(id)}/recognize`, { method: "POST", body: { expected_revision: revision }, signal }));
 export const claimInbox = endpoint({ method: "POST", path: "/api/inbox/{id}/claim", pages, summary: "领取或明确接管图片归类", request: "{expected_revision,take_over?}", response: "InboxItem" },

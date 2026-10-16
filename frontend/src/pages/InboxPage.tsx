@@ -90,11 +90,22 @@ export function InboxBoard({ compact = false }: { compact?: boolean }) {
 function InboxReview({ id, changed }: { id: string; changed: () => void }) {
   const { user } = useAuth();
   const [item, setItem] = useState<InboxItem | null>(null), [error, setError] = useState<string | null>(null);
+  // 读取错误（轮询/重试读取失败）与操作错误（确认/领取/重试等 mutate、手动
+  // 查找失败）分开存放：读取成功只清自己的错误，轮询成功不得抹掉 409 等
+  // 操作冲突提示；渲染时与 item.error_message 互不遮挡。
+  const [pollError, setPollError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null), [busy, setBusy] = useState(false);
   const [query, setQuery] = useState(""), [target, setTarget] = useState<MatchedPn | null>(null), [newPn, setNewPn] = useState<string | null>(null);
   const [defect, setDefect] = useState(false), [intent, setIntent] = useState<InboxConfirm | null>(null);
   const alive = useRef(true), request = useRef<AbortController | null>(null), reads = useRef<AbortController | null>(null), lookup = useRef<AbortController | null>(null);
   const reading = useRef(false), lookupRevision = useRef(0);
+  // 识别进行中缩短轮询间隔，完成后回到常规间隔；失败与归档状态不再高频读取。
+  const recognizing = !!item && item.processing_stage === "recognize" && ["queued", "running"].includes(item.task_status || "");
+  // 识别中的 1s 轮询不能被默认 15s 超时拖成假挂在途：识别中的读取超时收紧到
+  // 9s，超时按读取失败走退避；非识别读取保持默认超时。用 ref 取最新值，避免
+  // 把识别态放进 load 依赖导致挂载重读 effect 在识别切换时多发一次读取。
+  const recognizingRef = useRef(false);
+  recognizingRef.current = recognizing;
   // supersede=false 是轮询 tick：上一次读取仍在途时直接让路，绝不 abort 在途
   // 请求（慢网络下 1s 轮询若每次抢断，永远拿不到结果）。显式刷新——挂载首读、
   // 确认/重试等变更后的 reload、错误态“重试”按钮——默认 supersede=true，保持
@@ -102,14 +113,12 @@ function InboxReview({ id, changed }: { id: string; changed: () => void }) {
   const load = useCallback(async (supersede = true) => {
     if (reading.current && !supersede) return undefined;
     const controller = new AbortController(); reads.current?.abort(); reads.current = controller; reading.current = true;
-    try { const value = await getInbox(id, controller.signal); if (alive.current && !controller.signal.aborted) { setItem(value); return true; } return undefined; }
-    catch (reason) { if (alive.current && !controller.signal.aborted) { setError(errorText(reason)); return false; } return undefined; }
+    try { const value = await getInbox(id, controller.signal, recognizingRef.current ? 9_000 : undefined); if (alive.current && !controller.signal.aborted) { setItem(value); setPollError(null); return true; } return undefined; }
+    catch (reason) { if (alive.current && !controller.signal.aborted) { setPollError(errorText(reason)); return false; } return undefined; }
     finally { if (reads.current === controller) { reads.current = null; reading.current = false; } }
   }, [id]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; request.current?.abort(); reads.current?.abort(); lookup.current?.abort(); }; }, []);
   useEffect(() => { void load(); }, [load]);
-  // 识别进行中缩短轮询间隔，完成后回到常规间隔；失败与归档状态不再高频读取。
-  const recognizing = !!item && item.processing_stage === "recognize" && ["queued", "running"].includes(item.task_status || "");
   const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
   useEffect(() => {
     const onChange = () => setVisible(document.visibilityState !== "hidden");
@@ -117,8 +126,8 @@ function InboxReview({ id, changed }: { id: string; changed: () => void }) {
     return () => document.removeEventListener("visibilitychange", onChange);
   }, []);
   // 轮询调度（setTimeout 链）：页面隐藏暂停；回到可见或识别状态切换时立即读
-  // 一次再恢复；读取出错指数退避 1s→2s→4s 封顶、成功后复位；tick 只用
-  // load(false) 让路在途读取。
+  // 一次再恢复；识别中读取出错指数退避 1s→2s→4s 封顶、成功后复位，非识别
+  // 状态（含出错时）固定 4s；tick 只用 load(false) 让路在途读取。
   useEffect(() => {
     if (!visible) return;
     let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined, failures = 0;
@@ -162,7 +171,7 @@ function InboxReview({ id, changed }: { id: string; changed: () => void }) {
       catch (reason) { if (alive.current && reason instanceof ApiError && reason.status >= 400 && reason.status < 500) { setIntent(null); setTarget(null); setNewPn(null); } throw reason; }
     }, "归档任务已提交，离开页面也会继续。最终结果请看服务端状态。");
   }
-  if (!item) return error ? <Alert type="error" message={error} action={<Button onClick={() => void load()}>重试</Button>} /> : <Spin />;
+  if (!item) return pollError ? <Alert type="error" message={pollError} action={<Button onClick={() => void load()}>重试</Button>} /> : <Spin />;
   const candidates = item.candidates || [], known = [...new Map(candidates.filter((candidate) => candidate.pn).map((candidate) => [candidate.pn!.id, candidate])).values()].slice(0, 5), fresh = candidates.filter((candidate) => !candidate.pn);
   const claimed = item.claimed_by && (!item.claim_expires_at || new Date(item.claim_expires_at).getTime() > Date.now());
   const other = claimed && item.claimed_by!.id !== user?.id;
@@ -171,7 +180,7 @@ function InboxReview({ id, changed }: { id: string; changed: () => void }) {
     {item.thumb_url && <img className="inbox-review-photo" src={item.thumb_url} alt={`待归类 ${item.filename}`} referrerPolicy="no-referrer" />}
     {item.url && <a href={item.url} target="_blank" rel="noreferrer">查看原图</a>}
     <p>上传人：{item.uploaded_by.username}{item.classified_by && ` · 归类人：${item.classified_by.username}`}</p>
-    {(error || item.error_message) && <Alert type="error" message={error || item.error_message} />}{notice && <Alert type="info" message={notice} />}
+    {pollError && <Alert type="error" message={`读取照片状态失败：${pollError}`} action={<Button onClick={() => void load()}>重试读取</Button>} />}{(error || item.error_message) && <Alert type="error" message={error || item.error_message} />}{notice && <Alert type="info" message={notice} />}
     {item.status === "receiving" && <Alert type="info" message="后台正在校验并保存图片；当前还不能宣称共享已保存。可离开页面稍后查看。" />}
     {item.status === "assigning" && <Alert type="info" message="目标已固定，后台归档中，请勿重新创建或改挂。" />}
     {item.status === "assigned" && item.pn_id && <Space><Link to={`/pn/${item.pn_id}`}>查看商品图库</Link><Link to="/catalog-tasks">交接资料待办</Link></Space>}
