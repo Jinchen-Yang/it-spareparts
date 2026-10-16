@@ -276,6 +276,38 @@ describe("抽屉轮询调度（fake timers）", () => {
     expect(screen.queryByText(/读取照片状态失败/)).toBeNull();
   }, 10_000);
 
+  it("mutate 409 与 item.error_message 各自独立成条，同时可见互不遮挡", async () => {
+    item = { ...base, error_message: "后台处理失败：缩略图未生成" };
+    api((path) => { if (path.endsWith("/claim")) { item = { ...item, revision: 4 }; return json({ detail: "同事已修改，请重新核对" }, 409); } return undefined; });
+    mount();
+    await flush(0);
+    fireEvent.click(getButton("领取归类"));
+    await flush(0);
+    // 操作错误（409）与 item.error_message 在抽屉里是两条独立错误提示，同时可见。
+    const review = () => document.querySelector(".inbox-review")!;
+    const errorAlerts = () => [...review().querySelectorAll(".ant-alert-error")];
+    expect(review().textContent).toContain("状态已被其他操作更新");
+    expect(errorAlerts().filter((node) => node.textContent?.includes("后台处理失败：缩略图未生成"))).toHaveLength(1);
+    expect(errorAlerts().filter((node) => node.textContent?.includes("状态已被其他操作更新"))).toHaveLength(1);
+    await flush(4000);
+    // 轮询成功不清任何一条。
+    expect(review().textContent).toContain("状态已被其他操作更新");
+    expect(review().textContent).toContain("后台处理失败：缩略图未生成");
+  }, 10_000);
+
+  it("操作错误与 item.error_message 同文时去重为一条", async () => {
+    item = { ...base, error_message: "后台处理失败：缩略图未生成" };
+    api((path) => { if (path.endsWith("/claim")) { item = { ...item, revision: 4 }; return json({ detail: "后台处理失败：缩略图未生成" }, 503); } return undefined; });
+    mount();
+    await flush(0);
+    fireEvent.click(getButton("领取归类"));
+    await flush(0);
+    // 非 409 的操作错误取 detail 原文，恰与 item.error_message 同文时抽屉内只渲染一条。
+    const review = () => document.querySelector(".inbox-review")!;
+    const errorAlerts = () => [...review().querySelectorAll(".ant-alert-error")];
+    expect(errorAlerts().filter((node) => node.textContent?.includes("后台处理失败：缩略图未生成"))).toHaveLength(1);
+  }, 10_000);
+
   it("识别中读取 9s 超时按读取失败退避，非识别读取保持默认 15s 超时", async () => {
     item = recognizingItem();
     let reads = 0;

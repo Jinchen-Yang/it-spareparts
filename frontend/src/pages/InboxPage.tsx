@@ -180,7 +180,7 @@ function InboxReview({ id, changed }: { id: string; changed: () => void }) {
     {item.thumb_url && <img className="inbox-review-photo" src={item.thumb_url} alt={`待归类 ${item.filename}`} referrerPolicy="no-referrer" />}
     {item.url && <a href={item.url} target="_blank" rel="noreferrer">查看原图</a>}
     <p>上传人：{item.uploaded_by.username}{item.classified_by && ` · 归类人：${item.classified_by.username}`}</p>
-    {pollError && <Alert type="error" message={`读取照片状态失败：${pollError}`} action={<Button onClick={() => void load()}>重试读取</Button>} />}{(error || item.error_message) && <Alert type="error" message={error || item.error_message} />}{notice && <Alert type="info" message={notice} />}
+    {pollError && <Alert type="error" message={`读取照片状态失败：${pollError}`} action={<Button onClick={() => void load()}>重试读取</Button>} />}{error && <Alert type="error" message={error} />}{item.error_message && item.error_message !== error && <Alert type="error" message={item.error_message} />}{notice && <Alert type="info" message={notice} />}
     {item.status === "receiving" && <Alert type="info" message="后台正在校验并保存图片；当前还不能宣称共享已保存。可离开页面稍后查看。" />}
     {item.status === "assigning" && <Alert type="info" message="目标已固定，后台归档中，请勿重新创建或改挂。" />}
     {item.status === "assigned" && item.pn_id && <Space><Link to={`/pn/${item.pn_id}`}>查看商品图库</Link><Link to="/catalog-tasks">交接资料待办</Link></Space>}
