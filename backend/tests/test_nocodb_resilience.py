@@ -181,6 +181,13 @@ def test_downgrade_rejects_active_writer_and_keeps_its_dirty_event(postgres_data
     from alembic.config import Config
     from conftest import ALEMBIC_CONFIG
 
+    # 0022 仅增删 users 列、无业务守卫；先显式回到 0021，让降级第一步就是 0021 的
+    # NOWAIT 守卫，而不是先 ALTER users 等业务事务外键的 FOR KEY SHARE 到 statement_timeout。
+    with postgres_database.engine.connect() as connection:
+        config = Config(str(ALEMBIC_CONFIG))
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0021_nocodb_incremental")
+        connection.commit()
     with postgres_database.sessions() as business:
         business.add(
             PN(
