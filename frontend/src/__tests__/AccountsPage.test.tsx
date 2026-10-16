@@ -500,6 +500,116 @@ describe("账号管理", () => {
     expect(fetchMock.mock.calls.some(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH")).toBe(false);
   }, 30_000);
 
+  it("先打开采购价授权再停用账号保存，请求体不含 can_view_purchase:true", async () => {
+    const deactivated = { ...staffMember, active: false, can_view_purchase: false };
+    let list = [administrator, staffMember];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") {
+        list = [administrator, deactivated];
+        return jsonResponse(deactivated);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    // 开关先打开、账号再停用：开关被禁用但表单值仍为 true，组装请求体时必须滤掉授权 true，
+    // 否则 {active:false, can_view_purchase:true} 会被后端 422 拒绝。
+    fireEvent.click(within(dialog).getByRole("switch", { name: "查看采购价" }));
+    fireEvent.click(within(dialog).getByRole("switch", { name: "账号状态" }));
+    expect((within(dialog).getByRole("switch", { name: "查看采购价" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    const body = JSON.parse(String(patchRequest?.[1]?.body));
+    expect(body).toEqual({ active: false });
+    expect(body.can_view_purchase).not.toBe(true);
+  }, 30_000);
+
+  it("已授权员工撤销授权并停用，请求体保留显式撤销的 can_view_purchase:false", async () => {
+    const granted = { ...staffMember, can_view_purchase: true };
+    const deactivated = { ...granted, active: false, can_view_purchase: false };
+    let list = [administrator, granted];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") {
+        list = [administrator, deactivated];
+        return jsonResponse(deactivated);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    // 显式撤销（false 且不同于初始值）必须照常发送，不能被停用过滤一并吞掉。
+    fireEvent.click(within(dialog).getByRole("switch", { name: "查看采购价" }));
+    fireEvent.click(within(dialog).getByRole("switch", { name: "账号状态" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    expect(JSON.parse(String(patchRequest?.[1]?.body))).toEqual({ active: false, can_view_purchase: false });
+  }, 30_000);
+
+  it("先打开采购价授权再停用又恢复启用，授权随保存正常提交", async () => {
+    const regranted = { ...staffMember, can_view_purchase: true };
+    let list = [administrator, staffMember];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") {
+        list = [administrator, regranted];
+        return jsonResponse(regranted);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    // 启用开关停用后又改回初始值：该字段不发送，授权 true 也不该被停用过滤误伤。
+    fireEvent.click(within(dialog).getByRole("switch", { name: "查看采购价" }));
+    fireEvent.click(within(dialog).getByRole("switch", { name: "账号状态" }));
+    fireEvent.click(within(dialog).getByRole("switch", { name: "账号状态" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    expect(JSON.parse(String(patchRequest?.[1]?.body))).toEqual({ can_view_purchase: true });
+  }, 30_000);
+
+  it("停用账号临时启用并打开授权后改回停用，不发送仅含授权 true 的请求", async () => {
+    const inactive = { ...staffMember, active: false };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage([administrator, inactive]);
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    // 启用→授权→改回停用：active 折腾回初始值不进请求体，后端按最终停用状态判定，
+    // 仅剩 can_view_purchase:true 的请求必 422；最终无有效改动时不发 PATCH。
+    fireEvent.click(within(dialog).getByRole("switch", { name: "账号状态" }));
+    await waitFor(() => expect((within(dialog).getByRole("switch", { name: "查看采购价" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(within(dialog).getByRole("switch", { name: "查看采购价" }));
+    fireEvent.click(within(dialog).getByRole("switch", { name: "账号状态" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(fetchMock.mock.calls.some(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH")).toBe(false);
+  }, 30_000);
+
   it("账号列表遇到 401 后清除已显示的账号内容，请求禁止缓存", async () => {
     let expired = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

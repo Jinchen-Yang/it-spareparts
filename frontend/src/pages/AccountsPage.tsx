@@ -147,11 +147,15 @@ function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
       if (!isCurrentUser && form.isFieldTouched("role") && values.role !== user.role) body.role = values.role;
       if (!isCurrentUser && form.isFieldTouched("active") && values.active !== user.active) body.active = values.active;
       const role = isCurrentUser ? user.role : values.role;
+      const finalActive = isCurrentUser ? user.active : values.active;
       // 授权开关同样仅在 touched 且值不同于初始时发送；目标角色为管理员时不发送，
-      // 由后端清除残留标志并写提升撤销审计。
+      // 由后端清除残留标志并写提升撤销审计。最终状态为停用（finalActive === false，包括启用开关
+      // 折腾一圈改回初始值、active 不进请求体的情况）时不得携带授权 true（停用状态不可授予，
+      // 后端按最终生效状态判定必 422）；显式撤销（false 且不同于初始值）仍照常发送。
       const purchaseChanged = role !== "admin"
         && form.isFieldTouched("can_view_purchase")
-        && values.can_view_purchase !== user.can_view_purchase;
+        && values.can_view_purchase !== user.can_view_purchase
+        && !(finalActive === false && values.can_view_purchase);
       if (purchaseChanged) body.can_view_purchase = values.can_view_purchase;
       if (Object.keys(body).length === 0) {
         // 什么都没改：不发 PATCH，直接按已保存回调关闭弹窗，避免发送未改动字段。
