@@ -250,12 +250,18 @@ def _recognize(sessions, claim, cloud, storage, vision):
                 item_category=item_category,
                 category_confidence=category_confidence,
             )
-            # 新结构带识别品类；旧结构（纯列表）由读取端兼容，写入一律用新结构。
-            row.candidates = {
-                "items": [item.model_dump(mode="json") for item in matched],
-                "item_category": item_category,
-                "category_confidence": category_confidence,
-            }
+            # 回退兼容：candidates 必须保持 JSON 数组——旧版按
+            # list[RecognizedCandidate] 读取，外层 dict 会让收件箱列表校验
+            # 失败。识别品类挂在每个候选元素上（所有元素一致），旧模型会忽略
+            # 额外字段；无候选时品类无处可存，读取端按无品类处理。
+            row.candidates = [
+                {
+                    **item.model_dump(mode="json"),
+                    "item_category": item_category,
+                    "category_confidence": category_confidence,
+                }
+                for item in matched
+            ]
             row.recognition_status = "done"
             row.recognition_error = None
         _finish(session, row, job)

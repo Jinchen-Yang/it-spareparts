@@ -65,19 +65,40 @@ def enqueue(session, row, kind, *, retry=False):
 
 
 def _candidates_payload(row):
-    """兼容两代存储结构：旧纯列表没有识别品类，新结构带 item_category 等键。"""
+    """把历代存储结构统一解析成（候选列表，识别品类，置信度）。
+
+    当前写入是纯列表，识别品类挂在每个候选元素上（所有元素一致，取首个
+    有效值）；更早的纯列表没有品类字段；本分支未发布的中间版本曾写
+    {"items": …} 外层 dict，读取继续兼容。候选元素含额外字段对旧版
+    list[RecognizedCandidate] 校验是安全的（忽略额外字段）。
+    """
     stored = row.candidates
     if isinstance(stored, dict):
         items = stored.get("items")
         category = stored.get("item_category")
         confidence = stored.get("category_confidence")
-        return (
-            items if isinstance(items, list) else [],
-            category if isinstance(category, str) and category else None,
-            # bool 是 int 子类：JSONB 里的 true 不能当置信度 1.0 展示。
-            confidence if type(confidence) in (int, float) else None,
-        )
-    return (stored if isinstance(stored, list) else [], None, None)
+    elif isinstance(stored, list):
+        items = stored
+        category = confidence = None
+        for element in stored:
+            if not isinstance(element, dict):
+                continue
+            if category is None:
+                value = element.get("item_category")
+                if isinstance(value, str) and value:
+                    category = value
+            if confidence is None:
+                value = element.get("category_confidence")
+                # bool 是 int 子类：JSONB 里的 true 不能当置信度 1.0 展示。
+                if type(value) in (int, float):
+                    confidence = value
+    else:
+        return [], None, None
+    return (
+        items if isinstance(items, list) else [],
+        category if isinstance(category, str) and category else None,
+        confidence if type(confidence) in (int, float) else None,
+    )
 
 
 def serialize(session, row, storage):

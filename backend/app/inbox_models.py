@@ -53,7 +53,8 @@ class ImageInbox(Base):
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recognition_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     recognition_status: Mapped[str] = mapped_column(String(16), default="pending")
-    # 旧数据为候选纯列表；识别品类上线后写入 {"items": [...], "item_category": …}。
+    # 必须保持 JSON 数组以兼容旧版 list[RecognizedCandidate] 读取；识别品类
+    # 与置信度挂在每个候选元素上（旧模型忽略额外字段），无候选时不保存品类。
     candidates: Mapped[list | dict] = mapped_column(JSONB, default=list)
     recognition_error: Mapped[str | None] = mapped_column(Text)
     claimed_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))

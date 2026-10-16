@@ -286,6 +286,91 @@ def test_recognition_result_carries_item_category_for_new_rows(
     assert current["candidates"][0]["raw_pn"] == "LABEL-123"
 
 
+def test_recognition_persists_candidate_list_rollback_compatible(
+    login_client, postgres_database, storage, cloud
+):
+    """回退到 2048fe9 时旧版按 list[RecognizedCandidate] 校验候选：写入必须
+    保持 JSON 数组，品类等额外字段可被旧模型忽略，否则收件箱列表/抽屉 500。
+    exact 候选的嵌套 pn 也要过旧 MatchedPn 形状（五字段全必填）。"""
+    client = login_client()
+    product(client, category_major="硬盘")
+    row, _, _ = receive(client, postgres_database, storage, recognize=True)
+
+    class CategorizedVision(Vision):
+        async def recognize_pn(self, data, content_type, *, categories=()):
+            return VisionResult(
+                [VisionCandidate("EXISTING", 0.95), VisionCandidate("LABEL-123", 0.9)],
+                item_category="硬盘",
+                category_confidence=0.8,
+            )
+
+    from app.inbox_worker import recover_one
+
+    vision = CategorizedVision()
+    for _ in range(3):
+        assert recover_one(postgres_database.sessions, cloud, storage, vision=vision)
+    with postgres_database.sessions() as session:
+        stored = session.get(ImageInbox, UUID(row["id"])).candidates
+    # worker 写入的是 list；品类挂在每个候选元素上（所有元素一致）。
+    assert isinstance(stored, list) and len(stored) == 2
+    assert all(element["item_category"] == "硬盘" for element in stored)
+    assert all(element["category_confidence"] == 0.8 for element in stored)
+    # 只含 2048fe9 旧字段的本地模型（不 import 现版，防止形状随后续改动漂移）：
+    # 钉住回退后新写入数据仍可被旧 schema 解析，含嵌套 pn 的 exact 形状。
+    from typing import Literal
+
+    from pydantic import BaseModel
+
+    class RollbackPn(BaseModel):
+        id: UUID
+        pn_display: str
+        pn_norm: str
+        brand: str
+        category_major: str
+
+    class RollbackCandidate(BaseModel):
+        raw_pn: str
+        pn_norm: str
+        confidence: float
+        pn: RollbackPn | None = None
+        match_type: Literal["exact", "similar", "new"] = "new"
+
+    class RollbackItem(BaseModel):
+        candidates: list[RollbackCandidate]
+
+    parsed = RollbackItem.model_validate({"candidates": stored})
+    by_norm = {candidate.pn_norm: candidate for candidate in parsed.candidates}
+    assert by_norm["EXISTING"].match_type == "exact"
+    assert by_norm["EXISTING"].pn is not None
+    assert by_norm["EXISTING"].pn.pn_norm == "EXISTING"
+    assert isinstance(by_norm["EXISTING"].pn.brand, str)
+    assert by_norm["LABEL-123"].match_type == "new"
+    assert by_norm["LABEL-123"].pn is None
+
+
+def test_recognition_without_candidates_drops_item_category(
+    login_client, postgres_database, storage, cloud
+):
+    """无候选时品类无处可存（元素承载品类的取舍）：前端此时不显示「识别物品」。"""
+    client = login_client()
+    row, _, _ = receive(client, postgres_database, storage, recognize=True)
+
+    class EmptyVision(Vision):
+        async def recognize_pn(self, data, content_type, *, categories=()):
+            return VisionResult([], item_category="硬盘", category_confidence=0.9)
+
+    from app.inbox_worker import recover_one
+
+    vision = EmptyVision()
+    for _ in range(3):
+        assert recover_one(postgres_database.sessions, cloud, storage, vision=vision)
+    with postgres_database.sessions() as session:
+        assert session.get(ImageInbox, UUID(row["id"])).candidates == []
+    current = item(client, row["id"])
+    assert current["recognition_item_category"] is None
+    assert current["recognition_category_confidence"] is None
+
+
 def test_legacy_list_candidates_still_serialize_without_category(
     login_client, postgres_database, storage, cloud
 ):
