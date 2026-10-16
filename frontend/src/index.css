@@ -114,9 +114,10 @@ a { text-decoration: none; }
 .auth-loading { min-height: 60vh; }
 .form-alert { margin-bottom: 16px; }
 .filter-card { margin: 20px 0; }
-.product-filters { display: grid; grid-template-columns: minmax(180px, 1.5fr) minmax(110px, 1fr) minmax(130px, 1fr) auto auto; gap: 14px; align-items: end; }
+.product-filters { display: grid; grid-template-columns: minmax(180px, 1.5fr) minmax(110px, 1fr) minmax(130px, 1fr) auto auto auto; gap: 14px; align-items: end; }
 .product-filters .ant-form-item { margin-bottom: 0; }
 .filter-checkbox { padding-bottom: 5px; }
+.filter-stock-scope { padding-bottom: 2px; white-space: nowrap; }
 .product-results { min-width: 0; }
 .list-summary { margin-bottom: 12px; }
 .product-list { background: var(--c-surface); border: 1px solid var(--c-border); border-radius: 8px; overflow: hidden; }

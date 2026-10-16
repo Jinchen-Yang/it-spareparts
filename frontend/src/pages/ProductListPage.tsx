@@ -21,6 +21,7 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const grade = params.get("grade") === "bad" ? "bad" : "good";
+  const stock = params.get("stock") === "all" ? "all" as const : "in_stock" as const;
   const productPath = mobile ? "/m/pn" : "/pn";
   const [form] = Form.useForm<Filters>();
   const [createForm] = Form.useForm<{ pn_display: string }>();
@@ -31,10 +32,11 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
       category: params.get("category") || undefined,
       fill_status: status && Object.keys(fillStatusLabels).includes(status) ? status as FillStatus : undefined,
       missing_image: params.get("missing_image") === "true" ? true : undefined,
+      stock,
       page: Math.max(1, Number.parseInt(params.get("page") || "1", 10) || 1),
       page_size: 20,
     };
-  }, [params]);
+  }, [params, stock]);
   const cache = usePageCache();
   const listing = useQuery({ queryKey: ["products", query], queryFn: ({ signal }) => listPn(query, signal), refetchOnMount: "always", refetchInterval: 15_000 }, cache);
   const data = listing.data, loading = listing.isPending;
@@ -97,6 +99,7 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
     if (values.category?.trim()) next.set("category", values.category.trim());
     if (values.fill_status) next.set("fill_status", values.fill_status);
     if (values.missing_image) next.set("missing_image", "true");
+    if (stock === "all") next.set("stock", "all");
     setParams(next);
   }
 
@@ -132,6 +135,7 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
           <Form.Item name="category" label="品类"><Input allowClear placeholder="输入大类名称" /></Form.Item>
           <Form.Item name="fill_status" label="补全状态"><Select allowClear placeholder="全部状态" options={Object.entries(fillStatusLabels).map(([value, label]) => ({ value, label }))} /></Form.Item>
           <Form.Item name="missing_image" valuePropName="checked" className="filter-checkbox"><Checkbox>仅看缺图</Checkbox></Form.Item>
+          <Form.Item label="库存范围" className="filter-stock-scope"><Radio.Group value={stock} onChange={(event) => { const next = new URLSearchParams(params); next.delete("page"); if (event.target.value === "all") next.set("stock", "all"); else next.delete("stock"); setParams(next); }}><Radio.Button value="in_stock">有库存</Radio.Button><Radio.Button value="all">全部</Radio.Button></Radio.Group></Form.Item>
           <Form.Item className="filter-actions"><Space><Button htmlType="submit" type="primary" icon={<SearchOutlined aria-hidden="true" />}>查询</Button><Button onClick={() => { form.resetFields(); setParams(mobile ? { grade } : {}); }}>重置</Button></Space></Form.Item>
         </Form>
       </Card>
@@ -143,9 +147,11 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
         {loading && <div className="loading-panel" role="status"><Spin /><span>正在加载商品…</span></div>}
         {!loading && data && (
           <>
-            <div className="list-summary"><Typography.Text type="secondary">共 {data.total} 个 PN · 包含零库存商品</Typography.Text></div>
+            <div className="list-summary"><Typography.Text type="secondary">{stock === "all" ? <>共 {data.total} 个 PN · 含零库存</> : <>共 {data.total} 个有库存 PN</>}</Typography.Text></div>
             {data.items.length === 0 ? (
-              <Card><Empty description={query.q || query.category || query.fill_status || query.missing_image ? "没有符合筛选条件的商品" : "暂无 PN，点击「新建 PN」开始建档"} /></Card>
+              <Card><Empty description={query.q || query.category || query.fill_status || query.missing_image
+                ? (stock === "in_stock" ? "没有符合筛选条件的商品；当前仅看有库存，可切换「全部」查找零库存商品" : "没有符合筛选条件的商品")
+                : stock === "all" ? "暂无 PN，点击「新建 PN」开始建档" : "暂无有库存 PN，可切换「全部」查看零库存商品"} /></Card>
             ) : (
               <div className="product-list" aria-label="商品列表结果">
                 {!mobile && <div className="product-list-columns" aria-hidden="true"><span>商品 PN / 描述</span><span>品类</span><span>补全状态</span><span>好件库存</span><span>坏件库存</span></div>}
