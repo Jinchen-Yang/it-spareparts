@@ -24,7 +24,7 @@ function userPage(items: User[]) {
   return jsonResponse({ items, total: items.length, page: 1, page_size: 20 });
 }
 
-function renderAccounts(props: { onCurrentUserPasswordReset?: () => void } = {}) {
+function renderAccounts(props: { onCurrentUserPasswordReset?: () => void; onCurrentUserChanged?: (user: User) => void } = {}) {
   return render(
     <ConfigProvider locale={zhCN} theme={{ token: { motion: false } }}>
       <AccountsPage currentUser={administrator} {...props} />
@@ -247,6 +247,37 @@ describe("账号管理", () => {
     expect(body).toEqual({ display_name: "改名员工" });
     expect(body).not.toHaveProperty("role");
     expect(body).not.toHaveProperty("active");
+    expect(body).not.toHaveProperty("can_view_purchase");
+  }, 30_000);
+
+  it("列表 active=true 只改显示名", async () => {
+    const activeStaff: User = { ...staffMember, active: true };
+    const renamed = { ...activeStaff, display_name: "只改显示名" };
+    let list = [administrator, activeStaff];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") {
+        list = [administrator, renamed];
+        return jsonResponse(renamed);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(activeStaff.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${activeStaff.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    expect((within(dialog).getByRole("switch", { name: "账号状态" }) as HTMLButtonElement).getAttribute("aria-checked")).toBe("true");
+    fireEvent.change(within(dialog).getByLabelText("显示名"), { target: { value: "只改显示名" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    const body = JSON.parse(String(patchRequest?.[1]?.body));
+    expect(body).toEqual({ display_name: "只改显示名" });
+    expect(body).not.toHaveProperty("active");
+    expect(body).not.toHaveProperty("role");
     expect(body).not.toHaveProperty("can_view_purchase");
   }, 30_000);
 
@@ -498,6 +529,43 @@ describe("账号管理", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(fetchMock.mock.calls.some(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH")).toBe(false);
+  }, 30_000);
+
+  it("打开编辑弹窗不改任何东西点保存，不发 PATCH、不出现账号已更新并关闭弹窗", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage([administrator, staffMember]);
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    await screen.findByRole("dialog", { name: "编辑账号" });
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+    expect(screen.queryByText("账号已更新")).toBeNull();
+    expect(await screen.findByText("未修改")).toBeTruthy();
+  }, 30_000);
+
+  it("编辑自己不改任何东西点保存，不调用 onCurrentUserChanged", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage([administrator]);
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const onCurrentUserChanged = vi.fn();
+    renderAccounts({ onCurrentUserChanged });
+    await screen.findByText(administrator.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${administrator.username}` }));
+    await screen.findByRole("dialog", { name: "编辑账号" });
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+    expect(screen.queryByText("账号已更新")).toBeNull();
+    expect(onCurrentUserChanged).not.toHaveBeenCalled();
   }, 30_000);
 
   it("先打开采购价授权再停用账号保存，请求体不含 can_view_purchase:true", async () => {

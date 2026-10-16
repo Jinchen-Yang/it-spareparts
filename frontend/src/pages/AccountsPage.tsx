@@ -115,11 +115,12 @@ function CreateUserModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
   );
 }
 
-function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
+function EditUserModal({ user, isCurrentUser, onClose, onSaved, onUnchanged }: {
   user: User;
   isCurrentUser: boolean;
   onClose: () => void;
   onSaved: (user: User) => void;
+  onUnchanged: () => void;
 }) {
   const [form] = Form.useForm<EditUserFields>();
   const [saving, setSaving] = useState(false);
@@ -158,8 +159,10 @@ function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
         && !(finalActive === false && values.can_view_purchase);
       if (purchaseChanged) body.can_view_purchase = values.can_view_purchase;
       if (Object.keys(body).length === 0) {
-        // 什么都没改：不发 PATCH，直接按已保存回调关闭弹窗，避免发送未改动字段。
-        onSaved(user);
+        // 什么都没改：不发 PATCH，也不走已保存回调。已保存回调会提示「账号已更新」，
+        // 编辑自己时还会用列表里的旧数据触发 onCurrentUserChanged，覆盖当前登录状态。
+        onUnchanged();
+        onClose();
         return;
       }
       const updated = await updateUser(user.id, body);
@@ -365,7 +368,7 @@ export default function AccountsPage({ currentUser, onCurrentUserChanged, onCurr
         }}
       />
       {dialog?.type === "create" && <CreateUserModal onClose={() => setDialog(null)} onSaved={(user) => saved(user, true)} />}
-      {dialog?.type === "edit" && <EditUserModal user={dialog.user} isCurrentUser={dialog.user.id === currentUser.id} onClose={() => setDialog(null)} onSaved={(user) => saved(user, false)} />}
+      {dialog?.type === "edit" && <EditUserModal user={dialog.user} isCurrentUser={dialog.user.id === currentUser.id} onClose={() => setDialog(null)} onUnchanged={() => { void notice.info("未修改"); }} onSaved={(user) => saved(user, false)} />}
       {dialog?.type === "password" && <ResetPasswordModal
         user={dialog.user}
         isCurrentUser={dialog.user.id === currentUser.id}
