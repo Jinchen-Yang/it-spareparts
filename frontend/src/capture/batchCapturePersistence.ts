@@ -7,6 +7,8 @@ export interface SavedCaptureGroup {
   id: string; order: number; name: string; file: File | null; prepared: File | null;
   ticket: CaptureTicket | null; candidates: PnCandidate[]; selected: Pn | null;
   newPn: string | null; fixed: boolean; completed: boolean; reviewed: boolean;
+  /** 识别物品的规范大类与置信度；旧记录或模型未给出时缺失。 */
+  itemCategory?: string | null; categoryConfidence?: number | null;
 }
 export interface CapturePersistence {
   load(): Promise<SavedCaptureGroup[]>;

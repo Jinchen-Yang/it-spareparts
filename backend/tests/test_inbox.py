@@ -20,7 +20,7 @@ from app.services.vision import VisionCandidate, VisionResult
 
 
 class Vision:
-    async def recognize_pn(self, *args):
+    async def recognize_pn(self, *args, **kwargs):
         return VisionResult([VisionCandidate("LABEL-123", 0.9)])
 
 
@@ -77,8 +77,8 @@ def item(client, identity):
     return client.get("/api/inbox/" + str(identity)).json()
 
 
-def product(client, name="EXISTING"):
-    response = client.post("/api/pn", json={"pn_display": name})
+def product(client, name="EXISTING", **fields):
+    response = client.post("/api/pn", json={"pn_display": name, **fields})
     assert response.status_code == 201, response.text
     return response.json()["id"]
 
@@ -255,6 +255,235 @@ def test_recognition_runs_in_background_and_soft_delete_retains_original(
     with postgres_database.sessions() as session:
         record = session.get(ImageInbox, UUID(row["id"]))
         assert storage.objects[record.durable_key] == data
+
+
+def test_recognition_timing_log_has_phase_ms_and_counts_only(
+    login_client, postgres_database, storage, cloud, caplog
+):
+    """分阶段耗时日志只含毫秒与计数：不泄露 URL、存储键或暂存路径片段。"""
+    import logging
+
+    client = login_client()
+    row, _, _ = receive(client, postgres_database, storage, recognize=True)
+    with caplog.at_level(logging.INFO, logger="app.inbox_worker"):
+        for _ in range(3):
+            assert work(postgres_database, cloud, storage)
+    timings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.inbox_worker" and "inbox.recognize.timing" in record.getMessage()
+    ]
+    assert len(timings) == 1
+    message = timings[0]
+    for field in (
+        "cloud_ms=",
+        "model_ms=",
+        "match_ms=",
+        "persist_ms=",
+        "candidates=",
+        "categories=",
+    ):
+        assert field in message
+    for forbidden in ("http", "fake-storage", "img/", "staging"):
+        assert forbidden not in message
+
+
+def test_recognition_match_ms_excludes_audit_and_commit(
+    login_client, postgres_database, storage, cloud, monkeypatch, caplog
+):
+    """钉住口径：match_ms 只计匹配调用本身，audit 与事务提交时间计入 persist_ms。"""
+    import logging
+    import time
+
+    from app.services import inbox, recognition_matches
+
+    original_match = recognition_matches.match_recognized_candidates
+
+    def passthrough_match(*args, **kwargs):
+        return original_match(*args, **kwargs)
+
+    original_audit = inbox.audit
+
+    def slow_audit(*args, **kwargs):
+        time.sleep(0.2)
+        return original_audit(*args, **kwargs)
+
+    # worker 在 _recognize 内按模块属性调用两者，模块级 monkeypatch 可拦到。
+    monkeypatch.setattr(recognition_matches, "match_recognized_candidates", passthrough_match)
+    monkeypatch.setattr(inbox, "audit", slow_audit)
+
+    client = login_client()
+    receive(client, postgres_database, storage, recognize=True)
+    with caplog.at_level(logging.INFO, logger="app.inbox_worker"):
+        for _ in range(3):
+            assert work(postgres_database, cloud, storage)
+    message = next(
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.inbox_worker" and "inbox.recognize.timing" in record.getMessage()
+    )
+    fields = dict(part.split("=", 1) for part in message.split()[2:])
+    # audit 拖慢 200ms 只允许流入 persist_ms；宽裕阈值防抖动。
+    assert float(fields["match_ms"]) < 150
+    assert float(fields["persist_ms"]) >= 150
+
+
+def test_recognition_result_carries_item_category_for_new_rows(
+    login_client, postgres_database, storage, cloud
+):
+    client = login_client()
+    product(client, category_major="硬盘")
+    row, _, _ = receive(client, postgres_database, storage, recognize=True)
+
+    class CategorizedVision(Vision):
+        async def recognize_pn(self, data, content_type, *, categories=()):
+            self.seen_categories = tuple(categories)
+            return VisionResult(
+                [VisionCandidate("LABEL-123", 0.9)],
+                item_category="硬盘",
+                category_confidence=0.8,
+            )
+
+    from app.inbox_worker import recover_one
+
+    vision = CategorizedVision()
+    for _ in range(3):
+        assert recover_one(postgres_database.sessions, cloud, storage, vision=vision)
+    assert vision.seen_categories == ("硬盘",)
+    current = item(client, row["id"])
+    assert current["recognition_status"] == "done"
+    assert current["recognition_item_category"] == "硬盘"
+    assert current["recognition_category_confidence"] == 0.8
+    assert current["candidates"][0]["raw_pn"] == "LABEL-123"
+
+
+def test_recognition_persists_candidate_list_rollback_compatible(
+    login_client, postgres_database, storage, cloud
+):
+    """回退到 2048fe9 时旧版按 list[RecognizedCandidate] 校验候选：写入必须
+    保持 JSON 数组，品类等额外字段可被旧模型忽略，否则收件箱列表/抽屉 500。
+    exact 候选的嵌套 pn 也要过旧 MatchedPn 形状（五字段全必填）。"""
+    client = login_client()
+    product(client, category_major="硬盘")
+    row, _, _ = receive(client, postgres_database, storage, recognize=True)
+
+    class CategorizedVision(Vision):
+        async def recognize_pn(self, data, content_type, *, categories=()):
+            return VisionResult(
+                [VisionCandidate("EXISTING", 0.95), VisionCandidate("LABEL-123", 0.9)],
+                item_category="硬盘",
+                category_confidence=0.8,
+            )
+
+    from app.inbox_worker import recover_one
+
+    vision = CategorizedVision()
+    for _ in range(3):
+        assert recover_one(postgres_database.sessions, cloud, storage, vision=vision)
+    with postgres_database.sessions() as session:
+        stored = session.get(ImageInbox, UUID(row["id"])).candidates
+    # worker 写入的是 list；品类挂在每个候选元素上（所有元素一致）。
+    assert isinstance(stored, list) and len(stored) == 2
+    assert all(element["item_category"] == "硬盘" for element in stored)
+    assert all(element["category_confidence"] == 0.8 for element in stored)
+    # 只含 2048fe9 旧字段的本地模型（不 import 现版，防止形状随后续改动漂移）：
+    # 钉住回退后新写入数据仍可被旧 schema 解析，含嵌套 pn 的 exact 形状。
+    from typing import Literal
+
+    from pydantic import BaseModel
+
+    class RollbackPn(BaseModel):
+        id: UUID
+        pn_display: str
+        pn_norm: str
+        brand: str
+        category_major: str
+
+    class RollbackCandidate(BaseModel):
+        raw_pn: str
+        pn_norm: str
+        confidence: float
+        pn: RollbackPn | None = None
+        match_type: Literal["exact", "similar", "new"] = "new"
+
+    class RollbackItem(BaseModel):
+        candidates: list[RollbackCandidate]
+
+    parsed = RollbackItem.model_validate({"candidates": stored})
+    by_norm = {candidate.pn_norm: candidate for candidate in parsed.candidates}
+    assert by_norm["EXISTING"].match_type == "exact"
+    assert by_norm["EXISTING"].pn is not None
+    assert by_norm["EXISTING"].pn.pn_norm == "EXISTING"
+    assert isinstance(by_norm["EXISTING"].pn.brand, str)
+    assert by_norm["LABEL-123"].match_type == "new"
+    assert by_norm["LABEL-123"].pn is None
+
+
+def test_recognition_without_candidates_drops_item_category(
+    login_client, postgres_database, storage, cloud
+):
+    """无候选时品类无处可存（元素承载品类的取舍）：前端此时不显示「识别物品」。"""
+    client = login_client()
+    row, _, _ = receive(client, postgres_database, storage, recognize=True)
+
+    class EmptyVision(Vision):
+        async def recognize_pn(self, data, content_type, *, categories=()):
+            return VisionResult([], item_category="硬盘", category_confidence=0.9)
+
+    from app.inbox_worker import recover_one
+
+    vision = EmptyVision()
+    for _ in range(3):
+        assert recover_one(postgres_database.sessions, cloud, storage, vision=vision)
+    with postgres_database.sessions() as session:
+        assert session.get(ImageInbox, UUID(row["id"])).candidates == []
+    current = item(client, row["id"])
+    assert current["recognition_item_category"] is None
+    assert current["recognition_category_confidence"] is None
+
+
+def test_legacy_list_candidates_still_serialize_without_category(
+    login_client, postgres_database, storage, cloud
+):
+    client = login_client()
+    row, _, _ = receive(client, postgres_database, storage, recognize=True)
+    for _ in range(3):
+        assert work(postgres_database, cloud, storage)
+    # 旧版本写入的纯列表结构：读取端按无品类兼容，不报错不丢候选。
+    with postgres_database.sessions() as session:
+        record = session.get(ImageInbox, UUID(row["id"]))
+        record.candidates = [
+            {"raw_pn": "LABEL-123", "pn_norm": "LABEL-123", "confidence": 0.9, "match_type": "new"}
+        ]
+        session.commit()
+    current = item(client, row["id"])
+    assert current["candidates"][0]["raw_pn"] == "LABEL-123"
+    assert current["recognition_item_category"] is None
+    assert current["recognition_category_confidence"] is None
+
+
+def test_deformed_dict_candidates_serialize_defensively(
+    login_client, postgres_database, storage, cloud
+):
+    client = login_client()
+    row, _, _ = receive(client, postgres_database, storage, recognize=True)
+    for _ in range(3):
+        assert work(postgres_database, cloud, storage)
+    # 手工改库或损坏数据可能产生缺 items、items 非列表、品类字段类型错误的
+    # 半写 dict；读取端必须降级为空候选/空品类而不是 500。
+    with postgres_database.sessions() as session:
+        record = session.get(ImageInbox, UUID(row["id"]))
+        record.candidates = {
+            "item_category": "硬盘",
+            "category_confidence": True,
+            "items": "not-a-list",
+        }
+        session.commit()
+    current = item(client, row["id"])
+    assert current["candidates"] == []
+    assert current["recognition_item_category"] == "硬盘"
+    # bool 是 int 子类，不能把 JSONB true 展示成“置信度 100%”。
+    assert current["recognition_category_confidence"] is None
 
 
 def test_concurrent_claimers_do_not_duplicate_copy_or_inbox(
@@ -444,7 +673,7 @@ def test_two_slow_recognitions_do_not_block_receiving_and_fixed_target_archive(
     started = []
 
     class SlowVision:
-        async def recognize_pn(self, *args):
+        async def recognize_pn(self, *args, **kwargs):
             with entered:
                 started.append(1)
                 entered.notify_all()

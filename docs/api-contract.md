@@ -32,7 +32,7 @@
 | GET | `/api/catalog-tasks/assignees` | 读取可分派资料的员工 | — | { items: CatalogAssignee[] } | 所有员工可读，仅有效员工id和显示名。 | 资料待办 |
 | POST | `/api/pn/{id}/catalog-assignment` | 认领、分派或释放PN资料待办 | { expected_revision, assignee_id: UUID\|null } | { pn_id, assignee_id, revision } | 负责人版本不一致返回409，审计操作者和前后负责人。 | 资料待办 |
 | GET | `/api/pn/{id}/catalog-audit` | 查看逐字段人工修改记录 | — | PageResult&lt;CatalogAudit&gt; | 包含操作者、前后值与资料版本，AI原始来源记录另行保留。 | PN 详情、资料待办 |
-| POST | `/api/recognize` | 识别已临时上传的贴码照片中的 PN 候选 | { upload_id } | { candidates: [{ raw_pn, pn_norm, confidence, pn: MatchedPn \| null, match_type?: exact \| similar \| new }] } | 已有 PN 按目标 pn.id 去重，最多 5 条（精确或近似）；可能的新 PN 保留最多 10 个原始 OCR 值，不因已有候选截断。raw_pn/pn_norm 始终是触发匹配的 OCR 值，pn 对象为目标商品，多个目标可共用同一 OCR 值。前端兼容缺少 match_type 的旧响应；仅 similar 明示近似并要求核对，不推断同款。不消费票据、不自动新建或登记，需人工点选确认。识别失败可手动输入 PN，过期需重新上传。含云端图片校验，前端最长等待 240 秒，离开页面中断。 | 手机拍照建档 |
+| POST | `/api/recognize` | 识别已临时上传的贴码照片中的 PN 候选与物品品类 | { upload_id } | { item_category?, category_confidence?, candidates: [{ raw_pn, pn_norm, confidence, pn: MatchedPn \| null, match_type?: exact \| similar \| new, category_consistency?: consistent \| mismatch \| unknown }] } | 已有 PN 按目标 pn.id 去重，最多 5 条（精确或近似）；可能的新 PN 保留最多 10 个原始 OCR 值，不因已有候选截断。raw_pn/pn_norm 始终是触发匹配的 OCR 值，pn 对象为目标商品，多个目标可共用同一 OCR 值。item_category 是模型在同一次调用里判定的规范品类（列表外或不确定为 null），图片文字本身不可信。识别品类可信时，品类不符的近似匹配不再与正确候选平级出现（原 OCR 值保留为新 PN）；完全相同编号即便品类不符也保留并标 category_consistency=mismatch，可能是库里品类错了；库内品类无法归并标 unknown。前端兼容缺少这些字段的旧响应；仅 similar 明示近似并要求核对，不推断同款。不消费票据、不自动新建或登记，需人工点选确认。识别失败可手动输入 PN，过期需重新上传。含云端图片校验，前端最长等待 240 秒，离开页面中断。 | 手机拍照建档 |
 | GET | `/api/pn/{id}/bundle` | 读取当前好坏件的图片导出数量、资源限制与水印可用性 | query: grade=good\|bad | BundleOptions { pn_id, grade, gallery_revision, image_count, total_bytes, watermark_available, limits } | 数量限制只针对一次任务，不限制图库总张数。好件不含瑕疵，坏件含瑕疵；不导出候选或已删除图片。 | 手机商品 |
 | POST | `/api/pn/{id}/bundle` | 创建图片 ZIP 导出任务 | { grade, expected_revision, watermark, image_ids?: UUID[] } | 202，ImageBundle | 省略 image_ids 表示该视图全部图片；可选子集分批导出。409 需刷新图集后重新选择。水印仅作用于导出副本，默认关闭。 | 手机商品 |
 | GET | `/api/bundles/{id}` | 查询本人的图片导出进度和分包下载链接 | — | ImageBundle { id, status, grade, gallery_revision, image_count, total_bytes, archives, error, expires_at } | 完成后逐包直接打开临时 OSS 签名地址，不把 ZIP 读入前端内存；过期 410 后可重新生成。 | 手机商品 |
@@ -141,7 +141,7 @@
 - `POST /api/inbox/{id}/confirm` — 人工确认共享照片归入已有或新建 PN
 - `POST /api/inbox/{id}/retry` — 重试共享图片后台失败步骤
 - `DELETE /api/inbox/{id}` — 有审计地移除尚未归类的共享图片
-- `POST /api/recognize` — 识别已临时上传的贴码照片中的 PN 候选
+- `POST /api/recognize` — 识别已临时上传的贴码照片中的 PN 候选与物品品类
 - `GET /api/auth/me` — 恢复当前登录状态
 - `POST /api/auth/logout` — 注销当前会话
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述

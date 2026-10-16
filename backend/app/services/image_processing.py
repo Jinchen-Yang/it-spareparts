@@ -18,7 +18,9 @@ _FORMATS = {
     "WEBP": ("image/webp", "webp"),
 }
 _VISION_MAX_JPEG_BYTES = 4 * 1024 * 1024
-_VISION_ENCODING_ATTEMPTS = ((2560, 90), (2560, 80), (2560, 70), (2048, 80), (1600, 80))
+# 贴码照片的 PN 文字在 1600px 长边已足够 OCR/视觉读取；更小的图显著降低
+# 云端处理与模型下载耗时（生产实测 2560px 约 1.5-1.9s，1280px 约 0.9-1.1s）。
+_VISION_ENCODING_ATTEMPTS = ((1600, 85), (1600, 75), (1280, 80))
 
 
 class ImageValidationError(ValueError):
@@ -126,8 +128,9 @@ def prepare_vision_image(data: bytes, content_type: str) -> bytes:
         data, content_type, max_bytes=20 * 1024 * 1024, max_pixels=40_000_000
     ) as (image, _):
         with ImageOps.exif_transpose(image) as oriented:
-            # 先缩小再合成，避免为最大 4000 万像素的原图创建多份 RGBA 副本。
-            oriented.thumbnail((2560, 2560), Image.Resampling.LANCZOS)
+            # 先缩小再合成，避免为最大 4000 万像素的原图创建多份 RGBA 副本；
+            # 中间副本不超过首个编码档的长边，后续档只会更小。
+            oriented.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
             # 新画布只接收像素，不继承原图的 EXIF、GPS、ICC 或注释。
             with Image.new("RGB", oriented.size, "white") as canvas:
                 if "A" in oriented.getbands() or "transparency" in oriented.info:

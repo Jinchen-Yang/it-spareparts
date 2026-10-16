@@ -13,6 +13,8 @@ export interface InboxItem {
   classified_by?: InboxActor | null; pn_id?: string | null; image_id?: string | null;
   url?: string | null; thumb_url?: string | null; width?: number | null; height?: number | null; bytes: number;
   candidates: PnCandidate[]; recognition_requested?: boolean; recognition_status: "pending" | "done" | "failed"; recognition_error?: string | null;
+  /** 识别物品的规范大类与置信度；旧数据或模型未给出时为 null。 */
+  recognition_item_category?: string | null; recognition_category_confidence?: number | null;
 }
 export interface InboxPageResult { items: InboxItem[]; total: number; page: number; page_size: number }
 export interface InboxQuery { status?: "unassigned" | "all" | InboxStatus; mine?: boolean; page?: number; page_size?: number; group_id?: string }

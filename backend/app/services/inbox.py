@@ -64,6 +64,43 @@ def enqueue(session, row, kind, *, retry=False):
     return job
 
 
+def _candidates_payload(row):
+    """把历代存储结构统一解析成（候选列表，识别品类，置信度）。
+
+    当前写入是纯列表，识别品类挂在每个候选元素上（所有元素一致，取首个
+    有效值）；更早的纯列表没有品类字段；本分支未发布的中间版本曾写
+    {"items": …} 外层 dict，读取继续兼容。候选元素含额外字段对旧版
+    list[RecognizedCandidate] 校验是安全的（忽略额外字段）。
+    """
+    stored = row.candidates
+    if isinstance(stored, dict):
+        items = stored.get("items")
+        category = stored.get("item_category")
+        confidence = stored.get("category_confidence")
+    elif isinstance(stored, list):
+        items = stored
+        category = confidence = None
+        for element in stored:
+            if not isinstance(element, dict):
+                continue
+            if category is None:
+                value = element.get("item_category")
+                if isinstance(value, str) and value:
+                    category = value
+            if confidence is None:
+                value = element.get("category_confidence")
+                # bool 是 int 子类：JSONB 里的 true 不能当置信度 1.0 展示。
+                if type(value) in (int, float):
+                    confidence = value
+    else:
+        return [], None, None
+    return (
+        items if isinstance(items, list) else [],
+        category if isinstance(category, str) and category else None,
+        confidence if type(confidence) in (int, float) else None,
+    )
+
+
 def serialize(session, row, storage):
     jobs = list(session.scalars(select(InboxJob).where(InboxJob.inbox_id == row.id)))
     order = {"receive": 0, "archive": 1, "thumbnail": 2, "recognize": 3}
@@ -77,6 +114,7 @@ def serialize(session, row, storage):
         return dict(id=user.id, username=user.username) if user else None
 
     visible = row.received_at is not None and row.status != "deleted"
+    candidates, item_category, category_confidence = _candidates_payload(row)
     return InboxItem(
         id=row.id,
         upload_id=row.upload_id,
@@ -103,7 +141,9 @@ def serialize(session, row, storage):
         width=row.width,
         height=row.height,
         bytes=row.bytes,
-        candidates=row.candidates,
+        candidates=candidates,
+        recognition_item_category=item_category,
+        recognition_category_confidence=category_confidence,
         recognition_requested=row.recognition_requested,
         recognition_status=row.recognition_status,
         recognition_error=row.recognition_error,

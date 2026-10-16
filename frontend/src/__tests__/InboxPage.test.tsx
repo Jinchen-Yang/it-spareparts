@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, afterEach, it, expect, vi } from "vitest";
+import { beforeEach, afterEach, it, expect, vi, describe } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, act } from "@testing-library/react";
 import { ConfigProvider } from "antd";
 import { MemoryRouter } from "react-router-dom";
@@ -127,4 +127,113 @@ it("照片已收妥但缩略图失败仍可明确重试后台处理，不重新�
   fireEvent.click(await findButton("重试后台处理"));
   await screen.findByText("已提交后台重试。");
   expect(mock.mock.calls.filter(([, init]) => init?.method === "POST").map(([path]) => path)).toEqual(["/api/inbox/shared/retry"]);
+});
+it("识别物品品类与候选一致性标记按服务端结果展示", async () => {
+  const known = [
+    { raw_pn: "HUC101812CS4204", pn_norm: "HUC101812CS4204", confidence: .9, match_type: "exact" as const, category_consistency: "consistent" as const, pn: { id: "disk", pn_display: "HUC101812CS4204", pn_norm: "HUC101812CS4204", brand: "HPE", category_major: "硬盘" } },
+    { raw_pn: "P00643-003", pn_norm: "P00643-003", confidence: .8, match_type: "exact" as const, category_consistency: "mismatch" as const, pn: { id: "cpu", pn_display: "P00643-003", pn_norm: "P00643-003", brand: "HPE", category_major: "处理器" } },
+    { raw_pn: "MIXED-100", pn_norm: "MIXED-100", confidence: .7, match_type: "exact" as const, category_consistency: "unknown" as const, pn: { id: "mixed", pn_display: "MIXED-100", pn_norm: "MIXED-100", brand: "", category_major: "服务器配件" } },
+  ];
+  item = { ...base, candidates: known, recognition_requested: true, recognition_status: "done", recognition_item_category: "硬盘", recognition_category_confidence: 0.86 };
+  api(); mount();
+  expect((await screen.findByText("硬盘", { selector: "strong" })).closest("p")?.textContent).toContain("识别物品：");
+  expect(screen.getByText(/置信度 86%/)).toBeTruthy();
+  expect(screen.getAllByText("品类一致")).toHaveLength(1);
+  expect(screen.getAllByText("品类不符")).toHaveLength(1);
+  expect(screen.getAllByText("品类未知")).toHaveLength(1);
+  await screen.findByText("识别品类与该商品品类不符，请核对是否库内品类有误");
+});
+it("旧识别结果没有品类字段时不显示品类行与标记，候选仍可用", async () => {
+  item = { ...base, recognition_requested: true, recognition_status: "done", candidates: [{ raw_pn: "OLD-1", pn_norm: "OLD-1", confidence: .9, match_type: "exact", pn: { id: "old", pn_display: "OLD-1", pn_norm: "OLD-1", brand: "", category_major: "" } }] };
+  api(); mount();
+  await findButton("OLD-1");
+  expect(screen.queryByText(/识别物品/)).toBeNull();
+  expect(screen.queryByText("品类一致")).toBeNull();
+  expect(screen.queryByText("品类不符")).toBeNull();
+  expect(screen.queryByText("品类未知")).toBeNull();
+});
+describe("抽屉轮询调度（fake timers）", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const flush = async (ms = 0) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+  const setVisibility = (value: DocumentVisibilityState) => {
+    Object.defineProperty(document, "visibilityState", { value, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  const recognizingItem = () => ({ ...base, processing_stage: "recognize" as const, task_status: "queued" as const, recognition_requested: true, recognition_status: "pending" as const });
+
+  it("轮询 tick 遇在途读取让路，不抢断慢请求", async () => {
+    item = recognizingItem();
+    let reads = 0;
+    api((path) => { if (path === "/api/inbox/shared") { reads += 1; return reads === 1 ? json(item) : new Promise<Response>(() => {}); } return undefined; });
+    mount();
+    await flush(0);
+    // 首读成功进入识别中后，调度器立即补读一次；该读取一直挂起未返回。
+    expect(reads).toBe(2);
+    expect(screen.getByText("上传人：同事甲")).toBeTruthy();
+    await flush(3000);
+    // 1s/2s/3s 的 tick 全部让路在途读取：不 abort 也不重发（旧实现每次 tick 抢断重发，永远拿不到结果）。
+    expect(reads).toBe(2);
+  }, 10_000);
+
+  it("读取出错指数退避 1s→2s→4s 封顶，成功后复位回 1s", async () => {
+    item = recognizingItem();
+    let reads = 0, fail = true; const times: number[] = [];
+    // fake timers 同步接管 Date.now，直接按假时钟记录每次读取时刻。
+    api((path) => { if (path === "/api/inbox/shared") { reads += 1; times.push(Date.now()); if (reads > 1 && fail) return json({ detail: "服务暂不可用" }, 503); return json(item); } return undefined; });
+    mount();
+    // t=0：首读成功进入识别中；识别态切换的立即补读即第 1 次失败 → 下次退避 2s。
+    await flush(0);
+    // t=2000 第 2 次失败 → 封顶 4s；走到 t=4000 仍不到期，不应有新读取。
+    await flush(2000);
+    await flush(2000);
+    expect(reads).toBe(3);
+    // t=6000 第 3 次失败仍封顶 4s。
+    await flush(2000);
+    fail = false;
+    // t=10000 成功 → 复位回 1s 节奏（11000、12000）。
+    await flush(4000);
+    await flush(1000);
+    await flush(1000);
+    const deltas = times.map((value) => value - times[0]);
+    expect(deltas).toEqual([0, 0, 2000, 6000, 10000, 11000, 12000]);
+  }, 10_000);
+
+  it("页面隐藏暂停轮询，回到可见立即读一次并恢复", async () => {
+    item = recognizingItem();
+    let reads = 0;
+    api((path) => { if (path === "/api/inbox/shared") { reads += 1; return json(item); } return undefined; });
+    mount();
+    await flush(0);
+    expect(reads).toBe(2);
+    act(() => { setVisibility("hidden"); });
+    await flush(10_000);
+    // 隐藏期间不排任何定时器。
+    expect(reads).toBe(2);
+    act(() => { setVisibility("visible"); });
+    await flush(0);
+    // 回到可见立即读一次。
+    expect(reads).toBe(3);
+    await flush(1000);
+    // 并恢复识别中的 1s 节奏。
+    expect(reads).toBe(4);
+  }, 10_000);
+
+  it("识别完成后回到 4s 常规间隔", async () => {
+    item = recognizingItem();
+    let reads = 0;
+    api((path) => { if (path === "/api/inbox/shared") { reads += 1; if (reads >= 3) item = { ...base, recognition_requested: true, recognition_status: "done" }; return json(item); } return undefined; });
+    mount();
+    await flush(0);
+    // 首读与识别态切换补读都在 t=0。
+    expect(reads).toBe(2);
+    await flush(1000);
+    // t=1000 第 3 次读取返回识别完成 → 状态切换立即补读第 4 次，此后按 4s。
+    expect(reads).toBe(4);
+    expect(screen.getByText("未识别出可用 PN，请手动查找；不会自动新建商品。")).toBeTruthy();
+    await flush(3999);
+    expect(reads).toBe(4);
+    await flush(1);
+    expect(reads).toBe(5);
+  }, 10_000);
 });
