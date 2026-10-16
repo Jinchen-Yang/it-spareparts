@@ -11,7 +11,7 @@ vi.mock("../capture/useBatchCapture", () => ({ useBatchCapture: vi.fn() }));
 beforeEach(() => vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: false, media: query, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }))));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.resetAllMocks(); });
 it.each([false, true])("兼容入口不可新增本机照片，已完成=%s也必须跳新共享入口继续拍", (completed) => {
-  const group: CaptureGroup = { id: "old", order: 0, name: "old.jpg", phase: "complete", previewUrl: null, candidates: [], selected: { id: "A", pn_display: "PN-A", specs: {} } as Pn, newPn: null, fixed: true, ticketReady: false, expired: false, error: null, notice: null, busy: false, lookingUp: false };
+  const group: CaptureGroup = { id: "old", order: 0, name: "old.jpg", phase: "complete", previewUrl: null, candidates: [], selected: { id: "A", pn_display: "PN-A", specs: {} } as Pn, newPn: null, fixed: true, ticketReady: false, expired: false, error: null, notice: null, busy: false, lookingUp: false, itemCategory: null, categoryConfidence: null };
   const addPhotos = vi.fn();
   vi.mocked(useBatchCapture).mockReturnValue({ groups: completed ? [group] : [], activeGroupId: completed ? "old" : null, activeGroup: completed ? group : null, nextConfirmId: null, ready: true, storageNotice: null, queue: null, selectGroup: vi.fn(), addPhotos, lookup: vi.fn(), clearSelection: vi.fn(), chooseCandidate: vi.fn(), confirm: vi.fn(), retry: vi.fn(), remove: vi.fn() });
   render(<MemoryRouter><LegacyPhoneCapturePage /></MemoryRouter>);

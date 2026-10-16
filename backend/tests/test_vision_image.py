@@ -22,9 +22,11 @@ def encoded_image(image_format="PNG", *, size=(120, 80), mode="RGB", color=0, **
 @pytest.mark.parametrize(
     ("size", "expected"),
     [
-        ((4000, 2000), (2560, 1280)),
-        ((2000, 4000), (1280, 2560)),
-        ((2560, 2560), (2560, 2560)),
+        ((4000, 2000), (1600, 800)),
+        ((2000, 4000), (800, 1600)),
+        ((2560, 2560), (1600, 1600)),
+        ((1700, 1000), (1600, 941)),
+        ((1600, 900), (1600, 900)),
         ((120, 80), (120, 80)),
         ((1, 1), (1, 1)),
     ],
@@ -198,7 +200,7 @@ def test_detailed_large_image_is_encoded_within_four_mib():
         image.load()
         assert image.format == "JPEG"
         assert image.width == image.height
-        assert 600 < image.width <= 2560
+        assert 600 < image.width <= 1600
 
 
 def test_encoding_failure_has_bounded_attempts(monkeypatch):
@@ -208,11 +210,11 @@ def test_encoding_failure_has_bounded_attempts(monkeypatch):
     def oversized_jpeg(image, output, *, format, quality, **kwargs):
         assert format == "JPEG"
         attempts.append((image.size, quality))
-        assert len(attempts) <= 5
+        assert len(attempts) <= 3
         output.write(b"x" * (4 * 1024 * 1024 + 1))
 
     monkeypatch.setattr(Image.Image, "save", oversized_jpeg)
     with pytest.raises(ImageValidationError, match="无法压缩到识别大小限制"):
         prepare_vision_image(data, "image/png")
-    assert len(attempts) == 5
+    assert len(attempts) == 3
     assert all(size == (120, 80) for size, _ in attempts)

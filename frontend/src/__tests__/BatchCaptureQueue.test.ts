@@ -206,4 +206,26 @@ describe("每张照片独立的批量贴码队列", () => {
     expect(restored.snapshot()[0].phase).toBe("paused"); expect(mock).not.toHaveBeenCalled();
     restored.retry(id); await waitFor(() => expect(restored.snapshot()[0].phase).toBe("review"));
   });
+  it("识别物品品类随组保存并恢复，旧记录无品类字段按空值兼容", async () => {
+    server((path) => path === "/api/recognize" ? json({
+      item_category: "硬盘", category_confidence: 0.88,
+      candidates: [{ ...candidate("DISK-1"), match_type: "exact", category_consistency: "consistent" }],
+    }) : undefined);
+    const state = memory(), queue = create({ persistence: state.persistence });
+    const [id] = await queue.addPhotos([photo("disk.png")]);
+    await waitFor(() => expect(queue.snapshot()[0].phase).toBe("review"));
+    expect(queue.snapshot()[0]).toMatchObject({ itemCategory: "硬盘", categoryConfidence: 0.88 });
+    expect(queue.snapshot()[0].candidates[0].category_consistency).toBe("consistent");
+    await queue.flush(); queue.dispose(); await queue.flush();
+    const persisted = state.read()[0];
+    expect(persisted.itemCategory).toBe("硬盘");
+    expect(persisted.candidates[0].category_consistency).toBe("consistent");
+    const restored = create({ persistence: state.persistence }); await restored.initialized;
+    expect(restored.snapshot()[0]).toMatchObject({ itemCategory: "硬盘", categoryConfidence: 0.88 });
+    // 旧版本写入的记录没有品类字段：恢复为 null，不报错。
+    const legacy = memory([{ id: "legacy", order: 1, name: "old.png", file: photo("old.png"), prepared: null, ticket: null, candidates: [candidate("OLD-1")], selected: null, newPn: null, fixed: false, completed: false, reviewed: true }]);
+    const legacyQueue = create({ persistence: legacy.persistence }); await legacyQueue.initialized;
+    expect(legacyQueue.snapshot()[0].itemCategory).toBeNull();
+    expect(legacyQueue.snapshot()[0].categoryConfidence).toBeNull();
+  });
 });

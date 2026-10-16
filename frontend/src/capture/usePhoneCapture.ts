@@ -10,6 +10,8 @@ export function usePhoneCapture({ acquireUploadSlot }: { acquireUploadSlot?: (si
   const [phase, setPhase] = useState<CapturePhase>("start");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<PnCandidate[]>([]);
+  const [itemCategory, setItemCategory] = useState<string | null>(null);
+  const [categoryConfidence, setCategoryConfidence] = useState<number | null>(null);
   const [selected, setSelected] = useState<Pn | null>(null);
   const [newPn, setNewPn] = useState<string | null>(null);
   const [fixed, setFixed] = useState(false);
@@ -47,6 +49,7 @@ export function usePhoneCapture({ acquireUploadSlot }: { acquireUploadSlot?: (si
     controller.current?.abort();
     releasePhoto(); ticket.current = null; fixedPn.current = null;
     setPhase("start"); setPreviewUrl(null); setCandidates([]); setSelected(null); setNewPn(null);
+    setItemCategory(null); setCategoryConfidence(null);
     setFixed(false); setTicketReady(false); setHasPhoto(false); setLookingUp(false); setError(null); setNotice(null);
   }
 
@@ -58,6 +61,7 @@ export function usePhoneCapture({ acquireUploadSlot }: { acquireUploadSlot?: (si
       const response = await recognizePhoto(currentTicket.upload_id, signal);
       if (!active(signal)) return;
       setCandidates(response.candidates);
+      setItemCategory(response.item_category ?? null); setCategoryConfidence(response.category_confidence ?? null);
       setNotice(response.candidates.length ? "请选择正确的 PN；已有资料排在前面。" : "没有识别到 PN，可以手动输入照片上的编号。");
     } catch (reason) {
       if (!active(signal)) return;
@@ -135,6 +139,7 @@ export function usePhoneCapture({ acquireUploadSlot }: { acquireUploadSlot?: (si
   async function retryRecognition() {
     if (!ticket.current || fixedPn.current) return;
     clearSelection(); setCandidates([]);
+    setItemCategory(null); setCategoryConfidence(null);
     await recognize(beginRequest());
   }
 
@@ -193,7 +198,7 @@ export function usePhoneCapture({ acquireUploadSlot }: { acquireUploadSlot?: (si
     }
   }
 
-  return { phase, previewUrl, candidates, selected, newPn, fixed, ticketReady, hasPhoto, lookingUp, error, notice,
+  return { phase, previewUrl, candidates, itemCategory, categoryConfidence, selected, newPn, fixed, ticketReady, hasPhoto, lookingUp, error, notice,
     reset, choosePhoto, retryRecognition, skipRecognition, clearSelection, chooseCandidate, lookup, confirm,
     retryUpload: () => upload(beginRequest()),
     busy: lookingUp || ["preparing", "uploading", "recognizing", "saving"].includes(phase),

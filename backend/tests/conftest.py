@@ -133,3 +133,13 @@ def offline_provider_budget(monkeypatch):
 
     monkeypatch.setattr(adapters, "provider_slot", unlimited)
     monkeypatch.setattr(vision, "provider_slot", unlimited)
+
+
+@pytest.fixture(autouse=True)
+def fresh_recognition_category_cache():
+    # 每个用例独立数据库 schema；进程内品类列表缓存不得跨用例串库。
+    from app.services.recognition_categories import reset_recognition_category_cache
+
+    reset_recognition_category_cache()
+    yield
+    reset_recognition_category_cache()

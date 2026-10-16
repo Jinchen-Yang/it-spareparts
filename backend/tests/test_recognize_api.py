@@ -43,9 +43,9 @@ class StubVision:
         self.release.set()
         self.lock = Lock()
 
-    async def recognize_pn(self, data, content_type):
+    async def recognize_pn(self, data, content_type, *, categories=()):
         with self.lock:
-            self.calls.append((data, content_type))
+            self.calls.append((data, content_type, tuple(categories)))
             self.entered.set()
             if len(self.calls) >= 2:
                 self.two_entered.set()
@@ -150,12 +150,15 @@ def test_remote_image_url_reaches_vision_and_ticket_remains_available_for_phone_
     assert "vision%2F" in vision.calls[0][0]
     assert vision.calls[0][1] == "image/jpeg"
     assert response.json() == {
+        "item_category": None,
+        "category_confidence": None,
         "candidates": [
             {
                 "raw_pn": "existing–pn",
                 "pn_norm": "EXISTING-PN",
                 "confidence": 0.9,
                 "match_type": "exact",
+                "category_consistency": None,
                 "pn": {
                     "id": pn["id"],
                     "pn_display": "EXISTING-PN",
@@ -244,6 +247,116 @@ def test_similar_existing_products_leave_raw_new_option_and_do_not_consume_photo
         ticket = session.get(UploadSession, UUID(signed["upload_id"]))
         assert ticket.consumed_image_id is None and ticket.consumed_at is None
         assert session.scalar(select(PN).where(PN.pn_norm == "6248R")) is None
+
+
+def test_recognition_passes_catalog_categories_and_returns_item_category(
+    login_client, storage, vision
+):
+    client = login_client()
+    product(client, "HUC101812CS4204", category_major="硬盘")
+    product(client, "XEON.6248R", category_major="处理器")
+    signed = stage(client, storage)
+    vision.result = VisionResult(
+        candidates=[VisionCandidate("HUC101812CS4204", 0.9)],
+        item_category="硬盘",
+        category_confidence=0.85,
+    )
+    response = recognize(client, signed)
+    assert response.status_code == 200, response.text
+    # 库内实际出现的规范大类进入同一次视觉调用；数量并列时按名称稳定排序。
+    assert vision.calls[0][2] == ("处理器", "硬盘")
+    payload = response.json()
+    assert payload["item_category"] == "硬盘"
+    assert payload["category_confidence"] == 0.85
+    assert payload["candidates"][0]["match_type"] == "exact"
+    assert payload["candidates"][0]["category_consistency"] == "consistent"
+
+
+def test_success_timing_log_records_phases_without_url_or_pn_text(
+    login_client, storage, vision, caplog
+):
+    """成功识别输出分阶段耗时；日志不得带出 URL、存储键或响应体里的 PN 文本。"""
+    import logging
+
+    client = login_client()
+    product(client, "EXISTING-PN", category_major="硬盘")
+    signed = stage(client, storage)
+    vision.result = VisionResult(candidates=[VisionCandidate("existing–pn", 0.9)])
+    with caplog.at_level(logging.INFO, logger="app.api.recognize"):
+        response = recognize(client, signed)
+    assert response.status_code == 200, response.text
+    timings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.api.recognize" and "recognize.timing" in record.getMessage()
+    ]
+    assert len(timings) == 1
+    message = timings[0]
+    for field in (
+        "prepare_ms=",
+        "cloud_ms=",
+        "model_ms=",
+        "match_ms=",
+        "candidates=",
+        "categories=",
+    ):
+        assert field in message
+    for forbidden in ("http", "fake-storage", "vision%2F", "EXISTING", "existing–pn"):
+        assert forbidden not in message
+    # 失败路径不打这条耗时日志；caplog 记录跨 at_level 累积，仍应只有一条。
+    vision.error = VisionUnavailable()
+    with caplog.at_level(logging.INFO, logger="app.api.recognize"):
+        assert recognize(client, signed).status_code == 503
+    timings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.api.recognize" and "recognize.timing" in record.getMessage()
+    ]
+    assert len(timings) == 1
+
+
+def test_invalid_category_confidence_degrades_to_no_category(
+    login_client, storage, vision
+):
+    client = login_client()
+    product(client, "EXISTING-PN")
+    signed = stage(client, storage)
+    # 置信度越界（>1）按无品类处理，不连累候选本身。
+    vision.result = VisionResult(
+        candidates=[VisionCandidate("existing–pn", 0.9)],
+        item_category="硬盘",
+        category_confidence=1.5,
+    )
+    response = recognize(client, signed)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["item_category"] is None
+    assert payload["category_confidence"] is None
+    assert payload["candidates"][0]["match_type"] == "exact"
+    assert payload["candidates"][0]["category_consistency"] is None
+
+
+def test_trusted_item_category_excludes_mismatched_similar_via_api(
+    login_client, storage, vision, postgres_database
+):
+    client = login_client()
+    cpu = product(client, "XEON.6248R", category_major="处理器")
+    signed = stage(client, storage)
+    vision.result = VisionResult(
+        candidates=[VisionCandidate("6248r", 0.9)],
+        item_category="硬盘",
+        category_confidence=0.9,
+    )
+    before = counts(postgres_database)
+    response = recognize(client, signed)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["item_category"] == "硬盘"
+    # 品类不符的近似不再与正确候选平级出现；原识别值保留为新 PN。
+    assert [item["match_type"] for item in payload["candidates"]] == ["new"]
+    assert payload["candidates"][0]["pn_norm"] == "6248R"
+    assert counts(postgres_database) == before
+    assert cpu["pn_display"] == "XEON.6248R"
 
 
 @pytest.mark.parametrize("candidate_count", [0, 10])

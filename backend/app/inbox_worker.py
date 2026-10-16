@@ -210,7 +210,10 @@ def _thumbnail(sessions, claim, cloud):
 
 
 def _recognize(sessions, claim, cloud, storage, vision):
-    from app.api.recognize import _normalized_candidates
+    from time import perf_counter
+
+    from app.api.recognize import _normalized_candidates, _normalized_categories
+    from app.services.recognition_categories import recognition_category_options
     from app.services.recognition_matches import match_recognized_candidates
 
     row = _snapshot(sessions, claim)
@@ -219,23 +222,69 @@ def _recognize(sessions, claim, cloud, storage, vision):
             row, job = _live(session, claim)
             _finish(session, row, job)
         return
+    # 品类列表读取与提交先于云调用；模型等待期间不持有数据库事务。
+    with sessions.begin() as session:
+        categories = recognition_category_options(session)
+    cloud_started = perf_counter()
     remote = cloud.recognition(row.durable_key, row.content_type)
+    cloud_ms = (perf_counter() - cloud_started) * 1000
     _snapshot(sessions, claim)
+    model_started = perf_counter()
     result = asyncio.run(
-        vision.recognize_pn(storage.signed_get(remote.key, expires_in=120), "image/jpeg")
+        vision.recognize_pn(
+            storage.signed_get(remote.key, expires_in=120),
+            "image/jpeg",
+            categories=categories,
+        )
     )
+    model_ms = (perf_counter() - model_started) * 1000
     candidates = _normalized_candidates(result)
+    item_category, category_confidence = _normalized_categories(result)
+    # persist_ms 口径：最终事务整段耗时（含 _live 行锁等待）减去 match_ms，
+    # 覆盖行写入、_finish、inbox.audit 与事务提交；match_ms 只包匹配调用本身。
+    match_ms = 0.0
+    persist_started = perf_counter()
     with sessions.begin() as session:
         row, job = _live(session, claim)
         if row.status == "ready":
+            match_started = perf_counter()
+            matched = match_recognized_candidates(
+                session,
+                candidates,
+                item_category=item_category,
+                category_confidence=category_confidence,
+            )
+            match_ms = (perf_counter() - match_started) * 1000
+            # 回退兼容：candidates 必须保持 JSON 数组——旧版按
+            # list[RecognizedCandidate] 读取，外层 dict 会让收件箱列表校验
+            # 失败。识别品类挂在每个候选元素上（所有元素一致），旧模型会忽略
+            # 额外字段；无候选时品类无处可存，读取端按无品类处理。
             row.candidates = [
-                item.model_dump(mode="json")
-                for item in match_recognized_candidates(session, candidates)
+                {
+                    **item.model_dump(mode="json"),
+                    "item_category": item_category,
+                    "category_confidence": category_confidence,
+                }
+                for item in matched
             ]
             row.recognition_status = "done"
             row.recognition_error = None
+        # 模型等待期间行已不处于 ready：跳过匹配，match_ms 记 0.0，
+        # persist_ms 仍照记整段事务。
         _finish(session, row, job)
         inbox.audit(session, row, None, "inbox.recognized", dict(candidates=len(candidates)))
+    persist_ms = (perf_counter() - persist_started) * 1000 - match_ms
+    # 只记录毫秒与计数，不含 URL、密钥或模型响应内容。
+    logger.info(
+        "inbox.recognize.timing kind=recognize cloud_ms=%.0f model_ms=%.0f match_ms=%.0f"
+        " persist_ms=%.0f candidates=%d categories=%d",
+        cloud_ms,
+        model_ms,
+        match_ms,
+        persist_ms,
+        len(candidates),
+        len(categories),
+    )
 
 
 def _archive(sessions, claim, cloud):

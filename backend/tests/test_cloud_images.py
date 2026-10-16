@@ -169,7 +169,8 @@ def test_http_roundtrip_only_metadata(settings, storage, png):
     cloud.thumbnail(
         TARGET, "thumb/pn/x.webp", expected_sha256=info.sha256, expected_bytes=info.bytes
     )
-    assert cloud.recognition(TARGET, "image/png").key.startswith("vision/")
+    # v2 前缀钉住 1600 边长编码代次：退回旧 vision/ 会经 put_if_absent 复用 2560 旧对象。
+    assert cloud.recognition(TARGET, "image/png").key.startswith("vision/v2/")
     assert len(observed) == 4
 
 

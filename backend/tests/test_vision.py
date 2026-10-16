@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import threading
 from time import monotonic
 
@@ -579,3 +580,147 @@ def test_two_concurrent_calls_reject_third_and_release_after_cancellation(settin
 def test_non_https_or_embedded_credentials_image_url_is_rejected(settings, url):
     with pytest.raises(VisionInvalidResponse):
         call(settings, url, lambda _: pytest.fail("错误图片 URL 不得调用模型"))
+
+
+def call_with_categories(settings, png, categories, handler):
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await create_vision(settings, client=client).recognize_pn(
+                png, "image/png", categories=categories
+            )
+
+    return asyncio.run(run())
+
+
+def categorized_body(category="硬盘", confidence=0.9):
+    return json.dumps(
+        {
+            "item_category": category,
+            "category_confidence": confidence,
+            "candidates": [{"pn": "ABC-123", "confidence": 0.9}],
+        }
+    )
+
+
+def test_category_prompt_carries_list_and_result_parses_category(settings, png):
+    prompts = []
+
+    def handler(request):
+        prompts.append(json.loads(request.content)["messages"][0]["content"][0]["text"])
+        return httpx.Response(200, json=envelope(categorized_body()))
+
+    result = call_with_categories(settings, png, ("硬盘", "处理器"), handler)
+    assert prompts[0] == vision_module._category_prompt(("硬盘", "处理器"))
+    assert "硬盘、处理器" in prompts[0]
+    assert "item_category" in prompts[0]
+    assert result.item_category == "硬盘"
+    assert result.category_confidence == 0.9
+    assert result.candidates == [VisionCandidate("ABC-123", 0.9)]
+
+
+def test_out_of_list_or_unknown_category_normalizes_to_unknown(settings, png):
+    def handler(_):
+        return httpx.Response(200, json=envelope(categorized_body("显卡输出模块")))
+
+    result = call_with_categories(settings, png, ("硬盘", "处理器"), handler)
+    assert result.item_category == vision_module._UNKNOWN_CATEGORY
+    assert result.category_confidence == 0.9
+
+    def unknown_handler(_):
+        return httpx.Response(200, json=envelope(categorized_body("unknown", 0.4)))
+
+    result = call_with_categories(settings, png, ("硬盘", "处理器"), unknown_handler)
+    assert result.item_category == "unknown"
+    assert result.category_confidence == 0.4
+
+
+def test_missing_category_fields_degrade_to_none_not_failure(settings, png):
+    body = json.dumps({"candidates": [{"pn": "ABC-123", "confidence": 0.9}]})
+
+    def handler(_):
+        return httpx.Response(200, json=envelope(body))
+
+    result = call_with_categories(settings, png, ("硬盘",), handler)
+    assert result.candidates == [VisionCandidate("ABC-123", 0.9)]
+    assert result.item_category is None and result.category_confidence is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"item_category": "硬盘", "category_confidence": 1.5, "candidates": []},
+        {"item_category": "硬盘", "category_confidence": "0.9", "candidates": []},
+        {"item_category": "硬盘", "category_confidence": True, "candidates": []},
+        {"item_category": "x" * 65, "category_confidence": 0.9, "candidates": []},
+        {"item_category": "硬盘", "candidates": [], "extra": "field"},
+        {"item_category": "硬盘", "category_confidence": 0.9, "candidates": None},
+    ],
+)
+def test_invalid_category_payload_is_rejected(settings, png, payload):
+    with pytest.raises(VisionInvalidResponse):
+        call_with_categories(settings, png, ("硬盘",), lambda _: httpx.Response(
+            200, json=envelope(json.dumps(payload))
+        ))
+
+
+def _deepseek_settings(settings, **updates):
+    return settings.model_copy(
+        update={
+            "vision_model_provider": "deepseek",
+            "vision_model_name": "deepseek-flash",
+            "vision_model_base_url": "https://api.deepseek.com/v4",
+            **updates,
+        }
+    )
+
+
+def test_clean_categories_dedupes_bounds_and_caps():
+    # 进入提示词的清洗：去重、剔除脏值与非字符串、超过 32 个截断。
+    values = ["硬盘", "硬盘", " 处理器 ", "x" * 25, "坏\t值", "", None, 123]
+    assert vision_module._clean_categories(values) == ("硬盘", "处理器")
+    assert vision_module._clean_categories(
+        tuple(f"品类{i:02d}" for i in range(40))
+    ) == tuple(f"品类{i:02d}" for i in range(32))
+
+
+def test_budget_truncates_category_tail_instead_of_failing(settings, png, caplog):
+    caplog.set_level(logging.INFO, logger="app.services.vision")
+    # 用与实现相同的估算函数确定“恰好放得下一个品类”的预算，保证确定性。
+    categories = tuple(f"品类编号{i:02d}" for i in range(12))
+    adapter = create_vision(_deepseek_settings(settings))
+    provider, model, _key, endpoint = adapter._configuration()
+    single = adapter._payload(
+        provider, model, png, vision_module._category_prompt(categories[:1])
+    )
+    full = adapter._payload(provider, model, png, vision_module._category_prompt(categories))
+    from app.agents.adapters import _estimated_input_tokens, _image_token_reserve
+
+    reserve = _image_token_reserve(provider, model, endpoint, 16386)
+    budget = _estimated_input_tokens(single, image_tokens=reserve) + single["max_tokens"]
+
+    prompts = []
+
+    def handler(request):
+        prompts.append(json.loads(request.content)["messages"][0]["content"][0]["text"])
+        return httpx.Response(200, json=envelope(categorized_body(categories[0])))
+
+    configured = _deepseek_settings(settings, research_budget_tokens=budget)
+    result = call_with_categories(configured, png, categories, handler)
+    assert result.item_category == categories[0] and result.candidates
+    assert categories[0] in prompts[0] and categories[1] not in prompts[0]
+    assert "vision_category_list_truncated" in caplog.text
+
+
+def test_exhausted_budget_falls_back_to_plain_prompt(settings, png, caplog):
+    prompts = []
+
+    def handler(request):
+        prompts.append(json.loads(request.content)["messages"][0]["content"][0]["text"])
+        return httpx.Response(200, json=envelope())
+
+    configured = _deepseek_settings(settings, research_budget_tokens=1)
+    result = call_with_categories(configured, png, ("硬盘", "处理器"), handler)
+    assert result.candidates == [VisionCandidate("ABC-123", 0.9)]
+    assert result.item_category is None
+    assert prompts[0] == vision_module._PROMPT
+    assert "vision_category_budget_exhausted" in caplog.text

@@ -93,6 +93,25 @@ describe("手机建档状态", () => {
     expect(mock.mock.calls.some(([path]) => path === "/api/images" || path === "/api/pn")).toBe(false);
   });
 
+  it("识别物品品类随识别结果更新，重试识别先清空旧品类不残留", async () => {
+    let recognizes = 0;
+    stubServer((path) => {
+      if (path !== "/api/recognize") return undefined;
+      recognizes += 1;
+      return recognizes === 1
+        ? json({ candidates: [candidate], item_category: "硬盘", category_confidence: 0.86 })
+        : json({ detail: "视觉识别暂不可用，请重试或手动输入 PN" }, 503);
+    });
+    const { result } = renderHook(usePhoneCapture);
+    await act(async () => { await result.current.choosePhoto(photo()); });
+    expect(result.current.itemCategory).toBe("硬盘");
+    expect(result.current.categoryConfidence).toBe(0.86);
+    await act(async () => { await result.current.retryRecognition(); });
+    expect(result.current.itemCategory).toBeNull();
+    expect(result.current.categoryConfidence).toBeNull();
+    expect(result.current.error).toBe("视觉识别暂不可用，请重试或手动输入 PN");
+  });
+
   it.each([
     [429, "识别请求较多，请稍后重试"],
     [504, "视觉识别超时，请重试或手动输入 PN"],

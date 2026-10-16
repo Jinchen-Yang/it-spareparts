@@ -17,6 +17,14 @@ const errorText = (error: unknown) => error instanceof Error ? error.message : "
 function Status({ item }: { item: InboxItem }) {
   return <Tag color={item.status === "assigned" ? "green" : item.status === "failed" ? "red" : "default"}>{item.task_status === "waiting_cloud" ? "等待云服务，后台任务已保留" : statusLabels[item.status]}</Tag>;
 }
+
+/** 品类一致性标记：一致/不符/未知都来自服务端比对，缺失时不展示。 */
+export function ConsistencyTag({ candidate }: { candidate: PnCandidate }) {
+  if (candidate.category_consistency === "consistent") return <Tag color="green">品类一致</Tag>;
+  if (candidate.category_consistency === "mismatch") return <Tag color="red">品类不符</Tag>;
+  if (candidate.category_consistency === "unknown") return <Tag>品类未知</Tag>;
+  return null;
+}
 export default function InboxPage() {
   return <><div className="page-header"><div><h1>共享图片收件箱</h1><div className="sub">所有员工都可查看已收妥的照片，领取归类；商品资料可交给另一位同事补充。</div></div><Space wrap><Link to="/m/capture">拍照</Link><Link to="/upload">批量上传</Link><Link to="/catalog-tasks">资料待办</Link></Space></div><InboxBoard /></>;
 }
@@ -86,13 +94,45 @@ function InboxReview({ id, changed }: { id: string; changed: () => void }) {
   const [query, setQuery] = useState(""), [target, setTarget] = useState<MatchedPn | null>(null), [newPn, setNewPn] = useState<string | null>(null);
   const [defect, setDefect] = useState(false), [intent, setIntent] = useState<InboxConfirm | null>(null);
   const alive = useRef(true), request = useRef<AbortController | null>(null), reads = useRef<AbortController | null>(null), lookup = useRef<AbortController | null>(null);
-  const lookupRevision = useRef(0);
-  const load = useCallback(async () => {
-    reads.current?.abort(); const controller = new AbortController(); reads.current = controller;
-    try { const value = await getInbox(id, controller.signal); if (alive.current && !controller.signal.aborted) setItem(value); }
-    catch (reason) { if (alive.current && !controller.signal.aborted) setError(errorText(reason)); }
+  const reading = useRef(false), lookupRevision = useRef(0);
+  // supersede=false 是轮询 tick：上一次读取仍在途时直接让路，绝不 abort 在途
+  // 请求（慢网络下 1s 轮询若每次抢断，永远拿不到结果）。显式刷新——挂载首读、
+  // 确认/重试等变更后的 reload、错误态“重试”按钮——默认 supersede=true，保持
+  // 抢断在途读取的旧语义。返回 true/false/undefined 供轮询判断成功/失败/让路。
+  const load = useCallback(async (supersede = true) => {
+    if (reading.current && !supersede) return undefined;
+    const controller = new AbortController(); reads.current?.abort(); reads.current = controller; reading.current = true;
+    try { const value = await getInbox(id, controller.signal); if (alive.current && !controller.signal.aborted) { setItem(value); return true; } return undefined; }
+    catch (reason) { if (alive.current && !controller.signal.aborted) { setError(errorText(reason)); return false; } return undefined; }
+    finally { if (reads.current === controller) { reads.current = null; reading.current = false; } }
   }, [id]);
-  useEffect(() => { alive.current = true; void load(); const timer = setInterval(() => void load(), 4000); return () => { alive.current = false; clearInterval(timer); request.current?.abort(); reads.current?.abort(); lookup.current?.abort(); }; }, [load]);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; request.current?.abort(); reads.current?.abort(); lookup.current?.abort(); }; }, []);
+  useEffect(() => { void load(); }, [load]);
+  // 识别进行中缩短轮询间隔，完成后回到常规间隔；失败与归档状态不再高频读取。
+  const recognizing = !!item && item.processing_stage === "recognize" && ["queued", "running"].includes(item.task_status || "");
+  const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
+  useEffect(() => {
+    const onChange = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, []);
+  // 轮询调度（setTimeout 链）：页面隐藏暂停；回到可见或识别状态切换时立即读
+  // 一次再恢复；读取出错指数退避 1s→2s→4s 封顶、成功后复位；tick 只用
+  // load(false) 让路在途读取。
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined, failures = 0;
+    const base = recognizing ? 1000 : 4000;
+    const poll = async () => {
+      if (cancelled) return;
+      const outcome = await load(false);
+      if (cancelled) return;
+      if (outcome === true) failures = 0; else if (outcome === false) failures = Math.min(failures + 1, 2);
+      timer = setTimeout(() => void poll(), Math.min(base * 2 ** failures, 4000));
+    };
+    void poll();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [load, recognizing, visible]);
   const unlocked = !!item && item.status === "ready" && !busy && !intent;
   function clearTarget(value: string) { if (intent) return; lookupRevision.current += 1; lookup.current?.abort(); setQuery(value); setTarget(null); setNewPn(null); setError(null); }
   async function manual(raw = query) {
@@ -142,8 +182,9 @@ function InboxReview({ id, changed }: { id: string; changed: () => void }) {
       <div className="inbox-filename-hint"><strong>文件名建议：{filenamePn(item.filename)}</strong><Button disabled={!unlocked} onClick={() => void manual(filenamePn(item.filename))}>用此编号查找</Button><small>只去最后图片扩展名，编号后缀保留；文件名不自动确定 PN。</small></div>
       <Button disabled={!unlocked} loading={item.processing_stage === "recognize" && ["queued", "running"].includes(item.task_status || "")} onClick={() => void mutate((signal) => recognizeInbox(id, item.revision, signal), "识别已在后台排队，可稍后查看候选。")}>识别图片中的 PN</Button>
       {item.recognition_error && <Alert type="warning" message={item.recognition_error} />}
+      {item.recognition_status === "done" && item.recognition_item_category && <p className="inbox-item-category">识别物品：<strong>{item.recognition_item_category}</strong>{typeof item.recognition_category_confidence === "number" && `（置信度 ${Math.round(item.recognition_category_confidence * 100)}%）`}</p>}
       {item.recognition_requested && item.recognition_status === "done" && !candidates.length && <p>未识别出可用 PN，请手动查找；不会自动新建商品。</p>}
-      {!!candidates.length && <><h3>可能对应的已有 PN</h3>{known.length ? <ul className="capture-candidates">{known.map((candidate) => <li key={candidate.pn!.id}><Button block disabled={!unlocked} onClick={() => choose(candidate)}><strong>{candidate.pn!.pn_display}</strong><Tag className="capture-candidate-existing">已有资料</Tag><small>{[candidate.pn!.brand, categoryLabel(candidate.pn!.category_major)].filter(Boolean).join(" · ")}</small>{candidate.match_type === "similar" && <small>识别原值 {candidate.raw_pn} · 近似匹配，请核对</small>}</Button></li>)}</ul> : <p>没有库内候选，可手动查找或确认新 PN。</p>}<h3>可能的新 PN</h3><ul className="capture-candidates">{fresh.map((candidate) => <li key={`new:${candidate.pn_norm}`}><Button block disabled={!unlocked} onClick={() => choose(candidate)}>{candidate.raw_pn}<Tag className="capture-candidate-new">待确认新 PN</Tag></Button></li>)}</ul></>}
+      {!!candidates.length && <><h3>可能对应的已有 PN</h3>{known.length ? <ul className="capture-candidates">{known.map((candidate) => <li key={candidate.pn!.id}><Button block disabled={!unlocked} onClick={() => choose(candidate)}><strong>{candidate.pn!.pn_display}</strong><Tag className="capture-candidate-existing">已有资料</Tag><ConsistencyTag candidate={candidate} /><small>{[candidate.pn!.brand, categoryLabel(candidate.pn!.category_major)].filter(Boolean).join(" · ")}</small>{candidate.match_type === "similar" && <small>识别原值 {candidate.raw_pn} · 近似匹配，请核对</small>}{candidate.category_consistency === "mismatch" && <small className="pn-upload-error">识别品类与该商品品类不符，请核对是否库内品类有误</small>}</Button></li>)}</ul> : <p>没有库内候选，可手动查找或确认新 PN。</p>}<h3>可能的新 PN</h3><ul className="capture-candidates">{fresh.map((candidate) => <li key={`new:${candidate.pn_norm}`}><Button block disabled={!unlocked} onClick={() => choose(candidate)}>{candidate.raw_pn}<Tag className="capture-candidate-new">待确认新 PN</Tag></Button></li>)}</ul></>}
       <div className={intent ? "inbox-target is-locked" : "inbox-target"}>
         <ProductSearch label="手动输入或搜索归属 PN" suggestionLabel="共享归图 PN 建议" value={query} limit={10} onChange={(value) => { if (!busy && !intent) clearTarget(value); }} onSelect={(pn: PnSuggestion) => { if (unlocked) { clearTarget(pn.pn_display); setTarget(pn); } }} />
         <Button disabled={!unlocked || !query.trim()} onClick={() => void manual()}>按完整 PN 查找／准备新建</Button>
