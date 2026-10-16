@@ -13,6 +13,8 @@ export interface CaptureGroup {
   candidates: PnCandidate[]; selected: Pn | null; newPn: string | null; fixed: boolean;
   ticketReady: boolean; expired: boolean; error: string | null; notice: string | null;
   busy: boolean; lookingUp: boolean;
+  /** 识别物品的规范大类与置信度；旧数据或模型未给出时为 null。 */
+  itemCategory: string | null; categoryConfidence: number | null;
 }
 interface RecordGroup extends SavedCaptureGroup { phase: CaptureGroupPhase; previewUrl: string | null; error: string | null; notice: string | null; lookingUp: boolean }
 export interface BatchCaptureOptions {
@@ -59,6 +61,7 @@ export class BatchCaptureQueue {
       candidates: group.candidates, selected: group.selected, newPn: group.newPn, fixed: group.fixed,
       ticketReady: !!group.ticket?.uploaded && (!this.expired(group) || group.fixed), expired: this.expired(group),
       error: group.error, notice: group.notice, lookingUp: group.lookingUp, busy: group.lookingUp || busyPhases.has(group.phase),
+      itemCategory: group.itemCategory ?? null, categoryConfidence: group.categoryConfidence ?? null,
     }));
   }
   private publish() { if (this.alive) this.onChange(this.snapshot()); }
@@ -71,7 +74,8 @@ export class BatchCaptureQueue {
     const ids = files.map((file) => {
       const id = crypto.randomUUID();
       this.records.set(id, { id, order: this.nextOrder++, name: file.name, file, prepared: null, ticket: null, candidates: [], selected: null,
-        newPn: null, fixed: false, completed: false, reviewed: false, phase: this.cloudPaused ? "waiting_cloud" : "queued", previewUrl: URL.createObjectURL(file), error: null, notice: null, lookingUp: false });
+        newPn: null, fixed: false, completed: false, reviewed: false, itemCategory: null, categoryConfidence: null,
+        phase: this.cloudPaused ? "waiting_cloud" : "queued", previewUrl: URL.createObjectURL(file), error: null, notice: null, lookingUp: false });
       return id;
     });
     this.publish(); await this.persist(); this.pump(); return ids;
@@ -200,7 +204,8 @@ export class BatchCaptureQueue {
       group.phase = "recognizing"; this.publish();
       const result = await recognizePhoto(group.ticket!.upload_id, controller.signal);
       if (!this.current(group, controller)) return;
-      group.candidates = result.candidates; group.reviewed = true; group.phase = "review";
+      group.candidates = result.candidates; group.itemCategory = result.item_category ?? null; group.categoryConfidence = result.category_confidence ?? null;
+      group.reviewed = true; group.phase = "review";
       group.notice = result.candidates.length ? "请逐组核对 PN，确认前不会登记照片。" : "未识别到 PN，可手动输入这张照片上的编号。";
     } catch (error) { if (this.current(group, controller)) this.fail(group, error); }
     finally { release?.(); if (this.current(group, controller)) { this.publish(); await this.persist(); } }
@@ -246,8 +251,10 @@ export class BatchCaptureQueue {
       id: group.id, order: group.order, name: group.name, file: group.file, prepared: group.prepared,
       ticket: group.ticket && { ...group.ticket }, candidates: group.candidates.map((candidate) => ({
         raw_pn: candidate.raw_pn, pn_norm: candidate.pn_norm, confidence: candidate.confidence, match_type: candidate.match_type,
+        category_consistency: candidate.category_consistency ?? null,
         pn: candidate.pn && { id: candidate.pn.id, pn_display: candidate.pn.pn_display, pn_norm: candidate.pn.pn_norm, brand: candidate.pn.brand, category_major: candidate.pn.category_major },
       })), selected: durablePn(group.selected), newPn: group.newPn, fixed: group.fixed, completed: group.completed, reviewed: group.reviewed,
+      itemCategory: group.itemCategory ?? null, categoryConfidence: group.categoryConfidence ?? null,
     }));
     this.saving = this.saving.then(() => this.options.persistence!.save(groups)).catch(() => this.storageError());
     return this.saving;

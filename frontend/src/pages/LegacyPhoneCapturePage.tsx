@@ -77,10 +77,14 @@ function CaptureGroupReview({ group, batch, confirm }: { group: CaptureGroup; ba
       </Card>
       {!canConfirm && <Alert type="info" showIcon message="请先确认前面的照片，再处理这一组。" action={<Button onClick={() => batch.selectGroup(batch.nextConfirmId)}>回到待确认组</Button>} className="form-alert" />}
       {group.phase === "review" && !group.fixed && <Card title="确认照片上的 PN" className="capture-review">
+        {group.itemCategory && <Typography.Paragraph className="capture-item-category">识别物品：<strong>{group.itemCategory}</strong>{typeof group.categoryConfidence === "number" && `（置信度 ${Math.round(group.categoryConfidence * 100)}%）`}</Typography.Paragraph>}
         <section className="capture-candidate-group" aria-labelledby="capture-existing-heading">
           <Typography.Title level={4} id="capture-existing-heading">可能对应的已有 PN</Typography.Title>
           {existingCandidates.length ? <ul className="capture-candidates" aria-label="可能对应的已有 PN">{existingCandidates.map((candidate) => candidate.pn && <li key={`known:${candidate.pn.id}`}>
             <Button block size="large" disabled={group.busy} onClick={() => void batch.chooseCandidate(group.id, candidate)}><span className="pn-text">{candidate.pn.pn_display}</span><Tag color="green" className="capture-candidate-existing">已有资料</Tag></Button>
+            {candidate.category_consistency === "consistent" && <Tag color="green">品类一致</Tag>}
+            {candidate.category_consistency === "unknown" && <Tag>品类未知</Tag>}
+            {candidate.category_consistency === "mismatch" && <><Tag color="red">品类不符</Tag><Typography.Paragraph className="capture-match-note">识别物品品类与该商品品类不符，请核对是否库内品类有误。</Typography.Paragraph></>}
             {candidate.match_type === "similar" && <Typography.Paragraph className="capture-match-note">识别原值：<span className="pn-text">{candidate.raw_pn}</span> · 近似匹配，请核对</Typography.Paragraph>}
             {candidate.pn.brand && <Typography.Text type="secondary">{candidate.pn.brand} {categoryLabel(candidate.pn.category_major)}</Typography.Text>}
           </li>)}</ul> : <Typography.Paragraph type="secondary">暂无已有 PN 候选，可核对下方识别值或手动输入。</Typography.Paragraph>}

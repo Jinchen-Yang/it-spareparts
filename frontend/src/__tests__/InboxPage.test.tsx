@@ -128,3 +128,40 @@ it("照片已收妥但缩略图失败仍可明确重试后台处理，不重新�
   await screen.findByText("已提交后台重试。");
   expect(mock.mock.calls.filter(([, init]) => init?.method === "POST").map(([path]) => path)).toEqual(["/api/inbox/shared/retry"]);
 });
+it("识别物品品类与候选一致性标记按服务端结果展示", async () => {
+  const known = [
+    { raw_pn: "HUC101812CS4204", pn_norm: "HUC101812CS4204", confidence: .9, match_type: "exact" as const, category_consistency: "consistent" as const, pn: { id: "disk", pn_display: "HUC101812CS4204", pn_norm: "HUC101812CS4204", brand: "HPE", category_major: "硬盘" } },
+    { raw_pn: "P00643-003", pn_norm: "P00643-003", confidence: .8, match_type: "exact" as const, category_consistency: "mismatch" as const, pn: { id: "cpu", pn_display: "P00643-003", pn_norm: "P00643-003", brand: "HPE", category_major: "处理器" } },
+    { raw_pn: "MIXED-100", pn_norm: "MIXED-100", confidence: .7, match_type: "exact" as const, category_consistency: "unknown" as const, pn: { id: "mixed", pn_display: "MIXED-100", pn_norm: "MIXED-100", brand: "", category_major: "服务器配件" } },
+  ];
+  item = { ...base, candidates: known, recognition_requested: true, recognition_status: "done", recognition_item_category: "硬盘", recognition_category_confidence: 0.86 };
+  api(); mount();
+  expect((await screen.findByText("硬盘", { selector: "strong" })).closest("p")?.textContent).toContain("识别物品：");
+  expect(screen.getByText(/置信度 86%/)).toBeTruthy();
+  expect(screen.getAllByText("品类一致")).toHaveLength(1);
+  expect(screen.getAllByText("品类不符")).toHaveLength(1);
+  expect(screen.getAllByText("品类未知")).toHaveLength(1);
+  await screen.findByText("识别品类与该商品品类不符，请核对是否库内品类有误");
+});
+it("旧识别结果没有品类字段时不显示品类行与标记，候选仍可用", async () => {
+  item = { ...base, recognition_requested: true, recognition_status: "done", candidates: [{ raw_pn: "OLD-1", pn_norm: "OLD-1", confidence: .9, match_type: "exact", pn: { id: "old", pn_display: "OLD-1", pn_norm: "OLD-1", brand: "", category_major: "" } }] };
+  api(); mount();
+  await findButton("OLD-1");
+  expect(screen.queryByText(/识别物品/)).toBeNull();
+  expect(screen.queryByText("品类一致")).toBeNull();
+  expect(screen.queryByText("品类不符")).toBeNull();
+  expect(screen.queryByText("品类未知")).toBeNull();
+});
+it("识别进行中缩短轮询间隔，完成后回到常规间隔", async () => {
+  item = { ...base, processing_stage: "recognize", task_status: "queued", recognition_requested: true, recognition_status: "pending" };
+  let reads = 0;
+  api((path) => { if (path === "/api/inbox/shared") { reads += 1; if (reads >= 3) item = { ...base, recognition_requested: true, recognition_status: "done" }; } return undefined; });
+  mount();
+  await screen.findByText("上传人：同事甲");
+  // 排队识别期间按 1 秒轮询：2.5 秒内应完成至少 3 次读取。
+  await waitFor(() => expect(reads).toBeGreaterThanOrEqual(3), { timeout: 2500 });
+  const settled = reads;
+  // 识别完成后回到 4 秒间隔：1.2 秒观察窗内不再高频读取（容许一次边界跳动）。
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  expect(reads - settled).toBeLessThanOrEqual(1);
+}, 10_000);
