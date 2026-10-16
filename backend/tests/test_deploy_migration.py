@@ -340,6 +340,34 @@ def test_rollback_networks_override_only_adds_the_two_external_networks():
     assert override["networks"] == external
 
 
+def test_production_doc_rollback_override_path_and_hard_fail_checks():
+    text = (ROOT / "deploy/PRODUCTION.md").read_text()
+    # (a) 回退第 2 步不留占位路径：override 路径从现行容器的 compose 标签推导当前上线发布目录，
+    # 不手填；发布门禁须校验该文件存在且能叠加回退 compose（门禁 config --quiet 与回退 up 各一次）。
+    assert "<main 当前发布目录>" not in text
+    assert (
+        "CURRENT_DEPLOY_DIR=$(docker inspect it-shop-next-backend --format "
+        "'{{index .Config.Labels \"com.docker.compose.project.working_dir\"}}')" in text
+    )
+    assert 'NETWORKS_OVERRIDE="$CURRENT_DEPLOY_DIR/rollback-networks.override.yml"' in text
+    assert 'test -f "$NETWORKS_OVERRIDE"' in text
+    stacked_compose = (
+        'docker compose --env-file /root/IT-shop/private/next.env -f "$ROLLBACK_COMPOSE"'
+        ' -f "$NETWORKS_OVERRIDE"'
+    )
+    assert text.count(stacked_compose) >= 2
+    # (b) 网络名取 shell 环境的说明集中在一处并被引用；禁止 source 含密钥的 env 文件，
+    # 只允许按键名 grep 取值。
+    assert "source /root/IT-shop/private" not in text
+    assert ". /root/IT-shop/private" not in text
+    assert "grep -E '^SHOP_INGRESS_NETWORK=' /root/IT-shop/private/next.env" in text
+    assert "grep -E '^NOCODB_FRONTEND_NETWORK=' /root/IT-shop/private/next.env" in text
+    assert text.count("「网络名取自当前 shell」") >= 3
+    # (c) 外部网络存在性检查必须硬失败退出：0020、0021 窗口前各两条，回退兜底一条。
+    assert text.count('，停止发布"; exit 1; }') >= 4
+    assert '停止兜底"; exit 1; }' in text
+
+
 def test_migration_oss_uses_v4_and_rejects_existing_mismatched_content(monkeypatch):
     from types import SimpleNamespace
 

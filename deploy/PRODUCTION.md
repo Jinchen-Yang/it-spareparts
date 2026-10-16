@@ -40,6 +40,16 @@ docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.
 - `nocodb-frontend`（默认名 `it-shop-nocodb-frontend`，变量 `NOCODB_FRONTEND_NETWORK` 与 NocoDB 栈保持一致）：`/nc` 协作反代按容器名解析 NocoDB。该网络由 NocoDB 栈创建，需先按 [`nocodb/README.md`](nocodb/README.md) 起好 NocoDB 栈再启动 frontend。
 - `ingress`（默认名 `it-spareparts-ingress`，变量 `SHOP_INGRESS_NETWORK`）：现场 Caddy 所在网络，Caddyfile 中 `shop.ybwznt.com` 按容器名 `reverse_proxy it-shop-next-frontend:80` 转发。该网络属于 it-spareparts 栈，本项目不创建、不删除；不存在时 frontend 启动会显式失败。
 
+**网络名取自当前 shell，不是 `--env-file`**：本文所有写 `${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}`、`${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}` 的命令（0020／0021 窗口前检查、回退兜底）读的都是**当前 shell 的环境变量**，而 `docker compose` 解析网络名用的是 `--env-file /root/IT-shop/private/next.env`（nocodb 栈为 nocodb.env；`NOCODB_FRONTEND_NETWORK` 也可能在 nocodb.env 里设置，现场值见下文 0021「现场配置」）。因此，凡是 next.env（或 nocodb.env）实际设置了这两个变量的场合，必须先在 shell 里导出**相同的值**并回读，再执行这些命令，否则检查或兜底操作的网络与 compose 实际接入的网络不一致；**绝不能 source 整个含密钥的 env 文件**，只按键名 grep 取值：
+
+```bash
+export SHOP_INGRESS_NETWORK=$(grep -E '^SHOP_INGRESS_NETWORK=' /root/IT-shop/private/next.env | cut -d= -f2-)
+export NOCODB_FRONTEND_NETWORK=$(grep -E '^NOCODB_FRONTEND_NETWORK=' /root/IT-shop/private/next.env | cut -d= -f2-)
+printf 'ingress=%s nocodb-frontend=%s\n' "$SHOP_INGRESS_NETWORK" "$NOCODB_FRONTEND_NETWORK"   # 回读，须与 env 文件一致
+```
+
+grep 无输出说明该键未设置，导出为空值后 `${VAR:-默认}` 仍取默认，与 compose 的缺省行为一致，不必手工清空。
+
 **跨项目耦合**：`ingress` 归 it-spareparts 栈拥有。it-spareparts 执行 `docker compose down`、删除或改名该网络、停止 Caddy，都会让商城公网立即 502/不可达，商城侧无法自愈；`ingress` 被删重建后，需对本项目重新 `up -d --no-deps frontend`（或按回退一节的兜底手工幂等重接）把 it-shop-next-frontend 挂回网络。it-spareparts 侧的对应操作约束见 it-spareparts 仓库 `docs/DEPLOY.md` 对应节。
 
 **外部网络上禁止裸服务名**：Compose 会把服务名 `frontend` 作为别名加到 frontend 接入的每个网络，该默认行为无法关闭。2026-10-16 核实，`ingress` 上裸名 `frontend` 已由 it-spareparts 与旧 it-shop-prod 两栈的 frontend 容器共享（各自 compose 添加的服务名别名），本项目 frontend 接入后成为第三个，Docker DNS 会在多个地址间轮询；`nocodb-frontend` 上本项目同样带 `frontend` 别名。因此 `ingress` 上任何使用方（含 it-spareparts 的 Caddyfile）都不得按裸名 `frontend` 转发，一律用容器名 `it-shop-next-frontend`；本项目在两个外部网络上不显式声明别名或 `ipv4_address`（`prod.compose.yml` 保持纯列表，有测试守卫）。frontend 的 Nginx 上游 `backend:8000` 只在 `private` 网络解析（实测 `ingress`、`nocodb-frontend` 上都没有名为 `backend` 的容器或别名），不得向这两个外部网络添加任何叫 `backend` 的服务或别名。核实方法：
@@ -91,12 +101,16 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
   docker ps --filter name=it-shop-next --format '{{.Names}} {{.Image}}'
   ```
 
-- 两个外部网络都必须已存在并回读成员；任一不存在即停止，不得自行创建 `ingress`（属 it-spareparts 栈）；`nocodb-frontend` 只按既有规则幂等创建，任何时候不删除：
+- 两个外部网络都必须已存在并回读成员，存在性检查为**硬失败**：任一不存在即停止发布，不得自行创建 `ingress`（属 it-spareparts 栈）；`nocodb-frontend` 只按既有规则幂等创建，任何时候不删除。网络名取自当前 shell，若 next.env 设置了这两个变量，先按上文「网络名取自当前 shell」的说明导出并回读：
 
   ```bash
+  docker network inspect "${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}" >/dev/null \
+    || { echo "缺少外部网络 ${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}，停止发布"; exit 1; }
+  docker network inspect "${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}" >/dev/null \
+    || { echo "缺少外部网络 ${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}，停止发布"; exit 1; }
   docker network inspect "${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}" --format '{{range .Containers}}{{.Name}} {{end}}'
   docker network inspect "${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}" --format '{{range .Containers}}{{.Name}} {{end}}'
-  # 两条都必须成功列出成员；报 No such network 即停止
+  # 前两条硬检查，任一失败即停止发布；后两条回读成员
   ```
 
 0. **先停旧 API。** 旧 `backend` 没有人工闸门，仍可能为新建／导入的 PN 自动排研究任务；维护窗口开始即停止旧 `backend` 写入，直到第 4 步迁移成功后再相邻启动含人工闸门的新 `backend`。窗口内员工上传暂不可用，提前通知。
@@ -197,8 +211,15 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
    - 先完成 0020（或确认 `alembic_version` 恰为 `0020_manual_research`）。
    - 记录审核提交 SHA、当前镜像标签（作回退参考）、已登记 `nocodb_sheet` 的准确 archive ID。
    - 备份核心库和投影库，并在隔离库核验可读。
-   - 两个外部网络都必须已存在（`docker network inspect "${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}"` 与 `docker network inspect "${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}"`，任一不存在即停止发布）；不自行创建 `ingress`，`nocodb-frontend` 只按上文现场配置的既有规则幂等创建。
-   - 回退制品 `rb-dd9625f` 的镜像须已在主机上，并通过下文“回退制品”中的**发布门禁 1～4**（迁移 blob、镜像 ID、源码与镜像内容）；任一不符停止发布。
+   - 两个外部网络都必须已存在，检查与 0020 窗口前准备一致：**硬失败**，任一缺少即停止发布；网络名取自当前 shell，取值与导出方法见上文「网络名取自当前 shell」；不自行创建 `ingress`，`nocodb-frontend` 只按上文现场配置的既有规则幂等创建：
+
+     ```bash
+     docker network inspect "${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}" >/dev/null \
+       || { echo "缺少外部网络 ${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}，停止发布"; exit 1; }
+     docker network inspect "${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}" >/dev/null \
+       || { echo "缺少外部网络 ${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}，停止发布"; exit 1; }
+     ```
+   - 回退制品 `rb-dd9625f` 的镜像须已在主机上，并通过下文“回退制品”中的**发布门禁 1～5**（迁移 blob、镜像 ID、源码与镜像内容、回退网络 override；第 5 项的一次性过渡见该节）；任一不符停止发布。
 2. **暂停商城写入与原生协作编辑，只停旧 bridge**（不停数据库，不碰其他服务）：
 
    ```bash
@@ -279,7 +300,7 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 - `it-shop-next-frontend:rb-dd9625f`（sha256:6466146a…）
 - 源码目录 `/root/IT-shop/releases/next-rb-dd9625f`
 
-**本节以 main 为准**：回退分支 `rollback/ae658b2-compat-0021` 里自带的 `deploy/PRODUCTION.md` 是 ae658b2 基线版本，没有本节内容。回退一律按 main 的本节执行（main 85ae2a1 中为 `deploy/PRODUCTION.md:226-277`，即“回退制品（不 downgrade）”整节），不要读回退分支里的那份。
+**本节以 main 为准**：回退分支 `rollback/ae658b2-compat-0021` 里自带的 `deploy/PRODUCTION.md` 是 ae658b2 基线版本，没有本节内容；当前生产 85ae2a1 发布目录（`/root/IT-shop/releases/next-85ae2a1`）里的副本同样早于 #56，没有 override、发布门禁第 5 项与一次性过渡说明。回退一律按 #56 之后 main 的本节执行（“回退制品（不 downgrade）”整节，行号随 main 演进、以节标题为准），不要读回退分支或旧发布目录里的那份。
 
 **发布门禁：回退制品核对**（窗口前在主机上执行，任一项不符即停止发布，不得带着不可用的回退制品上线）：
 
@@ -301,6 +322,17 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 
 3. 主机源码目录与提交一致：`/root/IT-shop/releases/next-rb-dd9625f` 下 `backend/app`、`backend/alembic`、`frontend` 逐文件 sha256 与 `git archive dd9625f` 相同；在该目录 `docker build -q backend` 和 `docker build -q frontend` 输出的 ID 必须仍是上面两个值（不打标签，只比对）。
 4. 镜像内容与提交一致：在 `--network none` 的一次性容器里对 `/app/app`、`/app/alembic`、`/app/alembic.ini` 逐文件 sha256，须与 `git archive dd9625f` 的同名文件完全相同（不含 `*.pyc`）。
+5. **回退网络 override 可用**：`deploy/rollback-networks.override.yml` 只存在于 #56 之后的 main（回退分支 dd9625f 里没有），回退第 2 步要从**当前上线发布目录**取该文件。变量定义与回退第 2 步一致——从现行容器的 compose 标签精确推导当前上线发布目录，不手填；任一失败停止发布：
+
+   ```bash
+   CURRENT_DEPLOY_DIR=$(docker inspect it-shop-next-backend --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')
+   NETWORKS_OVERRIDE="$CURRENT_DEPLOY_DIR/rollback-networks.override.yml"
+   ROLLBACK_COMPOSE=/root/IT-shop/releases/next-rb-dd9625f/deploy/prod.compose.yml
+   test -f "$NETWORKS_OVERRIDE"
+   docker compose --env-file /root/IT-shop/private/next.env -f "$ROLLBACK_COMPOSE" -f "$NETWORKS_OVERRIDE" config --quiet
+   ```
+
+   `config --quiet` 只验证叠加与插值，`SHOP_RELEASE` 由 `--env-file`（next.env）提供，勿在此导出 `rb-dd9625f`（回退第 4 步的警告同样适用）。**一次性过渡**：当前生产 85ae2a1（发布目录 `/root/IT-shop/releases/next-85ae2a1`）早于 #56，该目录里**没有** override 文件——在下一次发布上线前，本项 `test -f` 必然失败，这是已知的过渡而非新问题：该时期若需回退，只能按回退第 2 步的**手工兜底**执行（有一个短暂 502 窗口，须提前告知业务方，并在重建 frontend 后立刻兜底并回读），兜底预案已提前告知并落实后，本次发布不因本项失败停止；自下一次发布上线起，现行容器所属发布目录即含该 override 文件，本项恢复为硬门禁。
 
 2026-10-15 22:27–22:30Z 已按 1～4 核对通过：发布提交 85ae2a1 的两个 blob 相符；两个镜像 ID 相符；源码目录逐文件相同；重建 ID 不变；backend 镜像 117 个文件与 dd9625f 完全一致。合并后的回退分支（5971aeb）相对 dd9625f 只多了测试，不进镜像（`.dockerignore` 排除 tests），镜像仍有效。
 
@@ -323,12 +355,14 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
    直接停 agent 会让运行中的研究任务停在 running、租约要等 `locked_until` 过期；旧代码不领取也不续租研究任务，这些任务就一直卡住，期间 `alias_merges` 对涉及这些 PN 的合并返回 409。等待超过 10 分钟仍不为 0，记录任务 ID 后再停 agent，并把它们列入前向修复的处理清单（不手工改状态）。
 1. 停 agent，停新 bridge 并**保持停止**；暂停 NocoDB 编辑，或告知员工自动同步已暂停。
 2. 导出 `SHOP_RELEASE=rb-dd9625f`，用回退分支 compose 叠加网络 override 相邻更新 backend/worker/frontend，重建直接带上两个外部网络，没有 502 窗口。**不运行 migrate**，不改 `alembic_version`，agent 保持停止。
-   - **回退分支的 compose 是 ae658b2 基线，frontend 只接 `private`**，没有 `nocodb-frontend` 和 `ingress`。`deploy/rollback-networks.override.yml` 只给 frontend 补这两个外部网络，不含其他任何配置；该文件**只存在于 main，回退分支 dd9625f 里没有，必须从本节所在的 main 发布目录取**：
+   - **回退分支的 compose 是 ae658b2 基线，frontend 只接 `private`**，没有 `nocodb-frontend` 和 `ingress`。`deploy/rollback-networks.override.yml` 只给 frontend 补这两个外部网络，不含其他任何配置；该文件**只存在于 main，回退分支 dd9625f 里没有**，从当前上线 main 发布目录取。路径不手填、不猜，按现行容器的 compose 标签精确推导当前上线发布目录（值来源：`com.docker.compose.project.working_dir` 标签，例如当前生产 85ae2a1 为 `/root/IT-shop/releases/next-85ae2a1/deploy`），并回读：
 
      ```bash
      export SHOP_RELEASE=rb-dd9625f   # 只在本次回退 shell 中导出；第 4 步的 SHOP_RELEASE 警告同样适用
      ROLLBACK_COMPOSE=/root/IT-shop/releases/next-rb-dd9625f/deploy/prod.compose.yml
-     NETWORKS_OVERRIDE=/root/IT-shop/releases/<main 当前发布目录>/deploy/rollback-networks.override.yml
+     CURRENT_DEPLOY_DIR=$(docker inspect it-shop-next-backend --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')
+     NETWORKS_OVERRIDE="$CURRENT_DEPLOY_DIR/rollback-networks.override.yml"
+     printf 'NETWORKS_OVERRIDE=%s\n' "$NETWORKS_OVERRIDE"   # 回读，应落在当前上线发布目录内
      docker compose --env-file /root/IT-shop/private/next.env -f "$ROLLBACK_COMPOSE" -f "$NETWORKS_OVERRIDE" -p it-shop-next up -d --no-deps backend worker frontend
      docker inspect it-shop-next-frontend --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
      # 必须同时含 private、it-shop-nocodb-frontend 和 it-spareparts-ingress
@@ -336,10 +370,13 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
      curl -s -o /dev/null -w '%{http_code}\n' https://shop.ybwznt.com/nc        # 302（匿名重定向到 /pn；nocodb-frontend 挂载以上一条 inspect 为准）
      ```
 
-   - **兜底**（override 文件确实不可用时才手工补救）：幂等重接，先查再接、网络名从环境变量取（默认值见命令），只增加挂载，不删除、不重建网络，再按同上两条 curl 回读：
+     **一次性过渡**（与发布门禁第 5 项同源）：当前生产 85ae2a1 的发布目录里没有 override 文件（#56 合并于其后）。在下一次发布上线前若需回退，上面叠加 `-f "$NETWORKS_OVERRIDE"` 的 `up` 会因文件缺失直接失败：退回只带 `-f "$ROLLBACK_COMPOSE"` 重建 backend/worker/frontend，并**立刻执行下述手工兜底**——兜底有一个短暂 502 窗口（重建 frontend 到幂等 connect 完成之间），须提前告知业务方；兜底后按同上两条 curl 回读。自下一次发布上线起，当前上线发布目录即含该文件，本步可按上述命令完整执行。
+
+   - **兜底**（override 文件确实不可用时才手工补救）：幂等重接，先查再接、网络名取自当前 shell 环境变量（取值与导出方法见上文「网络名取自当前 shell」，默认值见命令），网络不存在即硬失败停止兜底，只增加挂载，不删除、不重建网络，再按同上两条 curl 回读：
 
      ```bash
      for net in "${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}" "${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}"; do
+       docker network inspect "$net" >/dev/null || { echo "缺少外部网络 $net，停止兜底"; exit 1; }
        docker inspect it-shop-next-frontend --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' | grep -Fqx "$net" || docker network connect "$net" it-shop-next-frontend
      done
      ```
