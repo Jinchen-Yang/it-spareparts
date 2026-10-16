@@ -17,6 +17,9 @@ depends_on = None
 
 
 def upgrade():
+    # 本revision尚未上线；建带指向 pn 外键的表需短暂锁 pn，
+    # 锁争用时回滚整个迁移，不无限等待生产写事务。
+    op.execute("SET LOCAL lock_timeout='3s'")
     op.create_table(
         "catalog_part_link",
         sa.Column("source_namespace", sa.String(16), primary_key=True),
@@ -97,6 +100,10 @@ def upgrade():
 
 def downgrade():
     # 建号产物是普通 PN/SKU 业务行，回滚只删这四张导入表，不动商品与库存。
+    # 这四张表带指向 pn 的外键：删表要先锁 pn 排除并发写事务，
+    # 否则会以引擎 5s 语句超时（57014）卡死在写事务上，而不是 0021 那样的快速拒绝。
+    op.execute("SET LOCAL lock_timeout='3s'")
+    op.execute("LOCK TABLE pn IN SHARE ROW EXCLUSIVE MODE NOWAIT")
     op.drop_table("catalog_import_run")
     op.drop_table("catalog_import_state")
     op.drop_table("catalog_import_conflict")

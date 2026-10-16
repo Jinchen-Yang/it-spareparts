@@ -203,15 +203,16 @@ def test_downgrade_rejects_active_writer_and_keeps_its_dirty_event(postgres_data
             with pytest.raises(OperationalError) as failure:
                 command.downgrade(config, "0020_manual_research")
             assert failure.value.orig.sqlstate == "55P03"
-            assert "LOCK TABLE pn," in failure.value.statement
+            assert "LOCK TABLE pn" in failure.value.statement
             connection.rollback()
         business.commit()
     with postgres_database.sessions() as session:
         assert session.scalar(select(func.count()).select_from(NocoProjectionDirty)) == 1
-        assert (
-            session.scalar(text("SELECT version_num FROM alembic_version"))
-            == "0021_nocodb_incremental"
-        )
+        # 拒绝降级后版本保持当前 head（此前 head 是 0021，目录导入后 head 会前移）。
+        from alembic.script import ScriptDirectory
+
+        head = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_current_head()
+        assert session.scalar(text("SELECT version_num FROM alembic_version")) == head
 
 
 def test_upgrade_lock_timeout_rolls_back_without_changing_revision(postgres_database):
