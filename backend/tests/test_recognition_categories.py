@@ -75,6 +75,66 @@ def test_canonical_category_compound_words_follow_head_word(major, minor, expect
     assert canonical_category(major, minor) == expected
 
 
+@pytest.mark.parametrize(
+    ("major", "minor", "expected"),
+    [
+        # 结构件接管复合词与托架/挡片类：不被前置核心词或泛词「卡」抢走。
+        ("服务器配件", "硬盘卡托", "配件结构件"),
+        ("内存挡片", "", "配件结构件"),
+        ("服务器配件", "内存挡板", "配件结构件"),
+        ("卡扣", "", "配件结构件"),
+        ("硬盘卡扣", "", "配件结构件"),
+        ("Tray", "", "配件结构件"),
+        ("Hard Drive Tray", "", "配件结构件"),
+        ("Caddy", "", "配件结构件"),
+        ("Fan Tray", "", "配件结构件"),
+        # 英文整词：Fan/Heatsink 归风扇散热，结构件词（Tray）除外。
+        ("Fan", "", "风扇散热"),
+        ("Fans", "", "风扇散热"),
+        ("CPU Fan", "", "风扇散热"),
+        ("Heatsink", "", "风扇散热"),
+        ("Heatsinks", "", "风扇散热"),
+        # Backplane 与「硬盘背板」同归主板；Hard Drive 归硬盘。
+        ("Backplane", "", "主板"),
+        ("Backplanes", "", "主板"),
+        ("Hard Drive Backplane", "", "主板"),
+        ("Hard Drive", "", "硬盘"),
+        ("Hard Drives", "", "硬盘"),
+        # RAM 族与 Memory 按整词归内存（NVRAM=非易失内存也归内存）；
+        # DDR4/DIMM 维持原命中（含复数子串）。
+        ("RAM", "", "内存"),
+        ("ram", "", "内存"),
+        ("DRAM", "", "内存"),
+        ("SDRAM", "", "内存"),
+        ("NVRAM", "", "内存"),
+        ("nvram", "", "内存"),
+        ("8GB RAM", "", "内存"),
+        ("内存RAM", "", "内存"),
+        ("Memory", "", "内存"),
+        ("MEMORY", "", "内存"),
+        ("DDR4", "", "内存"),
+        ("DIMMs", "", "内存"),
+        # RAM 出现在英文长词内部时不得命中（整词边界）。
+        ("Frame", "", None),
+        ("Program", "", None),
+        ("PROGRAM", "", None),
+        ("PARAMETER", "", None),
+        ("Parameters", "", None),
+        ("Ramsey", "", None),
+        ("Fancy", "", None),
+        # 电源与板卡的英文整词。
+        ("Power Supply", "", "电源"),
+        ("POWER SUPPLIES", "", "电源"),
+        ("800W Power Supply", "", "电源"),
+        ("Riser", "", "板卡"),
+        ("Riser Card", "", "板卡"),
+        ("Risers", "", "板卡"),
+    ],
+)
+def test_canonical_category_structural_and_english_tokens(major, minor, expected):
+    assert canonical_category(major, minor) == expected
+
+
 def test_sanitize_category_option_bounds():
     assert sanitize_category_option("硬盘") == "硬盘"
     assert sanitize_category_option(" unknown ") == UNKNOWN_CATEGORY
