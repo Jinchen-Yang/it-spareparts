@@ -121,10 +121,12 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
     assert result["tombstone_count"] == TOMBSTONES, result
     assert result["deactivated_count"] == 0  # 无商城 PN 的墓碑只记映射
     assert result["conflict_count"] == 0, result
+    # ≥200 行/秒是本地规模证据（PM 基线约 51→实测 219–241），CI 共享机抖动大，此处不断言速率。
     print(
         f"\n[ scale ] 全量导入 {TOTAL} 行 = {result['pages']} 页，"
         f"{full_seconds:.1f}s（{TOTAL / full_seconds:.0f} 行/秒，"
         f"均 {full_seconds / result['pages']:.2f}s/页），elapsed={result['elapsed_seconds']}s"
+        f"；≥200 行/秒仅本地证据，CI 不断言"
     )
 
     # 建号零库存：不写数量流水，不排研究任务；既有行原样保留。
