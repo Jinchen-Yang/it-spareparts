@@ -1,0 +1,15 @@
+# 回退专用 override：叠加在回退分支（ae658b2 基线，frontend 只接 private）的
+# deploy/prod.compose.yml 上，给 frontend 补 nocodb-frontend 与 ingress 两个外部网络，
+# 让回退重建直接带上挂载，不出现公网 502 窗口（2026-10-16 发布 85ae2a1 的教训）。
+# 本文件只存在于 main；回退分支 dd9625f 里没有，必须从 main 合并后的发布目录取。
+# 除 services.frontend.networks 与两个外部网络定义外不写任何内容，网络名表达式与
+# prod.compose.yml 完全一致。
+services:
+  frontend:
+    networks:
+      - nocodb-frontend
+      - ingress
+
+networks:
+  nocodb-frontend: {external: true, name: "${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}"}
+  ingress: {external: true, name: "${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}"}

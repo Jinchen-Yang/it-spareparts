@@ -40,6 +40,17 @@ docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.
 - `nocodb-frontend`（默认名 `it-shop-nocodb-frontend`，变量 `NOCODB_FRONTEND_NETWORK` 与 NocoDB 栈保持一致）：`/nc` 协作反代按容器名解析 NocoDB。该网络由 NocoDB 栈创建，需先按 [`nocodb/README.md`](nocodb/README.md) 起好 NocoDB 栈再启动 frontend。
 - `ingress`（默认名 `it-spareparts-ingress`，变量 `SHOP_INGRESS_NETWORK`）：现场 Caddy 所在网络，Caddyfile 中 `shop.ybwznt.com` 按容器名 `reverse_proxy it-shop-next-frontend:80` 转发。该网络属于 it-spareparts 栈，本项目不创建、不删除；不存在时 frontend 启动会显式失败。
 
+**跨项目耦合**：`ingress` 归 it-spareparts 栈拥有。it-spareparts 执行 `docker compose down`、删除或改名该网络、停止 Caddy，都会让商城公网立即 502/不可达，商城侧无法自愈；`ingress` 被删重建后，需对本项目重新 `up -d --no-deps frontend`（或按回退一节的兜底手工幂等重接）把 it-shop-next-frontend 挂回网络。it-spareparts 侧的对应操作约束见 it-spareparts 仓库 `docs/DEPLOY.md` 对应节。
+
+**外部网络上禁止裸服务名**：Compose 会把服务名 `frontend` 作为别名加到 frontend 接入的每个网络，该默认行为无法关闭。2026-10-16 核实，`ingress` 上裸名 `frontend` 已由 it-spareparts 与旧 it-shop-prod 两栈的 frontend 容器共享（各自 compose 添加的服务名别名），本项目 frontend 接入后成为第三个，Docker DNS 会在多个地址间轮询；`nocodb-frontend` 上本项目同样带 `frontend` 别名。因此 `ingress` 上任何使用方（含 it-spareparts 的 Caddyfile）都不得按裸名 `frontend` 转发，一律用容器名 `it-shop-next-frontend`；本项目在两个外部网络上不显式声明别名或 `ipv4_address`（`prod.compose.yml` 保持纯列表，有测试守卫）。frontend 的 Nginx 上游 `backend:8000` 只在 `private` 网络解析（实测 `ingress`、`nocodb-frontend` 上都没有名为 `backend` 的容器或别名），不得向这两个外部网络添加任何叫 `backend` 的服务或别名。核实方法：
+
+```bash
+docker network inspect it-spareparts-ingress --format '{{range .Containers}}{{.Name}} {{end}}'   # 列成员
+docker inspect it-shop-next-frontend --format '{{json .NetworkSettings.Networks}}'              # 看各网络内的别名
+docker exec it-spareparts-caddy-1 getent hosts it-shop-next-frontend   # 必须解析到 ingress 上的地址
+docker exec it-spareparts-caddy-1 getent hosts frontend                 # 多容器共享，只作风险提示，不作转发依据
+```
+
 只重建 backend/worker/db 不受影响。重建前端容器由 Compose 自动保持两个网络挂载，不再依赖手工 `docker network connect`。2026-10-16 发布 85ae2a1 时，旧 frontend 的 ingress 挂载是手工加的，compose 重建后丢失，公网 502 约 3 分 40 秒（01:43:53–01:47:33Z），手工重接后恢复；本节即为此修正。
 
 每次重建 frontend 后（发布与回退都一样）必须回读：
@@ -48,6 +59,7 @@ docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.
 docker inspect it-shop-next-frontend --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
 # 必须同时含 it-shop-nocodb-frontend 和 it-spareparts-ingress
 curl -s -o /dev/null -w '%{http_code}\n' https://shop.ybwznt.com/healthz   # 200；502 说明 Caddy 解析不到 frontend
+curl -s -o /dev/null -w '%{http_code}\n' https://shop.ybwznt.com/nc        # 302；匿名 /nc 先经鉴权重定向到 /pn，验证 frontend 的 /nc 反代配置与 backend 链路；匿名请求不触及 NocoDB 上游，nocodb-frontend 挂载以上一条 inspect 为准
 ```
 
 数据库和后端不发布宿主机端口，仅前端绑定 `0.0.0.0:2xxxx`。没有注册公网域名或开放防火墙的命令。高位端口是否允许长期直达由现场入口方案决定；当前不接受通过 HTTP 登录代替 HTTPS 验收。
@@ -77,6 +89,14 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
   bash deploy/backup-next.sh /root/IT-shop/private/next.env /root/IT-shop/backups/next
   ls -lt /root/IT-shop/backups/next | head -3
   docker ps --filter name=it-shop-next --format '{{.Names}} {{.Image}}'
+  ```
+
+- 两个外部网络都必须已存在并回读成员；任一不存在即停止，不得自行创建 `ingress`（属 it-spareparts 栈）；`nocodb-frontend` 只按既有规则幂等创建，任何时候不删除：
+
+  ```bash
+  docker network inspect "${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}" --format '{{range .Containers}}{{.Name}} {{end}}'
+  docker network inspect "${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}" --format '{{range .Containers}}{{.Name}} {{end}}'
+  # 两条都必须成功列出成员；报 No such network 即停止
   ```
 
 0. **先停旧 API。** 旧 `backend` 没有人工闸门，仍可能为新建／导入的 PN 自动排研究任务；维护窗口开始即停止旧 `backend` 写入，直到第 4 步迁移成功后再相邻启动含人工闸门的新 `backend`。窗口内员工上传暂不可用，提前通知。
@@ -177,6 +197,7 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
    - 先完成 0020（或确认 `alembic_version` 恰为 `0020_manual_research`）。
    - 记录审核提交 SHA、当前镜像标签（作回退参考）、已登记 `nocodb_sheet` 的准确 archive ID。
    - 备份核心库和投影库，并在隔离库核验可读。
+   - 两个外部网络都必须已存在（`docker network inspect "${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}"` 与 `docker network inspect "${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}"`，任一不存在即停止发布）；不自行创建 `ingress`，`nocodb-frontend` 只按上文现场配置的既有规则幂等创建。
    - 回退制品 `rb-dd9625f` 的镜像须已在主机上，并通过下文“回退制品”中的**发布门禁 1～4**（迁移 blob、镜像 ID、源码与镜像内容）；任一不符停止发布。
 2. **暂停商城写入与原生协作编辑，只停旧 bridge**（不停数据库，不碰其他服务）：
 
@@ -301,14 +322,26 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 
    直接停 agent 会让运行中的研究任务停在 running、租约要等 `locked_until` 过期；旧代码不领取也不续租研究任务，这些任务就一直卡住，期间 `alias_merges` 对涉及这些 PN 的合并返回 409。等待超过 10 分钟仍不为 0，记录任务 ID 后再停 agent，并把它们列入前向修复的处理清单（不手工改状态）。
 1. 停 agent，停新 bridge 并**保持停止**；暂停 NocoDB 编辑，或告知员工自动同步已暂停。
-2. 导出 `SHOP_RELEASE=rb-dd9625f`，用 `/root/IT-shop/releases/next-rb-dd9625f/deploy/prod.compose.yml` 相邻更新 backend/worker/frontend。**不运行 migrate**，不改 `alembic_version`，agent 保持停止。
-   - **回退分支的 compose 是 ae658b2 基线，frontend 只接 `private`**，没有 `nocodb-frontend` 和 `ingress`。重建后立即手工重接两个网络（只增加挂载，不删除、不重建网络），再回读：
+2. 导出 `SHOP_RELEASE=rb-dd9625f`，用回退分支 compose 叠加网络 override 相邻更新 backend/worker/frontend，重建直接带上两个外部网络，没有 502 窗口。**不运行 migrate**，不改 `alembic_version`，agent 保持停止。
+   - **回退分支的 compose 是 ae658b2 基线，frontend 只接 `private`**，没有 `nocodb-frontend` 和 `ingress`。`deploy/rollback-networks.override.yml` 只给 frontend 补这两个外部网络，不含其他任何配置；该文件**只存在于 main，回退分支 dd9625f 里没有，必须从本节所在的 main 发布目录取**：
 
      ```bash
-     docker network connect it-spareparts-ingress it-shop-next-frontend
-     docker network connect it-shop-nocodb-frontend it-shop-next-frontend
+     export SHOP_RELEASE=rb-dd9625f   # 只在本次回退 shell 中导出；第 4 步的 SHOP_RELEASE 警告同样适用
+     ROLLBACK_COMPOSE=/root/IT-shop/releases/next-rb-dd9625f/deploy/prod.compose.yml
+     NETWORKS_OVERRIDE=/root/IT-shop/releases/<main 当前发布目录>/deploy/rollback-networks.override.yml
+     docker compose --env-file /root/IT-shop/private/next.env -f "$ROLLBACK_COMPOSE" -f "$NETWORKS_OVERRIDE" -p it-shop-next up -d --no-deps backend worker frontend
      docker inspect it-shop-next-frontend --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
+     # 必须同时含 private、it-shop-nocodb-frontend 和 it-spareparts-ingress
      curl -s -o /dev/null -w '%{http_code}\n' https://shop.ybwznt.com/healthz   # 200
+     curl -s -o /dev/null -w '%{http_code}\n' https://shop.ybwznt.com/nc        # 302（匿名重定向到 /pn；nocodb-frontend 挂载以上一条 inspect 为准）
+     ```
+
+   - **兜底**（override 文件确实不可用时才手工补救）：幂等重接，先查再接、网络名从环境变量取（默认值见命令），只增加挂载，不删除、不重建网络，再按同上两条 curl 回读：
+
+     ```bash
+     for net in "${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}" "${NOCODB_FRONTEND_NETWORK:-it-shop-nocodb-frontend}"; do
+       docker inspect it-shop-next-frontend --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' | grep -Fqx "$net" || docker network connect "$net" it-shop-next-frontend
+     done
      ```
 
      不重接 ingress 公网即 502；不重接 nocodb-frontend 则 `/nc` 不可用。手工挂载在下次重建 frontend 时会再次丢失，前向修复版本（含本节 compose）上线后恢复由 compose 管理。
@@ -372,7 +405,7 @@ docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.
 
 ## 验收、切换与回退
 
-- 业务方选定域名并对当次 Caddy 变更授权后，由现场 agent 制作精确入口变更；本目录不生成占位域名的 Caddy 配置，不自动连接旧网络。
+- 业务方选定域名并对当次 Caddy 变更授权后，由现场 agent 制作精确入口变更；本目录不生成占位域名的 Caddy 配置、不改 Caddy。frontend 已由 `prod.compose.yml` 接入既有入口网络（见上文“前端外部网络”），不再依赖手工连接。
 - 真实 Bucket 验证 CORS、V4签名、登录后拖到多个 PN、重复图去重、上传失败重试、直传登记失败后的恢复、手机首图识别/人工确认、连拍、整套下载；从应用服务器网络日志确认不发生图片下载/回传。用用户提供的 10–20 张去敏贴码照记录模型版本与识别结果。
 - 核对迁移报告 PN、图片引用数、唯一图片数、每 PN 坏件期初及总数；确认新系统库存、描述、图片与旧账一致。旧系统冻结后再核对报告快照哈希。
 - **切换前先获得业务方当次明确授权**。备份 Caddyfile，仅更改目标站点转发并 validate/reload，不重启既有 Caddy，不改其他站点。旧系统保留至少两周，数据库和卷不删除。

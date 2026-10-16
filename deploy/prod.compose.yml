@@ -1,4 +1,4 @@
-# 仅供业务方在独立目录执行；不修改旧系统，不自动接入现有 Caddy 网络。
+# 仅供业务方在独立目录执行；不修改旧系统；frontend 按下方 networks 接入既有入口网络，不改 Caddy。
 # docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml ...
 name: it-shop-next
 

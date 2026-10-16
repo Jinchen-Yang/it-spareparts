@@ -139,6 +139,10 @@ def validate(values: dict) -> list[str]:
         errors.append("生产环境文件应位于 /root/IT-shop/private/ 的仓库外目录")
     if values.get("OSS_REGION", "").startswith("oss-"):
         errors.append("OSS_REGION 使用 cn-hangzhou 一类地域 ID，不带 oss- 前缀")
+    for name in ("SHOP_INGRESS_NETWORK", "NOCODB_FRONTEND_NETWORK"):
+        # 只做静态格式校验；网络是否已存在由发布窗口用 docker network inspect 现场核验。
+        if values.get(name) and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", values[name]):
+            errors.append(f"{name} 若设置必须是合法的 Docker 网络名")
     return errors
 
 

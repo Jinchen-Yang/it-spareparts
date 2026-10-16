@@ -311,6 +311,35 @@ def test_production_preflight_and_isolation():
     assert "proxy_read_timeout 300s;" in nginx  # 多步云登记/识别不能被生产代理提前截断。
 
 
+def test_prod_compose_frontend_networks_stay_minimal():
+    compose = yaml.safe_load((ROOT / "deploy/prod.compose.yml").read_text())
+    # ingress 上裸名 frontend 已被 it-spareparts 与旧 it-shop-prod 的 frontend 容器共享，
+    # 服务级网络必须保持纯列表；写成带 aliases/ipv4_address 等配置的映射会额外改写
+    # 外部网络内的解析，等于悄悄改入口行为。
+    frontend_networks = compose["services"]["frontend"]["networks"]
+    assert isinstance(frontend_networks, list)
+    assert all(isinstance(item, str) for item in frontend_networks)
+    # 外部网络定义只允许 external 与 name 两个键，不添加 label/driver 等额外配置。
+    assert set(compose["networks"]["ingress"]) == {"external", "name"}
+    assert set(compose["networks"]["nocodb-frontend"]) == {"external", "name"}
+
+
+def test_rollback_networks_override_only_adds_the_two_external_networks():
+    override = yaml.safe_load((ROOT / "deploy/rollback-networks.override.yml").read_text())
+    compose = yaml.safe_load((ROOT / "deploy/prod.compose.yml").read_text())
+    # 回退 override 只给 ae658b2 基线（frontend 只接 private）补两个外部网络，
+    # 其余一律不写，避免回退时夹带与网络无关的变更。
+    assert set(override) == {"services", "networks"}
+    assert set(override["services"]) == {"frontend"}
+    assert set(override["services"]["frontend"]) == {"networks"}
+    assert override["services"]["frontend"]["networks"] == ["nocodb-frontend", "ingress"]
+    external = {
+        name: network for name, network in compose["networks"].items() if network.get("external")
+    }
+    # 网络名表达式必须与 prod.compose.yml 完全一致，单侧改名时该断言失败。
+    assert override["networks"] == external
+
+
 def test_migration_oss_uses_v4_and_rejects_existing_mismatched_content(monkeypatch):
     from types import SimpleNamespace
 
@@ -375,6 +404,28 @@ def test_migration_oss_uses_v4_and_rejects_existing_mismatched_content(monkeypat
 def test_production_preflight_rejects_bad_runtime_budget(name, value):
     errors = validate({**production_values(), name: value})
     assert any(name in error for error in errors)
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("SHOP_INGRESS_NETWORK", "it spareparts"),
+        ("SHOP_INGRESS_NETWORK", "ingress/next"),
+        ("NOCODB_FRONTEND_NETWORK", "-nocodb"),
+        ("NOCODB_FRONTEND_NETWORK", ".nocodb"),
+    ],
+)
+def test_production_preflight_rejects_invalid_external_network_names(name, value):
+    assert any(name in error for error in validate({**production_values(), name: value}))
+
+
+def test_production_preflight_accepts_external_network_names():
+    values = {
+        **production_values(),
+        "SHOP_INGRESS_NETWORK": "it-spareparts-ingress",
+        "NOCODB_FRONTEND_NETWORK": "it-shop-nocodb-frontend",
+    }
+    assert validate(values) == []
 
 
 def test_production_zip_watermark_and_model_boundaries():
