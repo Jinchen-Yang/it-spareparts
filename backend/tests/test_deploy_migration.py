@@ -340,38 +340,34 @@ def test_rollback_networks_override_only_adds_the_two_external_networks():
     assert override["networks"] == external
 
 
-def test_production_doc_rollback_override_path_and_hard_fail_checks():
+def test_production_doc_uses_network_scripts_and_keeps_hard_gates():
     text = (ROOT / "deploy/PRODUCTION.md").read_text()
-    # (a) 回退第 2 步不留占位路径：override 路径从现行容器的 compose 标签推导当前上线发布目录，
-    # 不手填。发布门禁在窗口前执行、现行容器仍是旧发布，检查的应是本次待发布提交的发布目录
-    # （回退发生时现行容器即本次新发布，标签推导出的正是该目录）。
-    # 门禁 config --quiet 与回退 up 各校验一次叠加。
-    assert "<main 当前发布目录>" not in text
+    # 网络存在性检查、发布门禁第 5 项、回退重建与兜底重接收进 deploy/scripts/ 的脚本，
+    # 文档只调用脚本；行为（推导护栏、先查后接、硬失败）由 test_deploy_network_scripts.py
+    # 用假 docker 验证，这里只保留结构性断言。
+    env_flag = "--env-file /root/IT-shop/private/next.env"
+    assert f"bash deploy/scripts/check-external-networks.sh {env_flag}" in text
     assert (
-        "CURRENT_DEPLOY_DIR=$(docker inspect it-shop-next-backend --format "
-        "'{{index .Config.Labels \"com.docker.compose.project.working_dir\"}}')" in text
+        'bash deploy/scripts/rollback-networks.sh gate --release-sha "$RELEASE_SHA" \\\n'
+        f"     {env_flag}" in text
     )
-    assert 'NETWORKS_OVERRIDE="$CURRENT_DEPLOY_DIR/rollback-networks.override.yml"' in text
-    # 门禁第 5 项为硬门禁：指向待发布提交的发布目录，且不得残留过渡豁免措辞。
-    assert "NEW_DEPLOY_DIR=/root/IT-shop/releases/next-" in text
-    assert 'NETWORKS_OVERRIDE="$NEW_DEPLOY_DIR/rollback-networks.override.yml"' in text
-    assert 'test -f "$NETWORKS_OVERRIDE"' in text
-    assert "本次发布不因本项失败停止" not in text
-    stacked_compose = (
-        'docker compose --env-file /root/IT-shop/private/next.env -f "$ROLLBACK_COMPOSE"'
-        ' -f "$NETWORKS_OVERRIDE"'
-    )
-    assert text.count(stacked_compose) >= 2
-    # (b) 网络名取 shell 环境的说明集中在一处并被引用；禁止 source 含密钥的 env 文件，
-    # 只允许按键名 grep 取值。
+    assert f"bash deploy/scripts/rollback-networks.sh up {env_flag}" in text
+    assert f"bash deploy/scripts/rollback-networks.sh reconnect {env_flag}" in text
+    for name in ("check-external-networks.sh", "rollback-networks.sh"):
+        assert (ROOT / "deploy/scripts" / name).is_file()
+    # 旧的内联写法不得回流：grep|cut 导出网络名（遇 export 写法/注释/引号/CRLF 取错值），
+    # 以及交互式 SSH 里会直接断开会话的 || { …; exit 1; } 硬失败块。
+    assert "cut -d= -f2-" not in text
+    assert '，停止发布"; exit 1; }' not in text
+    assert '停止兜底"; exit 1; }' not in text
+    # 禁止 source 含密钥的 env 文件；解析说明集中一处并被各处引用。
     assert "source /root/IT-shop/private" not in text
     assert ". /root/IT-shop/private" not in text
-    assert "grep -E '^SHOP_INGRESS_NETWORK=' /root/IT-shop/private/next.env" in text
-    assert "grep -E '^NOCODB_FRONTEND_NETWORK=' /root/IT-shop/private/next.env" in text
-    assert text.count("「网络名取自当前 shell」") >= 3
-    # (c) 外部网络存在性检查必须硬失败退出：0020、0021 窗口前各两条，回退兜底一条。
-    assert text.count('，停止发布"; exit 1; }') >= 4
-    assert '停止兜底"; exit 1; }' in text
+    assert text.count("「外部网络名的解析」") >= 3
+    # 门禁第 5 项保持硬门禁：RELEASE_SHA 必设（占位符原样执行会被 :? 拦下），无豁免措辞。
+    assert ': "${RELEASE_SHA:?须设置本次发布提交短 SHA}"' in text
+    assert "硬门禁，无过渡豁免" in text
+    assert "本次发布不因本项失败停止" not in text
 
 
 def test_migration_oss_uses_v4_and_rejects_existing_mismatched_content(monkeypatch):
