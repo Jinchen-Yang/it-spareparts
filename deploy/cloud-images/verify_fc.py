@@ -53,7 +53,7 @@ def main():
     digest = hashlib.sha256(data).hexdigest()
     staging, original = f"uploads/verification/{run_id}.png", f"img/verification/{run_id}.png"
     thumbnail = f"thumb/verification/{run_id}.webp"
-    cleanup = [staging, original, thumbnail, f"vision/{digest}.jpg"]
+    cleanup = [staging, original, thumbnail, f"vision/v2/{digest}.jpg"]
     checks = []
     try:
         response = requests.post(
@@ -99,8 +99,11 @@ def main():
         assert Image.open(io.BytesIO(bucket.get_object(thumbnail).read())).format == "WEBP"
         checks.append("thumbnail")
         recognition = cloud.recognition(original, "image/png")
-        assert recognition.key == f"vision/{digest}.jpg"
-        assert Image.open(io.BytesIO(bucket.get_object(recognition.key).read())).format == "JPEG"
+        assert recognition.key == f"vision/v2/{digest}.jpg"
+        recognized = Image.open(io.BytesIO(bucket.get_object(recognition.key).read()))
+        assert recognized.format == "JPEG"
+        # 识别副本长边 1600（v2）：云端仍可完整解码且尺寸受控。
+        assert max(recognized.size) <= 1600
         checks.append("vision_copy")
         files = [CloudBundleFile(original, digest, len(data), "synthetic.png")]
         for watermark in (None, "亚博威测试"):

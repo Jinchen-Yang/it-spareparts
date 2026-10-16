@@ -169,7 +169,9 @@ class LocalCloudImages:
         data, _ = self._read(source_key, max_bytes)
         info = inspect_image(data, content_type, max_bytes=max_bytes, max_pixels=max_pixels)
         jpeg = prepare_vision_image(data, content_type)
-        key = f"vision/{info.sha256}.jpg"
+        # v2：识别副本长边从 2560 降到 1600（2026-10-16 提速）；put_if_absent
+        # 会复用旧对象，编码参数变化必须换前缀，FC 代码包需随本文件重新发布。
+        key = f"vision/v2/{info.sha256}.jpg"
         self._put_derived(key, jpeg, "image/jpeg")
         return RemoteRecognitionImage(key=key, content_type="image/jpeg", size_bytes=len(jpeg))
 
