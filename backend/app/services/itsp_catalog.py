@@ -17,6 +17,8 @@ from app.services.description_parser import parse_description
 from app.services.pn import normalize_pn
 
 _LIMIT = 4 * 1024 * 1024
+# 契约 §4：500 条全中文 4000 字描述约 6 MB，消费者响应上限不低于 8 MiB。
+_LIST_LIMIT = 8 * 1024 * 1024
 
 
 class CatalogUnavailable(Exception):
@@ -24,9 +26,10 @@ class CatalogUnavailable(Exception):
 
 
 class ItspCatalog:
-    def __init__(self, url: str, token: str, *, transport=None):
+    def __init__(self, url: str, token: str, *, transport=None, list_max_bytes=_LIST_LIMIT):
         self.url = str(validate_price_reference_endpoint(AnyHttpUrl(url))).rstrip("/")
         self.token, self.transport = token, transport
+        self.list_max_bytes = list_max_bytes
 
     def _query(self, endpoint: str, body: dict) -> list[dict]:
         if endpoint not in {"resolve", "snapshots"}:
@@ -68,6 +71,58 @@ class ItspCatalog:
             return data["items"]
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
             raise CatalogUnavailable("上游商品只读查询暂不可用") from None
+
+    def list_parts(self, cursor: str | None, limit: int) -> dict:
+        """POST /list 整目录列举（resale v1 契约）；只读，返回完整分页信封。"""
+        if not 1 <= limit <= 500:
+            raise ValueError("目录页大小必须为 1 至 500")
+        body = {"limit": limit}
+        if cursor is not None:
+            body["cursor"] = cursor
+        try:
+            with httpx.Client(
+                transport=self.transport, timeout=30, follow_redirects=False
+            ) as client:
+                with client.stream(
+                    "POST",
+                    f"{self.url}/list",
+                    json=body,
+                    headers={
+                        "Authorization": f"Bearer {self.token}",
+                        "Accept-Encoding": "identity",
+                    },
+                ) as response:
+                    if (
+                        response.status_code != 200
+                        or response.headers.get("content-encoding", "identity") != "identity"
+                    ):
+                        raise ValueError
+                    chunks = bytearray()
+                    for chunk in response.iter_bytes():
+                        chunks.extend(chunk)
+                        if len(chunks) > self.list_max_bytes:
+                            raise ValueError
+            import json
+
+            data = json.loads(chunks)
+            # 信封基础形状；分页语义（非空页必带 nextCursor 等）由导入侧校验。
+            next_cursor = data.get("nextCursor")
+            if (
+                data.get("schemaVersion") != 1
+                or not isinstance(data.get("items"), list)
+                or len(data["items"]) > limit
+                or type(data.get("hasMore")) is not bool
+                or not (
+                    next_cursor is None
+                    or (isinstance(next_cursor, str) and 0 < len(next_cursor) <= 512)
+                )
+            ):
+                raise ValueError
+            if not all(isinstance(item, dict) for item in data["items"]):
+                raise ValueError
+            return data
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            raise CatalogUnavailable("上游整目录列举暂不可用") from None
 
     def fetch(self, items: dict[str, str]) -> dict[str, dict]:
         try:
@@ -121,7 +176,8 @@ class ItspCatalog:
                     or normalize_pn(snapshot.get("pnStd")) != normalize_pn(items[key])
                 ):
                     results[key]["status"] = "mismatch"
-                elif snapshot.get("status") != "active" or snapshot.get("isExcluded"):
+                elif snapshot.get("status") != "active":
+                    # D-36：isExcluded 不再把商品判为 inactive；治理标志照常投影字段。
                     results[key]["status"] = "inactive"
                 else:
                     results[key] = map_snapshot(snapshot)
@@ -132,24 +188,12 @@ class ItspCatalog:
         }
 
 
-def map_snapshot(snapshot: dict) -> dict:
-    # 只消费主数据库给出的历史销售行聚合；不从价格记录或数量推断。
-    count = snapshot.get("salesRecordCount")
-    if type(count) is not int or count < 0:
-        count = None
-    as_of = snapshot.get("salesRecordCountAsOf")
-    if as_of is None:
-        # 有值计数必须带可信的UTC聚合时点；旧版缺字段不代表零销售。
-        count = None
-    else:
-        try:
-            stamp = datetime.fromisoformat(as_of)
-            if stamp.tzinfo is None or stamp.utcoffset() != timedelta(0):
-                raise ValueError
-            as_of = stamp.astimezone(UTC).isoformat().replace("+00:00", "Z")
-        except (TypeError, ValueError, OverflowError):
-            # 提供了无效时间的聚合不能作为可信排序依据；不影响其他商品字段。
-            count, as_of = None, None
+def snapshot_fields(snapshot: dict) -> tuple[dict, dict]:
+    """把 /snapshots 与 /list 共用的 camelCase 商品字段转成本地资料候选。
+
+    返回 (fields, spec_details)；与 map_snapshot 的字段语义完全一致，供
+    两条消费路径复用，不做人工覆盖或来源冲突判断。
+    """
     mapping = {
         "description": "summary",
         "brand": "brand",
@@ -200,7 +244,8 @@ def map_snapshot(snapshot: dict) -> dict:
     }
     # 仅归一已知参数名的书写差异；未知键及原始 key/value/unit 保持可追溯。
     spec_names = {re.sub(r"[\s_-]+", "", key).lower(): value for key, value in spec_names.items()}
-    for item in snapshot.get("specs", [])[:100]:
+    specs_source = snapshot.get("specs")
+    for item in (specs_source if isinstance(specs_source, list) else [])[:100]:
         if not isinstance(item, dict) or not isinstance(item.get("key"), str):
             continue
         raw_key = item["key"].strip()[:100]
@@ -219,6 +264,28 @@ def map_snapshot(snapshot: dict) -> dict:
         }
     if specs:
         fields["specs"] = specs
+    return fields, details
+
+
+def map_snapshot(snapshot: dict) -> dict:
+    # 只消费主数据库给出的历史销售行聚合；不从价格记录或数量推断。
+    count = snapshot.get("salesRecordCount")
+    if type(count) is not int or count < 0:
+        count = None
+    as_of = snapshot.get("salesRecordCountAsOf")
+    if as_of is None:
+        # 有值计数必须带可信的UTC聚合时点；旧版缺字段不代表零销售。
+        count = None
+    else:
+        try:
+            stamp = datetime.fromisoformat(as_of)
+            if stamp.tzinfo is None or stamp.utcoffset() != timedelta(0):
+                raise ValueError
+            as_of = stamp.astimezone(UTC).isoformat().replace("+00:00", "Z")
+        except (TypeError, ValueError, OverflowError):
+            # 提供了无效时间的聚合不能作为可信排序依据；不影响其他商品字段。
+            count, as_of = None, None
+    fields, details = snapshot_fields(snapshot)
     return {
         "status": "exact",
         "part_id": snapshot["partId"],

@@ -26,6 +26,7 @@ from app.services.storage import Storage, StorageError, create_storage
 
 logger = logging.getLogger(__name__)
 _last_catalog_refresh = 0.0
+_last_catalog_import = 0.0
 _background_lane = 0
 
 
@@ -38,7 +39,7 @@ def run_once(
     include_inbox: bool = True,
 ) -> bool:
     """可注入同一个真实或 fake 存储，处理一笔任务；无任务时返回 False。"""
-    global _last_catalog_refresh, _background_lane
+    global _last_catalog_refresh, _last_catalog_import, _background_lane
     if settings is not None and time.monotonic() - _last_catalog_refresh >= 60:
         _last_catalog_refresh = time.monotonic()
         try:
@@ -47,6 +48,19 @@ def run_once(
             sync_due_catalog(sessions, settings)
         except Exception as error:
             logger.warning("资料同步暂缓，异常类别=%s", type(error).__name__)
+    if (
+        settings is not None
+        and settings.catalog_import_enabled
+        and time.monotonic() - _last_catalog_import >= settings.catalog_import_interval_seconds
+    ):
+        _last_catalog_import = time.monotonic()
+        try:
+            from app.services.catalog_import import run_import
+
+            run_import(sessions, settings, max_pages=settings.catalog_import_pages_per_tick)
+        except Exception as error:
+            # 页级失败已写入 catalog_import_run；这里只兜底数据库级异常类别。
+            logger.warning("目录导入暂缓，异常类别=%s", type(error).__name__)
     ensure = getattr(cloud, "ensure_available", None)
     if ensure is not None:
         try:

@@ -88,13 +88,23 @@ def test_snapshots_consumer_validates_count_without_guessing_zero(fields, count,
         ({"partId": True}, "mismatch"),
         ({"pnStd": "OTHER-PN"}, "mismatch"),
         ({"status": "inactive"}, "inactive"),
-        ({"isExcluded": True}, "inactive"),
+        ({"isExcluded": True}, "exact"),
     ],
 )
 def test_unmatched_or_inactive_snapshot_never_carries_a_count(fields, status):
     result = provider_for({**fields, "salesRecordCount": 999}).fetch({"a": "REAL-PN"})["a"]
     assert result["status"] == status
-    assert result["sales_record_count"] is None
+    if status != "exact":
+        assert result["sales_record_count"] is None
+
+
+def test_excluded_snapshot_still_projects_fields_per_d36():
+    # D-36：治理排除仍建品投影字段；isExcluded 不再判 inactive。
+    result = provider_for({"isExcluded": True, "description": "排除件描述"}).fetch({"a": "REAL-PN"})[
+        "a"
+    ]
+    assert result["status"] == "exact"
+    assert result["fields"]["summary"] == "排除件描述"
 
 
 def stored_snapshot(pn, count, *, part_id=7):
