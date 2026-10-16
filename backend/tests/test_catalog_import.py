@@ -7,14 +7,13 @@ import pytest
 from sqlalchemy import func, select
 
 from app.catalog_import_models import (
-    CatalogImportConflict,
     CatalogImportRun,
     CatalogImportState,
     CatalogPartLink,
 )
 from app.catalog_task_models import CatalogTask
 from app.config import Settings
-from app.models import AgentJob, PN, SKU, StockTxn, User, now_utc
+from app.models import PN, SKU, AgentJob, StockTxn, User, now_utc
 from app.services.catalog_import import ACTOR_USERNAME, conflict_report, run_import
 from app.services.itsp_catalog import CatalogUnavailable, ItspCatalog
 from app.worker import run_once
@@ -273,6 +272,25 @@ def test_tombstone_for_part_without_shop_pn_records_mapping_only(postgres_databa
     assert result["tombstone_count"] == 1 and result["created_count"] == 0
     assert count(postgres_database, PN) == 0
     assert link_map(postgres_database)[8] == (None, "merged", 9)
+    # 整目录遍历结束 part 9 仍未出现：一跳悬空，收尾转人工而不是静默等待。
+    assert conflict_report(postgres_database.sessions) == {"tombstone_not_root": 1}
+
+
+@pytest.mark.parametrize("bad_target", [None, 0, "9", -1])
+def test_merged_row_with_invalid_target_is_invalid_item(postgres_database, bad_target):
+    provider = ListProvider(
+        [
+            envelope(
+                [item(4, "BAD-A", status="merged", merged_into=bad_target)],
+                has_more=False,
+            )
+        ]
+    )
+    result = run_full(postgres_database, provider)
+    assert result["skipped_count"] == 1 and result["tombstone_count"] == 0
+    assert count(postgres_database, PN) == 0
+    assert 4 not in link_map(postgres_database)  # 无效墓碑行不落映射
+    assert conflict_report(postgres_database.sessions) == {"invalid_item": 1}
 
 
 def test_rename_follows_only_pure_shell_and_reports_conflicts(postgres_database, users):
@@ -529,9 +547,58 @@ def test_dry_run_validates_without_writing(postgres_database):
     assert state_of(postgres_database) is None
 
 
+def test_dry_run_advances_local_cursor_across_pages(postgres_database):
+    provider = ListProvider(
+        [
+            envelope([item(1, "DRY-A"), item(2, "DRY-B")], has_more=True, next_cursor="p1"),
+            envelope([item(3, "DRY-C")], has_more=False, next_cursor="p2"),
+        ]
+    )
+    result = run_import(
+        postgres_database.sessions,
+        import_settings(catalog_import_page_size=2),
+        provider=provider,
+        dry_run=True,
+    )
+    # 干跑不写库，游标只在本地推进：逐页向前，统计不重复计同一页。
+    assert provider.requests == [(None, 2), ("p1", 2)]
+    assert result["items_count"] == 3 and result["pages"] == 2
+    assert count(postgres_database, PN) == 0
+    assert state_of(postgres_database) is None
+
+
 def test_unconfigured_settings_return_without_network(postgres_database):
     result = run_import(postgres_database.sessions, import_settings(), provider=None)
     assert result["status"] == "unconfigured" and result["pages"] == 0
+
+
+def test_non_advancing_cursor_fails_run_without_applying(postgres_database):
+    run_full(
+        postgres_database,
+        ListProvider([envelope([item(1, "LOOP-A")], has_more=False, next_cursor="w1")]),
+    )
+    before = count(postgres_database, PN)
+    provider = ListProvider([envelope([item(2, "LOOP-B")], has_more=True, next_cursor="w1")])
+    result = run_full(postgres_database, provider)
+    # 上游游标不前进等于重放同一页；整轮失败，不应用、不推进水位。
+    assert result["status"] == "failed"
+    assert "重放" in result["error"]
+    assert count(postgres_database, PN) == before
+    assert state_of(postgres_database).cursor == "w1"
+
+
+def test_run_error_hides_unexpected_exception_details(postgres_database):
+    class ExplodingProvider:
+        def list_parts(self, cursor, limit):
+            raise ValueError("boom SECRET-PN-TEXT")
+
+    result = run_full(postgres_database, ExplodingProvider())
+    assert result["status"] == "failed"
+    # 意外异常只留类别：run 留档与 CLI 输出不得带出可能内嵌 PN 的原始文本。
+    assert result["error"] == "ValueError"
+    with postgres_database.sessions() as session:
+        run = session.scalar(select(CatalogImportRun).order_by(CatalogImportRun.started_at))
+        assert run.error == "ValueError" and run.status == "failed"
 
 
 def test_worker_tick_gates_on_flag_and_interval(postgres_database, monkeypatch):

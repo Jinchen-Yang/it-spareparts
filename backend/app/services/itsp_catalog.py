@@ -7,7 +7,7 @@ from uuid import UUID
 
 import httpx
 from pydantic import AnyHttpUrl
-from sqlalchemy import ColumnElement, and_, case, func, literal, or_, select
+from sqlalchemy import ColumnElement, case, func, literal, or_, select
 
 from app.config import Settings, get_settings, validate_price_reference_endpoint
 from app.db import Database
@@ -319,7 +319,12 @@ def _due_condition(hours: int, now) -> ColumnElement:
         (failed, literal((now - timedelta(hours=1)).isoformat())),
         else_=literal((now - timedelta(hours=hours)).isoformat()),
     )
-    return or_(attempted.is_(None), ~parseable, and_(parseable, attempted <= cutoff))
+    # 时间不可解析视为到期；可解析则按退避/到期阈值比较（case 避免对
+    # JSONB 运算结果取反，SQLAlchemy 对该类型没有注册 inv 运算符）。
+    return or_(
+        attempted.is_(None),
+        case((parseable, attempted <= cutoff), else_=literal(True)),
+    )
 
 
 def sync_catalog(

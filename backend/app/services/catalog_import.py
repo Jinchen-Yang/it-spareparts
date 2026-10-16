@@ -9,6 +9,7 @@
 import argparse
 import logging
 import time
+import traceback
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
@@ -24,7 +25,7 @@ from app.config import Settings, get_settings
 from app.db import Database
 from app.models import PN, Image, ImportRow, StockTxn, User, now_utc
 from app.services.catalog import refresh_catalog
-from app.services.itsp_catalog import ItspCatalog, snapshot_fields
+from app.services.itsp_catalog import CatalogUnavailable, ItspCatalog, snapshot_fields
 from app.services.pn import itsp_vcode_base, normalize_pn, provision_catalog_pn
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,8 @@ NAMESPACE = "itsp"
 ACTOR_USERNAME = "itsp-catalog"
 # 与 NocoDB PROJECTION_LOCK 等既有顾问锁错开的独立键（ASCII "CATIMPRT"）。
 IMPORT_LOCK_KEY = 0x434154494D505254
+# 500 行/页时足以覆盖千万行目录；超出视为上游分页异常，拒绝无限遍历。
+SAFE_PAGE_LIMIT = 10_000
 
 
 class PageContractError(Exception):
@@ -135,14 +138,9 @@ def _parse_upstream_time(value):
 
 
 def _prefetch_page(session, items):
-    """单页批量预取映射与快照身份候选，避免逐行 JSONB 扫描全表。"""
-    ids = sorted(
-        {
-            entry["partId"]
-            for entry in items
-            if type(entry.get("partId")) is int and entry["partId"] >= 1
-        }
-    )
+    """单页批量预取映射、快照身份与号码候选，避免逐行 JSONB 扫描全表。"""
+    valid = [entry for entry in items if type(entry.get("partId")) is int and entry["partId"] >= 1]
+    ids = sorted({entry["partId"] for entry in valid})
     links = {
         link.part_id: link
         for link in session.scalars(
@@ -163,13 +161,60 @@ def _prefetch_page(session, items):
             candidates.setdefault(int(raw_part), []).append(pn_id)
         except (TypeError, ValueError):
             continue
-    return links, candidates
+    norms = set()
+    for entry in valid:
+        pn_std = entry.get("pnStd")
+        if isinstance(pn_std, str):
+            normalized = normalize_pn(pn_std.strip())
+            if normalized and len(normalized) <= 256:
+                norms.add(normalized)
+    norm_matches = {}
+    if norms:
+        for pn_id, norm in session.execute(
+            select(PN.id, PN.pn_norm).where(PN.pn_norm.in_(norms))
+        ).all():
+            norm_matches.setdefault(norm, []).append(pn_id)
+    return links, candidates, norm_matches
 
 
-def _lock_by_snapshot_part(session, part_id, candidates):
-    """锁定并复核快照身份：并发改写快照后不再指向该 part 的行不采用。"""
-    for pn_id in sorted(candidates.get(part_id, [])):
+def _prelock_page_pns(session, links, candidates, norm_matches) -> dict:
+    """按 PN.id 升序一次性锁定本页可能触碰的全部既有 PN 行。
+
+    人工合并（alias_merges）按 PN.id 升序锁两行；页事务同样按 id 升序
+    先取全锁，再按 partId 序应用，两者锁序一致，消除死锁窗口。
+    """
+    lock_ids = set()
+    for link in links.values():
+        if link.pn_id is not None:
+            lock_ids.add(link.pn_id)
+    for pn_ids in candidates.values():
+        lock_ids.update(pn_ids)
+    for pn_ids in norm_matches.values():
+        lock_ids.update(pn_ids)
+    if not lock_ids:
+        return {}
+    return {
+        pn.id: pn
+        for pn in session.scalars(
+            select(PN).where(PN.id.in_(lock_ids)).order_by(PN.id).with_for_update()
+        )
+    }
+
+
+def _locked_pn(session, locked, pn_id):
+    """预锁表内取行；极少数未预锁的引用就地补锁，保持持有到页提交。"""
+    pn = locked.get(pn_id)
+    if pn is None and pn_id is not None:
         pn = session.scalar(select(PN).where(PN.id == pn_id).with_for_update())
+        if pn is not None:
+            locked[pn.id] = pn
+    return pn
+
+
+def _snapshot_locked(locked, part_id, candidates):
+    """在已锁行里复核快照身份：并发改写快照后不再指向该 part 的行不采用。"""
+    for pn_id in sorted(candidates.get(part_id, [])):
+        pn = locked.get(pn_id)
         if pn is None:
             continue
         snapshot = pn.itsp_snapshot or {}
@@ -278,23 +323,27 @@ def _link_upsert(
     return link
 
 
-def _apply_active(session, item, part_id, link, page_snapshot, actor, counts, now):
+def _apply_active(
+    session, item, part_id, link, page_snapshot, page_norms, locked, actor, counts, now
+):
     pn_std = item["pnStd"]
     upstream_at = _parse_upstream_time(item.get("updatedAt")) or now
     normalized = normalize_pn(pn_std)
     pn, source = None, None
     if link is not None and link.pn_id is not None:
-        pn = session.scalar(select(PN).where(PN.id == link.pn_id).with_for_update())
+        pn = _locked_pn(session, locked, link.pn_id)
         if pn is not None:
             source = "link"
     if pn is None:
-        pn = _lock_by_snapshot_part(session, part_id, page_snapshot)
+        pn = _snapshot_locked(locked, part_id, page_snapshot)
         if pn is not None:
             source = "snapshot"
-    if pn is None:
-        pn = session.scalar(select(PN).where(PN.pn_norm == normalized).with_for_update())
-        if pn is not None:
-            source = "norm"
+    if pn is None and page_norms:
+        for pn_id in sorted(page_norms.get(normalized, [])):
+            pn = _locked_pn(session, locked, pn_id)
+            if pn is not None:
+                source = "norm"
+                break
     if pn is None:
         if _vcode_conflict_exists(session, normalized):
             _record_conflict(
@@ -375,11 +424,19 @@ def _apply_active(session, item, part_id, link, page_snapshot, actor, counts, no
         _resolve_conflicts(session, part_id, now)
 
 
-def _apply_merged(session, item, part_id, link, page_snapshot, actor, counts, now):
+def _apply_merged(
+    session, item, part_id, link, page_snapshot, page_norms, locked, actor, counts, now
+):
     pn_std = item["pnStd"]
     upstream_at = _parse_upstream_time(item.get("updatedAt")) or now
     merged_into = item.get("mergedIntoId")
-    merged_into = merged_into if type(merged_into) is int and merged_into >= 1 else None
+    if type(merged_into) is not int or merged_into < 1:
+        # 契约 §3：merged 行 mergedIntoId 必为正整数；缺失或非法按无效行留档跳过。
+        _record_conflict(
+            session, part_id, "invalid_item", {"reason": "mergedIntoId 无效"}, now, counts
+        )
+        counts["skipped"] += 1
+        return
     clean = True
     if merged_into == part_id:
         _record_conflict(session, part_id, "tombstone_not_root", {"reason": "self"}, now, counts)
@@ -401,17 +458,20 @@ def _apply_merged(session, item, part_id, link, page_snapshot, actor, counts, no
             clean = False
     pn, source = None, None
     if link is not None and link.pn_id is not None:
-        pn = session.scalar(select(PN).where(PN.id == link.pn_id).with_for_update())
+        pn = _locked_pn(session, locked, link.pn_id)
         if pn is not None:
             source = "link"
     if pn is None:
-        pn = _lock_by_snapshot_part(session, part_id, page_snapshot)
+        pn = _snapshot_locked(locked, part_id, page_snapshot)
         if pn is not None:
             source = "snapshot"
-    if pn is None:
-        pn = session.scalar(select(PN).where(PN.pn_norm == normalize_pn(pn_std)).with_for_update())
-        if pn is not None:
-            source = "norm"
+    if pn is None and page_norms:
+        normalized = normalize_pn(pn_std)
+        for pn_id in sorted(page_norms.get(normalized, [])):
+            pn = _locked_pn(session, locked, pn_id)
+            if pn is not None:
+                source = "norm"
+                break
     if pn is not None and source != "link":
         binding = _pn_binding(session, pn.id, part_id)
         if binding is not None:
@@ -457,7 +517,7 @@ def _apply_merged(session, item, part_id, link, page_snapshot, actor, counts, no
         _resolve_conflicts(session, part_id, now)
 
 
-def _apply_item(session, item, actor, counts, now, page_links, page_snapshot):
+def _apply_item(session, item, actor, counts, now, page_links, page_snapshot, page_norms, locked):
     part_id = item.get("partId")
     pn_std = item.get("pnStd")
     status = item.get("status")
@@ -485,9 +545,13 @@ def _apply_item(session, item, actor, counts, now, page_links, page_snapshot):
         CatalogPartLink, {"source_namespace": NAMESPACE, "part_id": part_id}
     )
     if status == "merged":
-        _apply_merged(session, item, part_id, link, page_snapshot, actor, counts, now)
+        _apply_merged(
+            session, item, part_id, link, page_snapshot, page_norms, locked, actor, counts, now
+        )
     else:
-        _apply_active(session, item, part_id, link, page_snapshot, actor, counts, now)
+        _apply_active(
+            session, item, part_id, link, page_snapshot, page_norms, locked, actor, counts, now
+        )
 
 
 def _apply_page(sessions, envelope, cursor_sent, run_id, mode) -> tuple[Counter, bool]:
@@ -506,17 +570,25 @@ def _apply_page(sessions, envelope, cursor_sent, run_id, mode) -> tuple[Counter,
         )
         if state is None or state.cursor != cursor_sent:
             raise _StaleCursor()
+        if items and next_cursor == cursor_sent:
+            # 契约 §2：keyset 非空页末行游标必大于请求游标；相等即上游
+            # 重放/异常，继续消费只会无限重复同一页，整轮失败不推进水位。
+            raise PageContractError("非空页 nextCursor 未前进，疑似上游重放")
         actor = _ensure_actor(session)
-        page_links, page_snapshot = _prefetch_page(session, items)
+        page_links, page_snapshot, page_norms = _prefetch_page(session, items)
+        locked = _prelock_page_pns(session, page_links, page_snapshot, page_norms)
         for item in sorted(
             items, key=lambda entry: entry.get("partId") if type(entry.get("partId")) is int else 0
         ):
-            _apply_item(session, item, actor, counts, now, page_links, page_snapshot)
+            _apply_item(
+                session, item, actor, counts, now, page_links, page_snapshot, page_norms, locked
+            )
         if items:
             # 契约：非空页 nextCursor 恒非空；空页保留原水位。
             state.cursor = next_cursor
             state.updated_at = now
         if not has_more and mode == "full":
+            _reconcile_tombstone_targets(session, now, counts)
             state.last_full_pass_completed_at = now
             state.updated_at = now
         run = session.get(CatalogImportRun, run_id)
@@ -532,6 +604,44 @@ def _apply_page(sessions, envelope, cursor_sent, run_id, mode) -> tuple[Counter,
         ):
             setattr(run, f"{key}_count", getattr(run, f"{key}_count") + counts.get(key, 0))
     return counts, not has_more
+
+
+def _reconcile_tombstone_targets(session, now, counts):
+    """完整遍历收尾：墓碑指向的 part 从未以 active 出现的，转人工确认。
+
+    页内按 partId 序应用时，指向同页更靠后或本轮稍后 part 的墓碑当时查不到
+    目标映射；/list 是整目录，遍历结束后目标仍无 active 映射即一跳断裂，
+    最长延迟到此收口，不再等 24 小时对账才发现。
+    """
+    active_parts = (
+        select(CatalogPartLink.part_id).where(
+            CatalogPartLink.source_namespace == NAMESPACE,
+            CatalogPartLink.status == "active",
+        )
+    ).scalar_subquery()
+    broken = session.execute(
+        select(CatalogPartLink.part_id, CatalogPartLink.merged_into_part_id).where(
+            CatalogPartLink.source_namespace == NAMESPACE,
+            CatalogPartLink.status == "merged",
+            CatalogPartLink.merged_into_part_id.isnot(None),
+            CatalogPartLink.merged_into_part_id.not_in(active_parts),
+        )
+    ).all()
+    for part_id, target in broken:
+        _record_conflict(
+            session, part_id, "tombstone_not_root", {"merged_into_part_id": target}, now, counts
+        )
+
+
+def _safe_error(failure) -> str:
+    """run 留档与 CLI 输出会被直接查看；只放行本层固定文案，防 PN 明文外泄。
+
+    数据库约束冲突等第三方异常文本可能内嵌键值；此类只记异常类别，
+    完整栈只进服务器日志。
+    """
+    if isinstance(failure, (PageContractError, CatalogUnavailable)):
+        return str(failure) or type(failure).__name__
+    return type(failure).__name__
 
 
 def _validate_page(envelope):
@@ -642,8 +752,11 @@ def run_import(
             run_id = run.id
     try:
         retries = 0
+        dry_cursor = None  # 干跑不写库，水位只在本地推进，避免重复拉取同一页。
         while max_pages is None or pages < max_pages:
-            cursor = _read_cursor(sessions)
+            if pages >= SAFE_PAGE_LIMIT:
+                raise PageContractError("页数超出安全上限，疑似上游分页异常")
+            cursor = dry_cursor if dry_run else _read_cursor(sessions)
             envelope = provider.list_parts(cursor, settings.catalog_import_page_size)
             _validate_page(envelope)
             if dry_run:
@@ -651,6 +764,9 @@ def run_import(
                 counts["items"] += len(envelope["items"])
                 if not envelope["hasMore"]:
                     break
+                if envelope["nextCursor"] == cursor:
+                    raise PageContractError("非空页 nextCursor 未前进，疑似上游重放")
+                dry_cursor = envelope["nextCursor"]
                 continue
             try:
                 applied, pass_ended = _apply_page(sessions, envelope, cursor, run_id, mode)
@@ -665,7 +781,11 @@ def run_import(
             if pass_ended:
                 break
     except Exception as failure:
-        error = str(failure) or type(failure).__name__
+        error = _safe_error(failure)
+        if not isinstance(failure, (PageContractError, CatalogUnavailable)):
+            logger.warning(
+                "目录导入异常类别=%s\n%s", type(failure).__name__, traceback.format_exc()
+            )
     if not dry_run:
         with sessions.begin() as session:
             run = session.get(CatalogImportRun, run_id)

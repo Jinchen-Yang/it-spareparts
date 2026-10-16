@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import func, select
 from test_nocodb_bridge import setup as projection_setup
 
+from app.catalog_task_models import CatalogTask
 from app.config import Settings
 from app.models import PN, SKU, AgentJob, StockTxn, now_utc
 from app.nocodb_bridge_models import NocoProjectionDirty
@@ -92,6 +93,7 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
         "sku": counted(SKU),
         "txn": counted(StockTxn),
         "jobs": counted(AgentJob),
+        "tasks": counted(CatalogTask),
     }
     assert baseline["pn"] > 0 and baseline["txn"] > 0  # 库里确有既有数据
 
@@ -117,6 +119,7 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
     assert counted(SKU) == baseline["sku"] + ACTIVE * 2
     assert counted(StockTxn) == baseline["txn"]
     assert counted(AgentJob) == baseline["jobs"]
+    assert counted(CatalogTask) == baseline["tasks"]
 
     # 无变化增量：空页保持水位，幂等耗时可接受。
     started = time.monotonic()
