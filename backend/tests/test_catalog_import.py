@@ -868,6 +868,8 @@ def test_run_error_hides_unexpected_exception_details(postgres_database):
 
 
 def test_worker_tick_gates_on_flag_and_interval(postgres_database, monkeypatch):
+    import time
+
     import app.worker as worker
     from app.services import catalog_import
     from app.services.cloud_service import CloudPaused
@@ -882,14 +884,20 @@ def test_worker_tick_gates_on_flag_and_interval(postgres_database, monkeypatch):
     )
     enabled = import_settings(catalog_import_enabled=True)
     disabled = import_settings(catalog_import_enabled=False)
-    worker._last_catalog_import = 0.0
+    # 用 monotonic 回拨，不用 0.0：CI 容器刚启动时 monotonic()<interval，0.0 会误关闸。
+    def due():
+        worker._last_catalog_import = (
+            time.monotonic() - enabled.catalog_import_interval_seconds - 1
+        )
+
+    due()
     run_once(postgres_database.sessions, None, PausedCloud(), settings=enabled)
     assert len(calls) == 1 and calls[0]["max_pages"] == enabled.catalog_import_pages_per_tick
     # 间隔内不重复拉取。
     run_once(postgres_database.sessions, None, PausedCloud(), settings=enabled)
     assert len(calls) == 1
     # 开关关闭时不拉取。
-    worker._last_catalog_import = 0.0
+    due()
     run_once(postgres_database.sessions, None, PausedCloud(), settings=disabled)
     assert len(calls) == 1
     worker._last_catalog_import = 0.0
