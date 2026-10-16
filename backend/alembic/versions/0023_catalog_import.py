@@ -76,6 +76,12 @@ def upgrade():
         sa.Column("full_pass_started_at", sa.DateTime(timezone=True)),
         sa.Column("last_full_pass_completed_at", sa.DateTime(timezone=True)),
     )
+    op.create_index(
+        "ix_pn_itsp_snapshot_part",
+        "pn",
+        [sa.text("(itsp_snapshot->>'part_id')")],
+        postgresql_where=sa.text("(itsp_snapshot->>'status') = 'exact'"),
+    )
     op.create_table(
         "catalog_import_run",
         sa.Column("id", sa.Uuid(), primary_key=True),
@@ -86,6 +92,7 @@ def upgrade():
         sa.Column("created_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("bound_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("updated_count", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("unchanged_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("tombstone_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("deactivated_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("conflict_count", sa.Integer(), nullable=False, server_default="0"),
@@ -104,6 +111,7 @@ def downgrade():
     # 否则会以引擎 5s 语句超时（57014）卡死在写事务上，而不是 0021 那样的快速拒绝。
     op.execute("SET LOCAL lock_timeout='3s'")
     op.execute("LOCK TABLE pn IN SHARE ROW EXCLUSIVE MODE NOWAIT")
+    op.drop_index("ix_pn_itsp_snapshot_part", table_name="pn")
     op.drop_table("catalog_import_run")
     op.drop_table("catalog_import_state")
     op.drop_table("catalog_import_conflict")

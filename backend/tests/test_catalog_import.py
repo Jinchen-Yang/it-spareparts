@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.catalog_import_models import (
+    CatalogImportConflict,
     CatalogImportRun,
     CatalogImportState,
     CatalogPartLink,
@@ -14,6 +15,7 @@ from app.catalog_import_models import (
 from app.catalog_task_models import CatalogTask
 from app.config import Settings
 from app.models import PN, SKU, AgentJob, StockTxn, User, now_utc
+from app.nocodb_bridge_models import NocoProjectionDirty
 from app.services.catalog_import import ACTOR_USERNAME, conflict_report, run_import
 from app.services.itsp_catalog import CatalogUnavailable, ItspCatalog
 from app.worker import run_once
@@ -113,6 +115,8 @@ def test_first_full_pass_creates_zero_stock_products_with_links(postgres_databas
     assert count(postgres_database, StockTxn) == 0
     assert count(postgres_database, AgentJob) == 0
     assert count(postgres_database, CatalogTask) == 0
+    # 纯目录壳不进 NocoDB 投影：建号触发的 dirty 事件页内即删，队列零积压。
+    assert count(postgres_database, NocoProjectionDirty) == 0
     with postgres_database.sessions() as session:
         actor = session.scalar(select(User).where(User.username == ACTOR_USERNAME))
         assert actor is not None and not actor.active
@@ -141,13 +145,227 @@ def test_idempotent_reruns_and_incremental_use_saved_cursor(postgres_database):
     assert second["created_count"] == 0 and second["updated_count"] == 0
     assert provider.requests == [("tail", 200)]
     assert state_of(postgres_database).cursor == "tail"
-    # 再来一轮全量：全部走映射更新，不新建。
+    # 再来一轮全量：行数据与水位一致，全部按未变化跳过，不再逐行更新。
     third = run_full(
         postgres_database,
         ListProvider([envelope([item(1, "IDEM-A"), item(2, "IDEM-B")], has_more=False)]),
     )
-    assert third["created_count"] == 0 and third["updated_count"] == 2
+    assert third["created_count"] == 0 and third["updated_count"] == 0
+    assert third["unchanged_count"] == 2
     assert count(postgres_database, PN) == 2
+
+
+def test_full_rescan_unchanged_rows_skip_all_product_writes(postgres_database):
+    run_full(
+        postgres_database,
+        ListProvider([envelope([item(11, "RESCAN-A"), item(12, "RESCAN-B")], has_more=False)]),
+    )
+    with postgres_database.sessions() as session:
+        pns = session.scalars(
+            select(PN).where(PN.pn_norm.in_(["RESCAN-A", "RESCAN-B"])).order_by(PN.pn_norm)
+        ).all()
+        before = {
+            pn.id: (pn.updated_at, pn.catalog_revision, pn.itsp_snapshot["list_seen_at"])
+            for pn in pns
+        }
+        seen = {row.part_id: row.last_seen_at for row in session.scalars(select(CatalogPartLink))}
+    with postgres_database.sessions.begin() as session:
+        state = session.get(CatalogImportState, "itsp")
+        state.full_pass_started_at = now_utc() - timedelta(hours=26)
+        state.last_full_pass_completed_at = now_utc() - timedelta(hours=25)
+    replay = run_full(
+        postgres_database,
+        ListProvider([envelope([item(11, "RESCAN-A"), item(12, "RESCAN-B")], has_more=False)]),
+    )
+    assert replay["mode"] == "full"
+    assert replay["unchanged_count"] == 2 and replay["updated_count"] == 0
+    with postgres_database.sessions() as session:
+        pns = session.scalars(
+            select(PN).where(PN.pn_norm.in_(["RESCAN-A", "RESCAN-B"])).order_by(PN.pn_norm)
+        ).all()
+        # 不改 PN、不重写快照：updated_at / catalog_revision / list_seen_at 均不变。
+        after = {
+            pn.id: (pn.updated_at, pn.catalog_revision, pn.itsp_snapshot["list_seen_at"])
+            for pn in pns
+        }
+        assert after == before
+        for row in session.scalars(select(CatalogPartLink)):
+            # 未变化行只批量刷新 last_seen_at，确认对账仍推进。
+            assert row.last_seen_at > seen[row.part_id]
+    # 纯目录壳建号的 dirty 事件在页事务内删除，对账重放也不再产生新事件。
+    assert count(postgres_database, NocoProjectionDirty) == 0
+
+
+def _product_tuple(pn: PN):
+    """去掉随 PN 本串和 part_id 变化的列后，其余投影字段原样成组比较。"""
+    # field_sources 的 itsp 来源带 part_id 指纹（两轮 partId 有意不同），归一后再比。
+    sources = {
+        key: {k: v for k, v in entry.items() if k != "part_id"}
+        for key, entry in (pn.field_sources or {}).items()
+    }
+    return (
+        pn.brand,
+        pn.manufacturer,
+        pn.category_major,
+        pn.category_minor,
+        pn.summary,
+        pn.specs,
+        sources,
+        pn.source_conflicts,
+        pn.source,
+        pn.fill_status,
+        pn.catalog_revision,
+        pn.ordered_pns,
+        pn.excel_descriptions,
+        pn.catalog_active,
+        pn.created_by,
+        (pn.itsp_snapshot or {}).get("fields"),
+        (pn.itsp_snapshot or {}).get("status"),
+        (pn.itsp_snapshot or {}).get("sales_record_count"),
+        (pn.itsp_snapshot or {}).get("sales_record_count_as_of"),
+        pn.search_text.replace(pn.pn_norm, "").replace(pn.pn_display, ""),
+    )
+
+
+def test_bulk_page_and_per_row_fallback_produce_identical_products(postgres_database, monkeypatch):
+    """同形页一次整页批量、一次因无效行整页回退逐行：产物逐字段一致。
+
+    monkeypatch 探针同时钉住第一轮确实走了 _apply_bulk_page、第二轮没有——
+    否则快路径静默退化为逐行时本条测试仍会全绿。
+    """
+    import app.services.catalog_import as catalog_import_module
+
+    bulk_calls = []
+    original_bulk = catalog_import_module._apply_bulk_page
+
+    def spy_bulk(*args, **kwargs):
+        bulk_calls.append(1)
+        return original_bulk(*args, **kwargs)
+
+    monkeypatch.setattr(catalog_import_module, "_apply_bulk_page", spy_bulk)
+    shared = {
+        "description": "两路共用的主数据描述",
+        "brand": "新华三",
+        "categoryMajor": "内存",
+        "specs": [{"key": "capacity", "value": "32", "unit": "GB", "source": "手册"}],
+    }
+    # 无扩展字段的行另一路比较：上游字段全空时两路 catalog_revision 也必须一致。
+    bare = {"description": None, "brand": None, "categoryMajor": None, "specs": None}
+    # 第一轮：两行 active + 一行指向同页活跃行的纯目录壳墓碑，整页批量建号。
+    bulk = run_full(
+        postgres_database,
+        ListProvider(
+            [
+                envelope(
+                    [
+                        item(1, "EQV-A", **shared),
+                        item(2, "EQV-B", **shared),
+                        item(3, "EQV-M", status="merged", merged_into=1, **shared),
+                        item(4, "EQV-C", **bare),
+                    ],
+                    has_more=False,
+                )
+            ]
+        ),
+    )
+    assert bulk["created_count"] == 3 and bulk["tombstone_count"] == 1
+    assert bulk["conflict_count"] == 0 and bulk["skipped_count"] == 0
+    assert len(bulk_calls) == 1  # 整页确实走了批量快路径
+    # 第二轮：同形行换 partId/PN，页内多一个无效行 → 整页放弃批量逐行应用。
+    fallback = run_full(
+        postgres_database,
+        ListProvider(
+            [
+                envelope(
+                    [
+                        item(101, "EQV2-A", **shared),
+                        item(102, "EQV2-B", **shared),
+                        item(103, "EQV2-M", status="merged", merged_into=101, **shared),
+                        item(104, "EQV2-C", **bare),
+                        {"partId": "x", "pnStd": "BAD-PN", "status": "active"},
+                    ],
+                    has_more=False,
+                )
+            ]
+        ),
+    )
+    assert fallback["created_count"] == 3 and fallback["tombstone_count"] == 1
+    assert fallback["skipped_count"] == 1  # 无效行只在逐行路径记冲突
+    assert len(bulk_calls) == 1  # 回退轮未再走批量快路径
+    assert conflict_report(postgres_database.sessions) == {"invalid_item": 1}
+
+    with postgres_database.sessions() as session:
+        by_norm = {
+            pn.pn_norm: pn
+            for pn in session.scalars(select(PN).where(PN.pn_norm.like("EQV%"))).all()
+        }
+        assert set(by_norm) == {"EQV-A", "EQV-B", "EQV-C", "EQV2-A", "EQV2-B", "EQV2-C"}
+        assert _product_tuple(by_norm["EQV-A"]) == _product_tuple(by_norm["EQV2-A"])
+        assert _product_tuple(by_norm["EQV-B"]) == _product_tuple(by_norm["EQV2-B"])
+        assert _product_tuple(by_norm["EQV-C"]) == _product_tuple(by_norm["EQV2-C"])
+        # 快照时间戳随运行推进，键集合与水位口径必须一致。
+        assert set(by_norm["EQV-A"].itsp_snapshot) == set(by_norm["EQV2-A"].itsp_snapshot)
+    links = link_map(postgres_database)
+    # 墓碑只记映射：pn_id 悬空、指向各自同页活跃行；活跃行均绑定新建 PN。
+    assert links[3] == (None, "merged", 1) and links[103] == (None, "merged", 101)
+    assert links[1][1:] == ("active", None) and links[101][1:] == ("active", None)
+    assert links[1][0] is not None and links[101][0] is not None
+    # 两条路径建号都不留 NocoDB 投影积压。
+    assert count(postgres_database, NocoProjectionDirty) == 0
+
+
+def test_duplicate_part_id_rows_apply_idempotently(postgres_database):
+    """契约外同页重复 partId：第二行经回写看到首行刚建的映射，按未变化跳过
+    （只刷 last_seen_at），不重复插映射、不整轮失败。"""
+    result = run_full(
+        postgres_database,
+        ListProvider(
+            [envelope([item(5, "DUP-A"), item(5, "DUP-A")], has_more=False, next_cursor="d1")]
+        ),
+    )
+    assert result["status"] == "completed"
+    assert result["created_count"] == 1 and result["unchanged_count"] == 1
+    assert result["updated_count"] == 0
+    assert result["skipped_count"] == 0 and result["conflict_count"] == 0
+    # 只建一个 PN、一对好/坏 SKU；映射 (itsp, 5) 只有一行。
+    assert count(postgres_database, PN) == 1 and count(postgres_database, SKU) == 2
+    links = link_map(postgres_database)
+    assert set(links) == {5}
+    assert links[5][1] == "active" and links[5][0] is not None
+
+
+def test_incremental_within_page_tombstone_chain_is_caught_immediately(postgres_database):
+    """增量页内先出现墓碑、随后有行指向它：一跳断裂当场留档，不等下一轮全量收口。"""
+    run_full(
+        postgres_database,
+        ListProvider([envelope([item(1, "CHAIN-ROOT")], has_more=False, next_cursor="k1")]),
+    )
+    # 全量已收口，下一轮为增量：part 20（墓碑→30）与 21（墓碑→20）同页首次出现。
+    result = run_full(
+        postgres_database,
+        ListProvider(
+            [
+                envelope(
+                    [
+                        item(20, "CHAIN-A", status="merged", merged_into=30),
+                        item(21, "CHAIN-B", status="merged", merged_into=20),
+                    ],
+                    has_more=False,
+                    next_cursor="k2",
+                )
+            ]
+        ),
+    )
+    assert result["mode"] == "incremental" and result["conflict_count"] == 1
+    assert conflict_report(postgres_database.sessions) == {"tombstone_not_root": 1}
+    with postgres_database.sessions() as session:
+        row = session.scalar(
+            select(CatalogImportConflict).where(CatalogImportConflict.part_id == 21)
+        )
+        assert row is not None and row.kind == "tombstone_not_root"
+    # 两条墓碑映射照常镜像；冲突只是人工处置信号。
+    links = link_map(postgres_database)
+    assert links[20] == (None, "merged", 30) and links[21] == (None, "merged", 20)
 
 
 def test_contract_violation_fails_run_without_advancing_watermark(postgres_database):
@@ -259,6 +477,54 @@ def test_tombstone_with_history_stays_active_and_records_conflict(postgres_datab
         postgres_database,
         ListProvider([envelope([item(6, "HIS-A")], has_more=False, next_cursor="h3")]),
     )
+    assert conflict_report(postgres_database.sessions) == {}
+
+
+def test_inactive_existing_product_is_not_revived(postgres_database, users):
+    # 人工建号后又停用的既有商品（如下单辅助编号档案）：目录命中不复活，
+    # 保持停用、仍绑定映射并更新快照，写 inactive_existing 冲突交人工。
+    with postgres_database.sessions.begin() as session:
+        pn = PN(
+            pn_norm="INACT-A",
+            pn_display="INACT-A",
+            created_by=users["staff"].id,
+            catalog_active=False,
+            ordered_pns=["ORDERED-9"],
+            skus=[SKU(grade="good"), SKU(grade="bad")],
+        )
+        session.add(pn)
+        session.flush()
+        pn_id = pn.id
+    result = run_full(
+        postgres_database,
+        ListProvider([envelope([item(21, "INACT-A")], has_more=False, next_cursor="n1")]),
+    )
+    assert result["created_count"] == 0 and result["bound_count"] == 1
+    assert result["conflict_count"] == 1 and result["skipped_count"] == 0
+    with postgres_database.sessions() as session:
+        pn = session.scalar(select(PN).where(PN.pn_norm == "INACT-A"))
+        assert not pn.catalog_active
+        # 仍绑定映射并更新快照，人工决定后即可一键恢复。
+        assert pn.itsp_snapshot is not None and pn.itsp_snapshot["part_id"] == 21
+    assert link_map(postgres_database)[21] == (pn_id, "active", None)
+    assert conflict_report(postgres_database.sessions) == {"inactive_existing": 1}
+    # 停用状态下的完全未变化重扫：带未清结冲突不得按未变化跳过，
+    # 否则冲突时间冻结、人工重新上架后也无从自动清结。
+    replay = run_full(
+        postgres_database,
+        ListProvider([envelope([item(21, "INACT-A")], has_more=False, next_cursor="n2")]),
+    )
+    assert replay["unchanged_count"] == 0 and replay["updated_count"] == 1
+    assert conflict_report(postgres_database.sessions) == {"inactive_existing": 1}
+    # 人工重新上架后行数据完全未变化的重扫：完整应用并自动清结冲突。
+    with postgres_database.sessions.begin() as session:
+        pn = session.scalar(select(PN).where(PN.pn_norm == "INACT-A"))
+        pn.catalog_active = True
+    rerun = run_full(
+        postgres_database,
+        ListProvider([envelope([item(21, "INACT-A")], has_more=False, next_cursor="n3")]),
+    )
+    assert rerun["updated_count"] == 1 and rerun["conflict_count"] == 0
     assert conflict_report(postgres_database.sessions) == {}
 
 

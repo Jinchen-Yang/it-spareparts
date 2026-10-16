@@ -1,4 +1,8 @@
-"""3 万级目录导入规模验证：耗时、幂等与有界查询（scale 标记，可 -m "not scale" 跳过）。"""
+"""3 万级目录导入规模验证：耗时、幂等与有界查询（scale 标记，可 -m "not scale" 跳过）。
+
+同时给出本轮两项优化的规模数字：无变化全量重扫只推进 link.last_seen_at（unchanged），
+以及纯目录壳不进 NocoDB 投影、dirty 页尾即清（改动前 3 万建号约堆 3×ACTIVE 条积压）。
+"""
 
 import time
 from uuid import uuid4
@@ -87,15 +91,24 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
     # 先有既有业务数据（台账入库 + NocoDB 投影 bootstrap），再导入整目录。
     projection_schema = f"scale_projection_{uuid4().hex[:8]}"
     projection = (postgres_database.engine, projection_schema)
-    projection_setup(login_client(), postgres_database, projection, users["admin"].id)
+    *_, stock_table = projection_setup(
+        login_client(), postgres_database, projection, users["admin"].id
+    )
+
+    def stock_rows():
+        with projection[0].connect() as connection:
+            return connection.scalar(select(func.count()).select_from(stock_table))
+
     baseline = {
         "pn": counted(PN),
         "sku": counted(SKU),
         "txn": counted(StockTxn),
         "jobs": counted(AgentJob),
         "tasks": counted(CatalogTask),
+        "stock_rows": stock_rows(),
     }
     assert baseline["pn"] > 0 and baseline["txn"] > 0  # 库里确有既有数据
+    assert baseline["stock_rows"] > 0  # 既有台账 PN 已进库存投影
 
     items = make_items()
     settings = Settings(app_env="test", catalog_import_page_size=200)
@@ -120,6 +133,8 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
     assert counted(StockTxn) == baseline["txn"]
     assert counted(AgentJob) == baseline["jobs"]
     assert counted(CatalogTask) == baseline["tasks"]
+    # 壳 PN 的 dirty 在每页事务内删除，不留在队列里（改动前此处约 3×ACTIVE 条）。
+    assert counted(NocoProjectionDirty) < 1000
 
     # 无变化增量：空页保持水位，幂等耗时可接受。
     started = time.monotonic()
@@ -175,8 +190,11 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
     assert 0 < sync_result["checked"] <= 100
     assert state["fetched"] == sync_result["checked"]
 
-    # NocoDB 投影：3 万级 dirty 积压下单轮消费仍有界（≤ batch + 压缩各 500）。
-    assert counted(NocoProjectionDirty) > ACTIVE  # 导入写入都进入了 dirty 队列
+    # NocoDB 投影（目录导入配套门槛）：纯目录壳不进库存投影，导入建号的 dirty
+    # 在页尾同事务删除——不再出现 3 万级积压（改动前约 3×ACTIVE 条、
+    # 单轮 1000 条要连跑约 90 轮、每轮 17.5s）。这里只应剩既有台账的少量 dirty。
+    leftover = counted(NocoProjectionDirty)
+    assert leftover < 1000, leftover
     started = time.monotonic()
     worked = refresh_projection(
         postgres_database.sessions,
@@ -187,10 +205,12 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
     remaining = counted(NocoProjectionDirty)
     elapsed = time.monotonic() - started
     print(f"[ scale ] 投影单轮消费 {worked}（dirty 剩余 {remaining}）{elapsed:.2f}s")
-    assert 0 < worked <= 1000
-    assert remaining > ACTIVE - 1000
+    assert worked <= 1000
+    assert stock_rows() == baseline["stock_rows"]  # 3 万壳没有挤进投影表
 
-    # 全量对账幂等：重置游标重跑前两页，不再新建。
+    # 全量对账幂等：重置游标重跑前两页，不再新建；无变化行只推进 last_seen_at。
+    # 前两页里 parts 1/201 在上一步增量中被改成更新的水位，这两行按更新处理，
+    # 其余 398 行走 unchanged 快路径（改动前每行都要重写快照并 refresh_catalog）。
     from datetime import timedelta
 
     from sqlalchemy import text
@@ -201,12 +221,18 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
         row = session.get(CatalogImportState, "itsp")
         row.full_pass_started_at = now_utc() - timedelta(hours=26)
         row.last_full_pass_completed_at = now_utc() - timedelta(hours=25)
+    started = time.monotonic()
     rescan = run_import(
         postgres_database.sessions, settings, provider=BigProvider(items), max_pages=2
     )
+    rescan_seconds = time.monotonic() - started
     assert rescan["mode"] == "full" and rescan["created_count"] == 0
+    assert rescan["updated_count"] == 2 and rescan["unchanged_count"] == 398, rescan
     assert counted(PN) == baseline["pn"] + ACTIVE
-    print("[ scale ] 全量重扫前两页未新建任何商品")
+    print(
+        f"[ scale ] 全量重扫前两页未新建，unchanged={rescan['unchanged_count']} "
+        f"{rescan_seconds:.2f}s（{400 / rescan_seconds:.0f} 行/秒）"
+    )
 
     with postgres_database.engine.begin() as connection:
         connection.execute(text(f'DROP SCHEMA IF EXISTS "{projection_schema}" CASCADE'))

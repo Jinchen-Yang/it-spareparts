@@ -66,6 +66,12 @@ class PN(Base):
         Index("ix_pn_ordered_pns", "ordered_pns", postgresql_using="gin"),
         # PG反射只返回列名、不反射索引collation；0021显式建C索引，迁移测试查pg_indexes。
         Index("ix_pn_norm_c_id", "pn_norm", "id"),
+        # 0023 建：目录导入按 itsp_snapshot->>'part_id' 反查既有快照身份，部分表达式索引。
+        Index(
+            "ix_pn_itsp_snapshot_part",
+            text("(itsp_snapshot->>'part_id')"),
+            postgresql_where=text("(itsp_snapshot->>'status') = 'exact'"),
+        ),
         CheckConstraint("source IN ('self', 'itsp')", name="source"),
         CheckConstraint(
             "fill_status IN ('pending','ai_filled','confirmed','needs_review')", name="fill_status"

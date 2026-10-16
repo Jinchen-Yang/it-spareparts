@@ -36,12 +36,15 @@ def itsp_vcode_base(pn_norm: str | None) -> str | None:
     return None
 
 
-def provision_catalog_pn(session, pn_display, actor_id):
+def provision_catalog_pn(session, pn_display, actor_id, *, revive=True, refresh=True):
     """建号核心：归一化、行锁、新建或复活、两条零库存 SKU 与资料投影。
 
     人工建号（API）与目录导入（D-36 worker）共用同一身份规则；本函数不写
     人工字段、资料待办或字段审计，由调用方按各自口径补充并提交事务。
-    返回 (PN, outcome)；outcome 为 created / revived / exists_active / exists_merged。
+    revive=False 供目录导入使用：命中停用商品时不复活，交调用方转人工处置。
+    refresh=False 供导入建号后由调用方写完快照再统一投影，避免新建行在
+    同一事务里跑两次全量投影。返回 (PN, outcome)；outcome 为 created /
+    revived / exists_active / exists_merged / exists_inactive。
     """
     from sqlalchemy import select
 
@@ -57,6 +60,8 @@ def provision_catalog_pn(session, pn_display, actor_id):
             return pn, "exists_active"
         if pn.merged_into_id is not None:
             return pn, "exists_merged"
+        if not revive:
+            return pn, "exists_inactive"
         pn.catalog_active = True
         outcome = "revived"
     else:
@@ -69,7 +74,8 @@ def provision_catalog_pn(session, pn_display, actor_id):
         session.add(pn)
         outcome = "created"
     session.flush()
-    refresh_catalog(session, pn)
+    if refresh:
+        refresh_catalog(session, pn)
     return pn, outcome
 
 
