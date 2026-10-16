@@ -198,7 +198,7 @@ def test_register_uses_actual_content_and_enqueues_thumbnail(
     assert detail["main_image"]["id"] == image["id"]
     assert [item["id"] for item in detail["images"]] == [image["id"]]
     assert detail["candidates"] == []
-    listed = client.get("/api/pn").json()["items"][0]
+    listed = client.get("/api/pn", params={"stock": "all"}).json()["items"][0]
     assert listed["has_image"] is True
     assert listed["main_image"]["id"] == image["id"]
     assert listed["gallery_revision"] == 1

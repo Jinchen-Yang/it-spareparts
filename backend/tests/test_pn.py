@@ -43,7 +43,9 @@ def test_any_employee_can_create_pn_and_two_empty_skus(login_client, postgres_da
         assert session.scalar(select(func.count()).select_from(PN)) == 1
         assert session.scalar(select(func.count()).select_from(SKU)) == 2
     assert client.get(f"/api/pn/{created['id']}").json() == created
-    listing = client.get("/api/pn").json()
+    # 新建 PN 好坏件库存均为 0，默认有库存视图不含它，全部视图仍完整展示。
+    assert client.get("/api/pn").json()["total"] == 0
+    listing = client.get("/api/pn", params={"stock": "all"}).json()
     assert listing["total"] == 1
     assert listing["items"][0]["id"] == created["id"]
 
@@ -71,7 +73,8 @@ def test_duplicate_pn_conflicts_without_orphan_or_extra_skus(login_client, postg
     with postgres_database.sessions() as session:
         assert session.scalar(select(func.count()).select_from(PN)) == 1
         assert session.scalar(select(func.count()).select_from(SKU)) == 2
-    assert client.get("/api/pn").json()["items"][0]["id"] == created["id"]
+    # 零库存新 PN 只出现在全部视图，重复创建不改库存。
+    assert client.get("/api/pn", params={"stock": "all"}).json()["items"][0]["id"] == created["id"]
 
 
 def test_concurrent_duplicate_pn_creates_one_complete_product(login_client, postgres_database):
@@ -169,19 +172,36 @@ def test_manual_changes_confirm_pn_and_only_edited_sku(login_client):
     assert client.get(f"/api/pn/{created['id']}").json() == changed
 
 
-def test_product_filters_pagination_and_zero_stock_visibility(login_client, postgres_database):
+def test_product_filters_pagination_and_stock_scope(login_client, postgres_database):
     client = login_client()
     first = create_pn(client, "NET-001", brand="新华三", category_major="网络设备")
     second = create_pn(client, "NET-002", brand="Cisco", category_major="网络设备")
     third = create_pn(client, "RAM-001", category_major="内存", summary="服务器配件")
+    gone = create_pn(client, "GONE-1")
     edit_pn(client, f"/api/pn/{first['id']}", json={"summary": "人工确认"})
-    with postgres_database.sessions() as session:
+    with postgres_database.sessions.begin() as session:
+        # first 好件有库存；second 仅坏件有库存（好坏在手合计口径）；third/gone 零库存。
+        good = select(SKU).where(SKU.pn_id == UUID(first["id"]), SKU.grade == "good")
+        session.scalars(good).one().qty_on_hand = 2
+        bad = select(SKU).where(SKU.pn_id == UUID(second["id"]), SKU.grade == "bad")
+        session.scalars(bad).one().qty_on_hand = 1
         session.get(PN, UUID(second["id"])).has_image = True
-        session.commit()
+        session.get(PN, UUID(gone["id"])).catalog_active = False
+    # D-36：默认只看有库存（好坏件在手合计大于 0），零库存需显式 stock=all；
+    # 停用的辅助档案在两种范围下都不返回。
     default = client.get("/api/pn").json()
-    assert (default["total"], default["page"], default["page_size"]) == (3, 1, 20)
-    for item in default["items"]:
-        assert all(sku["qty_on_hand"] == 0 for sku in item["skus"])
+    assert (default["total"], default["page"], default["page_size"]) == (2, 1, 20)
+    assert {item["id"] for item in default["items"]} == {first["id"], second["id"]}
+    assert client.get("/api/pn", params={"q": "服务器"}).json()["total"] == 0
+    beyond = client.get("/api/pn", params={"page": 50}).json()
+    assert (beyond["total"], beyond["items"]) == (2, [])
+    assert client.get("/api/pn", params={"stock": "everything"}).status_code == 422
+    # 零库存仍可被联想与精确查找命中，详情路由也不按库存隐藏。
+    assert client.get("/api/pn/suggest", params={"q": "RAM-001"}).json()["items"][0]["id"] == (
+        third["id"]
+    )
+    assert client.get("/api/pn/lookup", params={"raw": "RAM-001"}).json()["id"] == third["id"]
+    assert client.get(f"/api/pn/{third['id']}").json()["id"] == third["id"]
     for query, ids in (
         ({"q": "NET-"}, {first["id"], second["id"]}),
         ({"q": "新华三"}, {first["id"]}),
@@ -195,12 +215,13 @@ def test_product_filters_pagination_and_zero_stock_visibility(login_client, post
             {first["id"]},
         ),
     ):
-        response = client.get("/api/pn", params=query)
+        response = client.get("/api/pn", params={**query, "stock": "all"})
         assert response.status_code == 200
         assert response.json()["total"] == len(ids)
         assert {item["id"] for item in response.json()["items"]} == ids
     pages = [
-        client.get("/api/pn", params={"page": page, "page_size": 2}).json() for page in (1, 2, 3)
+        client.get("/api/pn", params={"page": page, "page_size": 2, "stock": "all"}).json()
+        for page in (1, 2, 3)
     ]
     assert [len(page["items"]) for page in pages] == [2, 1, 0]
     assert [page["total"] for page in pages] == [3, 3, 3]

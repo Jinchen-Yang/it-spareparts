@@ -41,6 +41,19 @@ RULES = {
 UNKNOWN = {"", "-", "--", "未知", "待填", "待确认", "unknown", "n/a", "null", "none"}
 
 
+def upstream_review_condition():
+    """上游 needs_review 的 SQL 真值：与冲突谓词同一 JSON 真假值语义。
+
+    字符串 "false" 等也是 Python bool() 真值，不能强转 SQL boolean；
+    缺键或脏值返回 False，不抛错。待办默认人口与缺项冲突共用此判定。
+    """
+    review = PN.itsp_snapshot["needs_review"]
+    false_values = [
+        cast(literal(value), JSONB) for value in ("null", "false", "0", '""', "[]", "{}")
+    ]
+    return func.coalesce(review.not_in(false_values), False)
+
+
 def completeness_conditions():
     """SQL 筛选与逐项显示共用规则；只对最终页计算完整中文缺项。
 
@@ -141,12 +154,7 @@ def completeness_conditions():
             )
         )
     )
-    review = PN.itsp_snapshot["needs_review"]
-    # 与Python bool(JSON值)一致；字符串"false"也是真值，不能强转SQL boolean。
-    false_values = [
-        cast(literal(value), JSONB) for value in ("null", "false", "0", '""', "[]", "{}")
-    ]
-    conflict = or_(conflict, func.coalesce(review.not_in(false_values), False))
+    conflict = or_(conflict, upstream_review_condition())
     return or_(*missing), conflict
 
 
