@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import Field
-from sqlalchemy import Numeric, and_, case, cast, func, select
+from sqlalchemy import Numeric, and_, case, cast, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.auth import AuthDep, SessionDep
@@ -13,7 +13,12 @@ from app.catalog_task_models import CatalogFieldAudit, CatalogTask
 from app.models import PN, SKU, User
 from app.schema_base import StrictInput
 from app.services.catalog_search import active_catalog, query_parts
-from app.services.catalog_tasks import assign, completeness, completeness_conditions
+from app.services.catalog_tasks import (
+    assign,
+    completeness,
+    completeness_conditions,
+    upstream_review_condition,
+)
 from app.services.gallery import lock_pn
 
 router = APIRouter(tags=["资料待办"])
@@ -60,6 +65,7 @@ def tasks(
     auth: AuthDep,
     q: Annotated[str, Query(max_length=256)] = "",
     status: Literal["incomplete", "complete", "all"] = "incomplete",
+    scope: Literal["default", "all"] = "default",
     assignee: str | None = None,
     reason: Literal["missing", "conflict"] | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
@@ -71,6 +77,23 @@ def tasks(
     database.connection(execution_options={"isolation_level": "REPEATABLE READ"})
     predicate, _ = query_parts(database, q)
     conditions = list(active_catalog())
+    stock_quantity = (
+        select(func.coalesce(func.sum(SKU.qty_on_hand), 0))
+        .where(SKU.pn_id == PN.id)
+        .correlate(PN)
+        .scalar_subquery()
+    )
+    if scope == "default":
+        # 默认人口排除导入的零库存 PN：有库存（好坏件在手合计大于 0）、
+        # 上游 needs_review 或已指派任一命中即保留；排序口径不变，
+        # 计数与分页共用这里的全部条件（同一 REPEATABLE READ 快照）。
+        conditions.append(
+            or_(
+                stock_quantity > 0,
+                upstream_review_condition(),
+                CatalogTask.assignee_id.is_not(None),
+            )
+        )
     if predicate is not None:
         conditions.append(predicate)
     if assignee == "unassigned":
@@ -94,12 +117,6 @@ def tasks(
         .where(*conditions)
     )
     total = database.scalar(select(func.count()).select_from(statement.subquery()))
-    stock_quantity = (
-        select(func.coalesce(func.sum(SKU.qty_on_hand), 0))
-        .where(SKU.pn_id == PN.id)
-        .correlate(PN)
-        .scalar_subquery()
-    )
     rows = database.execute(
         statement.options(selectinload(PN.skus))
         .order_by(stock_quantity.desc(), sales_record_count_order(), PN.id)

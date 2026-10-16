@@ -26,7 +26,8 @@ def _suggest(client, q):
 
 
 def _list(client, q):
-    response = client.get("/api/pn", params={"q": q})
+    # 这些用例验证检索语义而非库存范围；显式 stock=all 保持零库存可查。
+    response = client.get("/api/pn", params={"q": q, "stock": "all"})
     assert response.status_code == 200, response.text
     return response.json()["items"]
 
@@ -220,7 +221,9 @@ def test_indexed_search_retains_confirmed_alias_chain_and_exact_page_totals(
     for index in range(5):
         _create(client, f"PAGE-{index}", summary="分页测试 内存")
     pages = [
-        client.get("/api/pn", params={"q": "分页测试", "page": page, "page_size": 2}).json()
+        client.get(
+            "/api/pn", params={"q": "分页测试", "page": page, "page_size": 2, "stock": "all"}
+        ).json()
         for page in (1, 2, 3, 4)
     ]
     assert [page["total"] for page in pages] == [6, 6, 6, 6]

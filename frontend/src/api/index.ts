@@ -33,7 +33,7 @@ export const logout = endpoint(
 );
 
 export const listPn = endpoint(
-  { method: "GET", path: "/api/pn", summary: "查询 PN 商品列表", pages: ["商品列表", "批量上传", "手机商品", "PN 别名合并"], request: "query: q, category, missing_image, fill_status, page, page_size", response: "PageResult<Pn>，含 display_summary、main_image 和 gallery_revision", notes: "display_summary 是只读派生的中文展示简介，原始 summary 保留；category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认包含有效零库存商品，隐藏仅作辅助下单编号的历史记录。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。" },
+  { method: "GET", path: "/api/pn", summary: "查询 PN 商品列表", pages: ["商品列表", "手机商品"], request: "query: q, category, missing_image, fill_status, stock=in_stock|all（默认 in_stock）, page, page_size", response: "PageResult<Pn>，含 display_summary、main_image 和 gallery_revision", notes: "display_summary 是只读派生的中文展示简介，原始 summary 保留；category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认只看有库存（任一好坏件在手合计大于 0），stock=all 包含有效零库存商品；隐藏仅作辅助下单编号的历史记录。零库存商品详情、联想和检索不受影响，仍可补图和编辑资料。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。" },
   (query: PnQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) {

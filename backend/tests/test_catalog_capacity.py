@@ -3,9 +3,10 @@
 import csv
 import io
 import random
+import time
 from uuid import uuid4
 
-from sqlalchemy import event, insert, select
+from sqlalchemy import event, insert, select, text, update
 from sqlalchemy.orm import selectinload
 
 from app.models import PN, SKU
@@ -56,12 +57,12 @@ def test_full_catalog_tasks_filter_before_sql_page_and_only_hydrate_page(
 
     event.listen(PN, "load", track)
     try:
-        response = client.get("/api/catalog-tasks?status=incomplete&page_size=2")
+        response = client.get("/api/catalog-tasks?status=incomplete&page_size=2&scope=all")
         assert response.status_code == 200, response.text
         assert response.json()["total"] == 1
         assert response.json()["items"][0]["pn_id"] == str(ids[-1])
         assert len(loaded) == 1
-        response = client.get("/api/catalog-tasks?status=complete&page=2&page_size=2")
+        response = client.get("/api/catalog-tasks?status=complete&page=2&page_size=2&scope=all")
         assert response.status_code == 200, response.text
         assert response.json()["total"] == 28474
         assert len(response.json()["items"]) == 2
@@ -128,6 +129,7 @@ def test_sql_completeness_matches_public_detail_rules(login_client, postgres_dat
                 "/api/catalog-tasks",
                 params={
                     "status": status,
+                    "scope": "all",
                     "page_size": 100,
                     **({"reason": reason} if reason else {}),
                 },
@@ -180,7 +182,7 @@ def test_sql_completeness_preserves_python_whitespace_rules(login_client, postgr
         first.category_major = "CPU"
         first.specs = {"cores": "\t24 cores\t", "socket": "LGA3647"}
         session.get(PN, ids[1]).brand = "\u3000unknown\u3000"
-    response = login_client().get("/api/catalog-tasks?status=complete")
+    response = login_client().get("/api/catalog-tasks?status=complete&scope=all")
     assert response.status_code == 200, response.text
     assert {item["pn_id"] for item in response.json()["items"]} == {str(ids[0])}
 
@@ -260,7 +262,7 @@ def test_catalog_tasks_order_by_stock_then_unique_id_even_for_exact_search(
         for page in (1, 2):
             response = client.get(
                 "/api/catalog-tasks",
-                params={"q": query, "status": "all", "page_size": 2, "page": page},
+                params={"q": query, "status": "all", "scope": "all", "page_size": 2, "page": page},
             )
             assert response.status_code == 200, response.text
             assert response.json()["total"] == 4
@@ -285,7 +287,7 @@ def test_catalog_tasks_count_and_page_share_snapshot(login_client, postgres_data
     client = login_client()
     event.listen(postgres_database.engine, "after_cursor_execute", write_after_count)
     try:
-        response = client.get("/api/catalog-tasks?status=incomplete")
+        response = client.get("/api/catalog-tasks?status=incomplete&scope=all")
     finally:
         event.remove(postgres_database.engine, "after_cursor_execute", write_after_count)
     assert fired
@@ -293,3 +295,68 @@ def test_catalog_tasks_count_and_page_share_snapshot(login_client, postgres_data
     assert response.json()["total"] == 2
     assert len(response.json()["items"]) == 2
     assert all(item["summary"] == "" for item in response.json()["items"])
+
+
+def test_default_scope_first_page_cost_at_full_catalog_scale(
+    login_client, postgres_database, users
+):
+    """D-36 规模基线：约 3 万 PN（其中 1500 有库存）下两种范围的首屏成本与索引路径。
+
+    打印默认/全部的商品列表与资料待办首页耗时（3 次采样，含 HTTP 与序列化），
+    并 EXPLAIN 确认有库存条件可走 sku(pn_id) 索引；查看输出用 pytest -s。
+    """
+    ids = seed(postgres_database, users["admin"].id, 30000)
+    stocked = 1500
+    with postgres_database.sessions.begin() as session:
+        session.execute(
+            update(SKU)
+            .where(SKU.pn_id.in_(ids[:stocked]), SKU.grade == "good")
+            .values(qty_on_hand=1)
+        )
+    client = login_client()
+    for label, path, params, expected in (
+        ("商品列表 in_stock", "/api/pn", {}, stocked),
+        ("商品列表 all", "/api/pn", {"stock": "all"}, 30000),
+        ("资料待办 default", "/api/catalog-tasks", {"status": "all"}, stocked),
+        ("资料待办 all", "/api/catalog-tasks", {"status": "all", "scope": "all"}, 30000),
+    ):
+        samples = []
+        for _ in range(3):
+            start = time.perf_counter()
+            response = client.get(path, params={**params, "page_size": 20})
+            samples.append((time.perf_counter() - start) * 1000)
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["total"] == expected, label
+        assert len(payload["items"]) == 20, label
+        print(
+            f"[scale] {label}: total={expected} 首页耗时(ms)="
+            + ",".join(f"{value:.0f}" for value in samples)
+        )
+    # 页查询的原型：与 list_pn 空 q 时同形（created_at 倒序 + id），分别带/不带 EXISTS。
+    page_in_stock = (
+        "SELECT pn.id FROM pn WHERE pn.catalog_active AND pn.merged_into_id IS NULL"
+        " AND EXISTS (SELECT 1 FROM sku WHERE sku.pn_id = pn.id AND sku.qty_on_hand > 0)"
+        " ORDER BY pn.created_at DESC, pn.id LIMIT 20"
+    )
+    page_all = (
+        "SELECT pn.id FROM pn WHERE pn.catalog_active AND pn.merged_into_id IS NULL"
+        " ORDER BY pn.created_at DESC, pn.id LIMIT 20"
+    )
+    with postgres_database.engine.connect() as connection:
+        indexes = set(
+            connection.execute(
+                text("SELECT indexname FROM pg_indexes WHERE tablename = 'sku'")
+            ).scalars()
+        )
+        assert any("pn_id" in name for name in indexes)
+        for label, statement in (("in_stock", page_in_stock), ("all", page_all)):
+            plan = "\n".join(
+                connection.execute(text("EXPLAIN ANALYZE " + statement)).scalars()
+            )
+            print(f"[scale] /api/pn {label} 页查询计划：\n{plan}")
+        connection.rollback()
+        with connection.begin():
+            connection.execute(text("SET LOCAL enable_seqscan = off"))
+            forced = "\n".join(connection.execute(text("EXPLAIN " + page_in_stock)).scalars())
+        assert "sku_pn_id" in forced, forced

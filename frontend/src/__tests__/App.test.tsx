@@ -11,7 +11,7 @@ const product: Pn = {
   id: "pn-1", pn_norm: "PN-001", pn_display: "PN-001", source: "self", fill_status: "pending", confidence: null,
   brand: "", category_major: "", category_minor: "", summary: "", specs: { 容量: "32 GB", 频率: 2400, 接口: { 类型: "DDR4", 通道: [1, 2] } }, has_image: false, main_image: null, gallery_revision: 0, images: [], candidates: [],
   created_at: "2026-10-11T00:00:00Z", updated_at: "2026-10-11T00:00:00Z",
-  skus: ["good", "bad"].map((grade) => ({ id: `sku-${grade}`, pn_id: "pn-1", grade: grade as "good" | "bad", title: "", description: "", qty_on_hand: 0, stock_revision: 0, desc_status: "pending", desc_confidence: null })),
+  skus: ["good", "bad"].map((grade) => ({ id: `sku-${grade}`, pn_id: "pn-1", grade: grade as "good" | "bad", title: "", description: "", qty_on_hand: grade === "good" ? 1 : 0, stock_revision: 0, desc_status: "pending", desc_confidence: null })),
 };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 const session = () => json({ user, csrf_token: "offline-csrf" });
@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 describe("登录与 PN 商品", () => {
-  it("登录后显示零库存 PN，并携带 CSRF 新建 PN 后打开详情", async () => {
+  it("登录后默认显示有库存视图，并携带 CSRF 新建 PN 后打开详情", async () => {
     const created = { ...product, id: "pn-new", pn_norm: "NEW-PN", pn_display: "new-pn", specs: {} };
     const fetchStub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
@@ -56,7 +56,7 @@ describe("登录与 PN 商品", () => {
     fireEvent.change(screen.getByLabelText("密码"), { target: { value: "password-42" } });
     fireEvent.click(screen.getByRole("button", { name: /登\s*录/ }));
     await screen.findByRole("link", { name: "查看 PN-001" });
-    expect(screen.getByText("共 1 个 PN · 包含零库存商品")).toBeTruthy();
+    expect(screen.getByText("共 1 个有库存 PN")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "账号管理" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Excel 协作表" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "新建 PN" }));

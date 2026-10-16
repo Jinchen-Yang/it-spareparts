@@ -28,7 +28,7 @@
 | POST | `/api/inbox/{id}/confirm` | 人工确认共享照片归入已有或新建 PN | {expected_revision,idempotency_key,pn_id? \| new_pn?,is_defect?} | InboxItem，202 | 目标二选一；未知结果重试相同键与目标。接收后后台登记，不能把 assigning 当成已归档。新 PN 冲突需人工选择已有商品。 | 共享图片收件箱、手机拍照建档、批量上传 |
 | POST | `/api/inbox/{id}/retry` | 重试共享图片后台失败步骤 | {expected_revision} | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
 | DELETE | `/api/inbox/{id}` | 有审计地移除尚未归类的共享图片 | query: expected_revision | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
-| GET | `/api/catalog-tasks` | 按PN查看资料缺项和负责人 | q,status=incomplete\|complete\|all,assignee=me\|unassigned\|UUID,reason=missing\|conflict,page,page_size | PageResult&lt;CatalogTask&gt; | 数据库先筛选，再按好坏库存合计降序、销售记录数降序（NULL最后）、PN.id升序分页；搜索只筛选，精确匹配不越过裁定排序。计数和当前页共用REPEATABLE READ快照，多次翻页不固定为同一快照。销售记录数只消费主数据库v1 /snapshots可信聚合值，旧版缺字段保持NULL；仅用于排序，不返回计数或销售明细。完整度独立于AI任务与图片状态，不返回工作簿个人业务字段。 | 资料待办 |
+| GET | `/api/catalog-tasks` | 按PN查看资料缺项和负责人 | q,status=incomplete\|complete\|all,assignee=me\|unassigned\|UUID,reason=missing\|conflict,scope=default\|all,page,page_size | PageResult&lt;CatalogTask&gt; | 默认人口排除导入的零库存 PN：好坏库存合计大于 0、上游 needs_review 或已指派任一命中即保留，scope=all 返回全部有效 PN；排序口径不变。数据库先筛选，再按好坏库存合计降序、销售记录数降序（NULL最后）、PN.id升序分页；搜索只筛选，精确匹配不越过裁定排序。计数和当前页共用REPEATABLE READ快照，多次翻页不固定为同一快照。销售记录数只消费主数据库v1 /snapshots可信聚合值，旧版缺字段保持NULL；仅用于排序，不返回计数或销售明细。完整度独立于AI任务与图片状态，不返回工作簿个人业务字段。 | 资料待办 |
 | GET | `/api/catalog-tasks/assignees` | 读取可分派资料的员工 | — | { items: CatalogAssignee[] } | 所有员工可读，仅有效员工id和显示名。 | 资料待办 |
 | POST | `/api/pn/{id}/catalog-assignment` | 认领、分派或释放PN资料待办 | { expected_revision, assignee_id: UUID\|null } | { pn_id, assignee_id, revision } | 负责人版本不一致返回409，审计操作者和前后负责人。 | 资料待办 |
 | GET | `/api/pn/{id}/catalog-audit` | 查看逐字段人工修改记录 | — | PageResult&lt;CatalogAudit&gt; | 包含操作者、前后值与资料版本，AI原始来源记录另行保留。 | PN 详情、资料待办 |
@@ -63,7 +63,7 @@
 | POST | `/api/auth/login` | 账号密码登录 | { username, password } | Session { user, csrf_token } | 服务端设置 HttpOnly 会话 cookie；密码和令牌不写入浏览器持久存储。 | 登录 |
 | GET | `/api/auth/me` | 恢复当前登录状态 | — | Session { user, csrf_token } | 401 时清除前端用户数据和 CSRF 令牌，返回登录页。 | 登录、商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | POST | `/api/auth/logout` | 注销当前会话 | — | 204，无响应体 | 写请求携带 X-CSRF-Token；服务端清除会话 cookie。 | 商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
-| GET | `/api/pn` | 查询 PN 商品列表 | query: q, category, missing_image, fill_status, page, page_size | PageResult&lt;Pn&gt;，含 display_summary、main_image 和 gallery_revision | display_summary 是只读派生的中文展示简介，原始 summary 保留；category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认包含有效零库存商品，隐藏仅作辅助下单编号的历史记录。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。 | 商品列表、批量上传、手机商品、PN 别名合并 |
+| GET | `/api/pn` | 查询 PN 商品列表 | query: q, category, missing_image, fill_status, stock=in_stock\|all（默认 in_stock）, page, page_size | PageResult&lt;Pn&gt;，含 display_summary、main_image 和 gallery_revision | display_summary 是只读派生的中文展示简介，原始 summary 保留；category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认只看有库存（任一好坏件在手合计大于 0），stock=all 包含有效零库存商品；隐藏仅作辅助下单编号的历史记录。零库存商品详情、联想和检索不受影响，仍可补图和编辑资料。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。 | 商品列表、手机商品 |
 | GET | `/api/pn/{id}` | 读取 PN 详情、图库、候选图与好坏件描述 | — | Pn，含 display_summary、两个 SKU、images、candidates、main_image、gallery_revision | display_summary 仅用于展示；编辑仍读取原始 summary。图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。全局上传队列在登记完成后限时回读缩略图元数据。 | PN 详情、手机拍照建档、手机商品、手机原图、PN 别名合并、全局上传队列 |
 | GET | `/api/pn/suggest` | 实时联想商品 | query: q, limit（默认 8；归档、合并与手机拍摄选择器为 10，范围 1–20） | { items: PnSuggestion[], query } | 检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。 | 商品列表、手机商品、混合批量上传、PN 别名合并、手机拍照建档 |
 | GET | `/api/pn/{id}/sources` | 读取商品字段来源和 Excel 辅助描述 | — | PnSources { field_sources, source_conflicts, excel_descriptions, itsp_snapshot } | 逐字段保留人工、上游、Excel 和 AI 来源；仅包含商品资料。 | PN 详情 |
@@ -126,7 +126,6 @@
 - `DELETE /api/inbox/{id}` — 有审计地移除尚未归类的共享图片
 - `GET /api/auth/me` — 恢复当前登录状态
 - `POST /api/auth/logout` — 注销当前会话
-- `GET /api/pn` — 查询 PN 商品列表
 
 ### 手机拍照建档
 
@@ -168,7 +167,6 @@
 - `GET /api/alias-merges/{id}` — 读取合并进度与结果
 - `POST /api/alias-merges/{id}/retry` — 恢复失败的 PN 合并任务
 - `POST /api/alias-merges/{id}/cancel` — 取消尚未完成的 PN 合并并解除预留
-- `GET /api/pn` — 查询 PN 商品列表
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
 - `GET /api/pn/suggest` — 实时联想商品
 

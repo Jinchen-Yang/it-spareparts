@@ -71,6 +71,7 @@ export interface PnQuery {
   category?: string;
   missing_image?: boolean;
   fill_status?: FillStatus;
+  stock?: "in_stock" | "all";
   page?: number;
   page_size?: number;
 }

@@ -199,7 +199,7 @@ function ProductDetailContent({ mobile = false }: { mobile?: boolean }) {
       {pn && pn.catalog_active === false && <>
         <h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1>
         <Alert type="info" showIcon message="此编号作为下单 PN 使用" description="对应实物已按实收 PN 归档。请查看关联的实收商品及其库存。" />
-        <Typography.Paragraph style={{ marginTop: 16 }}><Link to={`${mobile ? "/m/pn" : "/pn"}?q=${encodeURIComponent(pn.pn_display)}${mobile ? `&grade=${grade}` : ""}`}>查看关联的实收商品</Link></Typography.Paragraph>
+        <Typography.Paragraph style={{ marginTop: 16 }}><Link to={`${mobile ? "/m/pn" : "/pn"}?stock=all&q=${encodeURIComponent(pn.pn_display)}${mobile ? `&grade=${grade}` : ""}`}>查看关联的实收商品</Link></Typography.Paragraph>
       </>}
       {pn && pn.catalog_active !== false && (
         <>
