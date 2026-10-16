@@ -445,7 +445,7 @@ def test_phone_recognition_resolves_alias_chain_and_first_photo_registers_on_mai
     run_merge(postgres_database, storage, cloud)
 
     class Vision:
-        async def recognize_pn(self, image_url, content_type):
+        async def recognize_pn(self, image_url, content_type, **kwargs):
             return VisionResult(
                 candidates=[VisionCandidate("PHONE-A", 0.9), VisionCandidate("PHONE-B", 0.8)]
             )

@@ -210,7 +210,10 @@ def _thumbnail(sessions, claim, cloud):
 
 
 def _recognize(sessions, claim, cloud, storage, vision):
-    from app.api.recognize import _normalized_candidates
+    from time import perf_counter
+
+    from app.api.recognize import _normalized_candidates, _normalized_categories
+    from app.services.recognition_categories import recognition_category_options
     from app.services.recognition_matches import match_recognized_candidates
 
     row = _snapshot(sessions, claim)
@@ -219,23 +222,54 @@ def _recognize(sessions, claim, cloud, storage, vision):
             row, job = _live(session, claim)
             _finish(session, row, job)
         return
+    # 品类列表读取与提交先于云调用；模型等待期间不持有数据库事务。
+    with sessions.begin() as session:
+        categories = recognition_category_options(session)
+    cloud_started = perf_counter()
     remote = cloud.recognition(row.durable_key, row.content_type)
+    cloud_ms = (perf_counter() - cloud_started) * 1000
     _snapshot(sessions, claim)
+    model_started = perf_counter()
     result = asyncio.run(
-        vision.recognize_pn(storage.signed_get(remote.key, expires_in=120), "image/jpeg")
+        vision.recognize_pn(
+            storage.signed_get(remote.key, expires_in=120),
+            "image/jpeg",
+            categories=categories,
+        )
     )
+    model_ms = (perf_counter() - model_started) * 1000
     candidates = _normalized_candidates(result)
+    item_category, category_confidence = _normalized_categories(result)
+    match_started = perf_counter()
     with sessions.begin() as session:
         row, job = _live(session, claim)
         if row.status == "ready":
-            row.candidates = [
-                item.model_dump(mode="json")
-                for item in match_recognized_candidates(session, candidates)
-            ]
+            matched = match_recognized_candidates(
+                session,
+                candidates,
+                item_category=item_category,
+                category_confidence=category_confidence,
+            )
+            # 新结构带识别品类；旧结构（纯列表）由读取端兼容，写入一律用新结构。
+            row.candidates = {
+                "items": [item.model_dump(mode="json") for item in matched],
+                "item_category": item_category,
+                "category_confidence": category_confidence,
+            }
             row.recognition_status = "done"
             row.recognition_error = None
         _finish(session, row, job)
         inbox.audit(session, row, None, "inbox.recognized", dict(candidates=len(candidates)))
+    # 只记录毫秒与计数，不含 URL、密钥或模型响应内容。
+    logger.info(
+        "inbox.recognize.timing kind=recognize cloud_ms=%.0f model_ms=%.0f match_ms=%.0f"
+        " candidates=%d categories=%d",
+        cloud_ms,
+        model_ms,
+        (perf_counter() - match_started) * 1000,
+        len(candidates),
+        len(categories),
+    )
 
 
 def _archive(sessions, claim, cloud):

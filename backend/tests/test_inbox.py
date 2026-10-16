@@ -20,7 +20,7 @@ from app.services.vision import VisionCandidate, VisionResult
 
 
 class Vision:
-    async def recognize_pn(self, *args):
+    async def recognize_pn(self, *args, **kwargs):
         return VisionResult([VisionCandidate("LABEL-123", 0.9)])
 
 
@@ -77,8 +77,8 @@ def item(client, identity):
     return client.get("/api/inbox/" + str(identity)).json()
 
 
-def product(client, name="EXISTING"):
-    response = client.post("/api/pn", json={"pn_display": name})
+def product(client, name="EXISTING", **fields):
+    response = client.post("/api/pn", json={"pn_display": name, **fields})
     assert response.status_code == 201, response.text
     return response.json()["id"]
 
@@ -255,6 +255,79 @@ def test_recognition_runs_in_background_and_soft_delete_retains_original(
     with postgres_database.sessions() as session:
         record = session.get(ImageInbox, UUID(row["id"]))
         assert storage.objects[record.durable_key] == data
+
+
+def test_recognition_result_carries_item_category_for_new_rows(
+    login_client, postgres_database, storage, cloud
+):
+    client = login_client()
+    product(client, category_major="硬盘")
+    row, _, _ = receive(client, postgres_database, storage, recognize=True)
+
+    class CategorizedVision(Vision):
+        async def recognize_pn(self, data, content_type, *, categories=()):
+            self.seen_categories = tuple(categories)
+            return VisionResult(
+                [VisionCandidate("LABEL-123", 0.9)],
+                item_category="硬盘",
+                category_confidence=0.8,
+            )
+
+    from app.inbox_worker import recover_one
+
+    vision = CategorizedVision()
+    for _ in range(3):
+        assert recover_one(postgres_database.sessions, cloud, storage, vision=vision)
+    assert vision.seen_categories == ("硬盘",)
+    current = item(client, row["id"])
+    assert current["recognition_status"] == "done"
+    assert current["recognition_item_category"] == "硬盘"
+    assert current["recognition_category_confidence"] == 0.8
+    assert current["candidates"][0]["raw_pn"] == "LABEL-123"
+
+
+def test_legacy_list_candidates_still_serialize_without_category(
+    login_client, postgres_database, storage, cloud
+):
+    client = login_client()
+    row, _, _ = receive(client, postgres_database, storage, recognize=True)
+    for _ in range(3):
+        assert work(postgres_database, cloud, storage)
+    # 旧版本写入的纯列表结构：读取端按无品类兼容，不报错不丢候选。
+    with postgres_database.sessions() as session:
+        record = session.get(ImageInbox, UUID(row["id"]))
+        record.candidates = [
+            {"raw_pn": "LABEL-123", "pn_norm": "LABEL-123", "confidence": 0.9, "match_type": "new"}
+        ]
+        session.commit()
+    current = item(client, row["id"])
+    assert current["candidates"][0]["raw_pn"] == "LABEL-123"
+    assert current["recognition_item_category"] is None
+    assert current["recognition_category_confidence"] is None
+
+
+def test_deformed_dict_candidates_serialize_defensively(
+    login_client, postgres_database, storage, cloud
+):
+    client = login_client()
+    row, _, _ = receive(client, postgres_database, storage, recognize=True)
+    for _ in range(3):
+        assert work(postgres_database, cloud, storage)
+    # 手工改库或损坏数据可能产生缺 items、items 非列表、品类字段类型错误的
+    # 半写 dict；读取端必须降级为空候选/空品类而不是 500。
+    with postgres_database.sessions() as session:
+        record = session.get(ImageInbox, UUID(row["id"]))
+        record.candidates = {
+            "item_category": "硬盘",
+            "category_confidence": True,
+            "items": "not-a-list",
+        }
+        session.commit()
+    current = item(client, row["id"])
+    assert current["candidates"] == []
+    assert current["recognition_item_category"] == "硬盘"
+    # bool 是 int 子类，不能把 JSONB true 展示成“置信度 100%”。
+    assert current["recognition_category_confidence"] is None
 
 
 def test_concurrent_claimers_do_not_duplicate_copy_or_inbox(
@@ -444,7 +517,7 @@ def test_two_slow_recognitions_do_not_block_receiving_and_fixed_target_archive(
     started = []
 
     class SlowVision:
-        async def recognize_pn(self, *args):
+        async def recognize_pn(self, *args, **kwargs):
             with entered:
                 started.append(1)
                 entered.notify_all()

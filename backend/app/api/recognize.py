@@ -18,6 +18,7 @@ from app.services.cloud_images import CloudImages, get_cloud_images
 from app.services.gallery import StorageDep
 from app.services.image_processing import ImageValidationError
 from app.services.pn import normalize_pn
+from app.services.recognition_categories import recognition_category_options
 from app.services.recognition_matches import match_recognized_candidates
 from app.services.storage import ObjectNotFound, Storage
 from app.services.vision import (
@@ -121,13 +122,51 @@ def _normalized_candidates(result: VisionResult) -> list[RecognizedCandidate]:
     return list(unique.values())
 
 
+def _normalized_categories(result: VisionResult) -> tuple[str | None, float | None]:
+    # 模型未给品类、给了 unknown 或置信度非法时按无品类处理，不影响候选。
+    category = result.item_category
+    confidence = result.category_confidence
+    if category is not None:
+        if not isinstance(category, str) or not 0 < len(category) <= 64:
+            return None, None
+        category = category.strip()
+    if confidence is not None and (
+        type(confidence) not in (int, float) or not 0 <= confidence <= 1 or not math.isfinite(confidence)
+    ):
+        return None, None
+    if category in (None, "", "unknown"):
+        return None, confidence
+    return category, confidence
+
+
+def _category_options(database: Session) -> tuple[str, ...]:
+    # 票据事务已提交；这里另开短事务读缓存的品类列表并立即提交，模型等待期间不占连接。
+    categories = recognition_category_options(database)
+    database.commit()
+    return categories
+
+
 def _match_candidates(
-    database: Session, upload_id: UUID, actor_id: UUID, candidates: list[RecognizedCandidate]
+    database: Session,
+    upload_id: UUID,
+    actor_id: UUID,
+    candidates: list[RecognizedCandidate],
+    item_category: str | None,
+    category_confidence: float | None,
 ) -> RecognizeResponse:
     _ticket_snapshot(database, upload_id, actor_id)
-    matched = match_recognized_candidates(database, candidates)
+    matched = match_recognized_candidates(
+        database,
+        candidates,
+        item_category=item_category,
+        category_confidence=category_confidence,
+    )
     database.commit()
-    return RecognizeResponse(candidates=matched)
+    return RecognizeResponse(
+        candidates=matched,
+        item_category=item_category,
+        category_confidence=category_confidence,
+    )
 
 
 @router.post("", response_model=RecognizeResponse)
@@ -144,6 +183,8 @@ async def recognize(
     try:
         actor_id = auth.user.id
         ticket = await run_in_threadpool(_ticket_snapshot, database, payload.upload_id, actor_id)
+        # 品类列表读取要在持有票据事务时完成并提交，模型调用期间不占连接。
+        categories = await run_in_threadpool(_category_options, database)
         try:
             image_url = await run_in_threadpool(_recognition_url, cloud, storage, ticket)
         except ObjectNotFound:
@@ -152,12 +193,19 @@ async def recognize(
             raise HTTPException(409, "图片尚未上传，请先完成文件上传") from None
         # 从云端校验到等待模型期间不持有数据库事务、行锁或连接池连接。
         try:
-            result = await vision.recognize_pn(image_url, "image/jpeg")
+            result = await vision.recognize_pn(image_url, "image/jpeg", categories=categories)
         except ImageValidationError as error:
             raise HTTPException(422, str(error)) from None
         candidates = _normalized_candidates(result)
+        item_category, category_confidence = _normalized_categories(result)
         return await run_in_threadpool(
-            _match_candidates, database, payload.upload_id, actor_id, candidates
+            _match_candidates,
+            database,
+            payload.upload_id,
+            actor_id,
+            candidates,
+            item_category,
+            category_confidence,
         )
     finally:
         RECOGNITION_SLOTS.release()

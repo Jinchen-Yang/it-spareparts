@@ -90,6 +90,9 @@ class InboxItem(BaseModel):
     height: int | None = None
     bytes: int
     candidates: list[RecognizedCandidate]
+    # 识别物品的规范大类与置信度；旧数据或模型未给出时为 None。
+    recognition_item_category: str | None = None
+    recognition_category_confidence: float | None = None
     recognition_requested: bool
     recognition_status: Literal["pending", "done", "failed"]
     recognition_error: str | None = None

@@ -53,7 +53,8 @@ class ImageInbox(Base):
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recognition_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     recognition_status: Mapped[str] = mapped_column(String(16), default="pending")
-    candidates: Mapped[list] = mapped_column(JSONB, default=list)
+    # 旧数据为候选纯列表；识别品类上线后写入 {"items": [...], "item_category": …}。
+    candidates: Mapped[list | dict] = mapped_column(JSONB, default=list)
     recognition_error: Mapped[str | None] = mapped_column(Text)
     claimed_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
     claim_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

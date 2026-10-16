@@ -64,6 +64,22 @@ def enqueue(session, row, kind, *, retry=False):
     return job
 
 
+def _candidates_payload(row):
+    """兼容两代存储结构：旧纯列表没有识别品类，新结构带 item_category 等键。"""
+    stored = row.candidates
+    if isinstance(stored, dict):
+        items = stored.get("items")
+        category = stored.get("item_category")
+        confidence = stored.get("category_confidence")
+        return (
+            items if isinstance(items, list) else [],
+            category if isinstance(category, str) and category else None,
+            # bool 是 int 子类：JSONB 里的 true 不能当置信度 1.0 展示。
+            confidence if type(confidence) in (int, float) else None,
+        )
+    return (stored if isinstance(stored, list) else [], None, None)
+
+
 def serialize(session, row, storage):
     jobs = list(session.scalars(select(InboxJob).where(InboxJob.inbox_id == row.id)))
     order = {"receive": 0, "archive": 1, "thumbnail": 2, "recognize": 3}
@@ -77,6 +93,7 @@ def serialize(session, row, storage):
         return dict(id=user.id, username=user.username) if user else None
 
     visible = row.received_at is not None and row.status != "deleted"
+    candidates, item_category, category_confidence = _candidates_payload(row)
     return InboxItem(
         id=row.id,
         upload_id=row.upload_id,
@@ -103,7 +120,9 @@ def serialize(session, row, storage):
         width=row.width,
         height=row.height,
         bytes=row.bytes,
-        candidates=row.candidates,
+        candidates=candidates,
+        recognition_item_category=item_category,
+        recognition_category_confidence=category_confidence,
         recognition_requested=row.recognition_requested,
         recognition_status=row.recognition_status,
         recognition_error=row.recognition_error,

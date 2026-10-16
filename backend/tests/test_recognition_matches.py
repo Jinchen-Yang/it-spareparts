@@ -236,3 +236,187 @@ def test_256_character_identity_keeps_suffix_in_matching(postgres_database):
         result = match_recognized_candidates(session, [candidate(query)])
         assert result[0].pn.id == target.id and result[0].match_type == "similar"
         assert result[0].pn_norm == query and result[-1].pn_norm == query
+
+
+@pytest.mark.postgres
+@pytest.mark.usefixtures("users")
+@pytest.mark.parametrize(
+    ("query", "stored"),
+    [
+        # 生产实例：OCR 正确、编辑距离 2，但型号主体不同，是另一种商品（CPU/硬盘）。
+        ("P00643-003", "P00653-001"),
+        ("760657-001", "762457-001"),
+    ],
+)
+def test_two_edit_without_shared_model_prefix_is_not_similar(postgres_database, query, stored):
+    with postgres_database.sessions() as session:
+        add(session, stored)
+        result = match_recognized_candidates(session, [candidate(query)])
+        assert [item.match_type for item in result] == ["new"]
+
+
+@pytest.mark.postgres
+@pytest.mark.usefixtures("users")
+def test_two_edit_with_shared_model_prefix_stays_similar(postgres_database):
+    with postgres_database.sessions() as session:
+        # 同家族不同容量的硬盘：前缀一致，差异集中在尾段。
+        target = add(session, "HUC101818CS4200", category_major="硬盘")
+        result = match_recognized_candidates(session, [candidate("HUC101812CS4204")])
+        assert result[0].pn.id == target.id and result[0].match_type == "similar"
+        assert result[-1].match_type == "new"
+
+
+@pytest.mark.postgres
+@pytest.mark.usefixtures("users")
+def test_trusted_category_excludes_mismatched_similar_but_keeps_exact_flagged(postgres_database):
+    with postgres_database.sessions() as session:
+        cpu_exact = add(session, "P00643-003", category_major="处理器")
+        cpu_similar = add(session, "XEON.6248R", category_major="处理器")
+        disk = add(session, "HUC101812CS4204", category_major="硬盘")
+        result = match_recognized_candidates(
+            session,
+            [candidate("P00643-003"), candidate("6248R"), candidate("HUC101812CS4204")],
+            item_category="硬盘",
+            category_confidence=0.9,
+        )
+        by_norm = {item.pn_norm: item for item in result if item.pn is not None}
+        # exact 品类不符仍保留并显著标注，交给人工判断是否库内品类错了。
+        assert by_norm["P00643-003"].pn.id == cpu_exact.id
+        assert by_norm["P00643-003"].match_type == "exact"
+        assert by_norm["P00643-003"].category_consistency == "mismatch"
+        # 品类不符的近似不再与正确候选平级出现，原识别值回到新 PN 列表。
+        assert all(item.pn is None or item.pn.id != cpu_similar.id for item in result)
+        assert any(
+            item.pn_norm == "6248R" and item.pn is None and item.match_type == "new"
+            for item in result
+        )
+        assert by_norm["HUC101812CS4204"].category_consistency == "consistent"
+
+
+@pytest.mark.postgres
+@pytest.mark.usefixtures("users")
+def test_unmappable_catalog_category_is_unknown_not_mismatch(postgres_database):
+    with postgres_database.sessions() as session:
+        mixed = add(session, "MIXED-100", category_major="服务器配件")
+        board = add(session, "BOARD-200", category_major="服务器配件", category_minor="系统主板")
+        result = match_recognized_candidates(
+            session,
+            [candidate("MIXED-100"), candidate("BOARD-200")],
+            item_category="主板",
+            category_confidence=0.9,
+        )
+        by_norm = {item.pn_norm: item for item in result}
+        assert by_norm["MIXED-100"].category_consistency == "unknown"
+        assert by_norm["MIXED-100"].match_type == "exact"
+        # minor 更具体：服务器配件下的系统主板按主板参与比对。
+        assert by_norm["BOARD-200"].category_consistency == "consistent"
+
+
+@pytest.mark.postgres
+@pytest.mark.usefixtures("users")
+def test_untrusted_category_keeps_existing_behavior_without_markers(postgres_database):
+    with postgres_database.sessions() as session:
+        cpu = add(session, "XEON.6248R", category_major="处理器")
+        for category, confidence in (("unknown", 0.99), ("硬盘", 0.5), (None, 0.9), ("硬盘", None)):
+            result = match_recognized_candidates(
+                session,
+                [candidate("6248R")],
+                item_category=category,
+                category_confidence=confidence,
+            )
+            assert [item.pn.id for item in known(result)] == [cpu.id]
+            assert all(item.category_consistency is None for item in result)
+
+
+@pytest.mark.postgres
+@pytest.mark.usefixtures("users")
+def test_trusted_category_keeps_consistent_and_unknown_similar(postgres_database):
+    with postgres_database.sessions() as session:
+        # 品类可信时只剔除“品类不符”的近似；一致与不可归并（未知）的近似必须保留，
+        # 否则退化为“可信即剔除全部近似”也不会被其他用例发现。
+        disk = add(session, "HUC101818CS4200", category_major="硬盘")
+        mixed = add(session, "MIXED-ABC100", category_major="服务器配件")
+        result = match_recognized_candidates(
+            session,
+            [candidate("HUC101812CS4204"), candidate("MIXED-ABC101")],
+            item_category="硬盘",
+            category_confidence=0.9,
+        )
+        by_norm = {item.pn_norm: item for item in result if item.pn is not None}
+        # pn_norm 保留触发匹配的原始识别值，pn 才是命中的库内目标。
+        assert by_norm["HUC101812CS4204"].pn.id == disk.id
+        assert by_norm["HUC101812CS4204"].match_type == "similar"
+        assert by_norm["HUC101812CS4204"].category_consistency == "consistent"
+        assert by_norm["MIXED-ABC101"].pn.id == mixed.id
+        assert by_norm["MIXED-ABC101"].match_type == "similar"
+        assert by_norm["MIXED-ABC101"].category_consistency == "unknown"
+
+
+@pytest.mark.postgres
+@pytest.mark.usefixtures("users")
+@pytest.mark.parametrize(
+    ("confidence", "excluded"),
+    [(0.6, True), (1.0, True), (0.59, False)],
+)
+def test_category_confidence_trust_boundary(postgres_database, confidence, excluded):
+    with postgres_database.sessions() as session:
+        cpu_similar = add(session, "XEON.6248R", category_major="处理器")
+        result = match_recognized_candidates(
+            session,
+            [candidate("6248R")],
+            item_category="硬盘",
+            category_confidence=confidence,
+        )
+        shown = any(item.pn is not None and item.pn.id == cpu_similar.id for item in result)
+        assert shown is not excluded
+        markers = {item.category_consistency for item in result}
+        if excluded:
+            assert "mismatch" not in markers
+        else:
+            assert markers == {None}
+
+
+@pytest.mark.postgres
+@pytest.mark.usefixtures("users")
+def test_alias_consistency_uses_root_category(postgres_database):
+    with postgres_database.sessions() as session:
+        # 商品品类以主商品为准：别名行自身的品类不参与一致性判定。
+        main = add(session, "FINAL-800", category_major="处理器")
+        add(session, "ALIAS-600", merged_into_id=main.id, catalog_active=False, category_major="硬盘")
+        result = match_recognized_candidates(
+            session,
+            [candidate("ALIAS-600")],
+            item_category="处理器",
+            category_confidence=0.9,
+        )
+        assert result[0].pn.id == main.id and result[0].match_type == "exact"
+        assert result[0].category_consistency == "consistent"
+
+
+@pytest.mark.postgres
+@pytest.mark.usefixtures("users")
+def test_all_candidates_share_one_batched_pool_statement(postgres_database):
+    with postgres_database.sessions() as session:
+        owner = session.scalar(select(User.id).limit(1))
+        session.add_all([
+            PN(pn_display=f"ITEM-{i:06}", pn_norm=f"ITEM-{i:06}", created_by=owner)
+            for i in range(1200)
+        ])
+        add(session, "XEON.6248R")
+        queries = ["6248R", "EXACT-999", "HUC101812CS4204", "P00643-003", "760657-001", "0B36262", "R2"]
+        statements = []
+
+        def capture(_conn, _cursor, statement, _parameters, _context, _many):
+            statements.append(statement)
+
+        event.listen(postgres_database.engine, "before_cursor_execute", capture)
+        try:
+            start = perf_counter()
+            result = match_recognized_candidates(session, [candidate(value) for value in queries])
+            elapsed = perf_counter() - start
+        finally:
+            event.remove(postgres_database.engine, "before_cursor_execute", capture)
+        assert len(known(result)) == 1
+        # 逐候选串行召回改为单条 UNION ALL：7 个候选一次往返（无别名链时不再有根解析查询）。
+        assert len(statements) == 1 and "UNION ALL" in statements[0]
+        assert elapsed < 1
