@@ -115,11 +115,12 @@ function CreateUserModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
   );
 }
 
-function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
+function EditUserModal({ user, isCurrentUser, onClose, onSaved, onUnchanged }: {
   user: User;
   isCurrentUser: boolean;
   onClose: () => void;
   onSaved: (user: User) => void;
+  onUnchanged: () => void;
 }) {
   const [form] = Form.useForm<EditUserFields>();
   const [saving, setSaving] = useState(false);
@@ -138,19 +139,33 @@ function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
     setSaving(true);
     setError(null);
     try {
+      // 并发编辑防护：仅发送被实际改动过的字段（isFieldTouched 且值不同于打开弹窗时 user 上的值），
+      // 只改显示名的保存不会用弹窗打开时的陈旧 role/active/can_view_purchase 静默覆盖别人刚做的改动；
+      // 后端 PATCH 本就是 exclude_unset 的部分更新。编辑自己时角色与启停状态不可改，一律不发送。
+      const displayName = values.display_name.trim();
+      const body: { display_name?: string; role?: User["role"]; active?: boolean; can_view_purchase?: boolean } = {};
+      if (form.isFieldTouched("display_name") && displayName !== user.display_name) body.display_name = displayName;
+      if (!isCurrentUser && form.isFieldTouched("role") && values.role !== user.role) body.role = values.role;
+      if (!isCurrentUser && form.isFieldTouched("active") && values.active !== user.active) body.active = values.active;
       const role = isCurrentUser ? user.role : values.role;
-      // 仅当开关被实际改动过（touched 且值不同于打开弹窗时的初始值）才发送授权字段，
-      // 避免两个管理员并发编辑时用未改动的旧值静默覆盖对方刚授予/撤销的权限；
-      // 目标角色为管理员时仍不发送，由后端清除残留标志并写提升撤销审计。
+      const finalActive = isCurrentUser ? user.active : values.active;
+      // 授权开关同样仅在 touched 且值不同于初始时发送；目标角色为管理员时不发送，
+      // 由后端清除残留标志并写提升撤销审计。最终状态为停用（finalActive === false，包括启用开关
+      // 折腾一圈改回初始值、active 不进请求体的情况）时不得携带授权 true（停用状态不可授予，
+      // 后端按最终生效状态判定必 422）；显式撤销（false 且不同于初始值）仍照常发送。
       const purchaseChanged = role !== "admin"
         && form.isFieldTouched("can_view_purchase")
-        && values.can_view_purchase !== user.can_view_purchase;
-      const updated = await updateUser(user.id, {
-        display_name: values.display_name.trim(),
-        role,
-        active: isCurrentUser ? user.active : values.active,
-        ...(purchaseChanged ? { can_view_purchase: values.can_view_purchase } : {}),
-      });
+        && values.can_view_purchase !== user.can_view_purchase
+        && !(finalActive === false && values.can_view_purchase);
+      if (purchaseChanged) body.can_view_purchase = values.can_view_purchase;
+      if (Object.keys(body).length === 0) {
+        // 什么都没改：不发 PATCH，也不走已保存回调。已保存回调会提示「账号已更新」，
+        // 编辑自己时还会用列表里的旧数据触发 onCurrentUserChanged，覆盖当前登录状态。
+        onUnchanged();
+        onClose();
+        return;
+      }
+      const updated = await updateUser(user.id, body);
       onSaved(updated);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -353,7 +368,7 @@ export default function AccountsPage({ currentUser, onCurrentUserChanged, onCurr
         }}
       />
       {dialog?.type === "create" && <CreateUserModal onClose={() => setDialog(null)} onSaved={(user) => saved(user, true)} />}
-      {dialog?.type === "edit" && <EditUserModal user={dialog.user} isCurrentUser={dialog.user.id === currentUser.id} onClose={() => setDialog(null)} onSaved={(user) => saved(user, false)} />}
+      {dialog?.type === "edit" && <EditUserModal user={dialog.user} isCurrentUser={dialog.user.id === currentUser.id} onClose={() => setDialog(null)} onUnchanged={() => { void notice.info("未修改"); }} onSaved={(user) => saved(user, false)} />}
       {dialog?.type === "password" && <ResetPasswordModal
         user={dialog.user}
         isCurrentUser={dialog.user.id === currentUser.id}

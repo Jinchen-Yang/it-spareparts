@@ -507,12 +507,11 @@ Q "select version_num from alembic_version"   # 0021_nocodb_incremental
 **降级即丢失全部采购价授权**：`downgrade 0022` 删除 `users.can_view_purchase`，所有员工的授权标志随之消失（语义回到"仅管理员可见"）。重新升级 0022 后**不会自动恢复**，须依据 `audit_log` 中的授予/撤销记录逐人重新授予。`audit_log.detail` 为 JSONB，原因写在 `reason` 键。下面只读 SQL 把每人最新一条采购价审计包进子查询，外层只留下「需重授清单」：最新动作为 `user.purchase_grant`、账号仍启用、且不是管理员。
 
 ```sql
-SELECT username, role, active, latest_action, latest_at, latest_reason
+SELECT username, role, active, latest_action, latest_at
   FROM (
     SELECT DISTINCT ON (u.username)
            u.username, u.role, u.active,
-           l.action AS latest_action, l.created_at AS latest_at,
-           l.detail->>'reason' AS latest_reason
+           l.action AS latest_action, l.created_at AS latest_at
       FROM users u
       LEFT JOIN audit_log l
              ON l.entity = 'user' AND l.entity_id = u.id
@@ -522,7 +521,7 @@ SELECT username, role, active, latest_action, latest_at, latest_reason
  WHERE latest_action = 'user.purchase_grant' AND active AND role <> 'admin';
 ```
 
-（同一时刻多条审计的先后以查询返回为准；该查询只读，可在降级前先取一份。外层结果即需重授清单。）
+（同一时刻多条审计的先后以查询返回为准；该查询只读，可在降级前先取一份。外层结果即需重授清单。grant 审计不写 reason，故清单不输出该列；如需查看撤销原因（deactivated/promoted_to_admin/admin_flag_cleanup），在内层 SELECT 加 `l.detail->>'reason' AS reason`，外层 SELECT 再选 `reason`，并去掉外层 WHERE（只保留 grant 时 reason 恒为 NULL）。）
 
 降级再升级后，`audit_log` 中最后一条为 grant 的用户其 `users.can_view_purchase` 已为 false，审计与标志会长期不一致，直至按清单重新授予（重新授予会写新的 grant 审计）；未重授的用户审计仍显示「已授予」，审计追溯时以 `users` 标志为准。
 

@@ -87,7 +87,7 @@ export const createUser = endpoint(
 );
 
 export const updateUser = endpoint(
-  { method: "PATCH", path: "/api/users/{id}", summary: "修改账号显示名、角色、启停状态和采购价授权", pages: ["账号管理"], request: "{ display_name?, role?, active?, can_view_purchase? }", response: "User", notes: "仅管理员；后端保护最后一个有效管理员。can_view_purchase 授予/撤销写审计，对被授权账号的下一个请求立即生效；停用账号同时撤销授权（审计 reason=deactivated），停用状态不可授予，重新启用不自动恢复；前端仅在开关被实际改动过时发送该字段。" },
+  { method: "PATCH", path: "/api/users/{id}", summary: "修改账号显示名、角色、启停状态和采购价授权", pages: ["账号管理"], request: "{ display_name?, role?, active?, can_view_purchase? }", response: "User", notes: "仅管理员；后端保护最后一个有效管理员。can_view_purchase 授予/撤销写审计，对被授权账号的下一个请求立即生效；停用账号同时撤销授权（审计 reason=deactivated），停用状态不可授予，重新启用不自动恢复。前端仅发送被实际改动过的字段（含采购价开关），避免并发编辑时覆盖他人改动；无改动时不发请求；停用请求不携带授权 true，显式撤销的 false 仍发送。" },
   (id: string, input: { display_name?: string; role?: User["role"]; active?: boolean; can_view_purchase?: boolean }) => request<User>(`/api/users/${encodeURIComponent(id)}`, { method: "PATCH", body: input }),
 );
 
