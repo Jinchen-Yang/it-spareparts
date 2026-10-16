@@ -124,18 +124,21 @@ function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
   const [form] = Form.useForm<EditUserFields>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 跟随表单当前角色（编辑自己时角色锁定为原角色），目标为管理员时开关只读且提交不带授权字段。
+  const targetRole = Form.useWatch("role", form) ?? user.role;
 
   async function save(values: EditUserFields) {
     if (saving) return;
     setSaving(true);
     setError(null);
     try {
+      const role = isCurrentUser ? user.role : values.role;
       const updated = await updateUser(user.id, {
         display_name: values.display_name.trim(),
-        role: isCurrentUser ? user.role : values.role,
+        role,
         active: isCurrentUser ? user.active : values.active,
-        // 管理员角色默认可见采购价，开关对其只读，提交保持原授权标志。
-        can_view_purchase: user.role === "admin" ? user.can_view_purchase : values.can_view_purchase,
+        // 目标角色为管理员时默认可见采购价，提交不带授权字段，由后端清除残留标志并写提升撤销审计。
+        ...(role === "admin" ? {} : { can_view_purchase: values.can_view_purchase }),
       });
       onSaved(updated);
     } catch (cause) {
@@ -173,8 +176,8 @@ function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
         <Form.Item name="active" label="账号状态" valuePropName="checked">
           <Switch checkedChildren="启用" unCheckedChildren="停用" disabled={saving || isCurrentUser} />
         </Form.Item>
-        <Form.Item name="can_view_purchase" label="查看采购价" valuePropName="checked" extra={user.role === "admin" ? "管理员默认可查看采购价，无需单独授权。" : "历史采购价属于成本信息；撤销后该账号下一次请求立即不可见。"}>
-          <Switch checkedChildren="已授权" unCheckedChildren="未授权" disabled={saving || user.role === "admin"} />
+        <Form.Item name="can_view_purchase" label="查看采购价" valuePropName="checked" extra={targetRole === "admin" ? "管理员默认可查看采购价，无需单独授权。" : "历史采购价属于成本信息；撤销后该账号下一次请求立即不可见。"}>
+          <Switch checkedChildren="已授权" unCheckedChildren="未授权" disabled={saving || targetRole === "admin"} />
         </Form.Item>
         <button type="submit" hidden disabled={saving}>保存</button>
       </Form>

@@ -208,6 +208,70 @@ describe("账号管理", () => {
     expect(await screen.findAllByText("已授权")).not.toBeNull();
   }, 30_000);
 
+  it("已授权员工提升为管理员时开关禁用，提交不带授权字段", async () => {
+    const granted = { ...staffMember, can_view_purchase: true };
+    const promoted = { ...granted, role: "admin" as const, can_view_purchase: false };
+    let list = [administrator, granted];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") {
+        list = [administrator, promoted];
+        return jsonResponse(promoted);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    expect((within(dialog).getByRole("switch", { name: "查看采购价" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.mouseDown(within(dialog).getByRole("combobox", { name: "角色" }));
+    const adminOption = await waitFor(() => {
+      const dropdown = document.querySelector(".ant-select-dropdown:not(.ant-select-dropdown-hidden)");
+      expect(dropdown).not.toBeNull();
+      return within(dropdown as HTMLElement).getByText("管理员");
+    });
+    fireEvent.click(adminOption);
+    await waitFor(() => expect((within(dialog).getByRole("switch", { name: "查看采购价" }) as HTMLButtonElement).disabled).toBe(true));
+    expect(within(dialog).getByText("管理员默认可查看采购价，无需单独授权。")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    const body = JSON.parse(String(patchRequest?.[1]?.body));
+    expect(body).toEqual({ display_name: staffMember.display_name, role: "admin", active: true });
+    expect(body).not.toHaveProperty("can_view_purchase");
+  }, 30_000);
+
+  it("已授权员工保持普通员工时撤销授权仍提交开关值", async () => {
+    const granted = { ...staffMember, can_view_purchase: true };
+    const revoked = { ...granted, can_view_purchase: false };
+    let list = [administrator, granted];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") {
+        list = [administrator, revoked];
+        return jsonResponse(revoked);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    expect((within(dialog).getByRole("switch", { name: "查看采购价" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(within(dialog).getByRole("switch", { name: "查看采购价" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    expect(JSON.parse(String(patchRequest?.[1]?.body))).toMatchObject({ role: "user", can_view_purchase: false });
+  }, 30_000);
+
   it("账号列表遇到 401 后清除已显示的账号内容，请求禁止缓存", async () => {
     let expired = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
