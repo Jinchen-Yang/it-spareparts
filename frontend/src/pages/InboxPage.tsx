@@ -94,20 +94,45 @@ function InboxReview({ id, changed }: { id: string; changed: () => void }) {
   const [query, setQuery] = useState(""), [target, setTarget] = useState<MatchedPn | null>(null), [newPn, setNewPn] = useState<string | null>(null);
   const [defect, setDefect] = useState(false), [intent, setIntent] = useState<InboxConfirm | null>(null);
   const alive = useRef(true), request = useRef<AbortController | null>(null), reads = useRef<AbortController | null>(null), lookup = useRef<AbortController | null>(null);
-  const lookupRevision = useRef(0);
-  const load = useCallback(async () => {
-    reads.current?.abort(); const controller = new AbortController(); reads.current = controller;
-    try { const value = await getInbox(id, controller.signal); if (alive.current && !controller.signal.aborted) setItem(value); }
-    catch (reason) { if (alive.current && !controller.signal.aborted) setError(errorText(reason)); }
+  const reading = useRef(false), lookupRevision = useRef(0);
+  // supersede=false 是轮询 tick：上一次读取仍在途时直接让路，绝不 abort 在途
+  // 请求（慢网络下 1s 轮询若每次抢断，永远拿不到结果）。显式刷新——挂载首读、
+  // 确认/重试等变更后的 reload、错误态“重试”按钮——默认 supersede=true，保持
+  // 抢断在途读取的旧语义。返回 true/false/undefined 供轮询判断成功/失败/让路。
+  const load = useCallback(async (supersede = true) => {
+    if (reading.current && !supersede) return undefined;
+    const controller = new AbortController(); reads.current?.abort(); reads.current = controller; reading.current = true;
+    try { const value = await getInbox(id, controller.signal); if (alive.current && !controller.signal.aborted) { setItem(value); return true; } return undefined; }
+    catch (reason) { if (alive.current && !controller.signal.aborted) { setError(errorText(reason)); return false; } return undefined; }
+    finally { if (reads.current === controller) { reads.current = null; reading.current = false; } }
   }, [id]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; request.current?.abort(); reads.current?.abort(); lookup.current?.abort(); }; }, []);
   useEffect(() => { void load(); }, [load]);
   // 识别进行中缩短轮询间隔，完成后回到常规间隔；失败与归档状态不再高频读取。
   const recognizing = !!item && item.processing_stage === "recognize" && ["queued", "running"].includes(item.task_status || "");
+  const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
   useEffect(() => {
-    const timer = setInterval(() => void load(), recognizing ? 1000 : 4000);
-    return () => clearInterval(timer);
-  }, [load, recognizing]);
+    const onChange = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, []);
+  // 轮询调度（setTimeout 链）：页面隐藏暂停；回到可见或识别状态切换时立即读
+  // 一次再恢复；读取出错指数退避 1s→2s→4s 封顶、成功后复位；tick 只用
+  // load(false) 让路在途读取。
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined, failures = 0;
+    const base = recognizing ? 1000 : 4000;
+    const poll = async () => {
+      if (cancelled) return;
+      const outcome = await load(false);
+      if (cancelled) return;
+      if (outcome === true) failures = 0; else if (outcome === false) failures = Math.min(failures + 1, 2);
+      timer = setTimeout(() => void poll(), Math.min(base * 2 ** failures, 4000));
+    };
+    void poll();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [load, recognizing, visible]);
   const unlocked = !!item && item.status === "ready" && !busy && !intent;
   function clearTarget(value: string) { if (intent) return; lookupRevision.current += 1; lookup.current?.abort(); setQuery(value); setTarget(null); setNewPn(null); setError(null); }
   async function manual(raw = query) {

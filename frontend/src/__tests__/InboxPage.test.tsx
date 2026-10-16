@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, afterEach, it, expect, vi } from "vitest";
+import { beforeEach, afterEach, it, expect, vi, describe } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, act } from "@testing-library/react";
 import { ConfigProvider } from "antd";
 import { MemoryRouter } from "react-router-dom";
@@ -152,16 +152,88 @@ it("旧识别结果没有品类字段时不显示品类行与标记，候选仍�
   expect(screen.queryByText("品类不符")).toBeNull();
   expect(screen.queryByText("品类未知")).toBeNull();
 });
-it("识别进行中缩短轮询间隔，完成后回到常规间隔", async () => {
-  item = { ...base, processing_stage: "recognize", task_status: "queued", recognition_requested: true, recognition_status: "pending" };
-  let reads = 0;
-  api((path) => { if (path === "/api/inbox/shared") { reads += 1; if (reads >= 3) item = { ...base, recognition_requested: true, recognition_status: "done" }; } return undefined; });
-  mount();
-  await screen.findByText("上传人：同事甲");
-  // 排队识别期间按 1 秒轮询：2.5 秒内应完成至少 3 次读取。
-  await waitFor(() => expect(reads).toBeGreaterThanOrEqual(3), { timeout: 2500 });
-  const settled = reads;
-  // 识别完成后回到 4 秒间隔：1.2 秒观察窗内不再高频读取（容许一次边界跳动）。
-  await new Promise((resolve) => setTimeout(resolve, 1200));
-  expect(reads - settled).toBeLessThanOrEqual(1);
-}, 10_000);
+describe("抽屉轮询调度（fake timers）", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const flush = async (ms = 0) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+  const setVisibility = (value: DocumentVisibilityState) => {
+    Object.defineProperty(document, "visibilityState", { value, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  const recognizingItem = () => ({ ...base, processing_stage: "recognize" as const, task_status: "queued" as const, recognition_requested: true, recognition_status: "pending" as const });
+
+  it("轮询 tick 遇在途读取让路，不抢断慢请求", async () => {
+    item = recognizingItem();
+    let reads = 0;
+    api((path) => { if (path === "/api/inbox/shared") { reads += 1; return reads === 1 ? json(item) : new Promise<Response>(() => {}); } return undefined; });
+    mount();
+    await flush(0);
+    // 首读成功进入识别中后，调度器立即补读一次；该读取一直挂起未返回。
+    expect(reads).toBe(2);
+    expect(screen.getByText("上传人：同事甲")).toBeTruthy();
+    await flush(3000);
+    // 1s/2s/3s 的 tick 全部让路在途读取：不 abort 也不重发（旧实现每次 tick 抢断重发，永远拿不到结果）。
+    expect(reads).toBe(2);
+  }, 10_000);
+
+  it("读取出错指数退避 1s→2s→4s 封顶，成功后复位回 1s", async () => {
+    item = recognizingItem();
+    let reads = 0, fail = true; const times: number[] = [];
+    // fake timers 同步接管 Date.now，直接按假时钟记录每次读取时刻。
+    api((path) => { if (path === "/api/inbox/shared") { reads += 1; times.push(Date.now()); if (reads > 1 && fail) return json({ detail: "服务暂不可用" }, 503); return json(item); } return undefined; });
+    mount();
+    // t=0：首读成功进入识别中；识别态切换的立即补读即第 1 次失败 → 下次退避 2s。
+    await flush(0);
+    // t=2000 第 2 次失败 → 封顶 4s；走到 t=4000 仍不到期，不应有新读取。
+    await flush(2000);
+    await flush(2000);
+    expect(reads).toBe(3);
+    // t=6000 第 3 次失败仍封顶 4s。
+    await flush(2000);
+    fail = false;
+    // t=10000 成功 → 复位回 1s 节奏（11000、12000）。
+    await flush(4000);
+    await flush(1000);
+    await flush(1000);
+    const deltas = times.map((value) => value - times[0]);
+    expect(deltas).toEqual([0, 0, 2000, 6000, 10000, 11000, 12000]);
+  }, 10_000);
+
+  it("页面隐藏暂停轮询，回到可见立即读一次并恢复", async () => {
+    item = recognizingItem();
+    let reads = 0;
+    api((path) => { if (path === "/api/inbox/shared") { reads += 1; return json(item); } return undefined; });
+    mount();
+    await flush(0);
+    expect(reads).toBe(2);
+    act(() => { setVisibility("hidden"); });
+    await flush(10_000);
+    // 隐藏期间不排任何定时器。
+    expect(reads).toBe(2);
+    act(() => { setVisibility("visible"); });
+    await flush(0);
+    // 回到可见立即读一次。
+    expect(reads).toBe(3);
+    await flush(1000);
+    // 并恢复识别中的 1s 节奏。
+    expect(reads).toBe(4);
+  }, 10_000);
+
+  it("识别完成后回到 4s 常规间隔", async () => {
+    item = recognizingItem();
+    let reads = 0;
+    api((path) => { if (path === "/api/inbox/shared") { reads += 1; if (reads >= 3) item = { ...base, recognition_requested: true, recognition_status: "done" }; return json(item); } return undefined; });
+    mount();
+    await flush(0);
+    // 首读与识别态切换补读都在 t=0。
+    expect(reads).toBe(2);
+    await flush(1000);
+    // t=1000 第 3 次读取返回识别完成 → 状态切换立即补读第 4 次，此后按 4s。
+    expect(reads).toBe(4);
+    expect(screen.getByText("未识别出可用 PN，请手动查找；不会自动新建商品。")).toBeTruthy();
+    await flush(3999);
+    expect(reads).toBe(4);
+    await flush(1);
+    expect(reads).toBe(5);
+  }, 10_000);
+});
