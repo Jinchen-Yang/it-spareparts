@@ -16,7 +16,7 @@ from sqlalchemy.exc import DBAPIError
 from app.collaboration_models import WorkbookCollaboration
 from app.collaboration_schemas import CellChange, EditPreviewInput
 from app.inventory_models import ImportBatch, ImportRow, WorkbookArchive, WorkbookArchiveRow
-from app.models import PN, SKU, Image, User
+from app.models import PN, SKU, Image, StockTxn, User
 from app.nocodb_bridge_models import (
     NocoProjectionDeadLetter,
     NocoProjectionDirty,
@@ -426,6 +426,50 @@ def _recount(connection, mappings, *, schema=SCHEMA, pn_ids=None):
     )
 
 
+def _stock_projectable_ids(session, identities):
+    """有库存/流水、入库台账、图片、下单编号或人工资料的 PN 才进库存投影。
+
+    与目录导入的纯目录壳判定同口径（catalog_import._is_pure_shell 的镜像，
+    但不按创建者区分）：零库存且无任何业务引用的 PN 不生成 pn_stock 行，
+    避免 3 万级整目录导入把投影库与 NocoDB 库存表灌满空壳。被排除的 PN
+    若日后入库/传图/盘点，sku/image 触发器会再发事件，届时自然进入投影。
+    """
+    if not identities:
+        return set()
+    qualified = {
+        pn_id
+        for pn_id, ordered, manual in session.execute(
+            select(PN.id, PN.ordered_pns, PN.manual_catalog).where(PN.id.in_(identities))
+        )
+        if ordered or manual
+    }
+    qualified.update(
+        session.scalars(
+            select(SKU.pn_id).distinct().where(SKU.pn_id.in_(identities), SKU.qty_on_hand > 0)
+        )
+    )
+    qualified.update(
+        session.scalars(
+            select(SKU.pn_id)
+            .distinct()
+            .join(StockTxn, StockTxn.sku_id == SKU.id)
+            .where(SKU.pn_id.in_(identities))
+        )
+    )
+    qualified.update(
+        session.scalars(
+            select(SKU.pn_id)
+            .distinct()
+            .join(ImportRow, ImportRow.sku_id == SKU.id)
+            .where(SKU.pn_id.in_(identities))
+        )
+    )
+    qualified.update(
+        session.scalars(select(Image.pn_id).distinct().where(Image.pn_id.in_(identities)))
+    )
+    return qualified
+
+
 def _project_stocks(session, connection, identities, *, schema, shop_origin):
     """只读取本批受影响PN与图库元数据；不读取原工作簿或图片字节。"""
     if not identities:
@@ -459,6 +503,13 @@ def _project_stocks(session, connection, identities, *, schema, shop_origin):
         )
         if grade:
             values[f"shop_{grade}_qty"] = qty
+    existing = set(stocks)
+    gated = existing - _stock_projectable_ids(session, existing)
+    for pn_id in gated:
+        # 门槛外 PN 不生成/不更新 pn_stock 行；从未投影过的壳在投影库里没有
+        # 行，删除分支自然不命中。升级前旧代码投影过的遗留行随删除分支清零
+        # 停用，避免改名/下架后永久残留过期的 synced 行。
+        del stocks[pn_id]
     for image in session.scalars(
         select(Image)
         .where(
@@ -483,7 +534,7 @@ def _project_stocks(session, connection, identities, *, schema, shop_origin):
     _, stock, _ = tables(schema=schema)
     for values in stocks.values():
         _upsert_stock(connection, stock, values)
-    deleted = set(identities) - stocks.keys()
+    deleted = (set(identities) - existing) | gated
     if deleted:
         connection.execute(
             update(stock)
