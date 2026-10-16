@@ -226,3 +226,114 @@ def test_demote_with_grant_allows_single_patch(login_client, postgres_database):
             select(AuditLog).where(AuditLog.entity_id == UUID(created.json()["id"]))
         ).all()
         assert sorted(log.action for log in logs) == ["user.purchase_grant"]
+
+
+def test_promotion_to_admin_clears_grant_with_revoke_audit(
+    login_client, postgres_database, users, pn_with_prices
+):
+    # 授权员工被提升为 admin：标志同事务清为 false 并恰写一条 revoke 审计；
+    # 再降级回 user 授权不会无声恢复，price-ref 仍受限。
+    _, pn_id = pn_with_prices
+    admin = login_client("admin")
+    staff_id = users["staff"].id
+    granted = admin.patch(f"/api/users/{staff_id}", json={"can_view_purchase": True})
+    assert granted.status_code == 200, granted.text
+
+    promoted = admin.patch(f"/api/users/{staff_id}", json={"role": "admin"})
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["role"] == "admin"
+    assert promoted.json()["can_view_purchase"] is False
+    actions = audit_actions(postgres_database, staff_id)
+    assert sorted(action for action, _, _ in actions) == [
+        "user.purchase_grant",
+        "user.purchase_revoke",
+    ]
+    revoke_detail = next(d for a, _, d in actions if a == "user.purchase_revoke")
+    assert revoke_detail["reason"] == "promoted_to_admin"
+
+    demoted = admin.patch(f"/api/users/{staff_id}", json={"role": "user"})
+    assert demoted.status_code == 200, demoted.text
+    assert demoted.json()["role"] == "user"
+    assert demoted.json()["can_view_purchase"] is False
+    with postgres_database.sessions() as session:
+        assert session.get(User, staff_id).can_view_purchase is False
+    assert sorted(action for action, _, _ in audit_actions(postgres_database, staff_id)) == [
+        "user.purchase_grant",
+        "user.purchase_revoke",
+    ]
+    staff = login_client("staff")
+    view = staff.get(f"/api/pn/{pn_id}/price-ref")
+    assert view.status_code == 200, view.text
+    assert view.json()["purchase_restricted"] is True
+    assert [price["kind"] for price in view.json()["prices"]] == ["sale"]
+    for secret in PURCHASE_SECRETS:
+        assert secret not in view.text
+
+
+def test_promotion_with_explicit_false_writes_single_revoke(login_client, postgres_database, users):
+    # 同一请求里提升 admin 并显式撤销：只写一条 revoke 审计，不重复。
+    admin = login_client("admin")
+    staff_id = users["staff"].id
+    granted = admin.patch(f"/api/users/{staff_id}", json={"can_view_purchase": True})
+    assert granted.status_code == 200, granted.text
+    promoted = admin.patch(
+        f"/api/users/{staff_id}", json={"role": "admin", "can_view_purchase": False}
+    )
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["can_view_purchase"] is False
+    actions = audit_actions(postgres_database, staff_id)
+    assert sorted(action for action, _, _ in actions) == [
+        "user.purchase_grant",
+        "user.purchase_revoke",
+    ]
+
+
+def test_dormant_flag_on_admin_cleared_by_update(login_client, postgres_database, users):
+    # 越过接口落在 admin 账号上的休眠标志：任意更新（目标角色仍为 admin）即清除并写撤销审计。
+    with postgres_database.sessions() as session:
+        session.get(User, users["admin"].id).can_view_purchase = True
+        session.commit()
+    admin = login_client("admin")
+    renamed = admin.patch(f"/api/users/{users['admin'].id}", json={"display_name": "改名管理员"})
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["can_view_purchase"] is False
+    assert [
+        (action, detail.get("reason"))
+        for action, _, detail in audit_actions(postgres_database, users["admin"].id)
+    ] == [("user.purchase_revoke", "admin_flag_cleanup")]
+
+
+def test_dormant_flag_on_admin_cleared_by_demotion(login_client, postgres_database, pn_with_prices):
+    # 越权残留在 admin 账号上的标志：直接降级也在同事务清除并恰写一条撤销审计，
+    # 降级后的账号不会带着无声授权继续查看采购价。
+    _, pn_id = pn_with_prices
+    admin = login_client("admin")
+    created = admin.post(
+        "/api/users",
+        json={
+            "username": "deputy",
+            "password": PASSWORD,
+            "display_name": "副管理员",
+            "role": "admin",
+        },
+    )
+    assert created.status_code == 201, created.text
+    deputy_id = UUID(created.json()["id"])
+    with postgres_database.sessions() as session:
+        session.get(User, deputy_id).can_view_purchase = True
+        session.commit()
+    demoted = admin.patch(f"/api/users/{deputy_id}", json={"role": "user"})
+    assert demoted.status_code == 200, demoted.text
+    assert demoted.json()["role"] == "user"
+    assert demoted.json()["can_view_purchase"] is False
+    assert [
+        (action, detail.get("reason"))
+        for action, _, detail in audit_actions(postgres_database, deputy_id)
+    ] == [("user.purchase_revoke", "admin_flag_cleanup")]
+    deputy = login_client("deputy")
+    view = deputy.get(f"/api/pn/{pn_id}/price-ref")
+    assert view.status_code == 200, view.text
+    assert view.json()["purchase_restricted"] is True
+    assert [price["kind"] for price in view.json()["prices"]] == ["sale"]
+    for secret in PURCHASE_SECRETS:
+        assert secret not in view.text

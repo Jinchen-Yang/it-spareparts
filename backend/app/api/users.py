@@ -16,12 +16,20 @@ router = APIRouter(prefix="/users", tags=["账号"])
 
 
 def audit_purchase_grant(
-    database: Session, actor_id: UUID, user: User, granted: bool, *, on_create: bool = False
+    database: Session,
+    actor_id: UUID,
+    user: User,
+    granted: bool,
+    *,
+    on_create: bool = False,
+    reason: str | None = None,
 ) -> None:
     # 授予/撤销与业务修改同一事务提交；detail 只记账号身份，不含价格数据。
     detail = {"username": user.username, "display_name": user.display_name}
     if on_create:
         detail["on_create"] = True
+    if reason:
+        detail["reason"] = reason
     database.add(
         AuditLog(
             actor_id=actor_id,
@@ -109,9 +117,22 @@ def update_user(user_id: UUID, payload: UserUpdate, database: SessionDep, auth: 
     if changes.get("can_view_purchase") and new_role == "admin":
         raise HTTPException(422, "管理员默认可查看采购价，无需单独授权")
     granted_before = user.can_view_purchase
+    was_admin = user.role == "admin"
     for key, value in changes.items():
         setattr(user, key, value)
-    if "can_view_purchase" in changes and changes["can_view_purchase"] != granted_before:
+    if granted_before and "can_view_purchase" not in changes and (new_role == "admin" or was_admin):
+        # 授权标志只对普通员工有意义：提升为目标 admin 或 admin 账号（含降级）的
+        # 更新都同事务清除残留标志并恰写一条 revoke，避免降级后无声恢复且缺少审计；
+        # 请求显式传 can_view_purchase 时以显式值为准，走下面的常规审计。
+        user.can_view_purchase = False
+        audit_purchase_grant(
+            database,
+            auth.user.id,
+            user,
+            False,
+            reason="admin_flag_cleanup" if was_admin else "promoted_to_admin",
+        )
+    elif "can_view_purchase" in changes and changes["can_view_purchase"] != granted_before:
         audit_purchase_grant(database, auth.user.id, user, changes["can_view_purchase"])
     if revoked:
         revoke_sessions(database, user)
