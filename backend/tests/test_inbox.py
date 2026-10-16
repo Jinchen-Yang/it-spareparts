@@ -257,6 +257,77 @@ def test_recognition_runs_in_background_and_soft_delete_retains_original(
         assert storage.objects[record.durable_key] == data
 
 
+def test_recognition_timing_log_has_phase_ms_and_counts_only(
+    login_client, postgres_database, storage, cloud, caplog
+):
+    """分阶段耗时日志只含毫秒与计数：不泄露 URL、存储键或暂存路径片段。"""
+    import logging
+
+    client = login_client()
+    row, _, _ = receive(client, postgres_database, storage, recognize=True)
+    with caplog.at_level(logging.INFO, logger="app.inbox_worker"):
+        for _ in range(3):
+            assert work(postgres_database, cloud, storage)
+    timings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.inbox_worker" and "inbox.recognize.timing" in record.getMessage()
+    ]
+    assert len(timings) == 1
+    message = timings[0]
+    for field in (
+        "cloud_ms=",
+        "model_ms=",
+        "match_ms=",
+        "persist_ms=",
+        "candidates=",
+        "categories=",
+    ):
+        assert field in message
+    for forbidden in ("http", "fake-storage", "img/", "staging"):
+        assert forbidden not in message
+
+
+def test_recognition_match_ms_excludes_audit_and_commit(
+    login_client, postgres_database, storage, cloud, monkeypatch, caplog
+):
+    """钉住口径：match_ms 只计匹配调用本身，audit 与事务提交时间计入 persist_ms。"""
+    import logging
+    import time
+
+    from app.services import inbox, recognition_matches
+
+    original_match = recognition_matches.match_recognized_candidates
+
+    def passthrough_match(*args, **kwargs):
+        return original_match(*args, **kwargs)
+
+    original_audit = inbox.audit
+
+    def slow_audit(*args, **kwargs):
+        time.sleep(0.2)
+        return original_audit(*args, **kwargs)
+
+    # worker 在 _recognize 内按模块属性调用两者，模块级 monkeypatch 可拦到。
+    monkeypatch.setattr(recognition_matches, "match_recognized_candidates", passthrough_match)
+    monkeypatch.setattr(inbox, "audit", slow_audit)
+
+    client = login_client()
+    receive(client, postgres_database, storage, recognize=True)
+    with caplog.at_level(logging.INFO, logger="app.inbox_worker"):
+        for _ in range(3):
+            assert work(postgres_database, cloud, storage)
+    message = next(
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.inbox_worker" and "inbox.recognize.timing" in record.getMessage()
+    )
+    fields = dict(part.split("=", 1) for part in message.split()[2:])
+    # audit 拖慢 200ms 只允许流入 persist_ms；宽裕阈值防抖动。
+    assert float(fields["match_ms"]) < 150
+    assert float(fields["persist_ms"]) >= 150
+
+
 def test_recognition_result_carries_item_category_for_new_rows(
     login_client, postgres_database, storage, cloud
 ):

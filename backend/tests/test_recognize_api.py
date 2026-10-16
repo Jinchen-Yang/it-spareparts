@@ -272,6 +272,49 @@ def test_recognition_passes_catalog_categories_and_returns_item_category(
     assert payload["candidates"][0]["category_consistency"] == "consistent"
 
 
+def test_success_timing_log_records_phases_without_url_or_pn_text(
+    login_client, storage, vision, caplog
+):
+    """成功识别输出分阶段耗时；日志不得带出 URL、存储键或响应体里的 PN 文本。"""
+    import logging
+
+    client = login_client()
+    product(client, "EXISTING-PN", category_major="硬盘")
+    signed = stage(client, storage)
+    vision.result = VisionResult(candidates=[VisionCandidate("existing–pn", 0.9)])
+    with caplog.at_level(logging.INFO, logger="app.api.recognize"):
+        response = recognize(client, signed)
+    assert response.status_code == 200, response.text
+    timings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.api.recognize" and "recognize.timing" in record.getMessage()
+    ]
+    assert len(timings) == 1
+    message = timings[0]
+    for field in (
+        "prepare_ms=",
+        "cloud_ms=",
+        "model_ms=",
+        "match_ms=",
+        "candidates=",
+        "categories=",
+    ):
+        assert field in message
+    for forbidden in ("http", "fake-storage", "vision%2F", "EXISTING", "existing–pn"):
+        assert forbidden not in message
+    # 失败路径不打这条耗时日志；caplog 记录跨 at_level 累积，仍应只有一条。
+    vision.error = VisionUnavailable()
+    with caplog.at_level(logging.INFO, logger="app.api.recognize"):
+        assert recognize(client, signed).status_code == 503
+    timings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.api.recognize" and "recognize.timing" in record.getMessage()
+    ]
+    assert len(timings) == 1
+
+
 def test_invalid_category_confidence_degrades_to_no_category(
     login_client, storage, vision
 ):

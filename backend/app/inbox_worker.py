@@ -240,16 +240,21 @@ def _recognize(sessions, claim, cloud, storage, vision):
     model_ms = (perf_counter() - model_started) * 1000
     candidates = _normalized_candidates(result)
     item_category, category_confidence = _normalized_categories(result)
-    match_started = perf_counter()
+    # persist_ms 口径：最终事务整段耗时（含 _live 行锁等待）减去 match_ms，
+    # 覆盖行写入、_finish、inbox.audit 与事务提交；match_ms 只包匹配调用本身。
+    match_ms = 0.0
+    persist_started = perf_counter()
     with sessions.begin() as session:
         row, job = _live(session, claim)
         if row.status == "ready":
+            match_started = perf_counter()
             matched = match_recognized_candidates(
                 session,
                 candidates,
                 item_category=item_category,
                 category_confidence=category_confidence,
             )
+            match_ms = (perf_counter() - match_started) * 1000
             # 回退兼容：candidates 必须保持 JSON 数组——旧版按
             # list[RecognizedCandidate] 读取，外层 dict 会让收件箱列表校验
             # 失败。识别品类挂在每个候选元素上（所有元素一致），旧模型会忽略
@@ -264,15 +269,19 @@ def _recognize(sessions, claim, cloud, storage, vision):
             ]
             row.recognition_status = "done"
             row.recognition_error = None
+        # 模型等待期间行已不处于 ready：跳过匹配，match_ms 记 0.0，
+        # persist_ms 仍照记整段事务。
         _finish(session, row, job)
         inbox.audit(session, row, None, "inbox.recognized", dict(candidates=len(candidates)))
+    persist_ms = (perf_counter() - persist_started) * 1000 - match_ms
     # 只记录毫秒与计数，不含 URL、密钥或模型响应内容。
     logger.info(
         "inbox.recognize.timing kind=recognize cloud_ms=%.0f model_ms=%.0f match_ms=%.0f"
-        " candidates=%d categories=%d",
+        " persist_ms=%.0f candidates=%d categories=%d",
         cloud_ms,
         model_ms,
-        (perf_counter() - match_started) * 1000,
+        match_ms,
+        persist_ms,
         len(candidates),
         len(categories),
     )

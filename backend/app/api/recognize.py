@@ -1,8 +1,10 @@
 """授权云端处理本人贴码图，把短时图片 URL 交给模型；不消费票据或自动建档。"""
 
+import logging
 import math
 from dataclasses import dataclass
 from threading import BoundedSemaphore
+from time import perf_counter
 from typing import Annotated
 from uuid import UUID
 
@@ -30,6 +32,7 @@ from app.services.vision import (
 )
 
 router = APIRouter(prefix="/recognize", tags=["拍照识别"])
+logger = logging.getLogger(__name__)
 # 限制云端校验、副本生成和模型调用整个流程，避免无界提交远程处理。
 RECOGNITION_SLOTS = BoundedSemaphore(2)
 
@@ -182,23 +185,31 @@ async def recognize(
         raise VisionBusy()
     try:
         actor_id = auth.user.id
+        # 分阶段计时与收件箱 worker 同口径（perf_counter，毫秒）。
+        prepare_started = perf_counter()
         ticket = await run_in_threadpool(_ticket_snapshot, database, payload.upload_id, actor_id)
         # 品类列表读取要在持有票据事务时完成并提交，模型调用期间不占连接。
         categories = await run_in_threadpool(_category_options, database)
+        prepare_ms = (perf_counter() - prepare_started) * 1000
+        cloud_started = perf_counter()
         try:
             image_url = await run_in_threadpool(_recognition_url, cloud, storage, ticket)
         except ObjectNotFound:
             # 登记可能已清理临时图：重查可区分已消费、过期和尚未完成上传。
             await run_in_threadpool(_ticket_snapshot, database, payload.upload_id, actor_id)
             raise HTTPException(409, "图片尚未上传，请先完成文件上传") from None
+        cloud_ms = (perf_counter() - cloud_started) * 1000
         # 从云端校验到等待模型期间不持有数据库事务、行锁或连接池连接。
+        model_started = perf_counter()
         try:
             result = await vision.recognize_pn(image_url, "image/jpeg", categories=categories)
         except ImageValidationError as error:
             raise HTTPException(422, str(error)) from None
+        model_ms = (perf_counter() - model_started) * 1000
         candidates = _normalized_candidates(result)
         item_category, category_confidence = _normalized_categories(result)
-        return await run_in_threadpool(
+        match_started = perf_counter()
+        response = await run_in_threadpool(
             _match_candidates,
             database,
             payload.upload_id,
@@ -207,5 +218,18 @@ async def recognize(
             item_category,
             category_confidence,
         )
+        match_ms = (perf_counter() - match_started) * 1000
+        # 只记录毫秒与计数，不含 URL、密钥或模型响应内容；失败路径不打这条。
+        logger.info(
+            "recognize.timing prepare_ms=%.0f cloud_ms=%.0f model_ms=%.0f match_ms=%.0f"
+            " candidates=%d categories=%d",
+            prepare_ms,
+            cloud_ms,
+            model_ms,
+            match_ms,
+            len(candidates),
+            len(categories),
+        )
+        return response
     finally:
         RECOGNITION_SLOTS.release()
