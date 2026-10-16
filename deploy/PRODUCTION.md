@@ -1,6 +1,6 @@
 # 新系统生产交付与切换说明
 
-本目录是交付文件，**云环境没有执行生产部署、旧数据迁移或切换**。新系统项目固定 `it-shop-next`，数据库、卷、容器独立。不要对 `it-shop-prod-*`、it-spareparts 或其他现有服务执行停止、重建、清理。`prod.compose.yml` 不连接既有入口网络，不改 Caddy，也没有自动部署脚本。
+本目录是交付文件，**云环境没有执行生产部署、旧数据迁移或切换**。新系统项目固定 `it-shop-next`，数据库、卷、容器独立。不要对 `it-shop-prod-*`、it-spareparts 或其他现有服务执行停止、重建、清理。`prod.compose.yml` 只让 frontend 接入既有入口网络 `it-spareparts-ingress`（见下文“前端外部网络”），不改 Caddy，也没有自动部署脚本。
 
 ## 需要现场补齐的配置
 
@@ -35,7 +35,20 @@ docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.
 docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml exec backend python -m app.cli create-admin --username admin --display-name 管理员
 ```
 
-前端容器声明了唯一的外部网络 `nocodb-frontend`（默认名 `it-shop-nocodb-frontend`，变量 `NOCODB_FRONTEND_NETWORK` 与 NocoDB 栈保持一致），`/nc` 协作反代按容器名解析 NocoDB。该网络由 NocoDB 栈创建，需先按 [`nocodb/README.md`](nocodb/README.md) 起好 NocoDB 栈再启动 frontend；只重建 backend/worker/db 不受影响。重建前端容器由 Compose 自动保持网络挂载，不再依赖手工 `docker network connect`。
+**前端外部网络**：frontend 声明两个外部网络，其他服务都只在 `private`。
+
+- `nocodb-frontend`（默认名 `it-shop-nocodb-frontend`，变量 `NOCODB_FRONTEND_NETWORK` 与 NocoDB 栈保持一致）：`/nc` 协作反代按容器名解析 NocoDB。该网络由 NocoDB 栈创建，需先按 [`nocodb/README.md`](nocodb/README.md) 起好 NocoDB 栈再启动 frontend。
+- `ingress`（默认名 `it-spareparts-ingress`，变量 `SHOP_INGRESS_NETWORK`）：现场 Caddy 所在网络，Caddyfile 中 `shop.ybwznt.com` 按容器名 `reverse_proxy it-shop-next-frontend:80` 转发。该网络属于 it-spareparts 栈，本项目不创建、不删除；不存在时 frontend 启动会显式失败。
+
+只重建 backend/worker/db 不受影响。重建前端容器由 Compose 自动保持两个网络挂载，不再依赖手工 `docker network connect`。2026-10-16 发布 85ae2a1 时，旧 frontend 的 ingress 挂载是手工加的，compose 重建后丢失，公网 502 约 3 分 40 秒（01:43:53–01:47:33Z），手工重接后恢复；本节即为此修正。
+
+每次重建 frontend 后（发布与回退都一样）必须回读：
+
+```bash
+docker inspect it-shop-next-frontend --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
+# 必须同时含 it-shop-nocodb-frontend 和 it-spareparts-ingress
+curl -s -o /dev/null -w '%{http_code}\n' https://shop.ybwznt.com/healthz   # 200；502 说明 Caddy 解析不到 frontend
+```
 
 数据库和后端不发布宿主机端口，仅前端绑定 `0.0.0.0:2xxxx`。没有注册公网域名或开放防火墙的命令。高位端口是否允许长期直达由现场入口方案决定；当前不接受通过 HTTP 登录代替 HTTPS 验收。
 
@@ -109,6 +122,8 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
    docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next up -d --no-deps backend worker frontend
    docker ps --filter name=it-shop-next --format '{{.Names}} {{.Image}} {{.Status}}'
    ```
+
+   随即按上文“前端外部网络”回读 frontend 的两个网络挂载与公网 `/healthz`；不是 200 即停止，先查挂载。
 5. 确认 backend 与待启动的 `agent` 都是包含人工闸门的审核 SHA，才启动 `agent` 并恢复人工研究入口：
 
    ```bash
@@ -195,7 +210,7 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
    Q "select indexdef from pg_indexes where indexname='ix_pn_norm_c_id'"          # ... (pn_norm COLLATE \"C\", id)
    ```
 
-6. 核对通过后，相邻更新含 0021 的 backend/worker/frontend（`SHOP_RELEASE` 不变）。前后端必须一起切换。
+6. 核对通过后，相邻更新含 0021 的 backend/worker/frontend（`SHOP_RELEASE` 不变）。前后端必须一起切换。之后按上文“前端外部网络”回读两个网络挂载与公网 `/healthz`，不是 200 即停止。
 7. **重新 bootstrap**：用新代码，对**每个已登记的 archive ID**执行 `python -m app.nocodb_worker --bootstrap <archive-id>`，再执行 `--grant-editor`，详见 [`nocodb/README.md`](nocodb/README.md)。
    - 这一步只补齐原生关联与映射，不自动发布所有档案，也不覆盖员工草稿。
    - 缺少准确 ID 的档案，停止发布该档案。
@@ -266,7 +281,7 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 3. 主机源码目录与提交一致：`/root/IT-shop/releases/next-rb-dd9625f` 下 `backend/app`、`backend/alembic`、`frontend` 逐文件 sha256 与 `git archive dd9625f` 相同；在该目录 `docker build -q backend` 和 `docker build -q frontend` 输出的 ID 必须仍是上面两个值（不打标签，只比对）。
 4. 镜像内容与提交一致：在 `--network none` 的一次性容器里对 `/app/app`、`/app/alembic`、`/app/alembic.ini` 逐文件 sha256，须与 `git archive dd9625f` 的同名文件完全相同（不含 `*.pyc`）。
 
-2026-10-15 22:33Z 已按 1～4 核对通过：发布提交 85ae2a1 的两个 blob 相符；两个镜像 ID 相符；源码目录逐文件相同；重建 ID 不变；backend 镜像 117 个文件与 dd9625f 完全一致。合并后的回退分支（5971aeb）相对 dd9625f 只多了测试，不进镜像（`.dockerignore` 排除 tests），镜像仍有效。
+2026-10-15 22:27–22:30Z 已按 1～4 核对通过：发布提交 85ae2a1 的两个 blob 相符；两个镜像 ID 相符；源码目录逐文件相同；重建 ID 不变；backend 镜像 117 个文件与 dd9625f 完全一致。合并后的回退分支（5971aeb）相对 dd9625f 只多了测试，不进镜像（`.dockerignore` 排除 tests），镜像仍有效。
 
 2026-10-15 演练：上述生产副本升到 0021（PR #52 版）后运行 rb-dd9625f 后端。
 - `/api/health`、`/api/ready` 均 200。
@@ -287,6 +302,16 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
    直接停 agent 会让运行中的研究任务停在 running、租约要等 `locked_until` 过期；旧代码不领取也不续租研究任务，这些任务就一直卡住，期间 `alias_merges` 对涉及这些 PN 的合并返回 409。等待超过 10 分钟仍不为 0，记录任务 ID 后再停 agent，并把它们列入前向修复的处理清单（不手工改状态）。
 1. 停 agent，停新 bridge 并**保持停止**；暂停 NocoDB 编辑，或告知员工自动同步已暂停。
 2. 导出 `SHOP_RELEASE=rb-dd9625f`，用 `/root/IT-shop/releases/next-rb-dd9625f/deploy/prod.compose.yml` 相邻更新 backend/worker/frontend。**不运行 migrate**，不改 `alembic_version`，agent 保持停止。
+   - **回退分支的 compose 是 ae658b2 基线，frontend 只接 `private`**，没有 `nocodb-frontend` 和 `ingress`。重建后立即手工重接两个网络（只增加挂载，不删除、不重建网络），再回读：
+
+     ```bash
+     docker network connect it-spareparts-ingress it-shop-next-frontend
+     docker network connect it-shop-nocodb-frontend it-shop-next-frontend
+     docker inspect it-shop-next-frontend --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
+     curl -s -o /dev/null -w '%{http_code}\n' https://shop.ybwznt.com/healthz   # 200
+     ```
+
+     不重接 ingress 公网即 502；不重接 nocodb-frontend 则 `/nc` 不可用。手工挂载在下次重建 frontend 时会再次丢失，前向修复版本（含本节 compose）上线后恢复由 compose 管理。
 3. 回读 health/ready、任务列表与详情、建 PN/库存写入。
 4. **监控 dirty 队列（旧代码从不消费 dirty，回退期间只增不减）**。开始回退时记录基线 `select count(*) from nocodb_projection_dirty` 与 `pg_total_relation_size('nocodb_projection_dirty')`，之后每 30 分钟记录一次：
    - 告警阈值：比基线多 20000 条，或表加索引超过 256 MiB，或数据盘可用低于 20%，任一满足即告警并升级给金臣；

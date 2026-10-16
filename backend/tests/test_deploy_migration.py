@@ -287,13 +287,17 @@ def test_production_preflight_and_isolation():
             assert not service.get("ports")
             # 除前端反代协作表需要外，其余服务不得接入 NocoDB 网络。
             assert service.get("networks") == ["private"]
-    # 协作表上线后仅允许 NocoDB 前端网络作为外部依赖（/nc 反代按容器名解析 nocodb）；
-    # 其余网络仍不得外连，防止误接既有入口或宿主机网络。
+    # 外部网络只允许两个，且只有 frontend 接入：NocoDB 前端面（/nc 反代按容器名解析 nocodb）
+    # 和入口 Caddy 网络（Caddy 按容器名转发）。其余网络不得外连，防止误接宿主机或其他网络。
     external_networks = {
         name for name, network in compose["networks"].items() if network.get("external")
     }
-    assert external_networks == {"nocodb-frontend"}
-    assert "nocodb-frontend" in compose["services"]["frontend"]["networks"]
+    assert external_networks == {"nocodb-frontend", "ingress"}
+    assert compose["services"]["frontend"]["networks"] == ["private", "nocodb-frontend", "ingress"]
+    # 入口网络名固定默认值，只能整体覆盖；写错默认值会让重建后的 frontend 脱离 Caddy（公网 502）。
+    assert (
+        compose["networks"]["ingress"]["name"] == "${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}"
+    )
     # 两栈网络名表达式必须一致，否则 frontend 解析不到 nocodb；单侧改名时该断言失败。
     nocodb_compose = yaml.safe_load((ROOT / "deploy/nocodb/compose.yml").read_text())
     assert (
