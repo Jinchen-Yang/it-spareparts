@@ -381,7 +381,7 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 
 ## 升级 0022 采购价授权（合并说明，未执行）
 
-`0022_purchase_price_grant` 只做一件事：`users` 表新增 `can_view_purchase` 布尔列（`nullable=False`、`server_default='false'`），支撑"管理员逐人授予员工查看历史采购价"（写入 `audit_log`，授权判断集中在 `app/auth.py:can_view_purchase_prices`）。提升已授权员工为管理员时，服务端在同一事务把标志清回 false 并写一条 `user.purchase_revoke` 审计（`reason=promoted_to_admin`），降级后授权不会无声恢复。迁移有对称 downgrade（直接 `drop_column`），丢弃的只有授权标志，语义回到 0021 的"仅管理员可见采购价"，无 0020/0021 那类需要守卫的业务数据。
+`0022_purchase_price_grant` 只做一件事：`users` 表新增 `can_view_purchase` 布尔列（`nullable=False`、`server_default='false'`），支撑"管理员逐人授予员工查看历史采购价"（写入 `audit_log`，授权判断集中在 `app/auth.py:can_view_purchase_prices`）。提升已授权员工为管理员时，服务端在同一事务把标志清回 false 并写一条 `user.purchase_revoke` 审计（`reason=promoted_to_admin`），降级后授权不会无声恢复。迁移有对称 downgrade（直接 `drop_column`），丢弃的只有授权标志，语义回到 0021 的"仅管理员可见采购价"，无 0020/0021 那类需要守卫的业务数据。迁移带 3s lock_timeout，迁移前须已按步骤停旧 backend/worker（与 0021 相同），失败时 alembic_version 不变，可重试。
 
 ### 发布步骤差异（相对 0021 步骤）
 

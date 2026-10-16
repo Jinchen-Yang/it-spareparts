@@ -1,9 +1,11 @@
 """采购价查看授权：管理员授予/撤销写审计，接口层过滤并对同一会话立即生效。"""
 
+import time
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 
 from app.models import AuditLog, User
 from app.services import price_reference
@@ -337,3 +339,54 @@ def test_dormant_flag_on_admin_cleared_by_demotion(login_client, postgres_databa
     assert [price["kind"] for price in view.json()["prices"]] == ["sale"]
     for secret in PURCHASE_SECRETS:
         assert secret not in view.text
+
+
+def test_upgrade_0022_lock_timeout_on_users_key_share(postgres_database, users):
+    # ADD COLUMN 需要 users ACCESS EXCLUSIVE；业务事务持有 FOR KEY SHARE 时，
+    # 3s lock_timeout 以 55P03 失败且不推进 revision，释放后可重试。
+    from alembic import command
+    from alembic.config import Config
+    from conftest import ALEMBIC_CONFIG
+
+    with postgres_database.engine.connect() as connection:
+        config = Config(str(ALEMBIC_CONFIG))
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0021_nocodb_incremental")
+        connection.commit()
+        assert (
+            connection.scalar(text("SELECT version_num FROM alembic_version"))
+            == "0021_nocodb_incremental"
+        )
+        with postgres_database.engine.begin() as business:
+            business.execute(
+                text("SELECT id FROM users WHERE id = :id FOR KEY SHARE"),
+                {"id": users["admin"].id},
+            )
+            started = time.monotonic()
+            with pytest.raises(OperationalError) as failure:
+                command.upgrade(config, "head")
+            elapsed = time.monotonic() - started
+            assert failure.value.orig.sqlstate == "55P03"
+            assert 2.0 <= elapsed < 4.5
+            connection.rollback()
+            assert (
+                connection.scalar(text("SELECT version_num FROM alembic_version"))
+                == "0021_nocodb_incremental"
+            )
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'users' AND column_name = 'can_view_purchase'"
+                    )
+                )
+                == 0
+            )
+            connection.rollback()
+        command.upgrade(config, "head")
+        connection.commit()
+        assert (
+            connection.scalar(text("SELECT version_num FROM alembic_version"))
+            == "0022_purchase_price_grant"
+        )
