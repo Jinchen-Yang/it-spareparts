@@ -32,6 +32,16 @@ function renderAccounts(props: { onCurrentUserPasswordReset?: () => void } = {})
   );
 }
 
+async function pickRole(dialog: HTMLElement, label: "管理员" | "普通员工") {
+  fireEvent.mouseDown(within(dialog).getByRole("combobox", { name: "角色" }));
+  const option = await waitFor(() => {
+    const dropdown = document.querySelector(".ant-select-dropdown:not(.ant-select-dropdown-hidden)");
+    expect(dropdown).not.toBeNull();
+    return within(dropdown as HTMLElement).getByText(label);
+  });
+  fireEvent.click(option);
+}
+
 beforeEach(() => {
   configure({ asyncUtilTimeout: 10_000 });
   setCsrfToken("offline-csrf-token");
@@ -203,7 +213,8 @@ describe("账号管理", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
     expect(patchRequest).toBeDefined();
-    expect(JSON.parse(String(patchRequest?.[1]?.body))).toMatchObject({ can_view_purchase: true });
+    // 只动了授权开关：其余字段未被实际改动，一律不进入请求体。
+    expect(JSON.parse(String(patchRequest?.[1]?.body))).toEqual({ can_view_purchase: true });
     expect(new Headers(patchRequest?.[1]?.headers).get("X-CSRF-Token")).toBe("offline-csrf-token");
     expect(await screen.findAllByText("已授权")).not.toBeNull();
   }, 30_000);
@@ -232,16 +243,20 @@ describe("账号管理", () => {
     const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
     expect(patchRequest).toBeDefined();
     const body = JSON.parse(String(patchRequest?.[1]?.body));
-    expect(body).toEqual({ display_name: "改名员工", role: "user", active: true });
+    // 并发编辑防护：另一位管理员停用该账号、改角色或改授权时，只改显示名的保存不能写回弹窗打开时的旧值。
+    expect(body).toEqual({ display_name: "改名员工" });
+    expect(body).not.toHaveProperty("role");
+    expect(body).not.toHaveProperty("active");
     expect(body).not.toHaveProperty("can_view_purchase");
   }, 30_000);
 
   it("编辑员工触碰采购价开关后改回原值，提交仍不含授权字段", async () => {
+    const renamed = { ...staffMember, display_name: "改名员工" };
     let list = [administrator, staffMember];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
       if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
-      if (path === "/api/users/staff-1" && init?.method === "PATCH") return jsonResponse(staffMember);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") return jsonResponse(renamed);
       throw new Error(`未登记的离线请求：${init?.method} ${path}`);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -249,6 +264,8 @@ describe("账号管理", () => {
     await screen.findByText(staffMember.username);
     fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
     const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    // touched 但值改回初始不算改动，不发送该字段；同时改动显示名保证保存仍是真实的 PATCH。
+    fireEvent.change(within(dialog).getByLabelText("显示名"), { target: { value: "改名员工" } });
     const purchaseSwitch = within(dialog).getByRole("switch", { name: "查看采购价" });
     fireEvent.click(purchaseSwitch);
     fireEvent.click(purchaseSwitch);
@@ -257,6 +274,7 @@ describe("账号管理", () => {
     const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
     expect(patchRequest).toBeDefined();
     const body = JSON.parse(String(patchRequest?.[1]?.body));
+    expect(body).toEqual({ display_name: "改名员工" });
     expect(body).not.toHaveProperty("can_view_purchase");
   }, 30_000);
 
@@ -293,7 +311,7 @@ describe("账号管理", () => {
     const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
     expect(patchRequest).toBeDefined();
     const body = JSON.parse(String(patchRequest?.[1]?.body));
-    expect(body).toEqual({ display_name: staffMember.display_name, role: "admin", active: true });
+    expect(body).toEqual({ role: "admin" });
     expect(body).not.toHaveProperty("can_view_purchase");
   }, 30_000);
 
@@ -321,7 +339,7 @@ describe("账号管理", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
     expect(patchRequest).toBeDefined();
-    expect(JSON.parse(String(patchRequest?.[1]?.body))).toMatchObject({ role: "user", can_view_purchase: false });
+    expect(JSON.parse(String(patchRequest?.[1]?.body))).toEqual({ can_view_purchase: false });
   }, 30_000);
 
   it("停用员工的查看采购价开关禁用并提示，重新启用后可授予并提交", async () => {
@@ -352,9 +370,134 @@ describe("账号管理", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
     expect(patchRequest).toBeDefined();
-    expect(JSON.parse(String(patchRequest?.[1]?.body))).toEqual({
-      display_name: inactive.display_name, role: "user", active: true, can_view_purchase: true,
+    expect(JSON.parse(String(patchRequest?.[1]?.body))).toEqual({ active: true, can_view_purchase: true });
+  }, 30_000);
+
+  it("编辑员工切换启用开关时，PATCH 请求体包含启停状态", async () => {
+    const deactivated = { ...staffMember, active: false };
+    let list = [administrator, staffMember];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") {
+        list = [administrator, deactivated];
+        return jsonResponse(deactivated);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
     });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    fireEvent.click(within(dialog).getByRole("switch", { name: "账号状态" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    expect(JSON.parse(String(patchRequest?.[1]?.body))).toEqual({ active: false });
+  }, 30_000);
+
+  it("编辑员工改角色时，PATCH 请求体包含角色", async () => {
+    const promoted = { ...staffMember, role: "admin" as const };
+    let list = [administrator, staffMember];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") {
+        list = [administrator, promoted];
+        return jsonResponse(promoted);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    await pickRole(dialog, "管理员");
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    expect(JSON.parse(String(patchRequest?.[1]?.body))).toEqual({ role: "admin" });
+  }, 30_000);
+
+  it("同时改显示名和切换启用开关时，PATCH 请求体包含两个字段", async () => {
+    const edited = { ...staffMember, display_name: "改名并停用", active: false };
+    let list = [administrator, staffMember];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") {
+        list = [administrator, edited];
+        return jsonResponse(edited);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    // 多字段同时改动必须各自独立判断，不能互相排斥（else-if 会静默丢弃其中一个改动）。
+    fireEvent.change(within(dialog).getByLabelText("显示名"), { target: { value: "改名并停用" } });
+    fireEvent.click(within(dialog).getByRole("switch", { name: "账号状态" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    expect(JSON.parse(String(patchRequest?.[1]?.body))).toEqual({ display_name: "改名并停用", active: false });
+  }, 30_000);
+
+  it("编辑自己只改显示名时，PATCH 请求体不含角色和启停状态", async () => {
+    const renamed = { ...administrator, display_name: "首席管理员" };
+    let list = [administrator];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/admin-1" && init?.method === "PATCH") {
+        list = [renamed];
+        return jsonResponse(renamed);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(administrator.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${administrator.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    fireEvent.change(within(dialog).getByLabelText("显示名"), { target: { value: "首席管理员" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/admin-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    const body = JSON.parse(String(patchRequest?.[1]?.body));
+    expect(body).toEqual({ display_name: "首席管理员" });
+    expect(body).not.toHaveProperty("role");
+    expect(body).not.toHaveProperty("active");
+  }, 30_000);
+
+  it("未实际改动任何字段时保存，不发 PATCH 并直接关闭弹窗", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage([administrator, staffMember]);
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    // 触碰后改回原值不算改动：touched 但值与打开弹窗时相同，仍不发送该字段。
+    await pickRole(dialog, "管理员");
+    await pickRole(dialog, "普通员工");
+    const stateSwitch = within(dialog).getByRole("switch", { name: "账号状态" });
+    fireEvent.click(stateSwitch);
+    fireEvent.click(stateSwitch);
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(fetchMock.mock.calls.some(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH")).toBe(false);
   }, 30_000);
 
   it("账号列表遇到 401 后清除已显示的账号内容，请求禁止缓存", async () => {
