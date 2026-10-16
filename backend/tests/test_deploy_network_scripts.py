@@ -202,6 +202,7 @@ def fake_docker(tmp_path, monkeypatch):
         run_reconnect=run_reconnect,
         env_file=env_file,
         compose_file=compose_file,
+        bin_dir=bin_dir,
         tmp_path=tmp_path,
     )
 
@@ -496,4 +497,68 @@ def test_rollback_script_rejects_unknown_subcommand(fake_docker):
     fake_docker.configure()
     result = fake_docker.run(ROLLBACK_SCRIPT, "teardown")
     assert result.returncode != 0
+    assert fake_docker.calls() == []
+
+
+# PRODUCTION.md 一次性过渡的无脚本等价兜底：抽出 bash -c '...' 的载荷，用假 docker 离线执行。
+BASH_C_PLACEHOLDER = "tools_sha=<本 PR 合并后 main 的提交短SHA>"
+
+
+def extract_bash_c_payload():
+    text = (ROOT / "deploy/PRODUCTION.md").read_text()
+    start = text.index("bash -c 'set -euo pipefail") + len("bash -c '")
+    # 载荷内无单引号，start 之后第一个 ' 即外层定界符；定界符必须独占一行
+    # （该行除缩进外仅有 '），否则说明载荷里混入单引号被提前截断。
+    end = text.index("'", start)
+    assert text[end : text.index("\n", end)].strip() == "'"
+    return text[start:end].rstrip()
+
+
+def run_bash_c_fallback(fake_docker, tools_root, sha, prepare=True):
+    payload = extract_bash_c_payload()
+    assert BASH_C_PLACEHOLDER in payload
+    payload = payload.replace(BASH_C_PLACEHOLDER, f"tools_sha={sha}")
+    if prepare:
+        deploy_dir = tools_root / f"tools-{sha}" / "deploy"
+        deploy_dir.mkdir(parents=True)
+        (deploy_dir / "prod.compose.yml").write_text("services: {}\nnetworks: {}\n")
+    env = dict(os.environ)
+    env["PATH"] = f"{fake_docker.bin_dir}:{env['PATH']}"
+    env["TOOLS_ROOT"] = str(tools_root)
+    return subprocess.run(
+        ["bash", "-c", payload],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=fake_docker.tmp_path,
+    )
+
+
+def test_bash_c_equivalent_fallback_connects_only_missing_networks(fake_docker, tmp_path):
+    fake_docker.configure(frontend_networks=["it-shop-next_private", DEFAULT_INGRESS])
+    result = run_bash_c_fallback(fake_docker, tmp_path / "releases", "tools9999")
+    assert result.returncode == 0, result.stderr
+    # 已接入 ingress 不重复连接，只补 nocodb-frontend；与 reconnect 脚本同法。
+    assert [c["argv"] for c in fake_docker.connect_calls()] == [
+        ["network", "connect", DEFAULT_NOCODB, FRONTEND]
+    ]
+    assert f"ingress={DEFAULT_INGRESS}" in result.stdout
+    assert f"已接入 {DEFAULT_INGRESS}" in result.stdout
+    assert f"已重接 {DEFAULT_NOCODB}" in result.stdout
+    assert "网络回读通过" in result.stdout
+
+
+def test_bash_c_equivalent_fallback_hard_fails_when_network_missing(fake_docker, tmp_path):
+    fake_docker.configure(networks={DEFAULT_NOCODB: ["it-shop-nocodb-nocodb-1"]})
+    result = run_bash_c_fallback(fake_docker, tmp_path / "releases", "tools9999")
+    assert result.returncode != 0
+    assert f"缺少外部网络 {DEFAULT_INGRESS}" in result.stderr
+    assert fake_docker.connect_calls() == []
+
+
+def test_bash_c_equivalent_fallback_fails_when_tools_dir_missing(fake_docker, tmp_path):
+    fake_docker.configure()
+    result = run_bash_c_fallback(fake_docker, tmp_path / "releases", "tools9999", prepare=False)
+    assert result.returncode != 0
+    assert "先按上文一次性过渡放置 tools 目录" in result.stderr
     assert fake_docker.calls() == []
