@@ -6,6 +6,7 @@ export interface User {
   display_name: string;
   role: "admin" | "user";
   active: boolean;
+  can_view_purchase: boolean;
   created_at: string;
 }
 

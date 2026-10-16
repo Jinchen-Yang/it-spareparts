@@ -1,0 +1,228 @@
+"""采购价查看授权：管理员授予/撤销写审计，接口层过滤并对同一会话立即生效。"""
+
+from uuid import UUID
+
+import pytest
+from sqlalchemy import select
+
+from app.models import AuditLog, User
+from app.services import price_reference
+
+pytestmark = pytest.mark.postgres
+PASSWORD = "test-password-123"
+PURCHASE_SECRETS = ("13579.2468", "USD", "2025-06-07", "采购私有来源")
+
+
+def upstream_result():
+    return price_reference.PriceReferenceResult.model_validate(
+        {
+            "pn": "GRANT-PN",
+            "prices": [
+                {
+                    "kind": "purchase",
+                    "amount": "13579.2468",
+                    "currency": "USD",
+                    "occurred_at": "2025-06-07T08:09:10Z",
+                    "source": "采购私有来源",
+                },
+                {
+                    "kind": "sale",
+                    "amount": "888.00",
+                    "currency": "CNY",
+                    "occurred_at": "2026-10-01T00:00:00Z",
+                    "source": "销售历史",
+                },
+            ],
+        }
+    )
+
+
+@pytest.fixture
+def pn_with_prices(login_client, test_app):
+    admin = login_client("admin")
+    created = admin.post("/api/pn", json={"pn_display": "GRANT-PN"})
+    assert created.status_code == 201, created.text
+    result = upstream_result()
+
+    class Provider:
+        def get_prices(self, pn):
+            assert pn == "GRANT-PN"
+            return result
+
+    test_app.state.price_provider = Provider()
+    return admin, created.json()["id"]
+
+
+def audit_actions(postgres_database, staff_id):
+    with postgres_database.sessions() as session:
+        logs = session.scalars(
+            select(AuditLog).where(AuditLog.entity == "user", AuditLog.entity_id == staff_id)
+        ).all()
+        return [(log.action, log.actor_id, log.detail) for log in logs]
+
+
+def test_admin_grants_and_revokes_with_audit(login_client, postgres_database, users):
+    admin = login_client("admin")
+    staff_id = users["staff"].id
+    granted = admin.patch(f"/api/users/{staff_id}", json={"can_view_purchase": True})
+    assert granted.status_code == 200, granted.text
+    assert granted.json()["can_view_purchase"] is True
+    revoked = admin.patch(f"/api/users/{staff_id}", json={"can_view_purchase": False})
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["can_view_purchase"] is False
+    # 值未变化时不重复写审计。
+    again = admin.patch(f"/api/users/{staff_id}", json={"can_view_purchase": False})
+    assert again.status_code == 200
+    actions = audit_actions(postgres_database, staff_id)
+    assert sorted(action for action, _, _ in actions) == [
+        "user.purchase_grant",
+        "user.purchase_revoke",
+    ]
+    assert all(actor == users["admin"].id for _, actor, _ in actions)
+    assert actions[0][2]["username"] == "staff"
+    assert all("can_view_purchase" not in detail for _, _, detail in actions)
+
+
+def test_grant_visibility_applies_and_revokes_immediately(login_client, users, pn_with_prices):
+    admin, pn_id = pn_with_prices
+    staff = login_client("staff")
+    before = staff.get(f"/api/pn/{pn_id}/price-ref")
+    assert before.status_code == 200, before.text
+    assert before.json()["purchase_restricted"] is True
+    assert [price["kind"] for price in before.json()["prices"]] == ["sale"]
+    for secret in PURCHASE_SECRETS:
+        assert secret not in before.text
+
+    granted = admin.patch(f"/api/users/{users['staff'].id}", json={"can_view_purchase": True})
+    assert granted.status_code == 200, granted.text
+    after = staff.get(f"/api/pn/{pn_id}/price-ref")
+    assert after.status_code == 200, after.text
+    assert after.json()["purchase_restricted"] is False
+    assert [price["kind"] for price in after.json()["prices"]] == ["purchase", "sale"]
+    assert staff.get("/api/auth/me").json()["user"]["can_view_purchase"] is True
+
+    revoked = admin.patch(f"/api/users/{users['staff'].id}", json={"can_view_purchase": False})
+    assert revoked.status_code == 200, revoked.text
+    final = staff.get(f"/api/pn/{pn_id}/price-ref")
+    assert final.status_code == 200, final.text
+    assert final.json()["purchase_restricted"] is True
+    assert [price["kind"] for price in final.json()["prices"]] == ["sale"]
+    for secret in PURCHASE_SECRETS:
+        assert secret not in final.text
+    assert staff.get("/api/auth/me").json()["user"]["can_view_purchase"] is False
+
+    admin_view = admin.get(f"/api/pn/{pn_id}/price-ref")
+    assert admin_view.status_code == 200, admin_view.text
+    assert admin_view.json()["purchase_restricted"] is False
+    assert [price["kind"] for price in admin_view.json()["prices"]] == ["purchase", "sale"]
+
+
+def test_non_admin_cannot_grant_purchase_price(login_client, postgres_database, users):
+    staff = login_client("staff")
+    for target in (users["staff"].id, users["admin"].id):
+        denied = staff.patch(f"/api/users/{target}", json={"can_view_purchase": True})
+        assert denied.status_code == 403, denied.text
+    with postgres_database.sessions() as session:
+        assert session.scalars(select(AuditLog).where(AuditLog.entity == "user")).all() == []
+        assert session.get(User, users["staff"].id).can_view_purchase is False
+
+
+def test_create_user_with_purchase_grant_audits(login_client, postgres_database):
+    admin = login_client("admin")
+    created = admin.post(
+        "/api/users",
+        json={
+            "username": "buyer",
+            "password": PASSWORD,
+            "display_name": "采购员",
+            "can_view_purchase": True,
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["can_view_purchase"] is True
+    with postgres_database.sessions() as session:
+        log = session.scalar(select(AuditLog).where(AuditLog.action == "user.purchase_grant"))
+        assert log is not None
+        assert log.entity == "user"
+        assert log.detail["username"] == "buyer"
+        assert log.detail["on_create"] is True
+        assert session.scalar(select(User).where(User.username == "buyer")).can_view_purchase
+    plain = admin.post(
+        "/api/users",
+        json={"username": "plain", "password": PASSWORD, "display_name": "普通员工"},
+    )
+    assert plain.status_code == 201, plain.text
+    assert plain.json()["can_view_purchase"] is False
+    with postgres_database.sessions() as session:
+        assert (
+            session.scalar(
+                select(AuditLog).where(
+                    AuditLog.entity == "user", AuditLog.entity_id == UUID(plain.json()["id"])
+                )
+            )
+            is None
+        )
+
+
+def test_patch_without_purchase_field_keeps_grant(login_client, postgres_database, users):
+    admin = login_client("admin")
+    staff_id = users["staff"].id
+    granted = admin.patch(f"/api/users/{staff_id}", json={"can_view_purchase": True})
+    assert granted.status_code == 200, granted.text
+    renamed = admin.patch(f"/api/users/{staff_id}", json={"display_name": "改名员工"})
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["can_view_purchase"] is True
+    with postgres_database.sessions() as session:
+        grants = session.scalars(
+            select(AuditLog).where(AuditLog.action == "user.purchase_grant")
+        ).all()
+        assert len(grants) == 1
+
+
+def test_admin_accounts_reject_purchase_grant_flag(login_client, postgres_database, users):
+    # 管理员恒可见采购价；给 admin 账号落标志会在降级后无声生效，两侧都拒绝。
+    admin = login_client("admin")
+    denied_patch = admin.patch(f"/api/users/{users['admin'].id}", json={"can_view_purchase": True})
+    assert denied_patch.status_code == 422, denied_patch.text
+    denied_create = admin.post(
+        "/api/users",
+        json={
+            "username": "deputy",
+            "password": PASSWORD,
+            "display_name": "副管理员",
+            "role": "admin",
+            "can_view_purchase": True,
+        },
+    )
+    assert denied_create.status_code == 422, denied_create.text
+    with postgres_database.sessions() as session:
+        assert session.scalars(select(AuditLog).where(AuditLog.entity == "user")).all() == []
+        assert session.get(User, users["admin"].id).can_view_purchase is False
+        assert session.scalar(select(User).where(User.username == "deputy")) is None
+
+
+def test_demote_with_grant_allows_single_patch(login_client, postgres_database):
+    # 把第二个管理员降为员工并同时授权：一次请求完成，标志随降级即时生效。
+    admin = login_client("admin")
+    created = admin.post(
+        "/api/users",
+        json={
+            "username": "deputy",
+            "password": PASSWORD,
+            "display_name": "副管理员",
+            "role": "admin",
+        },
+    )
+    assert created.status_code == 201, created.text
+    demoted = admin.patch(
+        f"/api/users/{created.json()['id']}",
+        json={"role": "user", "can_view_purchase": True},
+    )
+    assert demoted.status_code == 200, demoted.text
+    assert demoted.json()["role"] == "user"
+    assert demoted.json()["can_view_purchase"] is True
+    with postgres_database.sessions() as session:
+        logs = session.scalars(
+            select(AuditLog).where(AuditLog.entity_id == UUID(created.json()["id"]))
+        ).all()
+        assert sorted(log.action for log in logs) == ["user.purchase_grant"]

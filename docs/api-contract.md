@@ -49,7 +49,7 @@
 | POST | `/api/imports/{id}/revert` | 按原因撤销整批入库 | { reason } | ImportBatch | 任一 SKU 库存不足则整批拒绝，不部分撤销。 | 库存导入 |
 | POST | `/api/sku/{id}/adjust` | 按盘点结果修正数量 | { quantity, expected_revision, reason } | Sku | 所有登录员工可修正，必须写原因。版本冲突后重新读取数量，由员工重新确认。 | PN 详情 |
 | GET | `/api/sku/{id}/ledger` | 读取数量变动流水 | query: page, page_size | PageResult&lt;StockLedgerItem&gt; | 仅数量、原因、操作人和时间，不含 SN。 | PN 详情 |
-| GET | `/api/pn/{id}/price-ref` | 只读查询有权查看的历史售价与采购价 | — | PriceReference { pn, prices, reference_only, purchase_restricted } | 所有登录员工可查售价，当前仅管理员可查采购价。无权时整条过滤 purchase 记录且 purchase_restricted=true，即使上游无采购记录也明确受限；false 时无记录才表示暂无数据。参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。 | PN 详情 |
+| GET | `/api/pn/{id}/price-ref` | 只读查询有权查看的历史售价与采购价 | — | PriceReference { pn, prices, reference_only, purchase_restricted } | 所有登录员工可查售价；采购价仅管理员和被管理员授权的员工可查（账号管理里的“查看采购价”授权）。无权时整条过滤 purchase 记录且 purchase_restricted=true，即使上游无采购记录也明确受限；false 时无记录才表示暂无数据。参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。 | PN 详情 |
 | GET | `/api/exports/{kind}.csv` | 导出库存、商品或待填 PN | kind: stock / products / pending-pn | 带 BOM 的流式 CSV 文件 | 固定读取快照，每批200个PN，按COLLATE C字节序PN升序；库存与待填导出不查询图库，商品导出每PN只查一张通用主图。不含SN；前导空白后=、@以及正负号后的函数/引用运算公式加单引号，保留正负号后紧跟数字的值（-48V、+5V、负数）及所有负号开头PN；前导tab/CR/LF仍转义。下载最多等待20分钟，浏览器收妥Blob后保存，文件仍受本机可用内存限制；商品主图链接会过期。 | 库存导入 |
 | GET | `/api/import-archives` | 管理员查询原始工作簿档案 | query: page, page_size | PageResult&lt;ImportArchive&gt; | 含业务校验失败但工作簿可读取的档案；只在管理员页面展示。 | 原始导入档案 |
 | GET | `/api/import-archives/{id}/raw-rows` | 管理员逐行查看原始工作簿 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 保留表头、无表头列、原始类型、格式、公式及缓存值。 | 原始导入档案 |
@@ -72,8 +72,8 @@
 | GET | `/api/pn/lookup` | 按完整 PN 精确查找已有资料 | query: raw | Pn，未找到为 404 | 用于手动确认 PN 和并发新建冲突恢复。未找到才提供明确新建按钮；网络失败不会被当作新 PN。 | 手机拍照建档 |
 | PATCH | `/api/pn/{id}` | 人工修改 PN 参数和好坏件描述 | PnUpdate { expected_catalog_revision, brand?, manufacturer?, category_major?, category_minor?, summary?, specs_patch?, skus?: [{ grade, title?, description? }] } | Pn | 必传打开编辑时的 expected_catalog_revision；缺失或过期返回409，保留输入供人工核对，不自动重试覆盖。仅提交实际变更字段；specs_patch 仅含变更键，null 删除参数；SKU 仅含变更的标题/描述，保留并发补全的其他值。人工清空也保留意图。不在此调整库存。 | PN 详情 |
 | GET | `/api/users` | 管理员查看账号列表 | query: page, page_size（默认 20，上限 100） | PageResult&lt;User&gt; | — | 账号管理 |
-| POST | `/api/users` | 管理员创建账号 | { username, password, display_name, role } | 201，User | 账号去首尾空白后长度 3–64；密码 8–128；显示名 1–100。 | 账号管理 |
-| PATCH | `/api/users/{id}` | 修改账号显示名、角色和启停状态 | { display_name?, role?, active? } | User | 仅管理员；后端保护最后一个有效管理员。 | 账号管理 |
+| POST | `/api/users` | 管理员创建账号 | { username, password, display_name, role, can_view_purchase? } | 201，User | 账号去首尾空白后长度 3–64；密码 8–128；显示名 1–100。can_view_purchase 默认 false，创建时授权会写审计。 | 账号管理 |
+| PATCH | `/api/users/{id}` | 修改账号显示名、角色、启停状态和采购价授权 | { display_name?, role?, active?, can_view_purchase? } | User | 仅管理员；后端保护最后一个有效管理员。can_view_purchase 授予/撤销写审计，对被授权账号的下一个请求立即生效。 | 账号管理 |
 | POST | `/api/users/{id}/reset-password` | 管理员重置账号密码 | { password } | 204，无响应体 | 重置后撤销该账号已有会话，需要重新登录。 | 账号管理 |
 
 ## 按页面
@@ -232,7 +232,7 @@
 - `POST /api/auth/logout` — 注销当前会话
 - `GET /api/users` — 管理员查看账号列表
 - `POST /api/users` — 管理员创建账号
-- `PATCH /api/users/{id}` — 修改账号显示名、角色和启停状态
+- `PATCH /api/users/{id}` — 修改账号显示名、角色、启停状态和采购价授权
 - `POST /api/users/{id}/reset-password` — 管理员重置账号密码
 
 ### 手机原图

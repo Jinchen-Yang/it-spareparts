@@ -1,4 +1,4 @@
-"""管理员账号管理；重置、停用、降级即时撤销相关会话。"""
+"""管理员账号管理；重置、停用、降级即时撤销相关会话。采购价授权写审计。"""
 
 from typing import Annotated
 from uuid import UUID
@@ -6,12 +6,31 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from app.auth import AdminDep, SessionDep, hash_password, lock_admin_changes, revoke_sessions
-from app.models import User
+from app.models import AuditLog, User
 from app.schemas import PasswordReset, UserCreate, UserPage, UserResponse, UserUpdate
 
 router = APIRouter(prefix="/users", tags=["账号"])
+
+
+def audit_purchase_grant(
+    database: Session, actor_id: UUID, user: User, granted: bool, *, on_create: bool = False
+) -> None:
+    # 授予/撤销与业务修改同一事务提交；detail 只记账号身份，不含价格数据。
+    detail = {"username": user.username, "display_name": user.display_name}
+    if on_create:
+        detail["on_create"] = True
+    database.add(
+        AuditLog(
+            actor_id=actor_id,
+            action="user.purchase_grant" if granted else "user.purchase_revoke",
+            entity="user",
+            entity_id=user.id,
+            detail=detail,
+        )
+    )
 
 
 @router.get("", response_model=UserPage)
@@ -34,15 +53,23 @@ def list_users(
 @router.post("", response_model=UserResponse, status_code=201)
 def create_user(payload: UserCreate, database: SessionDep, auth: AdminDep):
     lock_admin_changes(database, auth)
+    # 管理员恒可见采购价；拒绝给 admin 账号落授权标志，避免降级后休眠标志无声生效。
+    if payload.can_view_purchase and payload.role == "admin":
+        raise HTTPException(422, "管理员默认可查看采购价，无需单独授权")
     user = User(
         username=payload.username,
         password_hash=hash_password(payload.password),
         display_name=payload.display_name,
         role=payload.role,
         active=True,
+        can_view_purchase=payload.can_view_purchase,
     )
     database.add(user)
     try:
+        # 先 flush 生成 user.id 并触发账号唯一约束，审计与业务修改同事务提交。
+        database.flush()
+        if payload.can_view_purchase:
+            audit_purchase_grant(database, auth.user.id, user, True, on_create=True)
         database.commit()
     except IntegrityError:
         database.rollback()
@@ -78,8 +105,14 @@ def update_user(user_id: UUID, payload: UserUpdate, database: SessionDep, auth: 
         if active_admins <= 1:
             raise HTTPException(409, "必须保留至少一个有效管理员")
     revoked = (user.active and not new_active) or (user.role == "admin" and new_role != "admin")
+    # 与创建同理：目标角色是 admin 时不接受授权，标志只对普通员工有意义。
+    if changes.get("can_view_purchase") and new_role == "admin":
+        raise HTTPException(422, "管理员默认可查看采购价，无需单独授权")
+    granted_before = user.can_view_purchase
     for key, value in changes.items():
         setattr(user, key, value)
+    if "can_view_purchase" in changes and changes["can_view_purchase"] != granted_before:
+        audit_purchase_grant(database, auth.user.id, user, changes["can_view_purchase"])
     if revoked:
         revoke_sessions(database, user)
     if not new_active:

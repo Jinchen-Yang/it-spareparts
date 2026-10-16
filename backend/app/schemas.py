@@ -40,12 +40,14 @@ class LoginInput(StrictInput):
 class UserCreate(LoginInput):
     display_name: DisplayName
     role: Role = "user"
+    can_view_purchase: bool = False
 
 
 class UserUpdate(StrictInput):
     display_name: DisplayName | None = None
     role: Role | None = None
     active: bool | None = None
+    can_view_purchase: bool | None = None
 
     @model_validator(mode="after")
     def require_changes(self):
@@ -67,6 +69,7 @@ class UserResponse(BaseModel):
     display_name: str
     role: Role
     active: bool
+    can_view_purchase: bool
     created_at: datetime
 
 

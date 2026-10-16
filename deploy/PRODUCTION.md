@@ -255,6 +255,8 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
    ```
 
    不一致说明 0020/0021 又改过，rb-dd9625f 没在这个 schema 上验证过，**不能作回退制品**；须先在新 schema 上重做兼容验证。
+
+   发布提交一旦包含 `0022_purchase_price_grant.py`，本门禁清单虽仍会原样通过，但 rb-dd9625f 只在 0021 schema 上验证过：必须先按下文「升级 0022 采购价授权」一节完成 0022 schema 上的兼容验证（或换新 rb- 制品），并在本条追加 0022 的 blob 钉扎，才允许发布。
 2. 镜像 ID 与记录一致：
 
    ```bash
@@ -318,6 +320,41 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 - 资料待办的 COUNT 要扫描所有符合条件的行，深页 OFFSET 也要先计算再丢弃前面的结果；C 索引主要服务 CSV keyset，不能消除这部分成本。
 - CSV 每 200 PN 读取一次，整个下载在一个 REPEATABLE READ 事务里持续到结束；浏览器最长等 20 分钟，并占用 Blob 内存。
 - 须观察连接数、长事务、积压和磁盘。
+
+## 升级 0022 采购价授权（合并说明，未执行）
+
+`0022_purchase_price_grant` 只做一件事：`users` 表新增 `can_view_purchase` 布尔列（`nullable=False`、`server_default='false'`），支撑"管理员逐人授予员工查看历史采购价"（写入 `audit_log`，授权判断集中在 `app/auth.py:can_view_purchase_prices`）。迁移有对称 downgrade（直接 `drop_column`），丢弃的只有授权标志，语义回到 0021 的"仅管理员可见采购价"，无 0020/0021 那类需要守卫的业务数据。
+
+### 发布步骤差异（相对 0021 步骤）
+
+- 窗口前硬核对：`alembic_version` 恰为 `0021_nocodb_incremental`（不再是 0020）。
+- migrate 命令不变（`--profile migration run --rm migrate`）。
+- 迁移后硬核对改为：
+
+  ```bash
+  Q "select version_num from alembic_version"   # 0022_purchase_price_grant
+  Q "select count(*) from information_schema.columns where table_name='users' and column_name='can_view_purchase' and column_default='false' and is_nullable='NO'"   # 1
+  ```
+
+- 其余步骤（先停 bridge、备份、相邻更新 backend/worker/frontend、bootstrap、重启 bridge）沿用 0021 步骤；0022 不触碰 NocoDB 投影、触发器或脏队列。
+
+### 回退制品 rb-dd9625f 在 0022 schema 上的兼容结论
+
+结构兼容（旧代码可在 0022 schema 上运行）：
+
+- dd9625f（= ae658b2 + 最小兼容补丁）的 ORM `User` 不含新列；它对 `users` 的 SELECT 按命名列读取，INSERT（建号）不指定该列，由 `server_default='false'` 兜底；0022 不改任何旧列、约束或索引。会话、登录、账号管理均不受影响。
+
+但按本文件门禁的语义，**rb-dd9625f 只在 0021 schema 上做过兼容验证**（2026-10-15 副本演练）。0022 合入后发布前必须二选一，否则不得把 rb-dd9625f 继续作为回退制品：
+
+1. 在已升到 0022 的生产副本上重跑 dd9625f 兼容演练（`/api/health`、`/api/ready`、任务列表与详情、建 PN/库存写入等，同 2026-10-15 清单），通过后在门禁 1 追加 0022 blob 钉扎并记录演练结果：
+
+   ```bash
+   git rev-parse <发布提交>:backend/alembic/versions/0022_purchase_price_grant.py   # 记录为新基准 blob
+   ```
+
+2. 或从新基线切 `rollback/<base>-compat-0022` 分支，产出新的 rb- 制品，镜像 ID、源码目录与门禁 2～4 全部换新。
+
+**必须知晓的既有行为差异（与 0022 无关，由回退基线决定）**：rb-dd9625f 的代码早于采购价门禁（PR51），其 `/api/pn/{id}/price-ref` 对**所有登录员工返回含采购价在内的全部价格**，也不读 `can_view_purchase` 列。回退到 rb-dd9625f 期间，采购价对员工的过滤整体失效（列仍保留在库中，前向修复后授权自动恢复生效）。若回退期间也必须对员工隐藏采购价，须在上游数据源或网关层另行处理，并征得业务方确认。
 
 ## 旧数据迁移
 

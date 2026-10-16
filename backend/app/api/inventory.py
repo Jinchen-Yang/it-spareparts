@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.orm import load_only, selectinload, sessionmaker
 
-from app.auth import AdminDep, AuthDep, SessionDep
+from app.auth import AdminDep, AuthDep, SessionDep, can_view_purchase_prices
 from app.inventory_models import WorkbookArchive, WorkbookArchiveRow
 from app.inventory_schemas import (
     MAX_FILE_BYTES,
@@ -345,8 +345,8 @@ def price_ref(pn_id: UUID, database: SessionDep, auth: AuthDep, provider: PriceD
     if pn is None:
         raise HTTPException(404, "PN 不存在")
     pn_norm = pn.pn_norm
-    # 当前只有 admin/user，无独立采购价授权；在 rollback 使 ORM 过期前读取权限。
-    purchase_restricted = auth.user.role != "admin"
+    # 管理员或被授权员工可见采购价；在 rollback 使 ORM 过期前读取权限。
+    purchase_restricted = not can_view_purchase_prices(auth.user)
     database.rollback()
     try:
         result = provider.get_prices(pn_norm)
