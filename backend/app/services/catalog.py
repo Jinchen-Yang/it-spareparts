@@ -113,23 +113,17 @@ def _excel_values(rows) -> tuple[dict, dict, list]:
     return values, conflicts, descriptions
 
 
-def refresh_catalog(session: Session, pn: PN) -> None:
-    """只读本地来源并重新投影，不发起外部请求；调用方持 PN 锁并负责提交。"""
+def _project_catalog(pn: PN, rows) -> None:
+    """纯内存字段投影：不查库、不 flush，只改 pn 的投影列并算检索文本。
+
+    refresh_catalog 读完台账行后调用；目录导入的批量建号对零库存壳传空行，
+    与 include_excel=False 的查询空集同口径，逐字段结果一致。
+    """
     before = {
         **{key: getattr(pn, key) for key in CATALOG_FIELDS},
         "specs": deepcopy(pn.specs),
         "conflicts": deepcopy(pn.source_conflicts),
     }
-    session.flush()
-    rows = list(
-        session.scalars(
-            select(ImportRow)
-            .join(SKU, SKU.id == ImportRow.sku_id)
-            .join(ImportBatch, ImportBatch.id == ImportRow.batch_id)
-            .where(SKU.pn_id == pn.id, ImportBatch.status == "applied")
-            .order_by(ImportRow.batch_id, ImportRow.row_number)
-        )
-    )
     pn.ordered_pns = sorted(
         {normalize_pn(row.ordered_pn) for row in rows if normalize_pn(row.ordered_pn)}
     )
@@ -208,6 +202,29 @@ def refresh_catalog(session: Session, pn: PN) -> None:
     if before != after:
         pn.catalog_revision = (pn.catalog_revision or 0) + 1
     refresh_search_text(pn)
+
+
+def refresh_catalog(session: Session, pn: PN, *, include_excel: bool = True) -> None:
+    """只读本地来源并重新投影，不发起外部请求；调用方持 PN 锁并负责提交。
+
+    include_excel=False 只供调用方确证该 PN 不存在已应用台账行时使用（如
+    目录导入刚建号的零库存壳）：跳过台账三表 join，投影结果与查询空集一致。
+    台账查询靠会话 autoflush 可见未落库改动，这里不再额外 flush。
+    """
+    rows = (
+        list(
+            session.scalars(
+                select(ImportRow)
+                .join(SKU, SKU.id == ImportRow.sku_id)
+                .join(ImportBatch, ImportBatch.id == ImportRow.batch_id)
+                .where(SKU.pn_id == pn.id, ImportBatch.status == "applied")
+                .order_by(ImportRow.batch_id, ImportRow.row_number)
+            )
+        )
+        if include_excel
+        else []
+    )
+    _project_catalog(pn, rows)
 
 
 def refresh_search_text(pn: PN) -> None:

@@ -473,6 +473,7 @@ def test_upgrade_0022_lock_timeout_on_users_key_share(postgres_database, users):
     # 不是无限等待，行为断言以 SQLSTATE、revision 与重试结果为准。
     from alembic import command
     from alembic.config import Config
+    from alembic.script import ScriptDirectory
     from conftest import ALEMBIC_CONFIG
 
     with postgres_database.engine.connect() as connection:
@@ -514,7 +515,7 @@ def test_upgrade_0022_lock_timeout_on_users_key_share(postgres_database, users):
             connection.rollback()
         command.upgrade(config, "head")
         connection.commit()
-        assert (
-            connection.scalar(text("SELECT version_num FROM alembic_version"))
-            == "0022_purchase_price_grant"
-        )
+        # 分支迁移号顺延（0022 后已接 0023），重试成功的落点对比动态 head，
+        # 不再钉死某个 revision 名。
+        head = ScriptDirectory.from_config(config).get_current_head()
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == head

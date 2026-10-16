@@ -545,6 +545,94 @@ SELECT username, role, active, latest_action, latest_at
 
 **必须知晓的既有行为差异（与 0022 无关，由回退基线决定）**：rb-dd9625f 的代码早于采购价门禁（PR51），其 `/api/pn/{id}/price-ref` 对**所有登录员工返回含采购价在内的全部价格**，也不读 `can_view_purchase` 列。回退到 rb-dd9625f 期间，采购价对员工的过滤整体失效（列仍保留在库中，前向修复后授权自动恢复生效）。若回退期间也必须对员工隐藏采购价，须在上游数据源或网关层另行处理，并征得业务方确认。
 
+## 升级 0023 目录导入（合并说明，未执行）
+
+`0023_catalog_import`（D-36）：新增四张导入表 `catalog_part_link`／`catalog_import_conflict`／`catalog_import_state`／`catalog_import_run`（含 `unchanged_count`），并在 `pn` 上加表达式索引 `ix_pn_itsp_snapshot_part`（`(itsp_snapshot->>'part_id')`，WHERE `itsp_snapshot->>'status' = 'exact'`），供按主数据库 part_id 反查绑定。不改任何旧列；升级前旧代码只是多看见几张无人读的表。导入写出的 PN／SKU 是普通业务行，**降级不删除它们**，丢掉的只是映射、水位与冲突报告。PR #59 占用 0022 后本迁移顺延为 0023，保持单一 head（`0022_purchase_price_grant → 0023_catalog_import`）。
+
+迁移带 `SET LOCAL lock_timeout='3s'`（升级与降级皆然）。建带指向 `pn` 外键的表以及在 `pn` 上建／删表达式索引，都要短暂锁 `pn`；锁争用超过 3s 则整次迁移回滚（SQLSTATE 55P03），不无限等待生产写事务。失败时 `alembic_version` 不变，可重试。
+
+### 发布步骤差异（相对 0022／0021 步骤）
+
+- 窗口前硬核对：`alembic_version` 恰为 `0022_purchase_price_grant`。
+- **migrate 前必须先停 backend、worker、agent**（与 0022 相同，强制步骤）：对 `pn` 的建表／建索引锁在排队期间会阻塞商品列表、建号、库存写入等所有碰 `pn` 的请求。不停机即违反强制要求：
+
+  ```bash
+  docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next stop --timeout 60 backend worker agent
+  docker inspect --format '{{.Name}} {{.State.Running}}' it-shop-next-backend it-shop-next-worker it-shop-next-agent   # 三个都必须为 false
+  ```
+
+  停旧 bridge、备份等其余窗口准备仍按 0021 步骤 1～3 执行。`CATALOG_IMPORT_ENABLED` 在 env 里须保持默认 `false`，直到下文「开启目录导入与首次全量」完成核对。
+- migrate 命令不变（`--profile migration run --rm migrate`）。
+- 迁移后硬核对：
+
+  ```bash
+  Q "select version_num from alembic_version"   # 0023_catalog_import
+  Q "select count(*) from information_schema.tables where table_schema='public' and table_name in ('catalog_part_link','catalog_import_conflict','catalog_import_state','catalog_import_run')"   # 4
+  Q "select count(*) from pg_indexes where schemaname='public' and indexname='ix_pn_itsp_snapshot_part'"   # 1
+  ```
+
+- 之后的步骤沿用 0021／0022：核对通过后相邻更新 backend／worker／frontend（`up -d` 即重新启动刚才停下的三个服务），再 bootstrap、重启 bridge。0023 不改 NocoDB 触发器语义；投影门槛在新代码里过滤纯目录壳，旧 dirty／投影行由事件路径清零。
+
+### 降级 0023（只删四张导入表与表达式索引；不删业务 PN／SKU）
+
+降级 0023 正确顺序：**先显式降到 0022，核对后再按需要继续 0022／0021 段落**：
+
+```bash
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next --profile migration run --rm migrate alembic downgrade 0022_purchase_price_grant
+Q "select version_num from alembic_version"   # 0022_purchase_price_grant
+Q "select count(*) from information_schema.tables where table_schema='public' and table_name in ('catalog_part_link','catalog_import_conflict','catalog_import_state','catalog_import_run')"   # 0
+Q "select count(*) from pg_indexes where schemaname='public' and indexname='ix_pn_itsp_snapshot_part'"   # 0
+```
+
+降级实现：`SET LOCAL lock_timeout='3s'` → `LOCK TABLE pn IN SHARE ROW EXCLUSIVE MODE NOWAIT` → 删 `ix_pn_itsp_snapshot_part` → 依次 `DROP` 四张表（`catalog_import_run`／`state`／`conflict`／`part_link`）。**不动 `pn`／`sku`／库存流水／图片等业务行**；已导入的零库存商品仍留在商城，只是失去与主数据库 part_id 的映射与冲突报告。NOWAIT 拿不到 `pn` 锁时整次降级失败回滚，不卡死在 5s `statement_timeout` 上。
+
+不允许从 0023 直接 `downgrade 0021_nocodb_incremental`（或更低）：会先跑 0023 的 DROP，再跑 0022 的 DROP COLUMN，把 0022 守卫排到结构变更之后；正确路径是先到 0022，再按「降级 0022」一节继续。
+
+**锁影响与停机要求（升级同样适用）**：对 `pn` 的 SHARE ROW EXCLUSIVE／建删索引锁在排队期间会阻塞其后所有访问 `pn` 的事务。因此**先停 backend 与 worker（含 agent）是强制步骤**。
+
+### 开启目录导入与首次全量验证（迁移之后、独立窗口）
+
+默认 `CATALOG_IMPORT_ENABLED=false`。主数据库 `/list` 生产者（itsp #392）已上线且商城已部署含 0023 的代码后，再开导入：
+
+1. 在 `/root/IT-shop/private/next.env`（及现场副本）确认／写入（勿把真实 token 写进仓库）：
+
+   ```
+   CATALOG_IMPORT_ENABLED=false          # 先保持关，干跑通过后再改 true
+   CATALOG_IMPORT_PAGE_SIZE=200
+   CATALOG_IMPORT_MAX_BYTES=8388608
+   CATALOG_IMPORT_INTERVAL_SECONDS=300
+   CATALOG_IMPORT_PAGES_PER_TICK=2
+   CATALOG_IMPORT_FULL_RESCAN_HOURS=24
+   ```
+
+   上游地址与凭据复用既有 resale catalog 配置（与 `/snapshots` 同源）。改 env 后须重建／重启 worker（读环境变量的进程），backend 无导入循环也可一起 `up -d` 以保持一致。
+
+2. **干跑**（容器内，只读上游、不写映射；输出只有计数，不打印 PN／凭据）：
+
+   ```bash
+   docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec worker \
+     python -m app.services.catalog_import --dry-run --max-pages 1
+   ```
+
+3. **限页实跑**（写入映射；仍保持 `CATALOG_IMPORT_ENABLED=false`，避免 worker tick 并行抢同一水位）：
+
+   ```bash
+   docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next exec worker \
+     python -m app.services.catalog_import --max-pages 10
+   Q "select status, mode, pages, created_count, bound_count, updated_count, unchanged_count, tombstone_count, conflict_count, error from catalog_import_run order by started_at desc limit 3"
+   Q "select count(*) from catalog_part_link where source_namespace='itsp'"
+   ```
+
+4. **首次全量**：在维护窗口执行无 `--max-pages` 限制的一次完整遍历（或把 `CATALOG_IMPORT_ENABLED=true` 后由 worker 按 `PAGES_PER_TICK` 多 tick 追平；全量未完成前不要开第二套手工进程）。预期量级约 2.8 万 PN：本地规模证据约 219–241 行/秒（≥200 为目标，属本地实测，不是 CI 闸）。核对：
+
+   ```bash
+   Q "select status, mode, pages, created_count, unchanged_count, conflict_count, error, started_at, finished_at from catalog_import_run order by started_at desc limit 1"   # status=completed, error IS NULL
+   Q "select cursor is not null, last_full_pass_completed_at is not null from catalog_import_state where source_namespace='itsp'"   # t t
+   Q "select kind, count(*) from catalog_import_conflict where status='open' group by 1 order by 1"   # 人工消化；V 码差异等只报告不自动绑定
+   ```
+
+5. 全量 `completed` 且水位非空后，将 `CATALOG_IMPORT_ENABLED=true` 写入 env 并重启 worker，进入增量＋24h 全量对账。关闭时改回 `false` 并重启 worker；已写入的映射与商品保留。
+
 ## 旧数据迁移
 
 [迁移工具说明](migrate_legacy/README.md)列出仅允许读取的旧表、文件根目录和幂等规则。优先在隔离机器恢复旧库备份，文件卷只读挂载；执行端一次性把照片传到 OSS，不让新应用服务器承接图片处理流量。

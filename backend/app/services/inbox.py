@@ -269,7 +269,7 @@ def confirm(session, identifier, actor, payload):
                 409, dict(message="该PN已存在，请人工选择已有商品", pn_id=str(existing.id))
             )
         try:
-            pn = create_pending_pn(session, payload.new_pn, actor, source="inbox")
+            pn = create_pending_pn(session, payload.new_pn, actor)
         except IntegrityError:
             session.rollback()
             raise HTTPException(409, "该PN刚被其他员工创建，请刷新后人工选择已有商品") from None

@@ -180,6 +180,21 @@ python -m app.services.catalog_sync --all
 python -m app.services.catalog_sync --all --force
 ```
 
+### 目录导入（D-36，resale v1 `/list`）
+
+同一根地址与凭据下，`app.services.catalog_import` 按服务鉴权 POST `/list` 消费主数据库整目录（契约见 [`docs/integrations/resale-catalog-v1-list.md`](../docs/integrations/resale-catalog-v1-list.md)）：keyset 水位分页、每页建议锁内幂等应用、24 小时到期全量对账。active 行保证商城存在好坏两条零库存 SKU（不写数量流水、不排研究任务）；merged 墓碑只镜像映射；纯目录壳商品可逆停用，有人工历史的转冲突开放报表。导入只写快照的 `list_seen_at`，不覆盖 `checked_at`／`attempted_at`——它们归 `/snapshots` 刷新所有；因此新建 PN 的销售聚合由 `/snapshots` 按每轮 100 条逐步补齐（3 万新建约 300 轮，属预期行为）。
+
+重扫与重复应用跳过未变化行：映射存在、`upstream_updated_at` 与本行 `updatedAt` 相同、`pn_std`／`status`／`merged_into_part_id` 未变、绑定 PN 未被人工合并、且该 part 无未清结冲突时，整页只批量 UPDATE `link.last_seen_at`，计数进 `catalog_import_run.unchanged_count`；不重写 `itsp_snapshot`、不 `refresh_catalog`，因此不产生 NocoDB dirty、不推进 `catalog_revision`。带未清结冲突的行不跳过：照常逐行应用，冲突时间持续刷新，条件恢复（如人工重新上架）后在页尾自动清结。按号码或快照命中的既有商品若已人工停用（`catalog_active=false` 且非导入自建纯目录壳），保持停用并照常绑定映射，写 `inactive_existing` 冲突交人工；只有被墓碑下架过的纯目录壳在撤销合并时恢复 active。
+
+NocoDB 投影只包含“有库存（好+坏>0）或数量流水、入库台账、图片（任意状态）、历史下单编号、人工资料任一命中”的 PN：纯目录零库存壳不投影，之后一旦入库或被编辑自然进入投影；升级前旧代码投影过、之后不再合格的遗留行随下一次事件清零停用，不留永久过期的 synced 行。导入建号触发的 `('pn', 壳)` dirty 事件在所在页事务内删除，不再积压投影队列（30k 规模：改动前约 9 万条积压、按每轮 1000 条约 90 轮消费，改动后剩余 0）。整页同形（纯建号／未变化／纯映射墓碑）走页级批量快路径（Core executemany，PN+SKU+link），任何异形条件整页回退逐行应用，两路产物逐字段等价（`test_bulk_page_and_per_row_fallback_produce_identical_products` 钉住，并有探针断言首轮确实走批量、回退轮不再走）。30,113 行首次全量实测 125–137s（219–241 行/秒，PM 基线 51 行/秒）；无变化全量重扫前两页 611–632 行/秒。
+
+`CATALOG_IMPORT_ENABLED` 默认关闭，上游 `/list` 生产者发布前不要开启；页大小、响应字节上限、tick 间隔、每 tick 页数与全量对账周期分别由 `CATALOG_IMPORT_PAGE_SIZE`／`CATALOG_IMPORT_MAX_BYTES`／`CATALOG_IMPORT_INTERVAL_SECONDS`／`CATALOG_IMPORT_PAGES_PER_TICK`／`CATALOG_IMPORT_FULL_RESCAN_HOURS` 控制。CLI 支持 `--once`、`--max-pages`、`--dry-run` 与 `--report`（输出 open 冲突按类别计数），输出只含计数，不打印 PN 或凭据：
+
+```bash
+python -m app.services.catalog_import --dry-run --max-pages 1
+python -m app.services.catalog_import --max-pages 10
+```
+
 参考价仍使用独立的 HTTPS GET `PRICE_REFERENCE_URL`、`PRICE_REFERENCE_TOKEN` 适配器，标记 `reference_only=true`，不写商品定价。按金臣 2026-10-15 18:16Z 裁定 (c)，历史采购价属于成本，仅管理员和明确授权员工可见；当前没有单独授权机制，先仅 `admin` 可见，不加迁移。`GET /api/pn/{id}/price-ref` 继续允许所有登录员工读取售价，对无权用户整条过滤 `kind=purchase`，包括金额、币种、时间和来源。
 
 上游解析 DTO 继续严格禁止额外字段；商城使用独立响应 DTO，必填 `purchase_restricted`。`true` 表示当前用户无权查看采购价，与上游是否存在采购记录无关；`false` 表示允许查看，空记录才代表暂无数据。该字段不加入上游契约。此门禁为本地候选，未部署；商品主数据同步不意味着参考价全部字段已验收。
