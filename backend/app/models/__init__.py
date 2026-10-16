@@ -358,6 +358,12 @@ class AgentRun(Base):
 # 独立模块避免图片、数量账的模型相互混杂。
 from app.ai_image_recovery_models import AiImageRecovery  # noqa: E402, F401
 from app.alias_models import AliasMerge, PnMergeReservation  # noqa: E402, F401
+from app.catalog_import_models import (  # noqa: E402, F401
+    CatalogImportConflict,
+    CatalogImportRun,
+    CatalogImportState,
+    CatalogPartLink,
+)
 from app.catalog_task_models import CatalogFieldAudit, CatalogQueueState, CatalogTask  # noqa: E402, F401
 from app.cloud_service_models import CloudServiceState  # noqa: E402, F401
 from app.collaboration_models import (  # noqa: E402, F401
