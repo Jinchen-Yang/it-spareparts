@@ -301,6 +301,8 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
    ```
 
    不一致说明 0020/0021 又改过，rb-dd9625f 没在这个 schema 上验证过，**不能作回退制品**；须先在新 schema 上重做兼容验证。
+
+   发布提交一旦包含 `0022_purchase_price_grant.py`，本门禁清单虽仍会原样通过，但 rb-dd9625f 只在 0021 schema 上验证过：必须先按下文「升级 0022 采购价授权」一节完成 0022 schema 上的兼容验证（或换新 rb- 制品），并在本条追加 0022 的 blob 钉扎，才允许发布。
 2. 镜像 ID 与记录一致：
 
    ```bash
@@ -461,6 +463,88 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 - 资料待办的 COUNT 要扫描所有符合条件的行，深页 OFFSET 也要先计算再丢弃前面的结果；C 索引主要服务 CSV keyset，不能消除这部分成本。
 - CSV 每 200 PN 读取一次，整个下载在一个 REPEATABLE READ 事务里持续到结束；浏览器最长等 20 分钟，并占用 Blob 内存。
 - 须观察连接数、长事务、积压和磁盘。
+
+## 升级 0022 采购价授权（合并说明，未执行）
+
+`0022_purchase_price_grant` 只做一件事：`users` 表新增 `can_view_purchase` 布尔列（`nullable=False`、`server_default='false'`），支撑"管理员逐人授予员工查看历史采购价"（写入 `audit_log`，授权判断集中在 `app/auth.py:can_view_purchase_prices`）。提升已授权员工为管理员时，服务端在同一事务把标志清回 false 并写一条 `user.purchase_revoke` 审计（`reason=promoted_to_admin`），降级后授权不会无声恢复；停用账号同样清标志并写 `reason=deactivated` 的撤销审计，重新启用不自动恢复。迁移有对称 downgrade（直接 `drop_column`），丢弃的只有授权标志，语义回到 0021 的"仅管理员可见采购价"，无 0020/0021 那类需要守卫的业务数据。迁移带 3s lock_timeout；ADD/DROP COLUMN 的 ACCESS EXCLUSIVE 锁在等待期间会阻塞其后所有 `users` 读取（登录鉴权每个请求都读该表），**先停 backend 与 worker 是强制步骤，不是建议**（见下文「降级 0022」）。失败时 alembic_version 不变，可重试。
+
+### 发布步骤差异（相对 0021 步骤）
+
+- 窗口前硬核对：`alembic_version` 恰为 `0021_nocodb_incremental`（不再是 0020）。
+- **与 0021 步骤顺序不同：运行 migrate 前必须先停 backend、worker、agent**（0021 步骤里这三者到第 6 步才相邻更新，此时还在运行）。0022 的 ALTER users 在锁排队期间会阻塞登录鉴权等所有 `users` 读取（见下文「降级 0022」的锁影响说明），不停机即违反强制要求：
+
+  ```bash
+  docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next stop --timeout 60 backend worker agent
+  docker inspect --format '{{.Name}} {{.State.Running}}' it-shop-next-backend it-shop-next-worker it-shop-next-agent   # 三个都必须为 false
+  ```
+
+  停旧 bridge、备份等其余窗口准备仍按 0021 步骤 1～3 执行。
+- migrate 命令不变（`--profile migration run --rm migrate`）。
+- 迁移后硬核对改为：
+
+  ```bash
+  Q "select version_num from alembic_version"   # 0022_purchase_price_grant
+  Q "select count(*) from information_schema.columns where table_name='users' and column_name='can_view_purchase' and column_default='false' and is_nullable='NO'"   # 1
+  ```
+
+- 之后的步骤沿用 0021：核对通过后按其步骤 6 相邻更新 backend/worker/frontend（`up -d` 即重新启动刚才停下的三个服务），再 bootstrap、重启 bridge；0022 不触碰 NocoDB 投影、触发器或脏队列。
+
+### 降级 0022（必须先降到 0021；授权丢失，回升后须重授）
+
+降级 0022 只有一种正确顺序：**先显式降到 0021，核对后再按 0021 段落的步骤继续**：
+
+```bash
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next --profile migration run --rm migrate alembic downgrade 0021_nocodb_incremental
+Q "select version_num from alembic_version"   # 0021_nocodb_incremental
+```
+
+不允许从 0022 直接 `downgrade 0020_manual_research`（或更低）：
+
+- alembic 会**先执行 0022 的 `DROP COLUMN users.can_view_purchase`**：该 ALTER 要 `users` 的 ACCESS EXCLUSIVE 锁，遇到业务事务持有的外键 `FOR KEY SHARE` 时先等最多 3s lock_timeout，然后以 SQLSTATE 55P03 失败——这是错误的失败方式，占锁事务才是要排查的问题；
+- 即使没有锁争用、DROP 成功，0021 降级自身的 NOWAIT 守卫（`LOCK TABLE … IN SHARE ROW EXCLUSIVE MODE NOWAIT`，以及 dirty/死信非空即拒绝的检查）也被**排到了 DROP COLUMN 之后**才执行（本仓库 alembic 在单个事务里顺序执行两步降级，守卫拒绝时整个事务连同 DROP 一起回滚，数据不会丢）。但守卫的本意是在删除任何结构**之前**先判定窗口安全，跳级等于先动结构再补检查，把安全性寄托在回滚上而不是守卫上；
+- 正确路径下 0021 的守卫拒绝时整个降级回滚，`alembic_version` 停在 0022 或 0021，不会出现"0022 已降、0021 未降"的中间态被误读。
+
+**降级即丢失全部采购价授权**：`downgrade 0022` 删除 `users.can_view_purchase`，所有员工的授权标志随之消失（语义回到"仅管理员可见"）。重新升级 0022 后**不会自动恢复**，须依据 `audit_log` 中的授予/撤销记录逐人重新授予。`audit_log.detail` 为 JSONB，原因写在 `reason` 键。下面只读 SQL 把每人最新一条采购价审计包进子查询，外层只留下「需重授清单」：最新动作为 `user.purchase_grant`、账号仍启用、且不是管理员。
+
+```sql
+SELECT username, role, active, latest_action, latest_at, latest_reason
+  FROM (
+    SELECT DISTINCT ON (u.username)
+           u.username, u.role, u.active,
+           l.action AS latest_action, l.created_at AS latest_at,
+           l.detail->>'reason' AS latest_reason
+      FROM users u
+      LEFT JOIN audit_log l
+             ON l.entity = 'user' AND l.entity_id = u.id
+            AND l.action IN ('user.purchase_grant', 'user.purchase_revoke')
+     ORDER BY u.username, l.created_at DESC
+  ) latest
+ WHERE latest_action = 'user.purchase_grant' AND active AND role <> 'admin';
+```
+
+（同一时刻多条审计的先后以查询返回为准；该查询只读，可在降级前先取一份。外层结果即需重授清单。）
+
+降级再升级后，`audit_log` 中最后一条为 grant 的用户其 `users.can_view_purchase` 已为 false，审计与标志会长期不一致，直至按清单重新授予（重新授予会写新的 grant 审计）；未重授的用户审计仍显示「已授予」，审计追溯时以 `users` 标志为准。
+
+**锁影响与停机要求（升级同样适用）**：ALTER 期间最长 3s 的锁等待不只是迁移自己等——排队的 ACCESS EXCLUSIVE 请求会让之后所有访问 `users` 的事务排在它后面，包括登录鉴权（`require_auth` 每请求读 `users`）在内的全部读取都会被阻塞。因此**先停 backend 与 worker（含 agent）是强制步骤，不是建议**；未停服务就跑迁移，等于主动把全部已登录请求卡最多 3s，且失败后还要排查是谁持锁。
+
+### 回退制品 rb-dd9625f 在 0022 schema 上的兼容结论
+
+结构兼容（旧代码可在 0022 schema 上运行）：
+
+- dd9625f（= ae658b2 + 最小兼容补丁）的 ORM `User` 不含新列；它对 `users` 的 SELECT 按命名列读取，INSERT（建号）不指定该列，由 `server_default='false'` 兜底；0022 不改任何旧列、约束或索引。会话、登录、账号管理均不受影响。
+
+但按本文件门禁的语义，**rb-dd9625f 只在 0021 schema 上做过兼容验证**（2026-10-15 副本演练）。0022 合入后发布前必须二选一，否则不得把 rb-dd9625f 继续作为回退制品：
+
+1. 在已升到 0022 的生产副本上重跑 dd9625f 兼容演练（`/api/health`、`/api/ready`、任务列表与详情、建 PN/库存写入等，同 2026-10-15 清单），通过后在门禁 1 追加 0022 blob 钉扎并记录演练结果：
+
+   ```bash
+   git rev-parse <发布提交>:backend/alembic/versions/0022_purchase_price_grant.py   # 记录为新基准 blob
+   ```
+
+2. 或从新基线切 `rollback/<base>-compat-0022` 分支，产出新的 rb- 制品，镜像 ID、源码目录与门禁 2～4 全部换新。
+
+**必须知晓的既有行为差异（与 0022 无关，由回退基线决定）**：rb-dd9625f 的代码早于采购价门禁（PR51），其 `/api/pn/{id}/price-ref` 对**所有登录员工返回含采购价在内的全部价格**，也不读 `can_view_purchase` 列。回退到 rb-dd9625f 期间，采购价对员工的过滤整体失效（列仍保留在库中，前向修复后授权自动恢复生效）。若回退期间也必须对员工隐藏采购价，须在上游数据源或网关层另行处理，并征得业务方确认。
 
 ## 旧数据迁移
 

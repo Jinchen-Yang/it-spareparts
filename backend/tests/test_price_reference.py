@@ -118,6 +118,48 @@ def test_price_ref_access_marker_is_independent_of_available_records(kind, login
         }
 
 
+def test_price_ref_responses_forbid_caching_on_all_paths(login_client, test_app):
+    # 采购价按人过滤且授权随请求即时变化（含从可见变为不可见），
+    # 200（含采购价被隐藏的情况）、404、503 都必须带 no-store, private。
+    admin = login_client("admin")
+    created = admin.post("/api/pn", json={"pn_display": "DEMO-PN"})
+    assert created.status_code == 201, created.text
+    pn_id = created.json()["id"]
+    upstream = price_reference.PriceReferenceResult.model_validate(
+        {
+            "pn": "DEMO-PN",
+            "prices": [
+                dict(
+                    kind="purchase",
+                    amount="98765.4321",
+                    currency="USD",
+                    occurred_at="2025-01-02T03:04:05Z",
+                    source="采购私有来源",
+                )
+            ],
+        }
+    )
+
+    class Provider:
+        def get_prices(self, pn):
+            assert pn == "DEMO-PN"
+            return upstream
+
+    test_app.state.price_provider = Provider()
+    for caller, restricted in ((admin, False), (login_client("staff"), True)):
+        ok = caller.get(f"/api/pn/{pn_id}/price-ref")
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["purchase_restricted"] is restricted
+        assert ok.headers["Cache-Control"] == "no-store, private"
+    missing = admin.get("/api/pn/00000000-0000-0000-0000-000000000000/price-ref")
+    assert missing.status_code == 404
+    assert missing.headers["Cache-Control"] == "no-store, private"
+    test_app.state.price_provider = price_reference.UnconfiguredPriceReferenceProvider()
+    unavailable = admin.get(f"/api/pn/{pn_id}/price-ref")
+    assert unavailable.status_code == 503
+    assert unavailable.headers["Cache-Control"] == "no-store, private"
+
+
 def response(status=200, *, data=None, body=b"", headers=None):
     if data is not None:
         body = json.dumps(data).encode()

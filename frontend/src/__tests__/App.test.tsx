@@ -6,7 +6,7 @@ import zhCN from "antd/locale/zh_CN";
 import App from "../App";
 import { onUnauthorized, setCsrfToken, type Pn, type User } from "../api";
 
-const user: User = { id: "staff-1", username: "worker", display_name: "员工甲", role: "user", active: true, created_at: "2026-10-11T00:00:00Z" };
+const user: User = { id: "staff-1", username: "worker", display_name: "员工甲", role: "user", active: true, can_view_purchase: false, created_at: "2026-10-11T00:00:00Z" };
 const product: Pn = {
   id: "pn-1", pn_norm: "PN-001", pn_display: "PN-001", source: "self", fill_status: "pending", confidence: null,
   brand: "", category_major: "", category_minor: "", summary: "", specs: { 容量: "32 GB", 频率: 2400, 接口: { 类型: "DDR4", 通道: [1, 2] } }, has_image: false, main_image: null, gallery_revision: 0, images: [], candidates: [],

@@ -48,7 +48,7 @@ export const getStockLedger = endpoint(
   (id: string, page = 1, signal?: AbortSignal) => request<PageResult<StockLedgerItem>>(`/api/sku/${encodeURIComponent(id)}/ledger?page=${page}&page_size=20`, { signal }),
 );
 export const getPriceReference = endpoint(
-  { method: "GET", path: "/api/pn/{id}/price-ref", summary: "只读查询有权查看的历史售价与采购价", pages: ["PN 详情"], response: "PriceReference { pn, prices, reference_only, purchase_restricted }", notes: "所有登录员工可查售价，当前仅管理员可查采购价。无权时整条过滤 purchase 记录且 purchase_restricted=true，即使上游无采购记录也明确受限；false 时无记录才表示暂无数据。参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。" },
+  { method: "GET", path: "/api/pn/{id}/price-ref", summary: "只读查询有权查看的历史售价与采购价", pages: ["PN 详情"], response: "PriceReference { pn, prices, reference_only, purchase_restricted }", notes: "所有登录员工可查售价；采购价仅管理员和被管理员授权的员工可查（账号管理里的“查看采购价”授权）。无权时整条过滤 purchase 记录且 purchase_restricted=true，即使上游无采购记录也明确受限；false 时无记录才表示暂无数据。参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。" },
   (id: string, signal?: AbortSignal) => request<PriceReference>(`/api/pn/${encodeURIComponent(id)}/price-ref`, { signal }),
 );
 export const exportInventory = endpoint(

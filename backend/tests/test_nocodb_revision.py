@@ -234,6 +234,10 @@ def test_dead_letter_audit_blocks_downgrade_with_empty_dirty_queue(postgres_data
     config = Config(str(ALEMBIC_CONFIG))
     with postgres_database.engine.connect() as connection:
         config.attributes["connection"] = connection
+        # 0022 仅增删 users 列、无业务守卫；先显式回到 0021，让守卫拒绝后的回滚
+        # 停在本用例负责的 0021→0020 边界，而不是停在更高的 head。
+        command.downgrade(config, "0021_nocodb_incremental")
+        connection.commit()
         with pytest.raises(RuntimeError, match="仍有投影失败审计"):
             command.downgrade(config, "0020_manual_research")
         connection.rollback()

@@ -82,13 +82,13 @@ export const listUsers = endpoint(
 );
 
 export const createUser = endpoint(
-  { method: "POST", path: "/api/users", summary: "管理员创建账号", pages: ["账号管理"], request: "{ username, password, display_name, role }", response: "201，User", notes: "账号去首尾空白后长度 3–64；密码 8–128；显示名 1–100。" },
-  (input: { username: string; password: string; display_name: string; role: User["role"] }) => request<User>("/api/users", { method: "POST", body: input }),
+  { method: "POST", path: "/api/users", summary: "管理员创建账号", pages: ["账号管理"], request: "{ username, password, display_name, role, can_view_purchase? }", response: "201，User", notes: "账号去首尾空白后长度 3–64；密码 8–128；显示名 1–100。can_view_purchase 默认 false，创建时授权会写审计。" },
+  (input: { username: string; password: string; display_name: string; role: User["role"]; can_view_purchase?: boolean }) => request<User>("/api/users", { method: "POST", body: input }),
 );
 
 export const updateUser = endpoint(
-  { method: "PATCH", path: "/api/users/{id}", summary: "修改账号显示名、角色和启停状态", pages: ["账号管理"], request: "{ display_name?, role?, active? }", response: "User", notes: "仅管理员；后端保护最后一个有效管理员。" },
-  (id: string, input: { display_name?: string; role?: User["role"]; active?: boolean }) => request<User>(`/api/users/${encodeURIComponent(id)}`, { method: "PATCH", body: input }),
+  { method: "PATCH", path: "/api/users/{id}", summary: "修改账号显示名、角色、启停状态和采购价授权", pages: ["账号管理"], request: "{ display_name?, role?, active?, can_view_purchase? }", response: "User", notes: "仅管理员；后端保护最后一个有效管理员。can_view_purchase 授予/撤销写审计，对被授权账号的下一个请求立即生效；停用账号同时撤销授权（审计 reason=deactivated），停用状态不可授予，重新启用不自动恢复；前端仅在开关被实际改动过时发送该字段。" },
+  (id: string, input: { display_name?: string; role?: User["role"]; active?: boolean; can_view_purchase?: boolean }) => request<User>(`/api/users/${encodeURIComponent(id)}`, { method: "PATCH", body: input }),
 );
 
 export const resetUserPassword = endpoint(
