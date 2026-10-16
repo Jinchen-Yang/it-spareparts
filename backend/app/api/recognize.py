@@ -156,19 +156,29 @@ def _match_candidates(
     candidates: list[RecognizedCandidate],
     item_category: str | None,
     category_confidence: float | None,
-) -> RecognizeResponse:
+) -> tuple[RecognizeResponse, float, float]:
+    # 与 worker 同口径：match_ms 只计匹配调用本身；persist_ms 覆盖票据
+    # 复核（含重查事务）与最终提交，即整段耗时减去 match_ms。
+    persist_started = perf_counter()
     _ticket_snapshot(database, upload_id, actor_id)
+    match_started = perf_counter()
     matched = match_recognized_candidates(
         database,
         candidates,
         item_category=item_category,
         category_confidence=category_confidence,
     )
+    match_ms = (perf_counter() - match_started) * 1000
     database.commit()
-    return RecognizeResponse(
-        candidates=matched,
-        item_category=item_category,
-        category_confidence=category_confidence,
+    persist_ms = (perf_counter() - persist_started) * 1000 - match_ms
+    return (
+        RecognizeResponse(
+            candidates=matched,
+            item_category=item_category,
+            category_confidence=category_confidence,
+        ),
+        match_ms,
+        persist_ms,
     )
 
 
@@ -208,8 +218,7 @@ async def recognize(
         model_ms = (perf_counter() - model_started) * 1000
         candidates = _normalized_candidates(result)
         item_category, category_confidence = _normalized_categories(result)
-        match_started = perf_counter()
-        response = await run_in_threadpool(
+        response, match_ms, persist_ms = await run_in_threadpool(
             _match_candidates,
             database,
             payload.upload_id,
@@ -218,15 +227,16 @@ async def recognize(
             item_category,
             category_confidence,
         )
-        match_ms = (perf_counter() - match_started) * 1000
         # 只记录毫秒与计数，不含 URL、密钥或模型响应内容；失败路径不打这条。
+        # category_count 是传给模型的品类列表长度（与 worker 同名字段）。
         logger.info(
             "recognize.timing prepare_ms=%.0f cloud_ms=%.0f model_ms=%.0f match_ms=%.0f"
-            " candidates=%d categories=%d",
+            " persist_ms=%.0f candidates=%d category_count=%d",
             prepare_ms,
             cloud_ms,
             model_ms,
             match_ms,
+            persist_ms,
             len(candidates),
             len(categories),
         )

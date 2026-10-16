@@ -281,10 +281,10 @@ def test_recognition_timing_log_has_phase_ms_and_counts_only(
         "match_ms=",
         "persist_ms=",
         "candidates=",
-        "categories=",
+        "category_count=",
     ):
         assert field in message
-    for forbidden in ("http", "fake-storage", "img/", "staging"):
+    for forbidden in ("http", "fake-storage", "img/", "staging", "categories="):
         assert forbidden not in message
 
 
@@ -323,9 +323,10 @@ def test_recognition_match_ms_excludes_audit_and_commit(
         if record.name == "app.inbox_worker" and "inbox.recognize.timing" in record.getMessage()
     )
     fields = dict(part.split("=", 1) for part in message.split()[2:])
-    # audit 拖慢 200ms 只允许流入 persist_ms；宽裕阈值防抖动。
-    assert float(fields["match_ms"]) < 150
+    # audit 拖慢 200ms 只允许流入 persist_ms：注入延迟保证 persist_ms 下限
+    # （确定性），match_ms 只用与 persist_ms 的相对关系断言，不再设墙钟上限。
     assert float(fields["persist_ms"]) >= 150
+    assert float(fields["match_ms"]) < float(fields["persist_ms"])
 
 
 def test_recognition_result_carries_item_category_for_new_rows(

@@ -274,10 +274,11 @@ def _recognize(sessions, claim, cloud, storage, vision):
         _finish(session, row, job)
         inbox.audit(session, row, None, "inbox.recognized", dict(candidates=len(candidates)))
     persist_ms = (perf_counter() - persist_started) * 1000 - match_ms
-    # 只记录毫秒与计数，不含 URL、密钥或模型响应内容。
+    # 只记录毫秒与计数，不含 URL、密钥或模型响应内容；category_count 是传给
+    # 模型的品类列表长度（与同步接口 recognize.timing 同名字段）。
     logger.info(
         "inbox.recognize.timing kind=recognize cloud_ms=%.0f model_ms=%.0f match_ms=%.0f"
-        " persist_ms=%.0f candidates=%d categories=%d",
+        " persist_ms=%.0f candidates=%d category_count=%d",
         cloud_ms,
         model_ms,
         match_ms,
