@@ -287,13 +287,17 @@ def test_production_preflight_and_isolation():
             assert not service.get("ports")
             # 除前端反代协作表需要外，其余服务不得接入 NocoDB 网络。
             assert service.get("networks") == ["private"]
-    # 协作表上线后仅允许 NocoDB 前端网络作为外部依赖（/nc 反代按容器名解析 nocodb）；
-    # 其余网络仍不得外连，防止误接既有入口或宿主机网络。
+    # 外部网络只允许两个，且只有 frontend 接入：NocoDB 前端面（/nc 反代按容器名解析 nocodb）
+    # 和入口 Caddy 网络（Caddy 按容器名转发）。其余网络不得外连，防止误接宿主机或其他网络。
     external_networks = {
         name for name, network in compose["networks"].items() if network.get("external")
     }
-    assert external_networks == {"nocodb-frontend"}
-    assert "nocodb-frontend" in compose["services"]["frontend"]["networks"]
+    assert external_networks == {"nocodb-frontend", "ingress"}
+    assert compose["services"]["frontend"]["networks"] == ["private", "nocodb-frontend", "ingress"]
+    # 入口网络名固定默认值，只能整体覆盖；写错默认值会让重建后的 frontend 脱离 Caddy（公网 502）。
+    assert (
+        compose["networks"]["ingress"]["name"] == "${SHOP_INGRESS_NETWORK:-it-spareparts-ingress}"
+    )
     # 两栈网络名表达式必须一致，否则 frontend 解析不到 nocodb；单侧改名时该断言失败。
     nocodb_compose = yaml.safe_load((ROOT / "deploy/nocodb/compose.yml").read_text())
     assert (
@@ -305,6 +309,131 @@ def test_production_preflight_and_isolation():
     assert "cloud" not in " ".join(compose["services"])
     nginx = (ROOT / "deploy/nginx.production.conf").read_text()
     assert "proxy_read_timeout 300s;" in nginx  # 多步云登记/识别不能被生产代理提前截断。
+
+
+def test_prod_compose_frontend_networks_stay_minimal():
+    compose = yaml.safe_load((ROOT / "deploy/prod.compose.yml").read_text())
+    # ingress 上裸名 frontend 已被 it-spareparts 与旧 it-shop-prod 的 frontend 容器共享，
+    # 服务级网络必须保持纯列表；写成带 aliases/ipv4_address 等配置的映射会额外改写
+    # 外部网络内的解析，等于悄悄改入口行为。
+    frontend_networks = compose["services"]["frontend"]["networks"]
+    assert isinstance(frontend_networks, list)
+    assert all(isinstance(item, str) for item in frontend_networks)
+    # 外部网络定义只允许 external 与 name 两个键，不添加 label/driver 等额外配置。
+    assert set(compose["networks"]["ingress"]) == {"external", "name"}
+    assert set(compose["networks"]["nocodb-frontend"]) == {"external", "name"}
+
+
+def test_rollback_networks_override_only_adds_the_two_external_networks():
+    override = yaml.safe_load((ROOT / "deploy/rollback-networks.override.yml").read_text())
+    compose = yaml.safe_load((ROOT / "deploy/prod.compose.yml").read_text())
+    # 回退 override 只给 ae658b2 基线（frontend 只接 private）补两个外部网络，
+    # 其余一律不写，避免回退时夹带与网络无关的变更。
+    assert set(override) == {"services", "networks"}
+    assert set(override["services"]) == {"frontend"}
+    assert set(override["services"]["frontend"]) == {"networks"}
+    assert override["services"]["frontend"]["networks"] == ["nocodb-frontend", "ingress"]
+    external = {
+        name: network for name, network in compose["networks"].items() if network.get("external")
+    }
+    # 网络名表达式必须与 prod.compose.yml 完全一致，单侧改名时该断言失败。
+    assert override["networks"] == external
+
+
+def test_production_doc_uses_network_scripts_and_keeps_hard_gates():
+    text = (ROOT / "deploy/PRODUCTION.md").read_text()
+    # 网络存在性检查、发布门禁第 5 项、回退重建与兜底重接收进 deploy/scripts/ 的脚本，
+    # 文档只调用脚本；行为（推导护栏、先查后接、硬失败）由 test_deploy_network_scripts.py
+    # 用假 docker 验证，这里只保留结构性断言。
+    env_flag = "--env-file /root/IT-shop/private/next.env"
+    assert f"bash deploy/scripts/check-external-networks.sh {env_flag}" in text
+    assert (
+        'bash deploy/scripts/rollback-networks.sh gate --release-sha "$RELEASE_SHA" \\\n'
+        f"     {env_flag}" in text
+    )
+    assert f"bash deploy/scripts/rollback-networks.sh up {env_flag}" in text
+    assert f"bash deploy/scripts/rollback-networks.sh reconnect {env_flag}" in text
+    # 过渡期主机上没有发布目录脚本：兜底 reconnect 必须能以 tools 目录绝对路径执行。
+    assert (
+        'bash "/root/IT-shop/releases/tools-$TOOLS_SHA/deploy/scripts/'
+        'rollback-networks.sh" reconnect \\\n'
+        f"       {env_flag}" in text
+    )
+    for name in ("check-external-networks.sh", "rollback-networks.sh"):
+        assert (ROOT / "deploy/scripts" / name).is_file()
+    # 旧的内联写法不得回流：grep|cut 导出网络名（遇 export 写法/注释/引号/CRLF 取错值），
+    # 以及交互式 SSH 里会直接断开会话的 || { …; exit 1; } 硬失败块。
+    assert "cut -d= -f2-" not in text
+    assert '，停止发布"; exit 1; }' not in text
+    assert '停止兜底"; exit 1; }' not in text
+    # 禁止 source 含密钥的 env 文件；解析说明集中一处并被各处引用。
+    assert "source /root/IT-shop/private" not in text
+    assert ". /root/IT-shop/private" not in text
+    assert text.count("「外部网络名的解析」") >= 3
+    # 门禁第 5 项保持硬门禁：RELEASE_SHA 必设（占位符原样执行会被 :? 拦下），无豁免措辞。
+    assert ': "${RELEASE_SHA:?须设置本次发布提交短 SHA}"' in text
+    assert "硬门禁，无过渡豁免" in text
+    assert "本次发布不因本项失败停止" not in text
+
+
+def test_production_doc_transition_fallback_has_tools_source_and_bash_c_equivalent():
+    text = (ROOT / "deploy/PRODUCTION.md").read_text()
+    # 一次性过渡：现行 85ae2a1 发布目录里没有 deploy/scripts/（#56 与本 PR 均合并于其后），
+    # 过渡期兜底必须写明脚本来源——从合并后 main 提交导出 tools 目录，TOOLS_SHA 必设防占位符
+    # 原样执行，且该准备只放置文件、不改任何容器或网络。
+    assert ': "${TOOLS_SHA:?须设置本 PR 合并后 main 的提交短 SHA}"' in text
+    assert (
+        'git archive "${TOOLS_SHA:?}" deploy | tar -x -C '
+        '"/root/IT-shop/releases/tools-${TOOLS_SHA:?}"' in text
+    )
+    assert "只放置文件" in text
+    assert (
+        'bash "/root/IT-shop/releases/tools-$TOOLS_SHA/deploy/scripts/rollback-networks.sh" up '
+        "--env-file /root/IT-shop/private/next.env" in text
+    )
+    # 逐调用点钉住执行目录说明：count 聚合会被非调用处的同串出现凑数，防不住单点删除。
+    assert "即本次 `SHOP_RELEASE` 指向提交的短 SHA" in text  # 0020 窗口前检查
+    assert "**执行目录**与 0020 窗口前准备相同" in text  # 0021 窗口前检查
+    assert "下方命令在本项核对的同一发布目录" in text  # 发布门禁第 5 项
+    assert "执行目录只决定从哪里取脚本" in text  # 回退 up
+    # 无脚本等价兜底：整段包在 bash -c '...' 里，失败只退出子 shell、不断开交互式 SSH 会话。
+    # 片段内不得出现单引号（会截断外层定界符）、exit 之外可能断开会话的写法，
+    # 以及任何删除／断开／创建网络或 compose down 类破坏性操作；不碰旧系统。
+    # 载荷内无单引号，start 之后第一个 ' 即外层定界符；定界符必须独占一行
+    # （该行除缩进外仅有 '），否则说明载荷里混入单引号被提前截断。
+    start = text.index("bash -c 'set -euo pipefail") + len("bash -c '")
+    end = text.index("'", start)
+    assert text[end : text.index("\n", end)].strip() == "'"
+    snippet = text[start:end].rstrip()
+    assert snippet.startswith("set -euo pipefail")
+    assert "config --format json" in snippet
+    assert "docker network inspect" in snippet
+    assert "docker network connect" in snippet
+    assert "NetworkSettings.Networks" in snippet
+    # 黑名单须覆盖等价别名与递归删除（rm -rf 不含 rm -f 子串、network remove 不含 network rm）。
+    for forbidden in (
+        "logout",
+        "exec ",
+        "ssh ",
+        "network disconnect",
+        "network rm",
+        "network remove",
+        "network prune",
+        "network create",
+        "compose down",
+        "compose rm",
+        "compose stop",
+        "compose kill",
+        "compose restart",
+        "rm -f",
+        "rm -r",
+        "docker rm",
+        "docker stop",
+        "docker kill",
+        "docker system",
+        "it-shop-prod",
+    ):
+        assert forbidden not in snippet
 
 
 def test_migration_oss_uses_v4_and_rejects_existing_mismatched_content(monkeypatch):
@@ -371,6 +500,28 @@ def test_migration_oss_uses_v4_and_rejects_existing_mismatched_content(monkeypat
 def test_production_preflight_rejects_bad_runtime_budget(name, value):
     errors = validate({**production_values(), name: value})
     assert any(name in error for error in errors)
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("SHOP_INGRESS_NETWORK", "it spareparts"),
+        ("SHOP_INGRESS_NETWORK", "ingress/next"),
+        ("NOCODB_FRONTEND_NETWORK", "-nocodb"),
+        ("NOCODB_FRONTEND_NETWORK", ".nocodb"),
+    ],
+)
+def test_production_preflight_rejects_invalid_external_network_names(name, value):
+    assert any(name in error for error in validate({**production_values(), name: value}))
+
+
+def test_production_preflight_accepts_external_network_names():
+    values = {
+        **production_values(),
+        "SHOP_INGRESS_NETWORK": "it-spareparts-ingress",
+        "NOCODB_FRONTEND_NETWORK": "it-shop-nocodb-frontend",
+    }
+    assert validate(values) == []
 
 
 def test_production_zip_watermark_and_model_boundaries():
