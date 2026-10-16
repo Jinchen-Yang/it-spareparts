@@ -343,14 +343,20 @@ def test_rollback_networks_override_only_adds_the_two_external_networks():
 def test_production_doc_rollback_override_path_and_hard_fail_checks():
     text = (ROOT / "deploy/PRODUCTION.md").read_text()
     # (a) 回退第 2 步不留占位路径：override 路径从现行容器的 compose 标签推导当前上线发布目录，
-    # 不手填；发布门禁须校验该文件存在且能叠加回退 compose（门禁 config --quiet 与回退 up 各一次）。
+    # 不手填。发布门禁在窗口前执行、现行容器仍是旧发布，检查的应是本次待发布提交的发布目录
+    # （回退发生时现行容器即本次新发布，标签推导出的正是该目录）。
+    # 门禁 config --quiet 与回退 up 各校验一次叠加。
     assert "<main 当前发布目录>" not in text
     assert (
         "CURRENT_DEPLOY_DIR=$(docker inspect it-shop-next-backend --format "
         "'{{index .Config.Labels \"com.docker.compose.project.working_dir\"}}')" in text
     )
     assert 'NETWORKS_OVERRIDE="$CURRENT_DEPLOY_DIR/rollback-networks.override.yml"' in text
+    # 门禁第 5 项为硬门禁：指向待发布提交的发布目录，且不得残留过渡豁免措辞。
+    assert "NEW_DEPLOY_DIR=/root/IT-shop/releases/next-" in text
+    assert 'NETWORKS_OVERRIDE="$NEW_DEPLOY_DIR/rollback-networks.override.yml"' in text
     assert 'test -f "$NETWORKS_OVERRIDE"' in text
+    assert "本次发布不因本项失败停止" not in text
     stacked_compose = (
         'docker compose --env-file /root/IT-shop/private/next.env -f "$ROLLBACK_COMPOSE"'
         ' -f "$NETWORKS_OVERRIDE"'
