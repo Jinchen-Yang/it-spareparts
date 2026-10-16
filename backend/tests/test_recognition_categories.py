@@ -135,6 +135,21 @@ def test_canonical_category_structural_and_english_tokens(major, minor, expected
     assert canonical_category(major, minor) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # 钉住 Riser 组合的归并现状：与核心部件组合时按前置部件归类
+        # （内存/硬盘规则在板卡之前），只有服务器语境的 Riser 才落板卡。
+        ("Memory Riser", "内存"),
+        ("Riser for memory", "内存"),
+        ("SSD Riser", "硬盘"),
+        ("PCIe Riser Card", "板卡"),
+    ],
+)
+def test_canonical_category_riser_combinations_follow_component(text, expected):
+    assert canonical_category(text, "") == expected
+
+
 def test_sanitize_category_option_bounds():
     assert sanitize_category_option("硬盘") == "硬盘"
     assert sanitize_category_option(" unknown ") == UNKNOWN_CATEGORY
