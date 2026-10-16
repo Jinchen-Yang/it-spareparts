@@ -150,6 +150,113 @@ def test_canonical_category_riser_combinations_follow_component(text, expected):
     assert canonical_category(text, "") == expected
 
 
+@pytest.mark.parametrize(
+    ("major", "minor", "expected"),
+    [
+        # Riser 归板卡需要服务器语境：Card/Board、PCIe/PCI-E/PCI 前缀或
+        # 整串裸 Riser；「handlebar riser」（车把增高件）不带语境，按
+        # 品类未知处理，不误归板卡。
+        ("Handlebar Riser", "", None),
+        ("handlebar riser", "", None),
+        ("Bicycle Riser", "", None),
+        ("Riser Assembly", "", None),
+        ("2U Riser", "", None),
+        ("Riser Board", "", "板卡"),
+        ("PCIe Riser", "", "板卡"),
+        ("PCI-E Riser", "", "板卡"),
+        ("PCI Riser", "", "板卡"),
+    ],
+)
+def test_canonical_category_riser_requires_server_context(major, minor, expected):
+    assert canonical_category(major, minor) == expected
+
+
+@pytest.mark.parametrize(
+    ("major", "minor", "expected"),
+    [
+        # 数字粘连的 RAM 写法仍归内存：边界只挡字母不挡数字。
+        ("16GRAM", "", "内存"),
+        ("RAM16G", "", "内存"),
+        ("32GBRAM", "", "内存"),
+        ("16GB RAM", "", "内存"),
+        ("8Gbram", "", "内存"),
+        ("DDR4 3200 RAM", "", "内存"),
+        # 字母粘连的英文长词依旧不得命中（整词边界 + 显式 GB 式）。
+        ("Frame", "", None),
+        ("Program", "", None),
+        ("PARAMETER", "", None),
+        ("Tram", "", None),
+        ("5Grams", "", None),
+    ],
+)
+def test_canonical_category_digit_glued_ram_hits_memory(major, minor, expected):
+    assert canonical_category(major, minor) == expected
+
+
+@pytest.mark.parametrize(
+    ("major", "minor", "expected"),
+    [
+        # 结构件英文词补齐：Blank/Blanking/Filler/Bracket/Rail/Bezel/Cage，
+        # 「Hard Drive Blank」「Memory Blank」「DIMM Blank」与「内存挡片」
+        # 同口径归结构件，不被前置核心词（硬盘/内存）抢先。
+        ("Hard Drive Blank", "", "配件结构件"),
+        ("HDD Blank", "", "配件结构件"),
+        ("Memory Blank", "", "配件结构件"),
+        ("DIMM Blank", "", "配件结构件"),
+        ("Blanking Panel", "", "配件结构件"),
+        ("Filler Panel", "", "配件结构件"),
+        ("Fan Bracket", "", "配件结构件"),
+        ("Server Rail", "", "配件结构件"),
+        ("Rails", "", "配件结构件"),
+        ("Front Bezel", "", "配件结构件"),
+        ("Hard Drive Cage", "", "配件结构件"),
+        # HDD/SSD/HD 与 Tray/Caddy 的纯字母粘连式由显式组合覆盖。
+        ("HDDTray", "", "配件结构件"),
+        ("SSDCaddy", "", "配件结构件"),
+        # Battery/BBU 归电池电容；RAID 前缀不抢走（同「RAID卡电池」）。
+        ("Battery", "", "电池电容"),
+        ("RAID Battery", "", "电池电容"),
+        ("BBU", "", "电池电容"),
+        ("RAID BBU", "", "电池电容"),
+    ],
+)
+def test_canonical_category_structural_english_words(major, minor, expected):
+    assert canonical_category(major, minor) == expected
+
+
+@pytest.mark.parametrize(
+    ("major", "minor", "expected"),
+    [
+        # 分隔符变体：连字符/零分隔的英文复合词仍按原口径归类。
+        ("Hard-Drive", "", "硬盘"),
+        ("HardDrive", "", "硬盘"),
+        ("Heat sink", "", "风扇散热"),
+        ("Heat-Sink", "", "风扇散热"),
+        ("PowerSupply", "", "电源"),
+        ("Power-Supply", "", "电源"),
+    ],
+)
+def test_canonical_category_separator_variants(major, minor, expected):
+    assert canonical_category(major, minor) == expected
+
+
+@pytest.mark.parametrize(
+    ("major", "minor", "expected"),
+    [
+        # 全角字母/数字先 NFKC 折半再比对；常规中文不受影响。
+        ("ＲＡＭ", "", "内存"),
+        ("ＨＤＤ", "", "硬盘"),
+        ("Ｆａｎ", "", "风扇散热"),
+        ("ＰｏｗｅｒＳｕｐｐｌｙ", "", "电源"),
+        ("内存条 ＤＤＲ４", "", "内存"),
+        ("硬盘", "", "硬盘"),
+        ("服务器配件", "", None),
+    ],
+)
+def test_canonical_category_nfkc_normalizes_fullwidth(major, minor, expected):
+    assert canonical_category(major, minor) == expected
+
+
 def test_sanitize_category_option_bounds():
     assert sanitize_category_option("硬盘") == "硬盘"
     assert sanitize_category_option(" unknown ") == UNKNOWN_CATEGORY
