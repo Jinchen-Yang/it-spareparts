@@ -41,7 +41,7 @@ def test_all_migrations_render_postgresql_sql_without_a_database():
 
 def test_migration_chain_has_a_single_head():
     heads = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_heads()
-    assert heads == ["0022_catalog_import"]
+    assert heads == ["0023_catalog_import"]
 
 
 @pytest.mark.postgres
@@ -82,10 +82,10 @@ def test_catalog_import_tables_round_trip_and_keep_business_rows(postgres_databa
             full_pass_started_at=now_utc(),
         )
         session.add(state)
-    # 降级到 0021 只删导入四表；导入写出的 PN/SKU 是普通业务行，必须保留。
+    # 降级到 0022 只删导入四表（不动采购价授权列）；导入写出的 PN/SKU 是普通业务行，必须保留。
     with postgres_database.engine.connect() as connection:
         config.attributes["connection"] = connection
-        command.downgrade(config, "0021_nocodb_incremental")
+        command.downgrade(config, "0022_purchase_price_grant")
         connection.commit()
     with postgres_database.sessions() as session:
         names = set(inspect(session.bind).get_table_names())

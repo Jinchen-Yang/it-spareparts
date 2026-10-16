@@ -243,11 +243,9 @@ def test_dead_letter_audit_blocks_downgrade_with_empty_dirty_queue(postgres_data
         connection.rollback()
     with postgres_database.sessions() as session:
         assert session.get(NocoProjectionDeadLetter, 1).error_code == "sqlstate_23514"
-        # 拒绝降级后整个事务回滚，版本保持当前 head（head 会随新迁移前移）。
-        from alembic.script import ScriptDirectory
-
-        head = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_current_head()
-        assert session.scalar(text("SELECT version_num FROM alembic_version")) == head
+        assert session.scalar(text("SELECT version_num FROM alembic_version")) == (
+            "0021_nocodb_incremental"
+        )
 
 
 def test_unmapped_projection_keeps_one_pending_revision_per_entity(postgres_database):

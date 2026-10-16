@@ -3,15 +3,15 @@
 只新增表和索引，不改任何旧列；升级前旧代码只是多看见几张无人读的表。
 导入写出的 PN/SKU 是普通业务行，降级不删除，旧代码仍能列出这些商品，
 丢掉的只是映射、水位和冲突报告，因此不像 0021 那样要求排空队列后才能回滚。
-注意：未合并的 PR #59 也拟用 0022；后合并者需把自己重排为下一号，保持单一 head。
+PR #59 先合并占用了 0022（采购价授权），本迁移顺延为 0023，保持单一 head。
 """
 
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
-revision = "0022_catalog_import"
-down_revision = "0021_nocodb_incremental"
+revision = "0023_catalog_import"
+down_revision = "0022_purchase_price_grant"
 branch_labels = None
 depends_on = None
 
