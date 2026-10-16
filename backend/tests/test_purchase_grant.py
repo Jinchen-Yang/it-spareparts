@@ -393,11 +393,53 @@ def test_deactivate_with_explicit_grant_rejected(login_client, postgres_database
         f"/api/users/{staff_id}", json={"active": False, "can_view_purchase": True}
     )
     assert denied.status_code == 422, denied.text
+    assert denied.json()["detail"] == "停用账号不能授予采购价，请先启用"
     with postgres_database.sessions() as session:
         stored = session.get(User, staff_id)
         assert stored.active is True
         assert stored.can_view_purchase is False
     assert audit_actions(postgres_database, staff_id) == []
+
+
+def test_grant_on_already_inactive_user_rejected(login_client, postgres_database, users):
+    # 账号本来就已停用、本次只授予：同样 422，标志与审计都不变。
+    admin = login_client("admin")
+    staff_id = users["staff"].id
+    deactivated = admin.patch(f"/api/users/{staff_id}", json={"active": False})
+    assert deactivated.status_code == 200, deactivated.text
+    assert audit_actions(postgres_database, staff_id) == []
+
+    denied = admin.patch(f"/api/users/{staff_id}", json={"can_view_purchase": True})
+    assert denied.status_code == 422, denied.text
+    assert denied.json()["detail"] == "停用账号不能授予采购价，请先启用"
+    with postgres_database.sessions() as session:
+        stored = session.get(User, staff_id)
+        assert stored.active is False
+        assert stored.can_view_purchase is False
+    assert audit_actions(postgres_database, staff_id) == []
+
+
+def test_reactivate_and_grant_in_one_request(login_client, postgres_database, users):
+    # 同一请求启用并授予仍然允许，只写一条 user.purchase_grant。
+    admin = login_client("admin")
+    staff_id = users["staff"].id
+    deactivated = admin.patch(f"/api/users/{staff_id}", json={"active": False})
+    assert deactivated.status_code == 200, deactivated.text
+
+    granted = admin.patch(
+        f"/api/users/{staff_id}", json={"active": True, "can_view_purchase": True}
+    )
+    assert granted.status_code == 200, granted.text
+    assert granted.json()["active"] is True
+    assert granted.json()["can_view_purchase"] is True
+    actions = audit_actions(postgres_database, staff_id)
+    assert [(action, detail.get("reason")) for action, _, detail in actions] == [
+        ("user.purchase_grant", None),
+    ]
+    with postgres_database.sessions() as session:
+        stored = session.get(User, staff_id)
+        assert stored.active is True
+        assert stored.can_view_purchase is True
 
 
 def test_deactivate_with_explicit_revoke_attributed_to_deactivation(

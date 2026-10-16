@@ -117,10 +117,11 @@ def update_user(user_id: UUID, payload: UserUpdate, database: SessionDep, auth: 
     # 与创建同理：目标角色是 admin 时不接受授权，标志只对普通员工有意义。
     if changes.get("can_view_purchase") and new_role == "admin":
         raise HTTPException(422, "管理员默认可查看采购价，无需单独授权")
-    # 停用即撤销采购价授权（见下），同一请求再显式授予 true 与停用语义自相矛盾：
-    # 与上面"admin 不能被授予"同规则，直接 422 拒绝，不落任何修改或审计。
-    if changes.get("can_view_purchase") and deactivating:
-        raise HTTPException(422, "停用账号会撤销采购价授权，不能同时授予")
+    # 停用状态不可授予：本次请求把账号停用，或账号本来就已停用、本次只授予，
+    # 只要更新后仍不是启用且显式授予 true，一律 422，不落任何修改或审计。
+    # 同一请求「启用 + 授予」（new_active 为 True）不在此列，继续写授予审计。
+    if changes.get("can_view_purchase") is True and not new_active:
+        raise HTTPException(422, "停用账号不能授予采购价，请先启用")
     granted_before = user.can_view_purchase
     was_admin = user.role == "admin"
     for key, value in changes.items():

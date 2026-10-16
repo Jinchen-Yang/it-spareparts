@@ -324,6 +324,39 @@ describe("账号管理", () => {
     expect(JSON.parse(String(patchRequest?.[1]?.body))).toMatchObject({ role: "user", can_view_purchase: false });
   }, 30_000);
 
+  it("停用员工的查看采购价开关禁用并提示，重新启用后可授予并提交", async () => {
+    const inactive = { ...staffMember, active: false };
+    const regranted = { ...inactive, active: true, can_view_purchase: true };
+    let list = [administrator, inactive];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(list);
+      if (path === "/api/users/staff-1" && init?.method === "PATCH") {
+        list = [administrator, regranted];
+        return jsonResponse(regranted);
+      }
+      throw new Error(`未登记的离线请求：${init?.method} ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAccounts();
+    await screen.findByText(inactive.username);
+    fireEvent.click(screen.getByRole("button", { name: `编辑账号 ${inactive.username}` }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑账号" });
+    expect((within(dialog).getByRole("switch", { name: "查看采购价" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(dialog).getByText("停用账号不能授予")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("switch", { name: "账号状态" }));
+    await waitFor(() => expect((within(dialog).getByRole("switch", { name: "查看采购价" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(within(dialog).queryByText("停用账号不能授予")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("switch", { name: "查看采购价" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const patchRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users/staff-1" && init?.method === "PATCH");
+    expect(patchRequest).toBeDefined();
+    expect(JSON.parse(String(patchRequest?.[1]?.body))).toEqual({
+      display_name: inactive.display_name, role: "user", active: true, can_view_purchase: true,
+    });
+  }, 30_000);
+
   it("账号列表遇到 401 后清除已显示的账号内容，请求禁止缓存", async () => {
     let expired = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

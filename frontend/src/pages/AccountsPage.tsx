@@ -126,6 +126,12 @@ function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
   const [error, setError] = useState<string | null>(null);
   // 跟随表单当前角色（编辑自己时角色锁定为原角色），目标为管理员时开关只读且提交不带授权字段。
   const targetRole = Form.useWatch("role", form) ?? user.role;
+  const targetActive = Form.useWatch("active", form) ?? user.active;
+  const purchaseExtra = targetRole === "admin"
+    ? "管理员默认可查看采购价，无需单独授权。"
+    : targetActive === false
+      ? "停用账号不能授予"
+      : "历史采购价属于成本信息；撤销后该账号下一次请求立即不可见。";
 
   async function save(values: EditUserFields) {
     if (saving) return;
@@ -181,8 +187,8 @@ function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
         <Form.Item name="active" label="账号状态" valuePropName="checked">
           <Switch checkedChildren="启用" unCheckedChildren="停用" disabled={saving || isCurrentUser} />
         </Form.Item>
-        <Form.Item name="can_view_purchase" label="查看采购价" valuePropName="checked" extra={targetRole === "admin" ? "管理员默认可查看采购价，无需单独授权。" : "历史采购价属于成本信息；撤销后该账号下一次请求立即不可见。"}>
-          <Switch checkedChildren="已授权" unCheckedChildren="未授权" disabled={saving || targetRole === "admin"} />
+        <Form.Item name="can_view_purchase" label="查看采购价" valuePropName="checked" extra={purchaseExtra}>
+          <Switch checkedChildren="已授权" unCheckedChildren="未授权" disabled={saving || targetRole === "admin" || targetActive === false} />
         </Form.Item>
         <button type="submit" hidden disabled={saving}>保存</button>
       </Form>

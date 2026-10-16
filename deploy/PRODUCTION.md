@@ -504,20 +504,27 @@ Q "select version_num from alembic_version"   # 0021_nocodb_incremental
 - 即使没有锁争用、DROP 成功，0021 降级自身的 NOWAIT 守卫（`LOCK TABLE … IN SHARE ROW EXCLUSIVE MODE NOWAIT`，以及 dirty/死信非空即拒绝的检查）也被**排到了 DROP COLUMN 之后**才执行（本仓库 alembic 在单个事务里顺序执行两步降级，守卫拒绝时整个事务连同 DROP 一起回滚，数据不会丢）。但守卫的本意是在删除任何结构**之前**先判定窗口安全，跳级等于先动结构再补检查，把安全性寄托在回滚上而不是守卫上；
 - 正确路径下 0021 的守卫拒绝时整个降级回滚，`alembic_version` 停在 0022 或 0021，不会出现"0022 已降、0021 未降"的中间态被误读。
 
-**降级即丢失全部采购价授权**：`downgrade 0022` 删除 `users.can_view_purchase`，所有员工的授权标志随之消失（语义回到"仅管理员可见"）。重新升级 0022 后**不会自动恢复**，须依据 `audit_log` 中的授予/撤销记录逐人重新授予。降级前后都可用下面只读 SQL 查每个用户**最新**的授权状态（`latest_action` 为 `user.purchase_grant` 且 `active` 的普通员工即需重授；为 NULL 表示从未授权）：
+**降级即丢失全部采购价授权**：`downgrade 0022` 删除 `users.can_view_purchase`，所有员工的授权标志随之消失（语义回到"仅管理员可见"）。重新升级 0022 后**不会自动恢复**，须依据 `audit_log` 中的授予/撤销记录逐人重新授予。`audit_log.detail` 为 JSONB，原因写在 `reason` 键。下面只读 SQL 把每人最新一条采购价审计包进子查询，外层只留下「需重授清单」：最新动作为 `user.purchase_grant`、账号仍启用、且不是管理员。
 
 ```sql
-SELECT DISTINCT ON (u.username)
-       u.username, u.role, u.active,
-       l.action AS latest_action, l.created_at AS latest_at
-  FROM users u
-  LEFT JOIN audit_log l
-         ON l.entity = 'user' AND l.entity_id = u.id
-        AND l.action IN ('user.purchase_grant', 'user.purchase_revoke')
- ORDER BY u.username, l.created_at DESC;
+SELECT username, role, active, latest_action, latest_at, latest_reason
+  FROM (
+    SELECT DISTINCT ON (u.username)
+           u.username, u.role, u.active,
+           l.action AS latest_action, l.created_at AS latest_at,
+           l.detail->>'reason' AS latest_reason
+      FROM users u
+      LEFT JOIN audit_log l
+             ON l.entity = 'user' AND l.entity_id = u.id
+            AND l.action IN ('user.purchase_grant', 'user.purchase_revoke')
+     ORDER BY u.username, l.created_at DESC
+  ) latest
+ WHERE latest_action = 'user.purchase_grant' AND active AND role <> 'admin';
 ```
 
-（同一时刻多条审计的先后以查询返回为准，必要时按 `detail` 逐条核对；该查询只读，可在降级前先取一份作为重授清单。）
+（同一时刻多条审计的先后以查询返回为准；该查询只读，可在降级前先取一份。外层结果即需重授清单。）
+
+降级再升级后，`audit_log` 中最后一条为 grant 的用户其 `users.can_view_purchase` 已为 false，审计与标志会长期不一致，直至按清单重新授予（重新授予会写新的 grant 审计）；未重授的用户审计仍显示「已授予」，审计追溯时以 `users` 标志为准。
 
 **锁影响与停机要求（升级同样适用）**：ALTER 期间最长 3s 的锁等待不只是迁移自己等——排队的 ACCESS EXCLUSIVE 请求会让之后所有访问 `users` 的事务排在它后面，包括登录鉴权（`require_auth` 每请求读 `users`）在内的全部读取都会被阻塞。因此**先停 backend 与 worker（含 agent）是强制步骤，不是建议**；未停服务就跑迁移，等于主动把全部已登录请求卡最多 3s，且失败后还要排查是谁持锁。
 
