@@ -466,11 +466,19 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
 
 ## 升级 0022 采购价授权（合并说明，未执行）
 
-`0022_purchase_price_grant` 只做一件事：`users` 表新增 `can_view_purchase` 布尔列（`nullable=False`、`server_default='false'`），支撑"管理员逐人授予员工查看历史采购价"（写入 `audit_log`，授权判断集中在 `app/auth.py:can_view_purchase_prices`）。提升已授权员工为管理员时，服务端在同一事务把标志清回 false 并写一条 `user.purchase_revoke` 审计（`reason=promoted_to_admin`），降级后授权不会无声恢复。迁移有对称 downgrade（直接 `drop_column`），丢弃的只有授权标志，语义回到 0021 的"仅管理员可见采购价"，无 0020/0021 那类需要守卫的业务数据。迁移带 3s lock_timeout，迁移前须已按步骤停旧 backend/worker（与 0021 相同），失败时 alembic_version 不变，可重试。
+`0022_purchase_price_grant` 只做一件事：`users` 表新增 `can_view_purchase` 布尔列（`nullable=False`、`server_default='false'`），支撑"管理员逐人授予员工查看历史采购价"（写入 `audit_log`，授权判断集中在 `app/auth.py:can_view_purchase_prices`）。提升已授权员工为管理员时，服务端在同一事务把标志清回 false 并写一条 `user.purchase_revoke` 审计（`reason=promoted_to_admin`），降级后授权不会无声恢复；停用账号同样清标志并写 `reason=deactivated` 的撤销审计，重新启用不自动恢复。迁移有对称 downgrade（直接 `drop_column`），丢弃的只有授权标志，语义回到 0021 的"仅管理员可见采购价"，无 0020/0021 那类需要守卫的业务数据。迁移带 3s lock_timeout；ADD/DROP COLUMN 的 ACCESS EXCLUSIVE 锁在等待期间会阻塞其后所有 `users` 读取（登录鉴权每个请求都读该表），**先停 backend 与 worker 是强制步骤，不是建议**（见下文「降级 0022」）。失败时 alembic_version 不变，可重试。
 
 ### 发布步骤差异（相对 0021 步骤）
 
 - 窗口前硬核对：`alembic_version` 恰为 `0021_nocodb_incremental`（不再是 0020）。
+- **与 0021 步骤顺序不同：运行 migrate 前必须先停 backend、worker、agent**（0021 步骤里这三者到第 6 步才相邻更新，此时还在运行）。0022 的 ALTER users 在锁排队期间会阻塞登录鉴权等所有 `users` 读取（见下文「降级 0022」的锁影响说明），不停机即违反强制要求：
+
+  ```bash
+  docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next stop --timeout 60 backend worker agent
+  docker inspect --format '{{.Name}} {{.State.Running}}' it-shop-next-backend it-shop-next-worker it-shop-next-agent   # 三个都必须为 false
+  ```
+
+  停旧 bridge、备份等其余窗口准备仍按 0021 步骤 1～3 执行。
 - migrate 命令不变（`--profile migration run --rm migrate`）。
 - 迁移后硬核对改为：
 
@@ -479,7 +487,39 @@ Nginx 单独覆盖配置提供 `/healthz`、300 秒 API 读取超时（覆盖登
   Q "select count(*) from information_schema.columns where table_name='users' and column_name='can_view_purchase' and column_default='false' and is_nullable='NO'"   # 1
   ```
 
-- 其余步骤（先停 bridge、备份、相邻更新 backend/worker/frontend、bootstrap、重启 bridge）沿用 0021 步骤；0022 不触碰 NocoDB 投影、触发器或脏队列。
+- 之后的步骤沿用 0021：核对通过后按其步骤 6 相邻更新 backend/worker/frontend（`up -d` 即重新启动刚才停下的三个服务），再 bootstrap、重启 bridge；0022 不触碰 NocoDB 投影、触发器或脏队列。
+
+### 降级 0022（必须先降到 0021；授权丢失，回升后须重授）
+
+降级 0022 只有一种正确顺序：**先显式降到 0021，核对后再按 0021 段落的步骤继续**：
+
+```bash
+docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.yml -p it-shop-next --profile migration run --rm migrate alembic downgrade 0021_nocodb_incremental
+Q "select version_num from alembic_version"   # 0021_nocodb_incremental
+```
+
+不允许从 0022 直接 `downgrade 0020_manual_research`（或更低）：
+
+- alembic 会**先执行 0022 的 `DROP COLUMN users.can_view_purchase`**：该 ALTER 要 `users` 的 ACCESS EXCLUSIVE 锁，遇到业务事务持有的外键 `FOR KEY SHARE` 时先等最多 3s lock_timeout，然后以 SQLSTATE 55P03 失败——这是错误的失败方式，占锁事务才是要排查的问题；
+- 即使没有锁争用、DROP 成功，0021 降级自身的 NOWAIT 守卫（`LOCK TABLE … IN SHARE ROW EXCLUSIVE MODE NOWAIT`，以及 dirty/死信非空即拒绝的检查）也被**排到了 DROP COLUMN 之后**才执行（本仓库 alembic 在单个事务里顺序执行两步降级，守卫拒绝时整个事务连同 DROP 一起回滚，数据不会丢）。但守卫的本意是在删除任何结构**之前**先判定窗口安全，跳级等于先动结构再补检查，把安全性寄托在回滚上而不是守卫上；
+- 正确路径下 0021 的守卫拒绝时整个降级回滚，`alembic_version` 停在 0022 或 0021，不会出现"0022 已降、0021 未降"的中间态被误读。
+
+**降级即丢失全部采购价授权**：`downgrade 0022` 删除 `users.can_view_purchase`，所有员工的授权标志随之消失（语义回到"仅管理员可见"）。重新升级 0022 后**不会自动恢复**，须依据 `audit_log` 中的授予/撤销记录逐人重新授予。降级前后都可用下面只读 SQL 查每个用户**最新**的授权状态（`latest_action` 为 `user.purchase_grant` 且 `active` 的普通员工即需重授；为 NULL 表示从未授权）：
+
+```sql
+SELECT DISTINCT ON (u.username)
+       u.username, u.role, u.active,
+       l.action AS latest_action, l.created_at AS latest_at
+  FROM users u
+  LEFT JOIN audit_log l
+         ON l.entity = 'user' AND l.entity_id = u.id
+        AND l.action IN ('user.purchase_grant', 'user.purchase_revoke')
+ ORDER BY u.username, l.created_at DESC;
+```
+
+（同一时刻多条审计的先后以查询返回为准，必要时按 `detail` 逐条核对；该查询只读，可在降级前先取一份作为重授清单。）
+
+**锁影响与停机要求（升级同样适用）**：ALTER 期间最长 3s 的锁等待不只是迁移自己等——排队的 ACCESS EXCLUSIVE 请求会让之后所有访问 `users` 的事务排在它后面，包括登录鉴权（`require_auth` 每请求读 `users`）在内的全部读取都会被阻塞。因此**先停 backend 与 worker（含 agent）是强制步骤，不是建议**；未停服务就跑迁移，等于主动把全部已登录请求卡最多 3s，且失败后还要排查是谁持锁。
 
 ### 回退制品 rb-dd9625f 在 0022 schema 上的兼容结论
 

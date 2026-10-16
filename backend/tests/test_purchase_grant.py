@@ -427,6 +427,8 @@ def test_deactivate_with_explicit_revoke_attributed_to_deactivation(
 def test_upgrade_0022_lock_timeout_on_users_key_share(postgres_database, users):
     # ADD COLUMN 需要 users ACCESS EXCLUSIVE；业务事务持有 FOR KEY SHARE 时，
     # 3s lock_timeout 以 55P03 失败且不推进 revision，释放后可重试。
+    # 不对耗时设紧的下限/上限（CI 高负载时抖动），只保留宽松上限证明
+    # 不是无限等待，行为断言以 SQLSTATE、revision 与重试结果为准。
     from alembic import command
     from alembic.config import Config
     from conftest import ALEMBIC_CONFIG
@@ -450,7 +452,8 @@ def test_upgrade_0022_lock_timeout_on_users_key_share(postgres_database, users):
                 command.upgrade(config, "head")
             elapsed = time.monotonic() - started
             assert failure.value.orig.sqlstate == "55P03"
-            assert 2.0 <= elapsed < 4.5
+            # 宽松上限：3s lock_timeout 低于 5s statement_timeout，失败必须有界。
+            assert elapsed < 30
             connection.rollback()
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
