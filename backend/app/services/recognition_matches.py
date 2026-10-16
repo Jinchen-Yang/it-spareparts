@@ -2,7 +2,9 @@
 
 品类口径（2026-10-16）：识别品类可信时，品类不符的近似匹配不再与正确候选
 平级出现；完全相同编号（exact）即便品类不符也保留并标注，可能是库里品类
-错了。PN 自身品类为空或无法归并时按「品类未知」呈现，不当成一致。
+错了，但在同层级内排到一致与未知之后。PN 自身品类为空或无法归并时按
+「品类未知」呈现，不当成一致。同层级排序为一致在前、未知居中、不符垫后，
+识别置信度不能让品类不符的命中翻盘。
 """
 
 import re
@@ -245,12 +247,28 @@ def match_recognized_candidates(
                     else "mismatch"
                 )
             if score[0] != 0 and consistency == "mismatch":
-                # 品类不符的近似不再与正确候选平级出现；原识别值仍保留在
-                # 新 PN 列表，exact 不符保留并显著标注。
+                # 有意行为：这里剔除的“近似”包含下单编号的整值与分段命中
+                # （两者 score[0]==1，match_type 同样按 similar 呈现）——下单
+                # 编号只是辅助编号、不构成编号等价，不能凭它跨品类推荐商品；
+                # 只有 exact（实收编号整值命中）在品类不符时保留并显著标注，
+                # 交给人工核对是否库内品类错了。被剔除候选的原识别值仍保留
+                # 在新 PN 列表，不会凭空消失。
                 continue
             if score[0] == 0:
                 exact_queries.add(candidate.pn_norm)
-            rank = (*score[:2], -candidate.confidence, index, score[2], root["pn_norm"], root["id"])
+            # 品类一致性参与同层级排序：一致在前、未知居中、不符垫后，识别
+            # 置信度不能让品类不符的 exact 命中翻盘；品类不可信（consistency
+            # 为 None）时取 0，不影响既有排序。
+            category_rank = {"consistent": 0, "unknown": 1, "mismatch": 2}.get(consistency, 0)
+            rank = (
+                *score[:2],
+                category_rank,
+                -candidate.confidence,
+                index,
+                score[2],
+                root["pn_norm"],
+                root["id"],
+            )
             result = candidate.model_copy(
                 update={
                     "match_type": "exact" if score[0] == 0 else "similar",

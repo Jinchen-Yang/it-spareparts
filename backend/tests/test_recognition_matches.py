@@ -1,12 +1,11 @@
 """已有 PN 推荐只用于人工确认；真实 PostgreSQL 验证身份召回与全局排序。"""
 
-from time import perf_counter
-
 import pytest
 from sqlalchemy import event, select
 
 from app.models import PN, User
 from app.recognize_schemas import RecognizedCandidate
+from app.services import recognition_matches
 from app.services.pn import normalize_pn
 from app.services.recognition_matches import _distance, match_recognized_candidates
 
@@ -176,7 +175,7 @@ def test_suffix_difference_is_only_similar_and_full_model_is_exact(postgres_data
 
 @pytest.mark.postgres
 @pytest.mark.usefixtures("users")
-def test_matching_bounds_sql_results_at_catalog_scale(postgres_database):
+def test_matching_bounds_sql_results_at_catalog_scale(postgres_database, monkeypatch):
     with postgres_database.sessions() as session:
         owner = session.scalar(select(User.id).limit(1))
         session.add_all([
@@ -185,22 +184,30 @@ def test_matching_bounds_sql_results_at_catalog_scale(postgres_database):
         ])
         add(session, "XEON.6248R")
         add(session, "XEON.6242R")
+        queries = [candidate("6248R")]
         statements = []
 
         def capture(_conn, _cursor, statement, _parameters, _context, _many):
             statements.append(statement)
 
+        # 确定性召回守护替代墙钟断言：包装计数模块级 _distance（行为不变），
+        # LIMIT 失效导致全量召回时编辑距离调用会远超每候选 4 倍池上限。
+        distance_calls = []
+        real_distance = recognition_matches._distance
+
+        def counting_distance(left, right, limit):
+            distance_calls.append(1)
+            return real_distance(left, right, limit)
+
+        monkeypatch.setattr(recognition_matches, "_distance", counting_distance)
         event.listen(postgres_database.engine, "before_cursor_execute", capture)
         try:
-            start = perf_counter()
-            result = match_recognized_candidates(session, [candidate("6248R")])
-            elapsed = perf_counter() - start
+            result = match_recognized_candidates(session, queries)
         finally:
             event.remove(postgres_database.engine, "before_cursor_execute", capture)
         assert [item.pn.pn_norm for item in known(result)] == ["XEON.6248R", "XEON.6242R"]
         assert len(statements) == 1 and "LIMIT" in statements[0]
-        # 宽松回归预算防止意外全量 N+1；严格延迟以真实库只读测量为准。
-        assert elapsed < 1
+        assert len(distance_calls) <= recognition_matches._POOL_LIMIT * len(queries) * 4
 
 
 @pytest.mark.parametrize(
@@ -291,6 +298,59 @@ def test_trusted_category_excludes_mismatched_similar_but_keeps_exact_flagged(po
             for item in result
         )
         assert by_norm["HUC101812CS4204"].category_consistency == "consistent"
+
+
+@pytest.mark.postgres
+@pytest.mark.usefixtures("users")
+def test_exact_tier_orders_consistent_before_unknown_before_mismatch(postgres_database):
+    with postgres_database.sessions() as session:
+        mismatched = add(session, "DISK-100", category_major="处理器")
+        unmapped = add(session, "MIXED-300", category_major="服务器配件")
+        consistent = add(session, "DISK-200", category_major="硬盘")
+        result = match_recognized_candidates(
+            session,
+            [
+                candidate("DISK-100", 0.99),
+                candidate("MIXED-300", 0.6),
+                candidate("DISK-200", 0.5),
+            ],
+            item_category="硬盘",
+            category_confidence=0.9,
+        )
+        # 同一 exact 层级内：一致在前、未知居中、不符垫后；识别置信度最高的
+        # 不符命中（0.99）不能翻盘，但仍保留并带 mismatch 标注供前端红显。
+        assert [item.pn.id for item in known(result)] == [consistent.id, unmapped.id, mismatched.id]
+        assert all(item.match_type == "exact" for item in known(result))
+        by_pn = {item.pn.pn_norm: item for item in known(result)}
+        assert by_pn["DISK-200"].category_consistency == "consistent"
+        assert by_pn["MIXED-300"].category_consistency == "unknown"
+        assert by_pn["DISK-100"].category_consistency == "mismatch"
+
+
+@pytest.mark.postgres
+@pytest.mark.usefixtures("users")
+def test_ordered_whole_value_hit_is_similar_and_excluded_by_trusted_category(postgres_database):
+    with postgres_database.sessions() as session:
+        received = add(session, "RECEIVED-200", ordered_pns=["ORDER-100"], category_major="处理器")
+
+        def run(category_confidence):
+            return match_recognized_candidates(
+                session,
+                [candidate("ORDER-100", 0.9)],
+                item_category="硬盘",
+                category_confidence=category_confidence,
+            )
+
+        # 品类可信且不符：下单编号整值命中按 similar 处理并被剔除，原识别值
+        # 只以新 PN 出现——下单编号只是辅助编号，不能凭它跨品类推荐商品。
+        trusted = run(0.9)
+        assert known(trusted) == []
+        assert [(item.pn_norm, item.match_type) for item in trusted] == [("ORDER-100", "new")]
+        # 同一数据品类不可信时该命中以 similar 出现，钉住差异来自品类剔除。
+        untrusted = run(None)
+        assert [(item.pn.id, item.match_type) for item in known(untrusted)] == [
+            (received.id, "similar")
+        ]
 
 
 @pytest.mark.postgres
@@ -395,7 +455,7 @@ def test_alias_consistency_uses_root_category(postgres_database):
 
 @pytest.mark.postgres
 @pytest.mark.usefixtures("users")
-def test_all_candidates_share_one_batched_pool_statement(postgres_database):
+def test_all_candidates_share_one_batched_pool_statement(postgres_database, monkeypatch):
     with postgres_database.sessions() as session:
         owner = session.scalar(select(User.id).limit(1))
         session.add_all([
@@ -409,14 +469,21 @@ def test_all_candidates_share_one_batched_pool_statement(postgres_database):
         def capture(_conn, _cursor, statement, _parameters, _context, _many):
             statements.append(statement)
 
+        # 同上的确定性召回守护：计数 _distance 调用，不做墙钟断言。
+        distance_calls = []
+        real_distance = recognition_matches._distance
+
+        def counting_distance(left, right, limit):
+            distance_calls.append(1)
+            return real_distance(left, right, limit)
+
+        monkeypatch.setattr(recognition_matches, "_distance", counting_distance)
         event.listen(postgres_database.engine, "before_cursor_execute", capture)
         try:
-            start = perf_counter()
             result = match_recognized_candidates(session, [candidate(value) for value in queries])
-            elapsed = perf_counter() - start
         finally:
             event.remove(postgres_database.engine, "before_cursor_execute", capture)
         assert len(known(result)) == 1
         # 逐候选串行召回改为单条 UNION ALL：7 个候选一次往返（无别名链时不再有根解析查询）。
         assert len(statements) == 1 and "UNION ALL" in statements[0]
-        assert elapsed < 1
+        assert len(distance_calls) <= recognition_matches._POOL_LIMIT * len(queries) * 4
