@@ -7,7 +7,7 @@ from uuid import UUID
 
 import httpx
 from pydantic import AnyHttpUrl
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, case, func, literal, or_, select
 
 from app.config import Settings, get_settings, validate_price_reference_endpoint
 from app.db import Database
@@ -301,15 +301,25 @@ def map_snapshot(snapshot: dict) -> dict:
     }
 
 
-def _due(snapshot, hours, now):
-    stamp = snapshot.get("attempted_at") or snapshot.get("checked_at")
-    if not stamp:
-        return True
-    try:
-        interval = timedelta(hours=1 if snapshot.get("error") else hours)
-        return datetime.fromisoformat(stamp) + interval <= now
-    except (ValueError, TypeError):
-        return True
+def _due_condition(hours: int, now) -> ColumnElement:
+    """到期筛选推到 SQL 侧执行：到期（或快照时间不可解析）才进候选批。
+
+    attempted_at/checked_at 都由本服务以 UTC isoformat 写入，同形字符串按
+    字典序比较等价于时间比较；格式不完整的旧值视为到期，与原 Python 侧
+    逐行 _due 的语义一致。
+    """
+    snapshot = PN.itsp_snapshot
+    attempted = func.coalesce(
+        snapshot.op("->>")("attempted_at"), snapshot.op("->>")("checked_at")
+    )
+    parseable = attempted.op("~")(literal(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"))
+    # 上轮失败的按 1 小时退避重试，其余按刷新周期到期。
+    failed = func.coalesce(snapshot.op("->>")("error"), "") != ""
+    cutoff = case(
+        (failed, literal((now - timedelta(hours=1)).isoformat())),
+        else_=literal((now - timedelta(hours=hours)).isoformat()),
+    )
+    return or_(attempted.is_(None), ~parseable, and_(parseable, attempted <= cutoff))
 
 
 def sync_catalog(
@@ -322,18 +332,17 @@ def sync_catalog(
         return {"status": "unconfigured", "checked": 0, "exact": 0}
     now = now_utc()
     with sessions() as session:
+        # 只取到期行的 (id, pn_display)，不再把全量快照载入 Python 过滤。
         query = (
-            select(PN.id, PN.pn_display, PN.itsp_snapshot)
+            select(PN.id, PN.pn_display)
             .where(PN.catalog_active.is_(True), PN.merged_into_id.is_(None))
             .order_by(PN.created_at, PN.id)
         )
         if pn_ids is not None:
             query = query.where(PN.id.in_(pn_ids))
-        candidates = [
-            row
-            for row in session.execute(query)
-            if force or _due(row.itsp_snapshot, settings.itsp_catalog_refresh_hours, now)
-        ][: min(limit, 100)]
+        if not force:
+            query = query.where(_due_condition(settings.itsp_catalog_refresh_hours, now))
+        candidates = session.execute(query.limit(min(limit, 100))).all()
     if not candidates:
         return {"status": "current", "checked": 0, "exact": 0}
     provider = provider or ItspCatalog(

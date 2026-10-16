@@ -379,6 +379,48 @@ def test_24h_snapshot_refresh_and_manual_edit_during_fetch(postgres_database, us
     assert provider.calls == 1
 
 
+def test_due_selection_runs_in_sql_and_limit_keeps_only_due_rows(postgres_database, users):
+    now = now_utc()
+    stamps = {
+        "SQL-FRESH": (now - timedelta(hours=1)).isoformat(),
+        "SQL-DUE": (now - timedelta(days=3)).isoformat(),
+        "SQL-BROKEN": "not-a-timestamp",
+        "SQL-EMPTY": None,
+    }
+    with postgres_database.sessions.begin() as session:
+        for index, (name, stamp) in enumerate(stamps.items()):
+            session.add(
+                PN(
+                    pn_norm=name,
+                    pn_display=name,
+                    created_by=users["admin"].id,
+                    created_at=now - timedelta(minutes=10 - index),
+                    itsp_snapshot={"attempted_at": stamp} if stamp else None,
+                )
+            )
+    fetched = []
+
+    class Provider:
+        def fetch(self, items):
+            fetched.extend(sorted(items.values()))
+            stamp = now.isoformat()
+            return {
+                key: {
+                    "status": "not_found",
+                    "fields": {},
+                    "sales_record_count": None,
+                    "sales_record_count_as_of": None,
+                    "checked_at": stamp,
+                    "attempted_at": stamp,
+                }
+                for key in items
+            }
+
+    result = sync_catalog(postgres_database.sessions, Settings(), provider=Provider(), limit=2)
+    # 到期（含时间不可解析与空快照）才进候选批；上限在 SQL 侧截断。
+    assert result["checked"] == 2
+    assert fetched == ["SQL-BROKEN", "SQL-DUE"]
+
 def test_upstream_spec_keys_map_to_same_keys_as_excel():
     from app.services.itsp_catalog import map_snapshot
 
