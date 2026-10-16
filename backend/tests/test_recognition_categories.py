@@ -37,6 +37,44 @@ def test_canonical_category_prefers_minor_over_major(major, minor, expected):
     assert canonical_category(major, minor) == expected
 
 
+@pytest.mark.parametrize(
+    ("major", "minor", "expected"),
+    [
+        # 「X+Y」复合词按词尾中心词归类：背板/托架/散热/电池等依附大类
+        # 先于硬盘/CPU/内存等核心部件判定，否则「硬盘背板」会被归成硬盘。
+        ("服务器配件", "硬盘背板", "主板"),
+        ("服务器配件", "硬盘底板", "主板"),
+        ("服务器配件", "电源背板", "主板"),
+        ("服务器配件", "硬盘托架", "配件结构件"),
+        ("服务器配件", "硬盘支架", "配件结构件"),
+        ("服务器配件", "硬盘笼", "配件结构件"),
+        ("服务器配件", "RAID卡电池", "电池电容"),
+        ("服务器配件", "主板电池", "电池电容"),
+        ("服务器配件", "主板电容", "电池电容"),
+        ("服务器配件", "CPU散热器", "风扇散热"),
+        ("服务器配件", "内存散热片", "风扇散热"),
+        ("服务器配件", "电源风扇", "风扇散热"),
+        # 「机箱」常作前置容器词：按词尾中心词归风扇/电源/背板，
+        # 不能因属结构件就抢先；裸「机箱」仍归配件结构件。
+        ("服务器配件", "机箱风扇", "风扇散热"),
+        ("服务器配件", "机箱散热风扇", "风扇散热"),
+        ("服务器配件", "机箱电源", "电源"),
+        ("服务器配件", "机箱背板", "主板"),
+        ("机箱", "", "配件结构件"),
+        ("服务器机箱", "", "配件结构件"),
+        # 核心部件与泛词不受复合词优先级影响：泛「卡/适配器」仍居末。
+        ("硬盘", "", "硬盘"),
+        ("服务器配件", "SAS 硬盘", "硬盘"),
+        ("万兆网卡", "", "板卡"),
+        ("服务器配件", "电源适配器", "电源"),
+        ("光盘驱动器", "", "光驱"),
+        ("服务器配件", "系统主板", "主板"),
+    ],
+)
+def test_canonical_category_compound_words_follow_head_word(major, minor, expected):
+    assert canonical_category(major, minor) == expected
+
+
 def test_sanitize_category_option_bounds():
     assert sanitize_category_option("硬盘") == "硬盘"
     assert sanitize_category_option(" unknown ") == UNKNOWN_CATEGORY
