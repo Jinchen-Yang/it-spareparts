@@ -46,6 +46,11 @@ def seed(database, actor, count):
 def test_full_catalog_tasks_filter_before_sql_page_and_only_hydrate_page(
     login_client, postgres_database, users
 ):
+    # 模拟刚批量导入、尚未 ANALYZE 的目录；禁止后台分析抢先修复估算，
+    # 防止聚合连接在低估 PN 行数时逐行重扫整个 SKU 结果集的回归。
+    with postgres_database.sessions.begin() as session:
+        for table in ("pn", "sku"):
+            session.execute(text(f"ALTER TABLE {table} SET (autovacuum_enabled = false)"))
     ids = seed(postgres_database, users["admin"].id, 28475)
     with postgres_database.sessions.begin() as session:
         session.get(PN, ids[-1]).summary = ""
