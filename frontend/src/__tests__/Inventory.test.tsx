@@ -291,6 +291,115 @@ it("登录退出卸载后取消入账请求，旧响应不再重新读取批次"
   expect(listImports).toHaveBeenCalledTimes(reads);
 }, 60_000);
 
+function salesAverageResult(): PriceResult {
+  return {
+    pn: "DEMO-PN",
+    purchase_restricted: false,
+    reference_only: true,
+    prices: [
+      {
+        kind: "sale", amount: "150.67", currency: "CNY", occurred_at: "2026-10-19T00:00:00+08:00", source: "itsp销售均价",
+        tax_basis: "inc_tax", sample_count: 2, order_count: 2,
+        window: { start: "2026-09-20", end: "2026-10-19" },
+        latest_sale_date: "2026-10-19", oldest_sale_date: "2026-10-12", nominal_sample_count: 0,
+      },
+      {
+        kind: "sale", amount: "133.33", currency: "CNY", occurred_at: "2026-10-19T00:00:00+08:00", source: "itsp销售均价",
+        tax_basis: "ex_tax", sample_count: 2, order_count: 2,
+        window: { start: "2026-09-20", end: "2026-10-19" },
+        latest_sale_date: "2026-10-19", oldest_sale_date: "2026-10-12", nominal_sample_count: 0,
+      },
+    ],
+    calculation: {
+      method: "time_decay_qty_weighted", decay: "exponential_half_life", window_days: 30,
+      half_life_days: "7", date_basis: "order_date", timezone: "Asia/Shanghai",
+      window: { start: "2026-09-20", end: "2026-10-19" },
+      order_statuses: ["已生效"], counts_revenue_only: true, positive_qty_only: true,
+      include_zero_prices: false, exclude_confirmed_source_error: true,
+      sales_unit_price_basis: "inc_tax", tax_policy: "order_rate_or_13pct",
+      fallback_tax_rate: "0.13", currency: "CNY", sample_count: 2, order_count: 2,
+      latest_sale_date: "2026-10-19", oldest_sale_date: "2026-10-12",
+    },
+  };
+}
+
+it("销售均价展示双税基、样本、窗口、时间衰减口径与最近最旧销售日", async () => {
+  vi.mocked(getPriceReference).mockResolvedValue(salesAverageResult());
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText("销售均价（含税）");
+  expect(screen.getByText("销售均价（不含税）")).toBeTruthy();
+  expect(screen.getByText("150.67 CNY")).toBeTruthy();
+  expect(screen.getByText("133.33 CNY")).toBeTruthy();
+  expect(screen.getAllByText("样本 2 行 / 2 单")).toHaveLength(2);
+  expect(screen.getAllByText("窗口 2026-09-20 至 2026-10-19").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("最近销售日 2026-10-19")).toHaveLength(2);
+  expect(screen.getAllByText("最旧销售日 2026-10-12")).toHaveLength(2);
+  expect(screen.getByText(/销售均价口径：近 30 天 · 半衰期 7 天 · 时间衰减数量加权/)).toBeTruthy();
+  expect(screen.getByText(/仅计营收 · 仅正数量 · 排除零价 · 排除已确认源错误/)).toBeTruthy();
+  expect(screen.queryByText(/推算未税/)).toBeNull();
+}, 60_000);
+
+it("未税名义样本明确标注按 13% 推算", async () => {
+  const result = salesAverageResult();
+  result.prices[1].nominal_sample_count = 1;
+  vi.mocked(getPriceReference).mockResolvedValue(result);
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText("其中 1 行按 13% 推算未税");
+}, 60_000);
+
+it("合法空销售样本保留口径并显示暂无数据，不伪造价格", async () => {
+  const result = salesAverageResult();
+  result.prices = [];
+  result.calculation!.sample_count = 0;
+  result.calculation!.order_count = 0;
+  result.calculation!.latest_sale_date = null;
+  result.calculation!.oldest_sale_date = null;
+  vi.mocked(getPriceReference).mockResolvedValue(result);
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText("售价：暂无数据");
+  expect(screen.getByText(/销售均价口径：近 30 天 · 半衰期 7 天/)).toBeTruthy();
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.queryByText("暂无历史价格")).toBeNull();
+  expect(screen.queryByText("0.00 CNY")).toBeNull();
+}, 60_000);
+
+it("旧格式缺少销售均价字段时不推断税基、样本或口径", async () => {
+  vi.mocked(getPriceReference).mockResolvedValue({
+    pn: "PN-1", purchase_restricted: false, reference_only: true,
+    prices: [{ kind: "sale", amount: "88.00", currency: "CNY", occurred_at: "2026-10-11T03:04:05Z", source: "旧历史记录", nominal_sample_count: 1 }],
+  });
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText("88.00 CNY");
+  expect(screen.getByText("销售")).toBeTruthy();
+  expect(screen.getByText("旧历史记录")).toBeTruthy();
+  expect(screen.queryByText(/销售均价口径/)).toBeNull();
+  expect(screen.queryByText("销售均价（含税）")).toBeNull();
+  expect(screen.queryByText(/样本 .* 行 \/ .* 单/)).toBeNull();
+  expect(screen.queryByText(/最近销售日/)).toBeNull();
+  expect(screen.queryByText(/推算未税/)).toBeNull();
+}, 60_000);
+
+it("刷新时先清除旧销售均价口径与样本，避免与新响应混淆", async () => {
+  const pending = deferred<PriceResult>();
+  vi.mocked(getPriceReference).mockResolvedValueOnce(salesAverageResult()).mockReturnValueOnce(pending.promise);
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText(/销售均价口径：近 30 天/);
+  const refresh = screen.getByRole("button", { name: /刷\s*新/ });
+  await waitFor(() => expect(refresh.classList.contains("ant-btn-loading")).toBe(false));
+  fireEvent.click(refresh);
+  await waitFor(() => expect(screen.queryByText(/销售均价口径/)).toBeNull());
+  expect(screen.queryByText("销售均价（含税）")).toBeNull();
+  expect(screen.queryByText("样本 2 行 / 2 单")).toBeNull();
+  await act(async () => pending.resolve({ pn: "PN-1", purchase_restricted: false, reference_only: true, prices: [] }));
+  await screen.findByText("售价：暂无数据");
+  expect(screen.queryByText(/销售均价口径/)).toBeNull();
+}, 60_000);
+
 it("参考价按需只读加载，不可用时保留说明，退出后丢弃旧结果", async () => {
   vi.mocked(getPriceReference).mockRejectedValueOnce(new ApiError(503, "参考价数据源未配置"));
   const pending = deferred<PriceResult>(); vi.mocked(getPriceReference).mockReturnValueOnce(pending.promise);

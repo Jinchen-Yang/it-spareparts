@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -9,6 +10,21 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.services import price_reference
 from app.services.price_reference import HttpPriceReferenceProvider, PriceReferenceUnavailable
+
+SALES_AVERAGE_FIXTURE = Path(__file__).parent / "fixtures" / "price_reference_sales_average.json"
+
+
+def sales_average_payload() -> dict:
+    """跨库契约示例：与 it-spareparts 测试夹具逐字相同。"""
+    return json.loads(SALES_AVERAGE_FIXTURE.read_text(encoding="utf-8"))
+
+
+def mutate_price(payload: dict, index: int = 0, **changes) -> None:
+    payload["prices"][index].update(changes)
+
+
+def mutate_calculation(payload: dict, **changes) -> None:
+    payload["calculation"].update(changes)
 
 
 def test_price_ref_filters_whole_purchase_records_for_staff_and_preserves_sales(
@@ -314,3 +330,204 @@ def test_reference_url_empty_is_explicitly_unconfigured_and_https_path_is_kept()
         )
         == "https://reference.invalid/api/history"
     )
+
+
+def test_complete_sales_average_example_is_parsed_and_forwarded(login_client, test_app):
+    payload = sales_average_payload()
+    assert payload["calculation"]["window_days"] == 30
+    assert payload["calculation"]["half_life_days"] == "7"
+    assert payload["calculation"]["oldest_sale_date"] == "2026-10-12"
+
+    def handler(request):
+        assert request.method == "GET"
+        assert request.url.params["pn"] == "DEMO-PN"
+        assert request.headers["Authorization"] == "Bearer test-token"
+        return response(data=payload)
+
+    provider = HttpPriceReferenceProvider(
+        "https://reference.invalid/api/integrations/resale/parts/price-reference",
+        "test-token",
+        transport=httpx.MockTransport(handler),
+    )
+    result = provider.get_prices("DEMO-PN")
+    # 跨库契约同构：字段名、类型、嵌套与示例逐项一致。
+    assert result.model_dump(mode="json") == payload
+    assert [price.tax_basis for price in result.prices] == ["inc_tax", "ex_tax"]
+    assert result.calculation.method == "time_decay_qty_weighted"
+    assert result.calculation.decay == "exponential_half_life"
+    assert result.calculation.window_days == 30
+    assert str(result.calculation.half_life_days) == "7"
+    assert result.prices[0].oldest_sale_date.isoformat() == "2026-10-12"
+
+    admin = login_client("admin")
+    created = admin.post("/api/pn", json={"pn_display": "DEMO-PN"})
+    assert created.status_code == 201, created.text
+
+    class Provider:
+        def get_prices(self, pn):
+            assert pn == "DEMO-PN"
+            return result
+
+    test_app.state.price_provider = Provider()
+    forwarded = login_client("staff").get(f"/api/pn/{created.json()['id']}/price-ref")
+    assert forwarded.status_code == 200, forwarded.text
+    assert forwarded.json() == {**payload, "purchase_restricted": True}
+    assert forwarded.headers["Cache-Control"] == "no-store, private"
+
+
+def test_purchase_rows_with_sales_average_fields_are_still_filtered(login_client, test_app):
+    payload = sales_average_payload()
+    payload["prices"].insert(
+        0,
+        {
+            "kind": "purchase",
+            "amount": "98765.4321",
+            "currency": "USD",
+            "occurred_at": "2025-01-02T03:04:05Z",
+            "source": "采购私有来源",
+            "tax_basis": "inc_tax",
+            "sample_count": 1,
+            "order_count": 1,
+            "window": {"start": "2025-01-01", "end": "2025-01-31"},
+            "latest_sale_date": "2025-01-02",
+            "oldest_sale_date": "2025-01-02",
+            "nominal_sample_count": 0,
+        },
+    )
+    upstream = price_reference.PriceReferenceResult.model_validate(payload)
+    assert upstream.model_dump(mode="json") == payload
+
+    class Provider:
+        def get_prices(self, pn):
+            assert pn == "DEMO-PN"
+            return upstream
+
+    admin = login_client("admin")
+    created = admin.post("/api/pn", json={"pn_display": "DEMO-PN"})
+    assert created.status_code == 201, created.text
+    test_app.state.price_provider = Provider()
+    staff = login_client("staff").get(f"/api/pn/{created.json()['id']}/price-ref")
+    assert staff.status_code == 200, staff.text
+    assert staff.json() == {
+        **sales_average_payload(),
+        "purchase_restricted": True,
+    }
+    for secret in ("98765.4321", "USD", "2025-01-02", "采购私有来源"):
+        assert secret not in staff.text
+    admin_view = admin.get(f"/api/pn/{created.json()['id']}/price-ref")
+    assert admin_view.status_code == 200, admin_view.text
+    assert admin_view.json() == {**payload, "purchase_restricted": False}
+
+
+def test_legacy_response_without_sales_average_fields_is_still_accepted():
+    payload = {
+        "pn": "OLD-PN",
+        "reference_only": True,
+        "prices": [
+            {
+                "kind": "sale",
+                "amount": "12.30",
+                "currency": "CNY",
+                "occurred_at": "2026-01-01T00:00:00+08:00",
+                "source": "旧逐笔来源",
+            }
+        ],
+    }
+    result = price_reference.PriceReferenceResult.model_validate(payload)
+    assert result.calculation is None
+    assert result.prices[0].tax_basis is None
+    assert result.prices[0].sample_count is None
+    assert result.model_dump(mode="json", exclude_none=True) == payload
+
+
+def test_empty_sales_average_keeps_calculation(login_client, test_app):
+    payload = sales_average_payload()
+    payload["prices"] = []
+    mutate_calculation(
+        payload,
+        sample_count=0,
+        order_count=0,
+        latest_sale_date=None,
+        oldest_sale_date=None,
+    )
+    result = price_reference.PriceReferenceResult.model_validate(payload)
+    assert result.model_dump(mode="json") == payload
+
+    admin = login_client("admin")
+    created = admin.post("/api/pn", json={"pn_display": "DEMO-PN"})
+    assert created.status_code == 201, created.text
+
+    class Provider:
+        def get_prices(self, pn):
+            return result
+
+    test_app.state.price_provider = Provider()
+    forwarded = admin.get(f"/api/pn/{created.json()['id']}/price-ref")
+    assert forwarded.status_code == 200, forwarded.text
+
+
+def test_line_weighted_method_is_accepted():
+    payload = sales_average_payload()
+    mutate_calculation(payload, method="time_decay_line_weighted")
+    result = price_reference.PriceReferenceResult.model_validate(payload)
+    assert result.calculation.method == "time_decay_line_weighted"
+
+
+def test_six_percent_fallback_tax_rate_is_accepted():
+    payload = sales_average_payload()
+    mutate_calculation(payload, fallback_tax_rate="0.06")
+    result = price_reference.PriceReferenceResult.model_validate(payload)
+    assert str(result.calculation.fallback_tax_rate) == "0.06"
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda payload: mutate_price(payload, sample_count=-1),
+        lambda payload: mutate_price(payload, sample_count=2.0),
+        lambda payload: mutate_price(payload, sample_count="2"),
+        lambda payload: mutate_price(payload, sample_count=True),
+        lambda payload: mutate_price(payload, order_count=3),
+        lambda payload: mutate_price(payload, nominal_sample_count=3),
+        lambda payload: mutate_price(payload, tax_basis="unknown"),
+        lambda payload: mutate_price(payload, window={"start": "2026-10-19", "end": "2026-09-20"}),
+        lambda payload: mutate_price(
+            payload,
+            window={"start": "2026-09-20", "end": "2026-10-19", "unexpected": 1},
+        ),
+        lambda payload: mutate_price(payload, latest_sale_date="2026-09-19"),
+        lambda payload: mutate_price(payload, latest_sale_date="2026-10-20"),
+        lambda payload: mutate_price(payload, latest_sale_date="2026-13-01"),
+        lambda payload: mutate_price(payload, oldest_sale_date="2026-10-20"),
+        lambda payload: mutate_price(payload, unexpected="拒绝新增字段"),
+        lambda payload: payload["prices"][1].__setitem__("tax_basis", "inc_tax"),
+        lambda payload: payload["prices"][0].pop("tax_basis"),
+        lambda payload: payload["prices"][0].pop("oldest_sale_date"),
+        lambda payload: payload["prices"].pop(),
+        lambda payload: payload.__setitem__("prices", []),
+        lambda payload: mutate_calculation(payload, method="qty_weighted"),
+        lambda payload: mutate_calculation(payload, decay="linear"),
+        lambda payload: mutate_calculation(payload, window_days=0),
+        lambda payload: mutate_calculation(payload, window_days=30.0),
+        lambda payload: mutate_calculation(payload, window_days=367),
+        lambda payload: mutate_calculation(payload, half_life_days=0),
+        lambda payload: mutate_calculation(payload, half_life_days="-1"),
+        lambda payload: mutate_calculation(payload, half_life_days="3651"),
+        lambda payload: mutate_calculation(payload, fallback_tax_rate=1),
+        lambda payload: mutate_calculation(payload, fallback_tax_rate="-0.1"),
+        lambda payload: mutate_calculation(payload, order_statuses=[]),
+        lambda payload: mutate_calculation(payload, sample_count=1),
+        lambda payload: mutate_calculation(payload, order_count=3),
+        lambda payload: mutate_calculation(payload, latest_sale_date=None),
+        lambda payload: mutate_calculation(payload, oldest_sale_date=None),
+        lambda payload: mutate_calculation(payload, oldest_sale_date="2026-10-20"),
+        lambda payload: mutate_calculation(payload, unexpected="拒绝新增字段"),
+        lambda payload: payload["calculation"].pop("window_days"),
+        lambda payload: payload["calculation"].pop("decay"),
+    ],
+)
+def test_sales_average_schema_rejects_invalid_or_inconsistent_metadata(mutate):
+    payload = sales_average_payload()
+    mutate(payload)
+    with pytest.raises(ValidationError):
+        price_reference.PriceReferenceResult.model_validate(payload)

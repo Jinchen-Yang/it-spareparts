@@ -7,8 +7,29 @@ export interface ImportSummary { pn: string; grade: Grade; quantity: number; des
 export interface SkippedImportRow { row_number: number; reason_code: "missing_pn" | "missing_grade" | "missing_pn_and_grade" }
 export interface ImportBatch { id: string; file_name: string; file_sha256: string; adapter_version: string; rows: number; total_rows: number; skipped_count: number; summary: ImportSummary[]; original_summary?: ImportSummary[] | null; receipt_backfilled_at?: string | null; status: "previewed" | "applied" | "reverted"; created_at: string; applied_at: string | null; reverted_at: string | null }
 export interface StockLedgerItem { id: string; sku_id: string; kind: "in" | "adjust" | "revert" | "opening" | "merge" | "reassign_out" | "reassign_in"; qty: number; balance_after: number; reason: string; batch_id: string | null; operator_id: string; created_at: string }
-export interface ReferencePrice { kind: "purchase" | "sale"; amount: string; currency: string; occurred_at: string; source: string }
-export interface PriceReference { pn: string; prices: ReferencePrice[]; reference_only: true; purchase_restricted: boolean }
+export interface ReferenceWindow { start: string; end: string }
+export interface ReferencePrice {
+  kind: "purchase" | "sale"; amount: string; currency: string; occurred_at: string; source: string;
+  tax_basis?: "inc_tax" | "ex_tax" | null;
+  sample_count?: number | null; order_count?: number | null;
+  window?: ReferenceWindow | null;
+  latest_sale_date?: string | null; oldest_sale_date?: string | null;
+  nominal_sample_count?: number | null;
+}
+export interface SalesAverageCalculation {
+  method: "time_decay_qty_weighted" | "time_decay_line_weighted";
+  decay: "exponential_half_life";
+  window_days: number; half_life_days: string;
+  date_basis: "order_date"; timezone: "Asia/Shanghai";
+  window: ReferenceWindow; order_statuses: string[];
+  counts_revenue_only: boolean; positive_qty_only: boolean;
+  include_zero_prices: boolean; exclude_confirmed_source_error: boolean;
+  sales_unit_price_basis: "inc_tax";
+  tax_policy: "order_rate_or_13pct"; fallback_tax_rate: string;
+  currency: "CNY"; sample_count: number; order_count: number;
+  latest_sale_date?: string | null; oldest_sale_date?: string | null;
+}
+export interface PriceReference { pn: string; prices: ReferencePrice[]; reference_only: true; purchase_restricted: boolean; calculation?: SalesAverageCalculation | null }
 export type ExportKind = "stock" | "products" | "pending-pn";
 
 export const getImportConfiguration = endpoint(
@@ -48,7 +69,7 @@ export const getStockLedger = endpoint(
   (id: string, page = 1, signal?: AbortSignal) => request<PageResult<StockLedgerItem>>(`/api/sku/${encodeURIComponent(id)}/ledger?page=${page}&page_size=20`, { signal }),
 );
 export const getPriceReference = endpoint(
-  { method: "GET", path: "/api/pn/{id}/price-ref", summary: "只读查询有权查看的历史售价与采购价", pages: ["PN 详情"], response: "PriceReference { pn, prices, reference_only, purchase_restricted }", notes: "所有登录员工可查售价；采购价仅管理员和被管理员授权的员工可查（账号管理里的“查看采购价”授权）。无权时整条过滤 purchase 记录且 purchase_restricted=true，即使上游无采购记录也明确受限；false 时无记录才表示暂无数据。参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。" },
+  { method: "GET", path: "/api/pn/{id}/price-ref", summary: "只读查询有权查看的历史售价、销售均价与采购价", pages: ["PN 详情"], response: "PriceReference { pn, prices, reference_only, purchase_restricted, calculation? }", notes: "所有登录员工可查售价和销售均价；采购价仅管理员和被管理员授权的员工可查（账号管理里的“查看采购价”授权）。无权时整条过滤 purchase 记录且 purchase_restricted=true，即使上游无采购记录也明确受限；false 时无记录才表示暂无数据。销售均价由 it-spareparts 默认按最近 30 个日历日（含今天）、指数时间衰减半衰期 7 天计算，实际窗口与半衰期以 calculation 为准；同时返回含税/不含税两条及样本行数、订单数、统计窗口、最近/最旧销售日与名义样本数。calculation 回显实际窗口、衰减和筛选口径，旧上游未提供时为空。前端从响应字段展示，不写死 30 天或 7 天。参考价不等于定价；未配置、数据源故障或响应无效返回 503，与合法空样本（200、prices=[]、calculation 计数为 0）区分。不向 it-spareparts 写入数据。" },
   (id: string, signal?: AbortSignal) => request<PriceReference>(`/api/pn/${encodeURIComponent(id)}/price-ref`, { signal }),
 );
 export const exportInventory = endpoint(

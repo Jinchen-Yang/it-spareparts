@@ -371,6 +371,7 @@ def price_ref(
         ],
         reference_only=result.reference_only,
         purchase_restricted=purchase_restricted,
+        calculation=result.calculation,
     )
 
 

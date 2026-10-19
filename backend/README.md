@@ -195,9 +195,11 @@ python -m app.services.catalog_import --dry-run --max-pages 1
 python -m app.services.catalog_import --max-pages 10
 ```
 
-参考价仍使用独立的 HTTPS GET `PRICE_REFERENCE_URL`、`PRICE_REFERENCE_TOKEN` 适配器，标记 `reference_only=true`，不写商品定价。按金臣 2026-10-15 18:16Z 裁定 (c)，历史采购价属于成本，仅管理员和明确授权员工可见；当前没有单独授权机制，先仅 `admin` 可见，不加迁移。`GET /api/pn/{id}/price-ref` 继续允许所有登录员工读取售价，对无权用户整条过滤 `kind=purchase`，包括金额、币种、时间和来源。
+参考价仍使用独立的 HTTPS GET `PRICE_REFERENCE_URL`、`PRICE_REFERENCE_TOKEN` 适配器，标记 `reference_only=true`，不写商品定价。地址为主数据库受信域下的 `/api/integrations/resale/parts/price-reference`，配置里不带 `?pn=`，由适配器按完整实收 PN 追加查询参数；沿用 5 秒整请求上限、256 KiB 响应上限、禁止重定向和压缩的既有传输约束。按金臣 2026-10-15 18:16Z 裁定 (c) 与 2026-10-16 授权机制，历史采购价属于成本，仅管理员和明确获授权员工可见；授权载体是 `users.can_view_purchase`（迁移 `0022_purchase_price_grant`），管理员恒可见。`GET /api/pn/{id}/price-ref` 继续允许所有登录员工读取售价，对无权用户整条过滤 `kind=purchase`，包括金额、币种、时间和来源。
 
-上游解析 DTO 继续严格禁止额外字段；商城使用独立响应 DTO，必填 `purchase_restricted`。`true` 表示当前用户无权查看采购价，与上游是否存在采购记录无关；`false` 表示允许查看，空记录才代表暂无数据。该字段不加入上游契约。此门禁为本地候选，未部署；商品主数据同步不意味着参考价全部字段已验收。
+按金臣 2026-10-19 09:33Z 裁定，上游可在逐笔价格之外返回销售均价：统计窗口默认近 30 天（`RESALE_PRICE_REFERENCE_WINDOW_DAYS`，1–366），以 `business_today()`（Asia/Shanghai）为结束日，起始日含在窗口内；按订单日期做指数时间衰减，半衰期默认 7 天（`RESALE_PRICE_REFERENCE_HALF_LIFE_DAYS`，>0 且不超过 3650），每行权重为 `qty × 0.5^(age_days/half_life)`（数量加权）或 `0.5^(age_days/half_life)`（逐行等权）。返回同时包含含税与不含税两个加权均价，以及 `sample_count`、`order_count`、`window`、`latest_sale_date`、`oldest_sale_date`、`nominal_sample_count`；顶层 `calculation` 记录 `method`（`time_decay_qty_weighted`／`time_decay_line_weighted`）、`decay=exponential_half_life`、`window_days`、`half_life_days`、日期口径、订单状态、过滤条件、税口径、币种和汇总计数。`nominal_sample_count` 表示未税价按名义 13% 从含税价推算的样本行数；上游不提供可信值时为 0，不能用它反推实际票面税率。老上游响应没有这些字段时仍按逐笔价格正常解析和展示，不推断税基、样本或口径。商城自身只配置 `PRICE_REFERENCE_URL` 与 `PRICE_REFERENCE_TOKEN`，不读取也不覆盖窗口/半衰期环境变量；实际执行的窗口、衰减方式和筛选条件一律以响应 `calculation` 为准。
+
+上游解析 DTO 继续严格禁止额外字段；新增的逐笔字段与顶层 `calculation` 都是可选的，仅在 `calculation` 出现时校验两税基、样本/订单计数、窗口和日期的一致性，避免把旧响应误判为非法。商城使用独立响应 DTO，必填 `purchase_restricted`。`true` 表示当前用户无权查看采购价，与上游是否存在采购记录无关；`false` 表示允许查看，空记录才代表暂无数据。该字段不加入上游契约。前端从响应字段派生「近 N 天 · 半衰期 M 天 · 时间衰减…」等标签，不硬编码窗口或半衰期；合法空样本仍展示口径并显示「售价：暂无数据」，数据源未配置或故障则返回 503，两者不混淆。本轮为本地候选，未部署，不含迁移；商品主数据同步不意味着参考价全部字段已验收。
 
 AI worker 在单个 agent 进程内使用有界线程池，`AI_WORKER_CONCURRENCY=2` 为默认值，线程配置允许 1–10，数据库领取始终硬限 2 个活动人工请求。没有额外的预取队列：只有空闲槽位才领取一个 PostgreSQL research 任务。只有带人工请求来源的任务可领取；本次选择文字或图片能力后再分别执行搜索、文字分析或图片视觉，任务内的模型请求不并行，因此 **本阶段最多 2 个研究请求并发**。DeepSeek 的可用容量不等于本系统必须发满的并发，本轮同样受 2 个研究请求限制；网页候选发现的并行请求仅访问 FC，不占 GLM 请求数。
 
