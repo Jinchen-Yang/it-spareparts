@@ -1,7 +1,7 @@
 # spareparts-shop：给 AI 协作者（Claude Code / Codex 等）的仓库说明
 
 > 本文件是唯一的说明源；`CLAUDE.md` 通过 `@AGENTS.md` 引用本文件，两边不要各写一套。
-> 最后更新：2026-10-16（D-36 列表默认有库存与资料待办默认人口为本地候选，未部署；生产发布状态仍以各行内说明为准）。
+> 最后更新：2026-10-19（销售均价参考价消费为本地候选，未部署；生产发布状态仍以各行内说明为准）。
 
 ## 这是什么
 
@@ -59,6 +59,7 @@
   - 电脑：**直接把多张照片拖到对应 PN 行或卡片，自动上传并即时显示预览和进度**；4×4 布局仅为例子。混合批量导入仍可按文件名归一后与 PN **整值相等**自动归档；不剥编号或固件后缀，不用目录名猜。直接拖到 PN 已确定归属，不需要再匹配文件名。
 - **检测报告不属于本系统**。
 - **参考价采购价权限（2026-10-15 18:16Z 金臣裁定 c；2026-10-16 补授权机制）**：历史采购价属于成本信息，仅管理员和明确获授权员工可见。授权载体是 `users.can_view_purchase` 布尔列（迁移 `0022_purchase_price_grant`，可逆），管理员在账号管理界面逐人授予/撤销，变更写 `audit_log`（`user.purchase_grant`/`user.purchase_revoke`，与业务修改同事务），对 `role=admin` 的账号拒绝授权（422），提升已授权员工为目标 admin 时同事务清除标志并写一条撤销审计（`reason=promoted_to_admin`，同请求显式传 false 也只写这一条），降级后不无声恢复；admin 账号上越权残留的标志在未显式传该字段的后续更新（含降级）中同样清除（`reason=admin_flag_cleanup`）；权限判断集中在 `app/auth.py:can_view_purchase_prices`，管理员恒可见，不依赖该列。`/api/pn/{id}/price-ref` 在 API 层对无权用户整条过滤 `kind=purchase` 记录，售价仍向所有登录员工开放；会话不缓存权限（require_auth 每请求读库），撤销后下一个请求立即生效。商城响应 DTO 与上游严格 DTO 分离，必填 `purchase_restricted`，`true` 表示当前用户无权查看采购价，不表示采购记录是否存在；前端分别显示“无权查看”“暂无数据”。价格只读参考，**不等于定价**；本轮为本地候选，未部署。
+- **销售均价参考（2026-10-19 金臣 09:33Z 裁定，本地候选未部署）**：商城只读消费主数据库 `GET /api/integrations/resale/parts/price-reference`，适配器按完整实收 PN 追加 `?pn=`，沿用 Bearer、5 秒整请求、256 KiB、禁止重定向和压缩。窗口默认近 30 天（`RESALE_PRICE_REFERENCE_WINDOW_DAYS`，1–366），结束日为 Asia/Shanghai 的 `business_today()`，起始日含在窗口内；按订单日期做指数时间衰减，半衰期默认 7 天（`RESALE_PRICE_REFERENCE_HALF_LIFE_DAYS`，>0、上限 3650），数量加权每行权重 `qty × 0.5^(age_days/half_life)`，逐行等权为 `0.5^(age_days/half_life)`；计划中旧的“12 个月”默认不再适用。方法名为 `time_decay_qty_weighted`／`time_decay_line_weighted`，`decay=exponential_half_life`。响应同时给含税、不含税加权均价及 `sample_count`、`order_count`、`window`、`latest_sale_date`、`oldest_sale_date`、`nominal_sample_count`；顶层 `calculation` 记录窗口天数、半衰期、日期口径/时区、订单状态、过滤条件、税口径和币种。`nominal_sample_count` 是未税价按名义 13% 推算的样本行数，不代表实际票面税率。商城严格 DTO 对新增字段全部可选，仅在 `calculation` 存在时校验双税基、计数、窗口和日期一致性；旧上游按逐笔格式回退，不推断税基或样本。合法空样本仍展示口径并显示“售价：暂无数据”，未配置或故障返回 503。采购价仍按 `users.can_view_purchase` 整条过滤。**无迁移**。
 - **卖出登记、认领、自动上架暂不做**。二期规划：员工认领 → 员工自审 → 通过**闲管家开放平台**自动发布到该员工的闲鱼号（一个 PN 只挂一个号，分批挂）→ 订单同步，成交记在该员工名下。
 - **货款和对账不归本系统管**。
 - **多人想卖同一件时**，系统不裁决，由人工决定。
