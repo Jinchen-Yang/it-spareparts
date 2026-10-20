@@ -196,7 +196,7 @@ function ProductDetailContent({ mobile = false }: { mobile?: boolean }) {
     <section aria-labelledby="product-detail-heading">
       <Link to={mobile ? `/m/pn?grade=${grade}` : "/pn"} className="back-link"><ArrowLeftOutlined aria-hidden="true" /> 商品列表</Link>
       {loading && <div className="loading-panel" role="status"><Spin /><span>正在加载商品…</span></div>}
-      {error && <RequestError message={error} retry={() => void detail.refetch()} />}
+      {error && <RequestError message={error} onRetry={() => void detail.refetch()} />}
       {pn && pn.catalog_active === false && <>
         <h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1>
         <Alert type="info" showIcon message="此编号作为下单 PN 使用" description="对应实物已按实收 PN 归档。请查看关联的实收商品及其库存。" />
@@ -210,7 +210,7 @@ function ProductDetailContent({ mobile = false }: { mobile?: boolean }) {
           </div>
           {pn.catalog_completeness && <Alert type={pn.catalog_completeness.complete ? "success" : "info"} className="form-alert" showIcon message={pn.catalog_completeness.complete ? "商品资料完整" : `资料待完善：${[...pn.catalog_completeness.missing_fields, ...pn.catalog_completeness.conflicts].map((item) => item.label).join("、")}`} description={<Link to="/catalog-tasks">查看共享资料待办与负责人</Link>} />}
           <Button onClick={() => void readAudit()}>查看人工修改记录</Button>
-          {auditError && <Alert type="error" message={auditError} />}
+          {auditError && <RequestError message={auditError} onRetry={() => void readAudit()} />}
           {audit && <Card title="最近人工修改记录" className="form-alert">{audit.length ? <CatalogAuditTable items={audit} /> : "暂无人工修改记录"}</Card>}
           {saved && <Alert type="success" showIcon message="本次人工修改已保存并受保护；资料完整度仍按实际缺项显示。" className="form-alert" closable onClose={() => setSaved(false)} />}
           {mobile && <Radio.Group size="large" aria-label="商品好坏件视图" value={grade} onChange={(event) => { const next = new URLSearchParams(params); next.set("grade", event.target.value); setParams(next); }}><Radio.Button value="good">好件</Radio.Button><Radio.Button value="bad">坏件</Radio.Button></Radio.Group>}

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Card, Empty, Input, Pagination, Select, Space, Spin, Tag, Typography } from "antd";
+import { Button, Card, Empty, Input, Pagination, Select, Space, Spin, Tag, Typography } from "antd";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { prefetchProduct, usePageCache } from "../cache/PageCache";
 import { useAuth } from "../auth/AuthContext";
 import { assignCatalogTask, getCatalogAssignees, listCatalogTasks, type CatalogTask, type CatalogTaskQuery } from "../api/catalogTasks";
+import RequestError from "../components/RequestError";
 
 const reasons: Record<string, string> = { missing: "尚未填写", manual_empty: "人工明确留空，自动补全受保护", invalid_or_missing_unit: "数值或单位待核对", source_conflict: "来源不一致", upstream_review: "上游标记待核对" };
 export default function CatalogTasksPage() {
@@ -43,7 +44,9 @@ export default function CatalogTasksPage() {
       <Select aria-label="待办原因" allowClear placeholder="全部原因" value={query.reason} style={{ width: 150 }} onChange={(reason) => filter({ reason })} options={[{ value: "missing", label: "资料缺项" }, { value: "conflict", label: "来源冲突" }]} />
       <Select aria-label="待办范围" value={scope} style={{ width: 220 }} onChange={(value) => { const next = new URLSearchParams(params); if (value === "all") next.set("scope", "all"); else next.delete("scope"); setParams(next); setQuery((previous) => ({ ...previous, page: 1 })); }} options={[{ value: "default", label: "有库存 / 待核对 / 已指派" }, { value: "all", label: "全部 PN" }]} />
     </Space>
-    {(error || listing.error || staff.error) && <Alert type="error" showIcon message={error || listing.error?.message || staff.error?.message} className="form-alert" />}
+    {error && <RequestError message={error} onRetry={() => { setError(null); void listing.refetch(); }} />}
+    {listing.error && <RequestError message={listing.error.message} onRetry={() => void listing.refetch()} />}
+    {staff.error && <RequestError message={staff.error.message} onRetry={() => void staff.refetch()} />}
     {loading ? <div role="status"><Spin /> 正在读取资料待办…</div> : !tasks.length ? <Empty description={scope === "all" || query.q || query.assignee || query.reason || query.status === "complete" ? "没有符合条件的资料待办" : "没有符合条件的资料待办；零库存 PN 未列入默认范围，可切换「全部 PN」查看"} /> : tasks.map((task) => <Card key={task.pn_id} className="form-alert" title={<Link to={`/pn/${encodeURIComponent(task.pn_id)}`} onMouseEnter={() => prefetchProduct(cache, task.pn_id)} onFocus={() => prefetchProduct(cache, task.pn_id)}>{task.pn_display}</Link>} extra={<Tag color={task.completeness.complete ? "green" : "orange"}>{task.completeness.complete ? "资料完整" : "待完善"}</Tag>}>
       <Typography.Paragraph>{task.summary || "商品简介待填"}</Typography.Paragraph>
       <ul>{[...task.completeness.missing_fields, ...task.completeness.conflicts].map((issue) => <li key={`${issue.reason}:${issue.field}`}><strong>{issue.label}</strong> · {reasons[issue.reason] || issue.reason}{issue.source ? ` · 来源：${issue.source}` : ""}</li>)}</ul>

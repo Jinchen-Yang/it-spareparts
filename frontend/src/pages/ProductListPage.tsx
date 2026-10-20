@@ -183,7 +183,7 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
       </div>}
       <div className="pn-upload-guidance"><span>JPEG、PNG、WebP · 单张不超过 20 MB · 每次最多 10 张，可分次追加</span>{!mobile && <Link to="/upload">混合文件按名称归类</Link>}</div>
       {thumbnailWaiting && <Alert className="form-alert" type="info" showIcon message="图片已经归档，部分缩略图仍在处理中。" action={<Button size="small" onClick={() => setThumbnailAttempt((value) => value + 1)}>刷新缩略图状态</Button>} />}
-      {error && <RequestError message={error} retry={() => void listing.refetch()} />}
+      {error && <RequestError message={error} onRetry={() => void listing.refetch()} />}
       <div aria-busy={loading} className="product-results">
         {(mobile || (!loading && data)) && <div className="list-summary"><Typography.Text type="secondary" className="list-summary-count">{!loading && data ? stock === "all" ? <>共 {data.total} 个 PN · 含零库存</> : <>共 {data.total} 个有库存 PN</> : null}</Typography.Text>{!loading && data && <BackgroundRefreshIndicator active={listing.isFetching} />}{mobile && <Radio.Group size="small" aria-label="商品好坏件视图" value={grade} onChange={(event) => { const next = new URLSearchParams(params); next.set("grade", event.target.value); setParams(next); }}><Radio.Button value="good">好件</Radio.Button><Radio.Button value="bad">坏件</Radio.Button></Radio.Group>}</div>}
         {loading && <div className="loading-panel" role="status"><Spin /><span>正在加载商品…</span></div>}
