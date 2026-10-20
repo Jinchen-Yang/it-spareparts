@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ConfigProvider } from "antd";
+import { tokens } from "../tokens";
 import MobileCopyText, { type MobileCopyTextProps } from "../components/MobileCopyText";
 
 function view(props: MobileCopyTextProps) {
@@ -85,6 +86,8 @@ describe("手机标题和描述复制", () => {
     fireEvent.click(screen.getByRole("button", { name: "复制描述" }));
     const original = await screen.findByRole("textbox", { name: "描述原文" }) as HTMLTextAreaElement;
     expect(original.readOnly).toBe(true);
+    const border = document.createElement("span"); border.style.borderColor = tokens.color.border;
+    expect(original.style.borderColor).toBe(border.style.borderColor);
     expect(original.value).toBe(description);
     expect(document.activeElement).toBe(original);
     expect(original.selectionStart).toBe(0);

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Alert, Button, Space, Typography } from "antd";
 import { CopyOutlined } from "@ant-design/icons";
+import { tokens } from "../tokens";
 
 export interface MobileCopyTextProps {
   title: string | null | undefined;
@@ -85,7 +86,7 @@ export default function MobileCopyText({ title, description }: MobileCopyTextPro
       <label htmlFor={originalId}>{fieldLabel}原文</label>
       <textarea id={originalId} ref={original} readOnly value={originalText ?? ""} spellCheck={false}
         rows={current.field === "title" ? 2 : 6}
-        style={{ display: "block", width: "100%", boxSizing: "border-box", padding: 12, border: "1px solid #d9d9d9", borderRadius: 8, font: "inherit", fontSize: 16, resize: "vertical" }} />
+        style={{ display: "block", width: "100%", boxSizing: "border-box", padding: 12, border: `1px solid ${tokens.color.border}`, borderRadius: 8, font: "inherit", fontSize: 16, resize: "vertical" }} />
       <Button size="large" block style={{ minHeight: 44 }} onClick={selectOriginal}>全选原文</Button>
     </Space>}
   </Space>;

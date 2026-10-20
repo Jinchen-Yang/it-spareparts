@@ -1,6 +1,6 @@
 .app-layout > .app-header {
-  min-height: 64px;
-  height: 64px;
+  min-height: var(--c-layout-header-height);
+  height: var(--c-layout-header-height);
   padding: 0 24px;
   gap: 20px;
   flex-wrap: nowrap;
@@ -38,7 +38,7 @@
 
 @media (max-width: 700px) {
   .app-layout { --mobile-tabbar-space: calc(56px + env(safe-area-inset-bottom, 0px)); }
-  .app-layout > .app-header { min-height: 56px; height: 56px; padding: 0 16px; gap: 16px; }
+  .app-layout > .app-header { min-height: var(--c-layout-mobile-header-height); height: var(--c-layout-mobile-header-height); padding: 0 16px; gap: 16px; }
   .app-layout > .app-header .brand-link { gap: 8px; }
   .app-layout.has-mobile-navigation > .ant-layout-content { padding-bottom: var(--mobile-tabbar-space); }
   .mobile-tabbar { position: fixed; z-index: 850; inset: auto 0 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: var(--mobile-tabbar-space); padding-bottom: env(safe-area-inset-bottom, 0px); border-top: 1px solid var(--c-border-soft); background: var(--c-surface); }
