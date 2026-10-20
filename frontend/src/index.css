@@ -137,6 +137,9 @@ a { text-decoration: none; }
 .loading-panel { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 200px; color: var(--c-text2); }
 .auth-loading { min-height: 60vh; }
 .form-alert { margin-bottom: 16px; }
+.stack { display: flex; flex-direction: column; gap: var(--c-space-lg); min-width: 0; }
+.stack > .page-header, .stack > .ant-typography { margin-block: 0; }
+.stack > .ant-btn { align-self: flex-start; }
 .filter-card { margin: 20px 0; }
 .product-filters { display: grid; grid-template-columns: minmax(180px, 1.5fr) minmax(110px, 1fr) minmax(130px, 1fr) auto auto auto; gap: 14px; align-items: end; }
 .product-filters .ant-form-item { margin-bottom: 0; }

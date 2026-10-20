@@ -83,27 +83,27 @@ export default function ImportPage({ admin = false }: { admin?: boolean }) {
     catch (reason) { if (!controller.signal.aborted && mounted.current) setNotice(message(reason)); }
     finally { if (!controller.signal.aborted && mounted.current) setExporting(null); if (exportRequest.current === controller) exportRequest.current = null; }
   }
-  return <section aria-labelledby="inventory-heading">
+  return <section className="stack" aria-labelledby="inventory-heading">
     <div className="page-header"><div><h1 id="inventory-heading">库存导入与导出</h1><p className="sub">按实收 PN 汇总数量，下单 PN 保留作辅助查找，一行实物明细入库一件。</p></div><Space>{admin && <Link to="/import-archives">原始工作簿档案</Link>}<Button onClick={() => setAttempt((value) => value + 1)} disabled={busy}>刷新</Button></Space></div>
-    {notice && <Alert className="form-alert" message={notice} type="info" showIcon closable onClose={() => setNotice(null)} />}
-    <Card title="Excel 导入" className="form-alert">
-      {configError && <Alert className="form-alert" message={configError} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
-      {config && <Alert className="form-alert" message={config.configured ? "已支持项目回收台账（.xlsx），可先上传预览。" : "等待 Excel 样例"} description={config.message} type={config.configured ? "success" : "info"} showIcon />}
+    {notice && <Alert message={notice} type="info" showIcon closable onClose={() => setNotice(null)} />}
+    <Card title="Excel 导入"><div className="stack">
+      {configError && <Alert message={configError} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
+      {config && <Alert message={config.configured ? "已支持项目回收台账（.xlsx），可先上传预览。" : "等待 Excel 样例"} description={config.message} type={config.configured ? "success" : "info"} showIcon />}
       <Typography.Paragraph>读取「备件明细」工作表，每条实物明细计 1 件，按 PN 归集（实收 PN 优先，空缺时暂用下单 PN），并按「好/坏」列拆分。SN 空白不影响计数；「台账」工作表的汇总数量不参与计数。</Typography.Paragraph>
       <Typography.Paragraph>缺少 PN 或好坏件的行自动跳过，正常行继续生成预览；可查看跳过行号和原因。文件格式或其余明细内容不合法时，会指出问题并停止本次预览；可读取工作簿的原始资料和错误仍保留在管理员档案中。</Typography.Paragraph>
       <Typography.Paragraph>预览列出每个 PN 的好件、坏件增加数量，确认后才入库。相同文件不能重复导入；已入库的批次可填写原因整批撤销。</Typography.Paragraph>
       <input ref={input} type="file" accept=".xlsx" aria-label="选择库存 Excel 文件" style={{ display: "none" }} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void preview(file); }} />
       <Button type="primary" disabled={!config?.configured || busy} loading={busy && !selectedId} onClick={() => input.current?.click()}>选择 Excel 并预览</Button>
-    </Card>
-    <Card title="数据导出" className="form-alert"><Space wrap>{([["stock", "库存数量"], ["products", "商品资料"], ["pending-pn", "待填与待修改 PN"]] as [ExportKind, string][]).map(([kind, label]) => <Button key={kind} disabled={exporting !== null} loading={exporting === kind} onClick={() => void download(kind)}>导出{label}</Button>)}</Space><Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>商品资料包含临时有效的主图链接；过期后请重新导出。</Typography.Paragraph></Card>
-    <Card title="导入批次（北京时间）">
-      {error && <Alert className="form-alert" message={error} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
+    </div></Card>
+    <Card title="数据导出"><div className="stack"><Space wrap>{([["stock", "库存数量"], ["products", "商品资料"], ["pending-pn", "待填与待修改 PN"]] as [ExportKind, string][]).map(([kind, label]) => <Button key={kind} disabled={exporting !== null} loading={exporting === kind} onClick={() => void download(kind)}>导出{label}</Button>)}</Space><Typography.Paragraph type="secondary">商品资料包含临时有效的主图链接；过期后请重新导出。</Typography.Paragraph></div></Card>
+    <Card title="导入批次（北京时间）"><div className="stack">
+      {error && <Alert message={error} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
       <Table<ImportBatch> rowKey="id" loading={loading} dataSource={batches?.items || []} scroll={{ x: 700 }} pagination={{ current: page, pageSize: 20, total: batches?.total || 0, onChange: setPage, showSizeChanger: false }} locale={{ emptyText: "暂无导入批次" }} columns={[
         { title: "文件", dataIndex: "file_name" }, { title: "明细数量", render: (_, batch) => counts(batch) },
         { title: "状态", dataIndex: "status", render: (status: ImportBatch["status"], batch) => <Tag color={status === "applied" ? "green" : status === "reverted" ? "default" : "orange"}>{batchStatus(batch)}</Tag> },
         { title: "创建时间", dataIndex: "created_at", render: date }, { title: "操作", render: (_, batch) => <Button disabled={busy} onClick={() => setSelectedId(batch.id)}>查看批次</Button> },
       ]} />
-    </Card>
+    </div></Card>
     <Modal title="导入批次" open={selectedId !== null} width={1000} loading={detailLoading} footer={null} closable={!busy} maskClosable={!busy} keyboard={!busy} onCancel={() => { if (busy) return; setSelectedId(null); setSelected(null); setReverting(false); }} destroyOnHidden>
       {detailError && <Alert className="form-alert" message={detailError} type="error" showIcon action={!selected && <Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
       {selected && <><Typography.Paragraph><strong>{selected.file_name}</strong> · {batchStatus(selected)}</Typography.Paragraph>
