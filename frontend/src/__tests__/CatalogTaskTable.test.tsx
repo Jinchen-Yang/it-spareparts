@@ -51,3 +51,26 @@ it("空待办保留范围提示并隐藏分页", async () => {
   expect(view.container.querySelector(".ant-pagination")).toBeNull();
   expect(screen.queryByRole("table")).toBeNull();
 }, 15_000);
+function stubWidth(width: number) {
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(target: Element) { this.callback([{ target, contentRect: { width } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver); }
+    unobserve() {}
+    disconnect() {}
+  });
+}
+it("320 宽（容器 288px）把负责人并入 PN 列，PN 列不被挤成一字一行", async () => {
+  stubWidth(288);
+  mount([{ ...task, pn_display: "875940-001", assignee: { id: "staff", display_name: "合成员工" } }]);
+  const table = (await screen.findByText("875940-001")).closest("table")!;
+  expect(within(table).queryByRole("columnheader", { name: "负责人" })).toBeNull();
+  const pnCell = screen.getByText("875940-001").closest("td")!;
+  expect(within(pnCell).getByText("合成员工")).toBeTruthy();
+}, 15_000);
+it("390 宽（容器 358px）保留独立负责人列", async () => {
+  stubWidth(358);
+  mount([{ ...task, assignee: null }]);
+  const table = (await screen.findByText("Z-SYNTH")).closest("table")!;
+  expect(within(table).getByRole("columnheader", { name: "负责人" })).toBeTruthy();
+  expect(within(screen.getByText("Z-SYNTH").closest("td")!).queryByText("未认领")).toBeNull();
+}, 15_000);
