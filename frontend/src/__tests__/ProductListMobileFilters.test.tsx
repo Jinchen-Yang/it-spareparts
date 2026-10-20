@@ -16,8 +16,14 @@ function view(path = "/m/pn", mobile = true) {
 beforeEach(() => {
   focusManager.setFocused(true);
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() })));
-  const computed = window.getComputedStyle.bind(window);
-  vi.spyOn(window, "getComputedStyle").mockImplementation((element) => computed(element));
+  // jsdom 的 getComputedStyle 要遍历 AntD cssinjs 注入的全部样式表，抽屉打开后每次 getByRole 的可见性判断都很慢（单用例 24–36s）。
+  // 改为只读内联样式，并把 AntD 以 *-hidden 类隐藏的节点（如关闭后的抽屉 ant-drawer-content-wrapper-hidden）视为 display:none；
+  // 可见性判断仍然生效，本文件不断言任何样式表计算值。
+  // 注意：此桩只看得到元素内联样式和 *-hidden 类；样式表规则（CSS 类、媒体查询）造成的隐藏它看不到。新增依赖样式表可见性的断言时，须去掉此桩或改用真实 getComputedStyle。
+  const hiddenStyle = document.createElement("div").style;
+  hiddenStyle.display = "none";
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element) =>
+    Array.from(element.classList).some((name) => name.endsWith("-hidden")) ? hiddenStyle : (element as HTMLElement).style);
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     if (String(input).startsWith("/api/pn/suggest")) return json({ items: [] });
     if (String(input).startsWith("/api/pn?")) return json(result);
