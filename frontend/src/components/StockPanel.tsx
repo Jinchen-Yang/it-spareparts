@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { usePageCache } from "../cache/PageCache";
+import { getCatalogAssignees } from "../api/catalogTasks";
 import { Alert, Button, Form, Input, InputNumber, Modal, Space, Table, Typography } from "antd";
 import { ApiError, adjustStock, getStockLedger, type PageResult, type Sku, type StockLedgerItem } from "../api";
 
@@ -8,6 +11,9 @@ const date = (value: string) => new Date(value).toLocaleString("zh-CN", { timeZo
 export default function StockPanel({ sku, onChanged, onReload }: { sku: Sku; onChanged: (sku: Sku) => void; onReload: (signal?: AbortSignal) => Promise<void> }) {
   const [editing, setEditing] = useState(false);
   const [ledgerOpen, setLedgerOpen] = useState(false);
+  const cache = usePageCache();
+  const staff = useQuery({ queryKey: ["catalog-assignees"], queryFn: ({ signal }) => getCatalogAssignees(signal), enabled: ledgerOpen, staleTime: 60_000 }, cache);
+  const operatorNames = useMemo(() => new Map(staff.data?.items.map((person) => [person.id, person.display_name])), [staff.data]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
@@ -86,7 +92,7 @@ export default function StockPanel({ sku, onChanged, onReload }: { sku: Sku; onC
         { title: "变动", dataIndex: "qty", render: (qty: number) => qty > 0 ? `+${qty}` : qty },
         { title: "结余", dataIndex: "balance_after" },
         { title: "原因", dataIndex: "reason" },
-        { title: "操作人编号", dataIndex: "operator_id", render: (value: string) => <Typography.Text copyable>{value}</Typography.Text> },
+        { title: "操作人", dataIndex: "operator_id", render: (value: string) => operatorNames.get(value) || `姓名未知（编号：${value}）` },
       ]} />
     </Modal>
   </>;
