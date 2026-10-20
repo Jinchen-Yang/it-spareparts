@@ -54,9 +54,10 @@ export const tokens = {
   fontSize: { xs: 12, sm: 13, md: 14, lg: 16, xl: 20, xxl: 24 },
   radius: { sm: 4, md: 6, lg: 8 },
   shadow,
-  breakpoint: { xs: 480, sm: 576, md: 768, lg: 992, xl: 1200, xxl: 1600 },
+  breakpoint: { xs: 480, sm: 576, md: 768, lg: 992, xl: 1200, xxl: 1600, mobile: 700 },
   layout: { headerHeight: 64, contentPadding: 22, mobileContentPadding: 16 },
 } as const;
+export const mobileMediaQuery = `(max-width: ${tokens.breakpoint.mobile}px)`;
 
 /** 保留商城 text2/text3 命名，其余驼峰转短横线；尺寸以 px 映射。 */
 function cssVariables(value: object, prefix: string, unit = ""): Record<string, string> {

@@ -30,21 +30,20 @@
 .mobile-navigation-drawer .ant-drawer-content-wrapper { max-height: calc(100dvh - 56px); }
 .mobile-navigation-drawer .ant-drawer-body { padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
 
-@media (min-width: 701px) and (max-width: 1050px) {
+@media (--shop-desktop) and (max-width: 1050px) {
   .app-layout > .app-header { gap: 12px; padding: 0 20px; }
   .app-header .brand-link { gap: 8px; }
   .app-header .account-name { max-width: 100px; }
 }
 
-@media (max-width: 700px) {
+@media (--shop-mobile) {
   .app-layout { --mobile-tabbar-space: calc(56px + env(safe-area-inset-bottom, 0px)); }
   .app-layout > .app-header { min-height: var(--c-layout-mobile-header-height); height: var(--c-layout-mobile-header-height); padding: 0 16px; gap: 16px; }
   .app-layout > .app-header .brand-link { gap: 8px; }
-  .app-layout.has-mobile-navigation > .ant-layout-content { padding-bottom: var(--mobile-tabbar-space); }
+  .app-layout.has-mobile-navigation { --bottom-navigation-space: var(--mobile-tabbar-space); }
   .mobile-tabbar { position: fixed; z-index: 850; inset: auto 0 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: var(--mobile-tabbar-space); padding-bottom: env(safe-area-inset-bottom, 0px); border-top: 1px solid var(--c-border-soft); background: var(--c-surface); }
   .mobile-tabbar > a, .mobile-tabbar > button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; min-height: 44px; padding: 4px 2px; border: 0; background: transparent; color: var(--c-text2); font: inherit; font-size: 12px; line-height: 1.25; white-space: nowrap; cursor: pointer; }
   .mobile-tabbar .anticon { font-size: 20px; }
   .mobile-tabbar > a.active, .mobile-tabbar > button.is-active { color: var(--c-text); background: var(--c-accent-soft); font-weight: 600; }
   .mobile-tabbar > a:focus-visible, .mobile-tabbar > button:focus-visible, .mobile-more-navigation > a:focus-visible { outline: 2px solid var(--c-accent); outline-offset: -3px; }
-  .has-mobile-navigation .global-upload-panel { bottom: calc(12px + var(--mobile-tabbar-space)); }
 }

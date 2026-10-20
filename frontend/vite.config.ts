@@ -1,8 +1,10 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { shopBreakpoints } from "./scripts/shopBreakpoints";
 
 export default defineConfig({
   plugins: [react()],
+  css: { postcss: { plugins: [shopBreakpoints()] } },
   base: process.env.VITE_BASE || "/",
   server: {
     host: "127.0.0.1",
