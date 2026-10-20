@@ -16,4 +16,3 @@ export function uploadStageLabel(item: PnUploadItem) {
     case "cancelled": return "已取消";
   }
 }
-
