@@ -1,3 +1,4 @@
+import { uploadStageLabel } from "../uploads/uploadStageLabel";
 import { Link } from "react-router-dom";
 import { useLayoutEffect, useRef, useState } from "react";
 import { UploadPreview } from "./PnDropUpload";
@@ -7,7 +8,7 @@ import { canCancelUpload, canPauseUpload, isUnfinished, isUploading, type PnUplo
 
 export const formatBytes = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${Math.round(bytes)} B`;
 export const formatEta = (seconds: number | null) => seconds === null ? "计算中" : seconds < 60 ? `${Math.ceil(seconds)} 秒` : `${Math.ceil(seconds / 60)} 分钟`;
-const labels = { queued: "等待上传", preparing: "处理照片", signing: "准备续传", uploading: "上传中", registering: "确认归档", receiving: "服务器接收中，尚未确认保存", waiting_cloud: "等待云服务恢复", paused: "已暂停", done: "已完成", duplicate: "已有同图", failed: "上传失败", cancelled: "已取消" };
+
 
 export function uploadTotals(items: PnUploadItem[]) {
   const effective = items.filter((item) => item.stage !== "cancelled");
@@ -59,7 +60,7 @@ export default function FloatingUploadPanel({ queue, items, storageNotice, resto
       <ul className="global-upload-files" aria-label="全局上传任务">{visible.map((item) => <li key={item.id}>
         <UploadPreview item={item} loaded={() => queue.previewLoaded(item.id)} />
         <div className="global-upload-file"><strong className="pn-text">{(item.pn?.pn_display || "待归类")}</strong><span className="global-upload-name" title={item.name}>{item.name}</span>
-          <span role="status">{item.intake && item.stage === "done" ? item.inbox?.status === "assigned" ? "已归档" : "共享已保存" : item.intake && item.stage === "registering" ? "文件已传完，提交收件箱" : labels[item.stage]}{item.stage === "uploading" ? ` · 文件传输 ${item.progress}%` : ""}</span>
+          <span role="status">{uploadStageLabel(item)}</span>
           {item.stage === "uploading" && <><progress max={100} value={item.progress} aria-label={`${item.name} 上传进度`} /><small>{formatBytes(item.speed || 0)}/秒 · 剩余 {formatEta(item.eta ?? null)}</small></>}
           {(item.error || item.stage === "paused") && <span role={["waiting_cloud", "paused"].includes(item.stage) ? "status" : "alert"} className={["waiting_cloud", "paused"].includes(item.stage) ? "pn-upload-notice" : "pn-upload-error"}>{item.stage === "paused" ? "手动暂停，点击继续恢复。" : item.error}</span>}
           {item.inboxId && <Link to={`/inbox?item=${encodeURIComponent(item.inboxId)}`}>查看共享任务</Link>}
