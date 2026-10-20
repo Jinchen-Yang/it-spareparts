@@ -1,0 +1,50 @@
+.app-layout > .app-header {
+  min-height: 64px;
+  height: 64px;
+  padding: 0 24px;
+  gap: 20px;
+  flex-wrap: nowrap;
+}
+
+.app-header .app-nav {
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.app-header .app-nav a { padding: 8px 10px; }
+.app-header .navigation-more { height: 38px; color: var(--c-text2); }
+.app-header .navigation-more.is-active { background: var(--c-accent-soft); color: var(--c-text); font-weight: 600; }
+.app-header .account-actions { margin-left: auto; flex-wrap: nowrap; flex-shrink: 0; }
+.app-header .account-name { max-width: 140px; }
+
+.mobile-page-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text2); }
+.mobile-more-navigation { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.mobile-more-navigation a { display: flex; align-items: center; min-height: 44px; padding: 10px 12px; color: var(--c-text); border-radius: 6px; background: var(--c-inset); }
+.mobile-more-navigation a.active { font-weight: 600; background: var(--c-accent-soft); }
+.mobile-account-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 20px; }
+.mobile-account-actions > .ant-typography { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-account-actions > .ant-btn { flex-shrink: 0; min-height: 44px; }
+.mobile-navigation-drawer .ant-drawer-content-wrapper { max-height: calc(100dvh - 56px); }
+.mobile-navigation-drawer .ant-drawer-body { padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+
+@media (min-width: 701px) and (max-width: 1050px) {
+  .app-layout > .app-header { gap: 12px; padding: 0 20px; }
+  .app-header .brand-link { gap: 8px; }
+  .app-header .account-name { max-width: 100px; }
+}
+
+@media (max-width: 700px) {
+  .app-layout { --mobile-tabbar-space: calc(56px + env(safe-area-inset-bottom, 0px)); }
+  .app-layout > .app-header { min-height: 56px; height: 56px; padding: 0 16px; gap: 16px; }
+  .app-layout > .app-header .brand-link { gap: 8px; }
+  .app-layout.has-mobile-navigation > .ant-layout-content { padding-bottom: var(--mobile-tabbar-space); }
+  .mobile-tabbar { position: fixed; z-index: 850; inset: auto 0 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: var(--mobile-tabbar-space); padding-bottom: env(safe-area-inset-bottom, 0px); border-top: 1px solid var(--c-border-soft); background: var(--c-surface); }
+  .mobile-tabbar > a, .mobile-tabbar > button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; min-height: 44px; padding: 4px 2px; border: 0; background: transparent; color: var(--c-text2); font: inherit; font-size: 12px; line-height: 1.25; white-space: nowrap; cursor: pointer; }
+  .mobile-tabbar .anticon { font-size: 20px; }
+  .mobile-tabbar > a.active, .mobile-tabbar > button.is-active { color: var(--c-text); background: var(--c-accent-soft); font-weight: 600; }
+  .mobile-tabbar > a:focus-visible, .mobile-tabbar > button:focus-visible, .mobile-more-navigation > a:focus-visible { outline: 2px solid var(--c-accent); outline-offset: -3px; }
+  .has-mobile-navigation .global-upload-panel { bottom: calc(12px + var(--mobile-tabbar-space)); }
+}

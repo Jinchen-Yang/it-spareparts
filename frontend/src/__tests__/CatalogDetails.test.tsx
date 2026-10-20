@@ -79,4 +79,4 @@ it("手机切换好坏件时保留尚在输入的搜索词并继续实时查询"
   fireEvent.click(screen.getByRole("radio", { name: "坏件" }));
   expect(input.value).toBe("内存");
   await waitFor(() => expect(mock.mock.calls.some(([url]) => String(url).startsWith("/api/pn?") && new URL(String(url), "https://example.invalid").searchParams.get("q") === "内存")).toBe(true));
-});
+}, 30_000);

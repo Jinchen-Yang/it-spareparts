@@ -6,6 +6,7 @@ import { getPn, updatePn, ApiError, type Grade, type Pn, type PnUpdate, type Sku
 import { getCatalogAudit, type CatalogAudit } from "../api/catalogTasks";
 import PnStatus from "../components/PnStatus";
 import RequestError from "../components/RequestError";
+import BackgroundRefreshIndicator from "../components/BackgroundRefreshIndicator";
 import ProductProvenance from "../components/ProductProvenance";
 import { categoryLabel, parameterLabel, parameterValue } from "../components/productValues";
 import { changedProductFields, changedSkuDescriptions, parameterInputValue, parameterStorageKey } from "./productDetailForm";
@@ -195,7 +196,6 @@ function ProductDetailContent({ mobile = false }: { mobile?: boolean }) {
       <Link to={mobile ? `/m/pn?grade=${grade}` : "/pn"} className="back-link"><ArrowLeftOutlined aria-hidden="true" /> 商品列表</Link>
       {loading && <div className="loading-panel" role="status"><Spin /><span>正在加载商品…</span></div>}
       {error && <RequestError message={error} retry={() => void detail.refetch()} />}
-      {pn && detail.isFetching && <Typography.Text type="secondary" role="status">正在更新库存与商品资料…</Typography.Text>}
       {pn && pn.catalog_active === false && <>
         <h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1>
         <Alert type="info" showIcon message="此编号作为下单 PN 使用" description="对应实物已按实收 PN 归档。请查看关联的实收商品及其库存。" />
@@ -204,7 +204,7 @@ function ProductDetailContent({ mobile = false }: { mobile?: boolean }) {
       {pn && pn.catalog_active !== false && (
         <>
           <div className="page-header">
-            <div><h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1><p className="sub">{pn.brand || "品牌待填"}{pn.category_major ? ` · ${categoryLabel(pn.category_major)}` : ""}{pn.category_minor ? ` / ${categoryLabel(pn.category_minor)}` : ""}</p></div>
+            <div><h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1><p className="sub product-detail-summary"><span>{pn.brand || "品牌待填"}{pn.category_major ? ` · ${categoryLabel(pn.category_major)}` : ""}{pn.category_minor ? ` / ${categoryLabel(pn.category_minor)}` : ""}</span><BackgroundRefreshIndicator active={detail.isFetching} /></p></div>
             <Space wrap><PnStatus status={pn.fill_status} />{!mobile && <Link to={`/aliases?source=${encodeURIComponent(pn.id)}`}>合并 PN 别名</Link>}<Button type="primary" icon={<EditOutlined aria-hidden="true" />} onClick={() => { setSaveError(null); setConflict(null); form.setFieldsValue(editValues(pn)); setEditing(true); }}>编辑商品资料</Button></Space>
           </div>
           {pn.catalog_completeness && <Alert type={pn.catalog_completeness.complete ? "success" : "info"} className="form-alert" showIcon message={pn.catalog_completeness.complete ? "商品资料完整" : `资料待完善：${[...pn.catalog_completeness.missing_fields, ...pn.catalog_completeness.conflicts].map((item) => item.label).join("、")}`} description={<Link to="/catalog-tasks">查看共享资料待办与负责人</Link>} />}
