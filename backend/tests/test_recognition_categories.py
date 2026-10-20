@@ -160,6 +160,11 @@ def test_canonical_category_riser_combinations_follow_component(text, expected):
         ("handlebar riser", "", None),
         ("Bicycle Riser", "", None),
         ("Riser Assembly", "", None),
+        ("Riser Cardboard", "", None),
+        ("Surpriser Board", "", None),
+        ("Surpriser Card", "", None),
+        ("PCIe Riserside", "", None),
+        ("SuperPCIe Riser", "", None),
         ("2U Riser", "", None),
         ("Riser Board", "", "板卡"),
         ("PCIe Riser", "", "板卡"),
@@ -294,11 +299,15 @@ def test_options_cached_until_reset(postgres_database):
 
     with postgres_database.sessions() as session:
         owner = session.scalar(select(User.id).limit(1))
-        session.add(PN(pn_display="DISK-1", pn_norm="DISK-1", created_by=owner, category_major="硬盘"))
+        session.add(
+            PN(pn_display="DISK-1", pn_norm="DISK-1", created_by=owner, category_major="硬盘")
+        )
         session.flush()
         first = recognition_category_options(session)
         assert first == ("硬盘",)
-        session.add(PN(pn_display="CPU-1", pn_norm="CPU-1", created_by=owner, category_major="处理器"))
+        session.add(
+            PN(pn_display="CPU-1", pn_norm="CPU-1", created_by=owner, category_major="处理器")
+        )
         session.flush()
         # TTL 内继续使用同一列表，不逐次识别查询。
         assert recognition_category_options(session) == ("硬盘",)

@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass
 from datetime import timedelta
 from threading import Event, Thread
+from time import perf_counter
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -210,8 +211,6 @@ def _thumbnail(sessions, claim, cloud):
 
 
 def _recognize(sessions, claim, cloud, storage, vision):
-    from time import perf_counter
-
     from app.api.recognize import _normalized_candidates, _normalized_categories
     from app.services.recognition_categories import recognition_category_options
     from app.services.recognition_matches import match_recognized_candidates

@@ -291,42 +291,67 @@ def test_recognition_timing_log_has_phase_ms_and_counts_only(
 def test_recognition_match_ms_excludes_audit_and_commit(
     login_client, postgres_database, storage, cloud, monkeypatch, caplog
 ):
-    """钉住口径：match_ms 只计匹配调用本身，audit 与事务提交时间计入 persist_ms。"""
+    """假时钟分段推进，精确钉住匹配与持久化边界，不依赖 sleep 或机器耗时。"""
     import logging
-    import time
 
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    from app import inbox_worker
     from app.services import inbox, recognition_matches
-
-    original_match = recognition_matches.match_recognized_candidates
-
-    def passthrough_match(*args, **kwargs):
-        return original_match(*args, **kwargs)
-
-    original_audit = inbox.audit
-
-    def slow_audit(*args, **kwargs):
-        time.sleep(0.2)
-        return original_audit(*args, **kwargs)
-
-    # worker 在 _recognize 内按模块属性调用两者，模块级 monkeypatch 可拦到。
-    monkeypatch.setattr(recognition_matches, "match_recognized_candidates", passthrough_match)
-    monkeypatch.setattr(inbox, "audit", slow_audit)
 
     client = login_client()
     receive(client, postgres_database, storage, recognize=True)
-    with caplog.at_level(logging.INFO, logger="app.inbox_worker"):
-        for _ in range(3):
+    for _ in range(2):
+        assert work(postgres_database, cloud, storage)
+
+    elapsed_ms = 0
+    phases = []
+
+    def advance(phase, milliseconds):
+        nonlocal elapsed_ms
+        elapsed_ms += milliseconds
+        phases.append(phase)
+
+    def timed(original, phase, milliseconds):
+        def wrapped(*args, **kwargs):
+            result = original(*args, **kwargs)
+            advance(phase, milliseconds)
+            return result
+
+        return wrapped
+
+    monkeypatch.setattr(inbox_worker, "perf_counter", lambda: elapsed_ms / 1000)
+    monkeypatch.setattr(inbox_worker, "_live", timed(inbox_worker._live, "lock", 40))
+    monkeypatch.setattr(
+        recognition_matches,
+        "match_recognized_candidates",
+        timed(recognition_matches.match_recognized_candidates, "match", 25),
+    )
+    monkeypatch.setattr(inbox_worker, "_finish", timed(inbox_worker._finish, "finish", 30))
+    monkeypatch.setattr(inbox, "audit", timed(inbox.audit, "audit", 80))
+
+    def committed(_session):
+        advance("commit", 120)
+
+    # sessions.begin() 由 SessionTransaction 提交：事件覆盖真实提交边界，
+    # 只 patch Session.commit 会漏掉 worker 的提交耗时。
+    event.listen(Session, "after_commit", committed)
+    try:
+        with caplog.at_level(logging.INFO, logger="app.inbox_worker"):
             assert work(postgres_database, cloud, storage)
+    finally:
+        event.remove(Session, "after_commit", committed)
+
     message = next(
         record.getMessage()
         for record in caplog.records
         if record.name == "app.inbox_worker" and "inbox.recognize.timing" in record.getMessage()
     )
     fields = dict(part.split("=", 1) for part in message.split()[2:])
-    # audit 拖慢 200ms 只允许流入 persist_ms：注入延迟保证 persist_ms 下限
-    # （确定性），match_ms 只用与 persist_ms 的相对关系断言，不再设墙钟上限。
-    assert float(fields["persist_ms"]) >= 150
-    assert float(fields["match_ms"]) < float(fields["persist_ms"])
+    assert phases[-5:] == ["lock", "match", "finish", "audit", "commit"]
+    assert float(fields["match_ms"]) == 25
+    assert float(fields["persist_ms"]) == 40 + 30 + 80 + 120
 
 
 def test_recognition_result_carries_item_category_for_new_rows(

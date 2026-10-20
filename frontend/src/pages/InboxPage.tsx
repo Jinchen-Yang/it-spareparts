@@ -15,6 +15,9 @@ import { useUploadInProgress } from "../uploads/GlobalUploadProvider";
 const statusLabels = { receiving: "服务器接收中", ready: "共享已保存 · 待归类", assigning: "后台归档中", assigned: "已归档", failed: "后台处理失败", deleted: "已移除" };
 export const filenamePn = (filename: string) => filename.replace(/\.(jpe?g|png|webp)$/i, "");
 const errorText = (error: unknown) => error instanceof Error ? error.message : "操作未完成，请重试。";
+function ReadError({ message, retry }: { message: string; retry: () => void }) {
+  return <Alert type="error" message={message} style={{ overflowWrap: "anywhere" }} description={<Button style={{ minHeight: 44 }} onClick={retry}>重试读取</Button>} />;
+}
 function Status({ item }: { item: InboxItem }) {
   return <Tag color={item.status === "assigned" ? "green" : item.status === "failed" ? "red" : "default"}>{item.task_status === "waiting_cloud" ? "等待云服务，后台任务已保留" : statusLabels[item.status]}</Tag>;
 }
@@ -83,7 +86,7 @@ export function InboxBoard({ compact = false }: { compact?: boolean }) {
     {compact && <div className="inbox-heading"><h2>共享待办</h2><Link to="/inbox">查看全部</Link></div>}
     <div className="inbox-toolbar"><Segmented disabled={busy || !!intents.current.size} aria-label="收件箱筛选" value={filter} options={[{ label: "待归类", value: "unassigned" }, { label: "全部", value: "all" }, { label: "失败", value: "failed" }]} onChange={(value) => { setFilter(String(value)); setPage(1); setSelected([]); }} /><Checkbox disabled={busy || !!intents.current.size} checked={mine} onChange={(event) => { setMine(event.target.checked); setPage(1); setSelected([]); }}>只看我上传</Checkbox><Button onClick={changed}>刷新</Button></div>
     <Typography.Paragraph type="secondary">{groupId ? "本次照片按拍摄／上传顺序查看" : "全部照片按最近接收时间查看"}；每张独立确认。可选多张明确属于同一 PN 的照片一起归档，不会按近似编号自动合组。</Typography.Paragraph>
-    {error && <Alert type="error" message={error} action={<Button onClick={changed}>重试读取</Button>} />}
+    {error && <ReadError message={`读取共享待办失败：${error}`} retry={changed} />}
     {notice && <Alert type="info" message={notice} closable onClose={() => setNotice(null)} />}
     {!!selected.length && <Card size="small" className="inbox-bulk"><strong>已选 {selected.length} 张</strong><ProductSearch label="所选照片归属 PN" suggestionLabel="批量归图 PN 建议" value={query} limit={10} onChange={(value) => { if (!busy && !intents.current.size) { setQuery(value); setTarget(null); } }} onSelect={(pn) => { if (!busy && !intents.current.size) { setTarget(pn); setQuery(pn.pn_display); } }} /><Space wrap><Button type="primary" loading={busy} disabled={!target} onClick={() => void assignSelected()}>{intents.current.size ? "重试原次归档" : `确认这 ${selected.length} 张归到所选 PN`}</Button><Button disabled={busy || !!intents.current.size} onClick={() => setSelected([])}>清除选择</Button></Space>{!!intents.current.size && <p>上次结果未确认，重试会沿用原目标；不会改挂到新输入的 PN。</p>}</Card>}
     {!data && !error && <div role="status"><Spin /> 正在读取服务端待办…</div>}
@@ -181,16 +184,17 @@ function InboxReview({ id, changed }: { id: string; changed: () => void }) {
       catch (reason) { if (alive.current && reason instanceof ApiError && reason.status >= 400 && reason.status < 500) { setIntent(null); setTarget(null); setNewPn(null); } throw reason; }
     }, "归档任务已提交，离开页面也会继续。最终结果请看服务端状态。");
   }
-  if (!item) return pollError ? <Alert type="error" message={pollError} action={<Button onClick={() => void load()}>重试</Button>} /> : <Spin />;
+  if (!item) return pollError ? <ReadError message={`读取照片状态失败：${pollError}`} retry={() => void load()} /> : <Spin />;
   const candidates = item.candidates || [], known = [...new Map(candidates.filter((candidate) => candidate.pn).map((candidate) => [candidate.pn!.id, candidate])).values()].slice(0, 5), fresh = candidates.filter((candidate) => !candidate.pn);
   const claimed = item.claimed_by && (!item.claim_expires_at || new Date(item.claim_expires_at).getTime() > Date.now());
   const other = claimed && item.claimed_by!.id !== user?.id;
   return <div className="inbox-review">
+    {pollError && <ReadError message={`读取照片状态失败：${pollError}`} retry={() => void load()} />}
     <Status item={item} /><Typography.Text strong>{item.filename}</Typography.Text>
     {item.thumb_url && <img className="inbox-review-photo" src={item.thumb_url} alt={`待归类 ${item.filename}`} referrerPolicy="no-referrer" />}
     {item.url && <a href={item.url} target="_blank" rel="noreferrer">查看原图</a>}
     <p>上传人：{item.uploaded_by.username}{item.classified_by && ` · 归类人：${item.classified_by.username}`}</p>
-    {pollError && <Alert type="error" message={`读取照片状态失败：${pollError}`} action={<Button onClick={() => void load()}>重试读取</Button>} />}{error && <Alert type="error" message={error} />}{item.error_message && item.error_message !== error && <Alert type="error" message={item.error_message} />}{notice && <Alert type="info" message={notice} />}
+    {error && <Alert type="error" message={error} />}{item.error_message && item.error_message !== error && <Alert type="error" message={item.error_message} />}{notice && <Alert type="info" message={notice} />}
     {item.status === "receiving" && <Alert type="info" message="后台正在校验并保存图片；当前还不能宣称共享已保存。可离开页面稍后查看。" />}
     {item.status === "assigning" && <Alert type="info" message="目标已固定，后台归档中，请勿重新创建或改挂。" />}
     {item.status === "assigned" && item.pn_id && <Space><Link to={`/pn/${item.pn_id}`}>查看商品图库</Link><Link to="/catalog-tasks">交接资料待办</Link></Space>}

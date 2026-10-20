@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.models import PN
 
+
 def _token(pattern: str) -> str:
     """英文整词匹配：前后不与 ASCII 字母相邻才算命中，数字可邻接。
 
@@ -34,8 +35,9 @@ def _token(pattern: str) -> str:
 # 处理——未知只影响近似剔除与一致性展示，比误归安全；与 Memory/SSD 等核心
 # 部件组合的 Riser 由更早的内存/硬盘规则按前置部件归类，到不了这里。
 _RISER = (
-    r"Risers?[- ]+(?:Cards?|Boards?)"
-    r"|PCI(?:-?E)?[- ]*Risers?"
+    f"{_token(r'Risers?[- ]+(?:Cards?|Boards?)')}"
+    f"|{_token(r'PCI(?:-?E)?[- ]*Risers?')}"
+    # 裸 Riser 仍须整串相等；短语的两端不能粘连其他英文单词。
     r"|^[^A-Za-z0-9]*Risers?[^A-Za-z0-9]*$"
 )
 

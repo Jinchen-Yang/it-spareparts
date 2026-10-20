@@ -690,7 +690,7 @@ def test_budget_truncates_category_tail_instead_of_failing(settings, png, caplog
     single = adapter._payload(
         provider, model, png, vision_module._category_prompt(categories[:1])
     )
-    full = adapter._payload(provider, model, png, vision_module._category_prompt(categories))
+    adapter._payload(provider, model, png, vision_module._category_prompt(categories))
     from app.agents.adapters import _estimated_input_tokens, _image_token_reserve
 
     reserve = _image_token_reserve(provider, model, endpoint, 16386)

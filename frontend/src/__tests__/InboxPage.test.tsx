@@ -17,7 +17,7 @@ function getButton(name: string | RegExp) { return buttonFor(screen.getByText(na
 async function findButton(name: string | RegExp) { return buttonFor(await screen.findByText(name, { selector: "button, button *" })); }
 function queryButton(name: string | RegExp) { return screen.queryByText(name, { selector: "button, button *" })?.closest("button") || null; }
 async function findOption(name: string) { const option = (await screen.findByText(name, { selector: "[role=option] *" })).closest('[role="option"]'); expect(option).not.toBeNull(); return option!; }
-function mount() { return render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter initialEntries={["/inbox?item=shared"]}><InboxPage /></MemoryRouter></ConfigProvider>); }
+function mount(entry = "/inbox?item=shared") { return render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter initialEntries={[entry]}><InboxPage /></MemoryRouter></ConfigProvider>); }
 function api(extra?: (path: string, init: RequestInit) => Response | undefined | Promise<Response | undefined>) {
   const mock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const path = String(input); const result = await extra?.(path, init); if (result) return result;
@@ -152,7 +152,7 @@ it("旧识别结果没有品类字段时不显示品类行与标记，候选仍�
   expect(screen.queryByText("品类不符")).toBeNull();
   expect(screen.queryByText("品类未知")).toBeNull();
 });
-describe("抽屉轮询调度（fake timers）", () => {
+describe("收件箱读取与抽屉轮询调度（fake timers）", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
   const flush = async (ms = 0) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
@@ -161,6 +161,52 @@ describe("抽屉轮询调度（fake timers）", () => {
     document.dispatchEvent(new Event("visibilitychange"));
   };
   const recognizingItem = () => ({ ...base, processing_stage: "recognize" as const, task_status: "queued" as const, recognition_requested: true, recognition_status: "pending" as const });
+
+  it.each(["首次读取", "轮询刷新"])("共享待办%s失败明确提示读取阶段，点击重试立即读取并清除错误", async (stage) => {
+    let reads = 0, fail = stage === "首次读取";
+    const times: number[] = [];
+    api((path) => { if (path.startsWith("/api/inbox?")) { reads += 1; times.push(Date.now()); if (fail) return json({ detail: "服务暂不可用" }, 503); } return undefined; });
+    mount("/inbox");
+    await flush(1);
+    if (stage === "轮询刷新") {
+      expect(screen.getByLabelText(`处理 ${item.filename}`)).toBeTruthy();
+      fail = true;
+      await flush(5000);
+    }
+    const alert = screen.getByText("读取共享待办失败：服务暂不可用").closest(".ant-alert");
+    expect(alert?.classList.contains("ant-alert-error")).toBe(true);
+    const retry = getButton("重试读取");
+    expect(alert?.contains(retry)).toBe(true);
+    expect(retry.style.minHeight).toBe("44px");
+    const before = reads, now = Date.now();
+    fail = false;
+    fireEvent.click(retry);
+    await flush(1);
+    expect(reads).toBe(before + 1);
+    expect(times.at(-1)).toBe(now);
+    expect(screen.queryByText(/读取共享待办失败/)).toBeNull();
+    expect(screen.getByLabelText(`处理 ${item.filename}`)).toBeTruthy();
+  });
+
+  it("抽屉首次读取失败明确提示读取阶段，可立即重试且恢复后清除", async () => {
+    let reads = 0, fail = true;
+    api((path) => { if (path === "/api/inbox/shared") { reads += 1; return fail ? json({ detail: "服务暂不可用" }, 503) : json(item); } return undefined; });
+    mount();
+    await flush();
+    const alert = screen.getByText("读取照片状态失败：服务暂不可用").closest(".ant-alert");
+    expect(alert?.classList.contains("ant-alert-error")).toBe(true);
+    const retry = getButton("重试读取");
+    expect(alert?.contains(retry)).toBe(true);
+    expect(retry.style.minHeight).toBe("44px");
+    const before = reads, now = Date.now();
+    fail = false;
+    fireEvent.click(retry);
+    await flush();
+    expect(reads).toBe(before + 1);
+    expect(Date.now()).toBe(now);
+    expect(screen.queryByText(/读取照片状态失败/)).toBeNull();
+    expect(screen.getByText("上传人：同事甲")).toBeTruthy();
+  });
 
   it("轮询 tick 遇在途读取让路，不抢断慢请求", async () => {
     item = recognizingItem();
@@ -198,6 +244,30 @@ describe("抽屉轮询调度（fake timers）", () => {
     const deltas = times.map((value) => value - times[0]);
     expect(deltas).toEqual([0, 0, 2000, 6000, 10000, 11000, 12000]);
   }, 10_000);
+
+  it("识别中退避期间可立即重试读取，错误提示位于抽屉顶部且恢复后清除", async () => {
+    item = { ...recognizingItem(), thumb_url: "/synthetic-photo.jpg" };
+    let reads = 0, fail = true;
+    api((path) => { if (path === "/api/inbox/shared") { reads += 1; return reads > 1 && fail ? json({ detail: "读取暂不可用" }, 503) : json(item); } return undefined; });
+    mount();
+    await flush();
+    expect(reads).toBe(2);
+    const review = document.querySelector(".inbox-review")!;
+    const alert = screen.getByText("读取照片状态失败：读取暂不可用").closest(".ant-alert");
+    expect(review.firstElementChild).toBe(alert);
+    const retry = getButton("重试读取");
+    expect(retry.style.minHeight).toBe("44px");
+    expect(alert?.contains(retry)).toBe(true);
+    const now = Date.now();
+    fail = false;
+    fireEvent.click(retry);
+    await flush();
+    // 不推进 2s 退避时钟，用户点击便产生第 3 次读取。
+    expect(Date.now()).toBe(now);
+    expect(reads).toBe(3);
+    expect(screen.queryByText(/读取照片状态失败/)).toBeNull();
+    expect(screen.getByText("上传人：同事甲")).toBeTruthy();
+  });
 
   it("页面隐藏暂停轮询，回到可见立即读一次并恢复", async () => {
     item = recognizingItem();
@@ -294,6 +364,35 @@ describe("抽屉轮询调度（fake timers）", () => {
     expect(review().textContent).toContain("状态已被其他操作更新");
     expect(review().textContent).toContain("后台处理失败：缩略图未生成");
   }, 10_000);
+
+  it("轮询读取错误与操作 409 及后台错误三条同显，点击读取恢复只清读取错误", async () => {
+    item = { ...base, error_message: "后台处理失败：缩略图未生成" };
+    let fail = false, reads = 0;
+    api((path) => {
+      if (path.endsWith("/claim")) return json({ detail: "同事已修改，请重新核对" }, 409);
+      if (path === "/api/inbox/shared") { reads += 1; return fail ? json({ detail: "读取暂不可用" }, 503) : json(item); }
+      return undefined;
+    });
+    mount();
+    await flush();
+    fireEvent.click(getButton("领取归类"));
+    await flush();
+    fail = true;
+    await flush(4000);
+    const review = document.querySelector(".inbox-review")!;
+    expect(review.querySelectorAll(".ant-alert-error")).toHaveLength(3);
+    expect(screen.getByText(/状态已被其他操作更新/)).toBeTruthy();
+    const before = reads, now = Date.now();
+    fail = false;
+    fireEvent.click(getButton("重试读取"));
+    await flush();
+    expect(reads).toBe(before + 1);
+    expect(Date.now()).toBe(now);
+    expect(screen.queryByText(/读取照片状态失败/)).toBeNull();
+    expect(review.querySelectorAll(".ant-alert-error")).toHaveLength(2);
+    expect(screen.getByText(/状态已被其他操作更新/)).toBeTruthy();
+    expect(review.textContent).toContain("后台处理失败：缩略图未生成");
+  });
 
   it("操作错误与 item.error_message 同文时去重为一条", async () => {
     item = { ...base, error_message: "后台处理失败：缩略图未生成" };

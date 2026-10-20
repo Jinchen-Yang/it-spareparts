@@ -134,7 +134,9 @@ def _normalized_categories(result: VisionResult) -> tuple[str | None, float | No
             return None, None
         category = category.strip()
     if confidence is not None and (
-        type(confidence) not in (int, float) or not 0 <= confidence <= 1 or not math.isfinite(confidence)
+        type(confidence) not in (int, float)
+        or not 0 <= confidence <= 1
+        or not math.isfinite(confidence)
     ):
         return None, None
     if category in (None, "", "unknown"):
