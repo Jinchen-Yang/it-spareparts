@@ -8,3 +8,5 @@
 - CSS 使用 `--c-*`，itsp 使用 `--mb-*`；商城保留 `--c-text2/--c-text3` 数字命名。`tokenCssVariables` 映射全部 token，`index.css :root` 是静态副本，`designTokens.test.ts` 逐键校验。`--shadow-elevated` 兼容引用 `--c-shadow-card`。
 - `layout.headerHeight=64`；PR1 手机高度为一个 sm 间距的紧凑变体（64−8=56），映射为 `--c-layout-mobile-header-height`。内容横向间距为 22/16px。断点 token 是 AntD 通用尺寸，不替换本次范围外的 S17 手机断点。
 - `src/__tests__/colorGuard.test.ts` 随既有 `npm test` 进入 CI：扫描全部 src 的 TS/TSX/CSS（含注释与测试），仅豁免 tokens 和受同源测试约束的 root 变量。`color-baseline.json` 只减不增，减少色值必须收紧配额，新文件默认零；禁止以新增 baseline 条目规避守卫。PriceReference.tsx 保持原样。
+
+S7 将 `pending/ai_filled/confirmed/needs_review` 分别映射到 `status.pending/ai/confirmed/manual`，配时钟/机器人/勾选/编辑图标；状态文字保留，图标对读屏隐藏。S15 上传条直接使用 success；识别已有候选与当前组使用 tag.success，新候选蓝色保持。S16 字体栈移除未加载的 IBM Plex Sans / JetBrains Mono，不引入外链或字体文件；若需真正使用，另议自托管。

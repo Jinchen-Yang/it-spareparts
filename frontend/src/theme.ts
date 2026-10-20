@@ -8,8 +8,8 @@ import { tokens } from "./tokens";
  */
 export const COLORS = tokens.color;
 
-export const FONT_SANS = "'IBM Plex Sans', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif";
-export const FONT_MONO = "'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace";
+export const FONT_SANS = "'PingFang SC', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif";
+export const FONT_MONO = "'SFMono-Regular', Menlo, Consolas, monospace";
 
 export const themeConfig: ThemeConfig = {
   algorithm: theme.defaultAlgorithm,
