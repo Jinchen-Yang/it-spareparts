@@ -351,6 +351,7 @@ a { text-decoration: none; }
 .merge-actions { margin: 20px 0; }
 .merge-table-scroll { overflow-x: auto; margin: 16px 0; }
 .merge-table { width: 100%; border-collapse: collapse; table-layout: fixed; min-width: 500px; }
+.merge-table.catalog-snapshot-table { min-width: 0; }
 .merge-table caption { text-align: left; color: var(--c-text2); padding: 8px 0; }
 .merge-table th, .merge-table td { text-align: left; padding: 12px; border: 1px solid var(--c-border); white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; }
 .merge-table th { background: var(--c-inset); }
@@ -431,7 +432,6 @@ a { text-decoration: none; }
 .pn-upload-notice { color: var(--c-text2); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .global-upload-bar small { line-height: 1.5; }
 @media (--shop-mobile) {
-  .phone-capture-page { padding-bottom: 88px; }
   .phone-capture-page .ant-card-head { min-height: 48px; padding: 0 14px; }
   .phone-capture-page .ant-card-head-title { font-size: 15px; white-space: normal; padding: 10px 0; }
   .phone-capture-page .ant-card-body { padding: 14px; }

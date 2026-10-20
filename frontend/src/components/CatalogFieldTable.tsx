@@ -27,7 +27,7 @@ export function CatalogSnapshotTable({ pn }: { pn: Pn }) {
     ...pn.skus.flatMap((sku): [string, unknown][] => [[`${sku.grade}_title`, sku.title], [`${sku.grade}_description`, sku.description]]),
   ];
   return <div className="merge-table-scroll" tabIndex={0} role="region" aria-label="最新资料表格">
-    <table className="merge-table"><caption>最新资料（版本 {pn.catalog_revision ?? 0}）</caption>
+    <table className="merge-table catalog-snapshot-table"><caption>最新资料（版本 {pn.catalog_revision ?? 0}）</caption>
       <thead><tr><th scope="col">字段</th><th scope="col">最新值</th></tr></thead>
       <tbody>{fields.map(([field, content]) => <tr key={field}><th scope="row">{label(field)}</th><td>{value(field, content)}</td></tr>)}</tbody>
     </table>
