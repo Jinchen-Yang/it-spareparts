@@ -47,6 +47,18 @@ describe("两仓设计 token 公共契约 (itsp 408 / #68)", () => {
     expect(themeConfig.components?.Layout?.headerHeight).toBe(tokens.layout.headerHeight);
   });
 
+  it("顶栏 CSS 与主题共享高度映射，保持 PR1 桌面与手机尺寸", () => {
+    const navigation = readFileSync(join(root, "components/AppNavigation.css"), "utf8");
+    const desktop = navigation.match(/\.app-layout > \.app-header\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(desktop).toContain("height: var(--c-layout-header-height)");
+    expect(desktop).toContain("min-height: var(--c-layout-header-height)");
+    const mobile = navigation.slice(navigation.indexOf("@media (max-width: 700px)"));
+    expect(mobile).toContain("min-height: var(--c-layout-mobile-header-height)");
+    expect(mobile).toContain("height: var(--c-layout-mobile-header-height)");
+    expect(css).toMatch(/\.app-header\s*\{[^}]*min-height: var\(--c-layout-header-height\)/);
+    expect(css).toMatch(/\.global-upload-bar\s*\{[^}]*background: var\(--c-success\)/);
+  });
+
   it("index.css :root 与映射逐键一致，全部样式表使用的 --c-* 都有定义", () => {
     const block = css.match(/:root\s*\{([^}]+)\}/)?.[1] ?? "";
     const declarations = [...block.matchAll(/(--c-[\w-]+):\s*([^;]+);/g)];

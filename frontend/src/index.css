@@ -83,14 +83,14 @@ body {
 }
 * { box-sizing: border-box; }
 a { text-decoration: none; }
-::selection { background: #D4D4D8; color: #18181B; }
+::selection { background: var(--c-border); color: var(--c-text); }
 
 /* 白色顶栏使用细边界，不叠加装饰色带。 */
 .shell-header { position: relative; border-bottom: 1px solid var(--c-border-soft); }
 .brand-mark {
   width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center;
   background: var(--c-accent-strong);
-  color: #FFFFFF; font-weight: 700; font-family: var(--font-mono); font-size: 13px; line-height: 1;
+  color: var(--c-surface); font-weight: 700; font-family: var(--font-mono); font-size: 13px; line-height: 1;
 }
 .brand-eyebrow { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .14em; color: var(--c-text3); text-transform: uppercase; }
 
@@ -109,8 +109,8 @@ a { text-decoration: none; }
 .mono { font-family: var(--font-mono); font-size: 12px; }
 .muted { color: var(--c-text3); }
 .thumb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
-.thumb { aspect-ratio: 1 / 1; border-radius: 6px; border: 1px solid var(--c-border); display: flex; align-items: center; justify-content: center; color: #fff; font-size: 12px; position: relative; overflow: hidden; }
-.thumb .k { position: absolute; left: 5px; bottom: 4px; font-size: 10.5px; background: rgba(24,24,27,.75); padding: 0 6px; border-radius: 4px; color: #FFFFFF; }
+.thumb { aspect-ratio: 1 / 1; border-radius: 6px; border: 1px solid var(--c-border); display: flex; align-items: center; justify-content: center; color: var(--c-surface); font-size: 12px; position: relative; overflow: hidden; }
+.thumb .k { position: absolute; left: 5px; bottom: 4px; font-size: 10.5px; background: rgba(24,24,27,.75); padding: 0 6px; border-radius: 4px; color: var(--c-surface); }
 .dropzone { border: 1px dashed var(--c-accent-soft-border); border-radius: 8px; padding: 26px; text-align: center; background: var(--c-accent-soft); color: var(--c-text2); }
 .ref-metric { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px dashed var(--c-border-soft); font-size: 12.5px; }
 .ref-metric:last-child { border-bottom: 0; }
@@ -149,7 +149,7 @@ a { text-decoration: none; }
 }
 
 /* PN 商品与账号页面。 */
-.app-header { min-height: 64px; height: auto; line-height: normal; gap: 24px; padding: 12px 24px; flex-wrap: wrap; }
+.app-header { min-height: var(--c-layout-header-height); height: auto; line-height: normal; gap: 24px; padding: 12px 24px; flex-wrap: wrap; }
 .brand-link { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 .app-nav { display: flex; gap: 8px; margin-right: auto; }
 .app-nav a { padding: 8px 14px; color: var(--c-text2); border-radius: 6px; }
@@ -283,8 +283,8 @@ a { text-decoration: none; }
 .capture-candidates .ant-btn > .ant-tag { margin-inline-end: 0; }
 .capture-candidate-group + .capture-candidate-group { border-top: 1px solid var(--c-border); padding-top: 16px; }
 .capture-candidate-group .ant-typography.capture-match-note { margin: 6px 0 2px; color: var(--c-text2); overflow-wrap: anywhere; }
-.capture-candidates .ant-tag.capture-candidate-existing { color: #176b38; background: #edf8f0; border-color: #b5d9c0; }
-.ant-tag.capture-candidate-new { color: #145ab8; background: #eef5ff; border-color: #bed3f1; }
+.capture-candidates .ant-tag.capture-candidate-existing { color: var(--c-tag-success-text); background: var(--c-tag-success-background); border-color: var(--c-tag-success-border); }
+.ant-tag.capture-candidate-new { color: var(--c-tag-info-text); background: var(--c-tag-info-background); border-color: var(--c-tag-info-border); }
 .capture-pn-identity { display: flex; gap: 16px; min-width: 0; margin-bottom: 16px; }
 .capture-pn-identity > div:last-child { min-width: 0; }
 .capture-pn-identity h2.ant-typography, .capture-current-pn h2.ant-typography, .capture-pn-review h2.ant-typography { font-size: 20px; margin: 0 0 8px; }
@@ -407,7 +407,7 @@ a { text-decoration: none; }
 .archive-sheet-filter { min-width: 220px; margin: 16px 0; }
 
 .global-upload-panel { position: fixed; right: 20px; bottom: 20px; width: 360px; max-width: calc(100vw - 32px); z-index: 900; border-radius: 12px; overflow: hidden; background: var(--c-surface); color: var(--c-text); box-shadow: var(--shadow-elevated); border: 1px solid var(--c-border); }
-.global-upload-bar { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 16px; border: 0; background: #177a49; color: white; text-align: left; cursor: pointer; font: inherit; }
+.global-upload-bar { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 16px; border: 0; background: var(--c-success); color: white; text-align: left; cursor: pointer; font: inherit; }
 .global-upload-bar:focus-visible { outline: 2px solid white; outline-offset: -4px; }
 .global-upload-bar > span:nth-child(2) { flex: 1; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .global-upload-bar small { font-size: 12px; }
@@ -440,7 +440,7 @@ a { text-decoration: none; }
 .capture-group-strip { display: flex; gap: 8px; list-style: none; padding: 4px 0; margin: 16px 0 0; overflow-x: auto; overscroll-behavior-x: contain; }
 .capture-group-strip > li { flex: 0 0 88px; }
 .capture-group-strip button { width: 100%; padding: 5px; background: var(--c-surface); color: var(--c-text2); border: 1px solid var(--c-border); border-radius: 8px; text-align: left; cursor: pointer; }
-.capture-group-strip button.is-current { border-color: var(--c-success); background: #f0f8f2; color: #176b38; box-shadow: inset 0 0 0 1px var(--c-success); }
+.capture-group-strip button.is-current { border-color: var(--c-success); background: var(--c-tag-success-background); color: var(--c-tag-success-text); box-shadow: inset 0 0 0 1px var(--c-success); }
 .capture-group-strip button:focus-visible { outline: 2px solid var(--c-text); outline-offset: -2px; }
 .capture-group-strip img, .capture-group-placeholder { width: 76px; height: 64px; border-radius: 4px; object-fit: contain; background: var(--c-page); display: flex; align-items: center; justify-content: center; }
 .capture-group-strip strong, .capture-group-strip button > span:last-child { display: block; margin-top: 4px; font-size: 12px; }

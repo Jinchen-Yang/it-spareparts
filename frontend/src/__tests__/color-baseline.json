@@ -1,6 +1,4 @@
 {
   "__tests__/compressPhonePhoto.test.ts": 1,
-  "capture/compressPhonePhoto.ts": 1,
-  "components/MobileCopyText.tsx": 1,
-  "index.css": 14
+  "capture/compressPhonePhoto.ts": 1
 }
