@@ -37,6 +37,7 @@ it("已配置时说明回收台账口径，xlsx 上传只生成预览", async ()
   render(view(<ImportPage />));
   await screen.findByText("已支持项目回收台账（.xlsx），可先上传预览。");
   expect(screen.getByText(configured.message)).toBeTruthy();
+  fireEvent.click(screen.getByText("导入规则与注意事项"));
   expect(screen.getByText(/每条实物明细计 1 件，按 PN 归集/)).toBeTruthy();
   expect(screen.getByText(/SN 空白不影响计数；「台账」工作表的汇总数量不参与计数/)).toBeTruthy();
   expect(screen.getByText(/缺少 PN 或好坏件的行自动跳过，正常行继续生成预览/)).toBeTruthy();
