@@ -151,6 +151,12 @@ it("人工保存CAS冲突保留输入，读取最新基线后仅保留自己的�
   expect(writes).toEqual([{ summary: "我的简介", expected_catalog_revision: 3 }]);
   fireEvent.change(within(dialog).getByLabelText("商品简介"), { target: { value: "继续修改后的简介" } });
   fireEvent.click(screen.getByRole("button", { name: "读取最新资料核对" }));
+  const comparison = (await screen.findByText("最新资料（版本 4）", { selector: "caption" })).closest("table")!;
+  expect(within(comparison).getByText("他人品牌")).toBeTruthy();
+  expect(within(comparison).getByText("他人简介")).toBeTruthy();
+  expect(within(comparison).getByText("参数 · 核数")).toBeTruthy();
+  expect(within(comparison).getByText("好件标题")).toBeTruthy();
+  expect(within(comparison).getByText("品类小类")).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "按最新版本继续编辑，保留我的改动" }));
   expect((within(dialog).getByLabelText("品牌") as HTMLInputElement).value).toBe("他人品牌");
   expect(writes).toHaveLength(1);
@@ -158,6 +164,25 @@ it("人工保存CAS冲突保留输入，读取最新基线后仅保留自己的�
   await waitFor(() => expect(writes).toHaveLength(2));
   expect(writes[1]).toEqual({ summary: "继续修改后的简介", expected_catalog_revision: 4 });
 }, 20_000);
+
+it("人工修改记录逐字段显示中文名和前后值，未知字段保留原键", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input) => String(input).endsWith("/catalog-audit")
+    ? json({ items: [
+      { id: "a", field: "brand", before: "旧品牌", after: "新品牌" },
+      { id: "b", field: "specs.cores", before: 16, after: 24 },
+      { id: "c", field: "good_title", before: null, after: "合成好件" },
+      { id: "d", field: "future_field", before: false, after: true },
+    ].map((item) => ({ ...item, actor: { display_name: "合成员工" }, catalog_revision: 4, created_at: pn.updated_at })) })
+    : json(pn)));
+  mount(<ProductDetailPage />, "/pn/pn-1");
+  fireEvent.click(await screen.findByRole("button", { name: "查看人工修改记录" }));
+  const table = (await screen.findByText("最近人工修改记录", { selector: "caption" })).closest("table")!;
+  expect(within(table).getByText("品牌").closest("tr")?.textContent).toContain("品牌旧品牌新品牌合成员工");
+  expect(within(table).getByText("参数 · 核数").closest("tr")?.textContent).toContain("参数 · 核数16核24核");
+  expect(within(table).getByText("好件标题").closest("tr")?.textContent).toContain("好件标题未填写合成好件");
+  expect(within(table).getByText("future_field").closest("tr")?.textContent).toContain("future_field否是");
+  expect(table.textContent).not.toContain('"旧品牌"');
+});
 
 
 it("页面缓存后台刷新不覆盖人工草稿和打开编辑时的资料版本", async () => {
