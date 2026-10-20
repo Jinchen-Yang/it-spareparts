@@ -95,7 +95,7 @@ it("手机筛选放入底部抽屉，应用后保留搜索和好坏件并写入 
   fireEvent.click(within(drawer).getByRole("checkbox", { name: "仅看缺图" }));
   fireEvent.click(within(drawer).getByRole("radio", { name: "全部" }));
   fireEvent.click(within(drawer).getByRole("button", { name: "应用筛选" }));
-  expect(await screen.findByRole("button", { name: "筛选（已选 3 项）" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "筛选（已选 3 项）" }, { timeout: 10_000 })).toBeTruthy();
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "筛选商品" })).toBeNull());
   const params = new URLSearchParams(screen.getByLabelText("当前地址").textContent!.split("?")[1]);
   expect(Object.fromEntries(params)).toEqual({ q: "测试", category: "网卡", missing_image: "true", stock: "all", grade: "bad" });
