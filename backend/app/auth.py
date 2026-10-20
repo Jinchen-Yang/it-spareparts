@@ -96,6 +96,16 @@ def require_admin(auth: AuthDep) -> AuthContext:
 AdminDep = Annotated[AuthContext, Depends(require_admin)]
 
 
+def can_view_purchase_prices(user: User) -> bool:
+    """历史采购价权限的唯一判断入口：管理员或被明确授权的员工可见。
+
+    会话令牌不缓存角色或权限，require_auth 每个请求重新从数据库加载用户，
+    因此授予/撤销在下一个请求立即生效；price_ref 须在 database.rollback()
+    使 ORM 过期前调用本函数。
+    """
+    return user.role == "admin" or user.can_view_purchase
+
+
 def lock_admin_changes(database: Session, auth: AuthContext | None = None) -> None:
     # 最后管理员检查和修改在同一事务串行化，覆盖并发停用、降级和 CLI 初始化。
     database.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ADMIN_LOCK_KEY})

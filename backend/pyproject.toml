@@ -36,7 +36,10 @@ package = false
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra --disable-socket --allow-unix-socket --allow-hosts=127.0.0.1,::1,localhost"
-markers = ["postgres: 需要 TEST_DATABASE_URL 指定本机测试 PostgreSQL"]
+markers = [
+    "postgres: 需要 TEST_DATABASE_URL 指定本机测试 PostgreSQL",
+    "scale: 三万级规模测试，可用 -m 'not scale' 跳过",
+]
 
 [tool.ruff]
 target-version = "py312"

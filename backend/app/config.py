@@ -68,6 +68,15 @@ class Settings(BaseSettings):
     itsp_catalog_url: AnyHttpUrl | None = None
     itsp_catalog_token: SecretStr = SecretStr("")
     itsp_catalog_refresh_hours: int = Field(default=24, ge=1, le=168)
+    # D-36 目录导入：消费 resale v1 /list，默认关闭；契约见 docs/integrations/ 下文档。
+    catalog_import_enabled: bool = False
+    catalog_import_page_size: int = Field(default=200, ge=1, le=500)
+    catalog_import_max_bytes: int = Field(
+        default=8 * 1024 * 1024, ge=1024 * 1024, le=64 * 1024 * 1024
+    )
+    catalog_import_interval_seconds: int = Field(default=300, ge=30, le=86400)
+    catalog_import_pages_per_tick: int = Field(default=2, ge=1, le=50)
+    catalog_import_full_rescan_hours: int = Field(default=24, ge=1, le=24 * 30)
     ai_paused: bool = False
     # 每个研究任务的模型请求串行执行；同库只允许一个 research worker。
     ai_worker_concurrency: int = Field(default=2, ge=1, le=10)

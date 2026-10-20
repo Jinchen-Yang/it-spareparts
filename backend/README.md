@@ -44,7 +44,7 @@ Cookie 为 HttpOnly、SameSite=Lax，生产环境额外启用 Secure，必须通
 
 ## 商品接口
 
-所有商品接口要求登录。`/api/pn` 支持查询、分页以及品类、缺图、补全状态筛选，默认显示有效的零库存商品；`catalog_active=false` 的历史下单辅助编号隐藏。
+所有商品接口要求登录。`/api/pn` 支持查询、分页以及品类、缺图、补全状态筛选，默认只看有库存（任一好坏件在手合计大于 0），`stock=all` 时包含有效零库存商品；建议、精确查找、详情与归档联想不受该过滤影响；`catalog_active=false` 的历史下单辅助编号隐藏。
 `GET /api/pn/suggest?q=...&limit=8` 提供下拉建议，`/api/pn?q=...` 使用同一检索规则。输入端约 200 ms 防抖并取消过期请求，兼容中文输入法。
 检索覆盖实收 PN、辅助下单 PN、描述、品牌、制造商、品类及参数，支持跨字段多词和 `*`、`?` 通配；`%`、`_`、反斜线按字面处理。排序为精确实收、精确下单、PN 前缀／包含、描述参数命中，结果附 `matched_ordered_pns`。PostgreSQL 本地索引与 `pg_trgm` 承担包含检索，不依赖外部搜索服务。
 `/api/pn/lookup?raw=` 按归一后的 PN 整值匹配；若编号仅为历史下单辅助编号，返回 409 和实收候选，要求员工选择，避免展示误导性的空库存。
@@ -180,9 +180,26 @@ python -m app.services.catalog_sync --all
 python -m app.services.catalog_sync --all --force
 ```
 
-参考价仍使用独立的 HTTPS GET `PRICE_REFERENCE_URL`、`PRICE_REFERENCE_TOKEN` 适配器，标记 `reference_only=true`，不写商品定价。按金臣 2026-10-15 18:16Z 裁定 (c)，历史采购价属于成本，仅管理员和明确授权员工可见；当前没有单独授权机制，先仅 `admin` 可见，不加迁移。`GET /api/pn/{id}/price-ref` 继续允许所有登录员工读取售价，对无权用户整条过滤 `kind=purchase`，包括金额、币种、时间和来源。
+### 目录导入（D-36，resale v1 `/list`）
 
-上游解析 DTO 继续严格禁止额外字段；商城使用独立响应 DTO，必填 `purchase_restricted`。`true` 表示当前用户无权查看采购价，与上游是否存在采购记录无关；`false` 表示允许查看，空记录才代表暂无数据。该字段不加入上游契约。此门禁为本地候选，未部署；商品主数据同步不意味着参考价全部字段已验收。
+同一根地址与凭据下，`app.services.catalog_import` 按服务鉴权 POST `/list` 消费主数据库整目录（契约见 [`docs/integrations/resale-catalog-v1-list.md`](../docs/integrations/resale-catalog-v1-list.md)）：keyset 水位分页、每页建议锁内幂等应用、24 小时到期全量对账。active 行保证商城存在好坏两条零库存 SKU（不写数量流水、不排研究任务）；merged 墓碑只镜像映射；纯目录壳商品可逆停用，有人工历史的转冲突开放报表。导入只写快照的 `list_seen_at`，不覆盖 `checked_at`／`attempted_at`——它们归 `/snapshots` 刷新所有；因此新建 PN 的销售聚合由 `/snapshots` 按每轮 100 条逐步补齐（3 万新建约 300 轮，属预期行为）。
+
+重扫与重复应用跳过未变化行：映射存在、`upstream_updated_at` 与本行 `updatedAt` 相同、`pn_std`／`status`／`merged_into_part_id` 未变、绑定 PN 未被人工合并、且该 part 无未清结冲突时，整页只批量 UPDATE `link.last_seen_at`，计数进 `catalog_import_run.unchanged_count`；不重写 `itsp_snapshot`、不 `refresh_catalog`，因此不产生 NocoDB dirty、不推进 `catalog_revision`。带未清结冲突的行不跳过：照常逐行应用，冲突时间持续刷新，条件恢复（如人工重新上架）后在页尾自动清结。按号码或快照命中的既有商品若已人工停用（`catalog_active=false` 且非导入自建纯目录壳），保持停用并照常绑定映射，写 `inactive_existing` 冲突交人工；只有被墓碑下架过的纯目录壳在撤销合并时恢复 active。
+
+NocoDB 投影只包含“有库存（好+坏>0）或数量流水、入库台账、图片（任意状态）、历史下单编号、人工资料任一命中”的 PN：纯目录零库存壳不投影，之后一旦入库或被编辑自然进入投影；升级前旧代码投影过、之后不再合格的遗留行随下一次事件清零停用，不留永久过期的 synced 行。导入建号触发的 `('pn', 壳)` dirty 事件在所在页事务内删除，不再积压投影队列（30k 规模：改动前约 9 万条积压、按每轮 1000 条约 90 轮消费，改动后剩余 0）。整页同形（纯建号／未变化／纯映射墓碑）走页级批量快路径（Core executemany，PN+SKU+link），任何异形条件整页回退逐行应用，两路产物逐字段等价（`test_bulk_page_and_per_row_fallback_produce_identical_products` 钉住，并有探针断言首轮确实走批量、回退轮不再走）。30,113 行首次全量实测 125–137s（219–241 行/秒，PM 基线 51 行/秒）；无变化全量重扫前两页 611–632 行/秒。
+
+`CATALOG_IMPORT_ENABLED` 默认关闭，上游 `/list` 生产者发布前不要开启；页大小、响应字节上限、tick 间隔、每 tick 页数与全量对账周期分别由 `CATALOG_IMPORT_PAGE_SIZE`／`CATALOG_IMPORT_MAX_BYTES`／`CATALOG_IMPORT_INTERVAL_SECONDS`／`CATALOG_IMPORT_PAGES_PER_TICK`／`CATALOG_IMPORT_FULL_RESCAN_HOURS` 控制。CLI 支持 `--once`、`--max-pages`、`--dry-run` 与 `--report`（输出 open 冲突按类别计数），输出只含计数，不打印 PN 或凭据：
+
+```bash
+python -m app.services.catalog_import --dry-run --max-pages 1
+python -m app.services.catalog_import --max-pages 10
+```
+
+参考价仍使用独立的 HTTPS GET `PRICE_REFERENCE_URL`、`PRICE_REFERENCE_TOKEN` 适配器，标记 `reference_only=true`，不写商品定价。地址为主数据库受信域下的 `/api/integrations/resale/parts/price-reference`，配置里不带 `?pn=`，由适配器按完整实收 PN 追加查询参数；沿用 5 秒整请求上限、256 KiB 响应上限、禁止重定向和压缩的既有传输约束。按金臣 2026-10-15 18:16Z 裁定 (c) 与 2026-10-16 授权机制，历史采购价属于成本，仅管理员和明确获授权员工可见；授权载体是 `users.can_view_purchase`（迁移 `0022_purchase_price_grant`），管理员恒可见。`GET /api/pn/{id}/price-ref` 继续允许所有登录员工读取售价，对无权用户整条过滤 `kind=purchase`，包括金额、币种、时间和来源。
+
+按金臣 2026-10-19 09:33Z 裁定，上游可在逐笔价格之外返回销售均价：统计窗口默认近 30 天（`RESALE_PRICE_REFERENCE_WINDOW_DAYS`，1–366），以 `business_today()`（Asia/Shanghai）为结束日，起始日含在窗口内；按订单日期做指数时间衰减，半衰期默认 7 天（`RESALE_PRICE_REFERENCE_HALF_LIFE_DAYS`，>0 且不超过 3650），每行权重为 `qty × 0.5^(age_days/half_life)`（数量加权）或 `0.5^(age_days/half_life)`（逐行等权）。返回同时包含含税与不含税两个加权均价，以及 `sample_count`、`order_count`、`window`、`latest_sale_date`、`oldest_sale_date`、`nominal_sample_count`；顶层 `calculation` 记录 `method`（`time_decay_qty_weighted`／`time_decay_line_weighted`）、`decay=exponential_half_life`、`window_days`、`half_life_days`、日期口径、订单状态、过滤条件、税口径、币种和汇总计数。`nominal_sample_count` = 该税基上的金额按名义 13% 推算得到的样本行数（含税行即推算含税、未税行即推算未税），不代表实际票面税率；上游不提供可信值时为 0。老上游响应没有这些字段时仍按逐笔价格正常解析和展示，不推断税基、样本或口径。商城自身只配置 `PRICE_REFERENCE_URL` 与 `PRICE_REFERENCE_TOKEN`，不读取也不覆盖窗口/半衰期环境变量；实际执行的窗口、衰减方式和筛选条件一律以响应 `calculation` 为准。
+
+上游解析 DTO 继续严格禁止额外字段；新增的逐笔字段与顶层 `calculation` 都是可选的，仅在 `calculation` 出现时校验两税基、样本/订单计数、窗口和日期的一致性，避免把旧响应误判为非法。商城使用独立响应 DTO，必填 `purchase_restricted`。`true` 表示当前用户无权查看采购价，与上游是否存在采购记录无关；`false` 表示允许查看，空记录才代表暂无数据。该字段不加入上游契约。前端从响应字段派生「近 N 天 · 半衰期 M 天 · 时间衰减…」等标签，不硬编码窗口或半衰期；合法空样本仍展示口径并显示「售价：暂无数据」，数据源未配置或故障则返回 503，两者不混淆。本轮为本地候选，未部署，不含迁移；商品主数据同步不意味着参考价全部字段已验收。
 
 AI worker 在单个 agent 进程内使用有界线程池，`AI_WORKER_CONCURRENCY=2` 为默认值，线程配置允许 1–10，数据库领取始终硬限 2 个活动人工请求。没有额外的预取队列：只有空闲槽位才领取一个 PostgreSQL research 任务。只有带人工请求来源的任务可领取；本次选择文字或图片能力后再分别执行搜索、文字分析或图片视觉，任务内的模型请求不并行，因此 **本阶段最多 2 个研究请求并发**。DeepSeek 的可用容量不等于本系统必须发满的并发，本轮同样受 2 个研究请求限制；网页候选发现的并行请求仅访问 FC，不占 GLM 请求数。
 

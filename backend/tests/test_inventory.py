@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from threading import Barrier
 from uuid import UUID
 
+import httpx
 import pytest
 from catalog_test_helpers import edit_pn
 from fastapi import HTTPException
@@ -15,6 +16,39 @@ from app.inventory_schemas import NormalizedImportRow
 from app.models import SKU, ImportBatch, ImportRow, StockTxn
 from app.services.import_adapter import UnconfiguredImportAdapter, get_import_adapter
 from app.services.inventory import adjust_stock, apply_opening, confirm_import
+from app.services.price_reference import HttpPriceReferenceProvider
+
+
+@pytest.mark.parametrize("upstream_status", [409, 302, 401, 404, 422, 429, 500, 503])
+def test_price_ref_preserves_ambiguous_pn_and_maps_other_upstream_errors(
+    upstream_status, login_client, test_app
+):
+    admin = login_client("admin")
+    created = admin.post("/api/pn", json={"pn_display": "DEMO-PN"})
+    assert created.status_code == 201, created.text
+
+    def handler(request):
+        assert request.method == "GET"
+        assert request.url.params["pn"] == "DEMO-PN"
+        return httpx.Response(upstream_status, text="上游私有错误详情")
+
+    test_app.state.price_provider = HttpPriceReferenceProvider(
+        "https://reference.invalid/price",
+        "test-token",
+        transport=httpx.MockTransport(handler),
+    )
+    for caller in (admin, login_client("staff")):
+        result = caller.get(f"/api/pn/{created.json()['id']}/price-ref")
+        expected_status = 409 if upstream_status == 409 else 503
+        assert result.status_code == expected_status, result.text
+        assert result.json() == {
+            "detail": (
+                "该 PN 在主数据库中对应多个型号，无法给出参考价"
+                if upstream_status == 409
+                else "参考价只读数据源未配置或暂不可用；参考价不等于定价"
+            )
+        }
+        assert result.headers["Cache-Control"] == "no-store, private"
 
 
 class FixtureAdapter:

@@ -10,6 +10,7 @@ import ProductSearch from "../components/ProductSearch";
 import { categoryLabel } from "../components/productValues";
 import { useQuery } from "@tanstack/react-query";
 import { usePageCache } from "../cache/PageCache";
+import { useUploadInProgress } from "../uploads/GlobalUploadProvider";
 
 const statusLabels = { receiving: "服务器接收中", ready: "共享已保存 · 待归类", assigning: "后台归档中", assigned: "已归档", failed: "后台处理失败", deleted: "已移除" };
 export const filenamePn = (filename: string) => filename.replace(/\.(jpe?g|png|webp)$/i, "");
@@ -40,10 +41,19 @@ export function InboxBoard({ compact = false }: { compact?: boolean }) {
   const active = params.get("item"), groupId = params.get("group_id") || undefined;
   useEffect(() => { alive.current = true; mutations.current = new AbortController(); return () => { alive.current = false; mutations.current.abort(); }; }, []);
   const cache = usePageCache();
+  const uploading = useUploadInProgress();
   const listQuery: InboxQuery = { group_id: groupId, status: filter as InboxQuery["status"], mine, page, page_size: compact ? 12 : 24 };
-  const listing = useQuery({ queryKey: ["inbox", listQuery], queryFn: ({ signal }) => listInbox(listQuery, signal), staleTime: 3_000, refetchOnMount: "always", refetchInterval: 5_000 }, cache);
+  const listing = useQuery({ queryKey: ["inbox", listQuery], queryFn: ({ signal }) => listInbox(listQuery, signal), staleTime: 3_000, refetchOnMount: "always",
+    refetchInterval: uploading ? false : compact ? 30_000 : 5_000,
+    refetchOnWindowFocus: uploading ? false : "always", refetchOnReconnect: uploading ? false : "always",
+  }, cache);
   const data = listing.data, error = listing.error?.message;
   const changed = useCallback(() => { void listing.refetch({ cancelRefetch: false }); }, [listing.refetch]);
+  const wasUploading = useRef(uploading);
+  useEffect(() => {
+    if (wasUploading.current && !uploading) changed();
+    wasUploading.current = uploading;
+  }, [uploading, changed]);
   const open = (id: string | null) => { const next = new URLSearchParams(params); if (id) next.set("item", id); else next.delete("item"); setParams(next, { replace: true }); };
   const editable = (item: InboxItem) => item.status === "ready";
   async function assignSelected() {

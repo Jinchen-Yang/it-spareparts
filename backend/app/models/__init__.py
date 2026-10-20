@@ -37,6 +37,8 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String(100))
     role: Mapped[str] = mapped_column(String(16), default="user")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 管理员逐人授予的历史采购价查看权限；role=admin 恒有权，不依赖该列。
+    can_view_purchase: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
@@ -64,6 +66,12 @@ class PN(Base):
         Index("ix_pn_ordered_pns", "ordered_pns", postgresql_using="gin"),
         # PG反射只返回列名、不反射索引collation；0021显式建C索引，迁移测试查pg_indexes。
         Index("ix_pn_norm_c_id", "pn_norm", "id"),
+        # 0023 建：目录导入按 itsp_snapshot->>'part_id' 反查既有快照身份，部分表达式索引。
+        Index(
+            "ix_pn_itsp_snapshot_part",
+            text("(itsp_snapshot->>'part_id')"),
+            postgresql_where=text("(itsp_snapshot->>'status') = 'exact'"),
+        ),
         CheckConstraint("source IN ('self', 'itsp')", name="source"),
         CheckConstraint(
             "fill_status IN ('pending','ai_filled','confirmed','needs_review')", name="fill_status"
@@ -356,6 +364,12 @@ class AgentRun(Base):
 # 独立模块避免图片、数量账的模型相互混杂。
 from app.ai_image_recovery_models import AiImageRecovery  # noqa: E402, F401
 from app.alias_models import AliasMerge, PnMergeReservation  # noqa: E402, F401
+from app.catalog_import_models import (  # noqa: E402, F401
+    CatalogImportConflict,
+    CatalogImportRun,
+    CatalogImportState,
+    CatalogPartLink,
+)
 from app.catalog_task_models import CatalogFieldAudit, CatalogQueueState, CatalogTask  # noqa: E402, F401
 from app.cloud_service_models import CloudServiceState  # noqa: E402, F401
 from app.collaboration_models import (  # noqa: E402, F401

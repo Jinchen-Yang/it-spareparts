@@ -33,7 +33,7 @@ export const logout = endpoint(
 );
 
 export const listPn = endpoint(
-  { method: "GET", path: "/api/pn", summary: "查询 PN 商品列表", pages: ["商品列表", "批量上传", "手机商品", "PN 别名合并"], request: "query: q, category, missing_image, fill_status, page, page_size", response: "PageResult<Pn>，含 display_summary、main_image 和 gallery_revision", notes: "display_summary 是只读派生的中文展示简介，原始 summary 保留；category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认包含有效零库存商品，隐藏仅作辅助下单编号的历史记录。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。" },
+  { method: "GET", path: "/api/pn", summary: "查询 PN 商品列表", pages: ["商品列表", "手机商品"], request: "query: q, category, missing_image, fill_status, stock=in_stock|all（默认 in_stock）, page, page_size", response: "PageResult<Pn>，含 display_summary、main_image 和 gallery_revision", notes: "display_summary 是只读派生的中文展示简介，原始 summary 保留；category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认只看有库存（任一好坏件在手合计大于 0），stock=all 包含有效零库存商品；隐藏仅作辅助下单编号的历史记录。零库存商品详情、联想和检索不受影响，仍可补图和编辑资料。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。" },
   (query: PnQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) {
@@ -82,13 +82,13 @@ export const listUsers = endpoint(
 );
 
 export const createUser = endpoint(
-  { method: "POST", path: "/api/users", summary: "管理员创建账号", pages: ["账号管理"], request: "{ username, password, display_name, role }", response: "201，User", notes: "账号去首尾空白后长度 3–64；密码 8–128；显示名 1–100。" },
-  (input: { username: string; password: string; display_name: string; role: User["role"] }) => request<User>("/api/users", { method: "POST", body: input }),
+  { method: "POST", path: "/api/users", summary: "管理员创建账号", pages: ["账号管理"], request: "{ username, password, display_name, role, can_view_purchase? }", response: "201，User", notes: "账号去首尾空白后长度 3–64；密码 8–128；显示名 1–100。can_view_purchase 默认 false，创建时授权会写审计。" },
+  (input: { username: string; password: string; display_name: string; role: User["role"]; can_view_purchase?: boolean }) => request<User>("/api/users", { method: "POST", body: input }),
 );
 
 export const updateUser = endpoint(
-  { method: "PATCH", path: "/api/users/{id}", summary: "修改账号显示名、角色和启停状态", pages: ["账号管理"], request: "{ display_name?, role?, active? }", response: "User", notes: "仅管理员；后端保护最后一个有效管理员。" },
-  (id: string, input: { display_name?: string; role?: User["role"]; active?: boolean }) => request<User>(`/api/users/${encodeURIComponent(id)}`, { method: "PATCH", body: input }),
+  { method: "PATCH", path: "/api/users/{id}", summary: "修改账号显示名、角色、启停状态和采购价授权", pages: ["账号管理"], request: "{ display_name?, role?, active?, can_view_purchase? }", response: "User", notes: "仅管理员；后端保护最后一个有效管理员。can_view_purchase 授予/撤销写审计，对被授权账号的下一个请求立即生效；停用账号同时撤销授权（审计 reason=deactivated），停用状态不可授予，重新启用不自动恢复。前端仅发送被实际改动过的字段（含采购价开关），避免并发编辑时覆盖他人改动；无改动时不发请求；停用请求不携带授权 true，显式撤销的 false 仍发送。" },
+  (id: string, input: { display_name?: string; role?: User["role"]; active?: boolean; can_view_purchase?: boolean }) => request<User>(`/api/users/${encodeURIComponent(id)}`, { method: "PATCH", body: input }),
 );
 
 export const resetUserPassword = endpoint(

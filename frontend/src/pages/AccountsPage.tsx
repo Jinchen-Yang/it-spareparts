@@ -14,6 +14,7 @@ interface AccountsPageProps {
 interface UserFields {
   display_name: string;
   role: User["role"];
+  can_view_purchase: boolean;
 }
 
 interface CreateUserFields extends UserFields {
@@ -49,6 +50,7 @@ function CreateUserModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
   const [form] = Form.useForm<CreateUserFields>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const role = Form.useWatch("role", form);
 
   async function save(values: CreateUserFields) {
     if (saving) return;
@@ -60,6 +62,7 @@ function CreateUserModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
         password: values.password,
         display_name: values.display_name.trim(),
         role: values.role,
+        can_view_purchase: values.role === "admin" ? false : values.can_view_purchase,
       });
       form.resetFields();
       onSaved(user);
@@ -85,7 +88,7 @@ function CreateUserModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
       onOk={() => form.submit()}
       onCancel={() => { if (!saving) { form.resetFields(); onClose(); } }}
     >
-      <Form form={form} layout="vertical" preserve={false} initialValues={{ role: "user" }} onFinish={save} disabled={saving}>
+      <Form form={form} layout="vertical" preserve={false} initialValues={{ role: "user", can_view_purchase: false }} onFinish={save} disabled={saving}>
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
         <Form.Item name="username" label="账号" rules={[{
           required: true, min: 3, max: 64, whitespace: true,
@@ -100,6 +103,9 @@ function CreateUserModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
         <Form.Item name="role" label="角色" rules={[{ required: true, message: "请选择角色" }]}>
           <Select options={roles} />
         </Form.Item>
+        <Form.Item name="can_view_purchase" label="查看采购价" valuePropName="checked" extra={role === "admin" ? "管理员默认可查看采购价，无需单独授权。" : "历史采购价属于成本信息；授权后该员工可查看，可随时撤销。"}>
+          <Switch checkedChildren="已授权" unCheckedChildren="未授权" disabled={role === "admin"} />
+        </Form.Item>
         <Form.Item name="password" label="初始密码" rules={passwordRules} extra="8～128 个字符。">
           <Input.Password autoComplete="new-password" maxLength={128} />
         </Form.Item>
@@ -109,26 +115,57 @@ function CreateUserModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
   );
 }
 
-function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
+function EditUserModal({ user, isCurrentUser, onClose, onSaved, onUnchanged }: {
   user: User;
   isCurrentUser: boolean;
   onClose: () => void;
   onSaved: (user: User) => void;
+  onUnchanged: () => void;
 }) {
   const [form] = Form.useForm<EditUserFields>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 跟随表单当前角色（编辑自己时角色锁定为原角色），目标为管理员时开关只读且提交不带授权字段。
+  const targetRole = Form.useWatch("role", form) ?? user.role;
+  const targetActive = Form.useWatch("active", form) ?? user.active;
+  const purchaseExtra = targetRole === "admin"
+    ? "管理员默认可查看采购价，无需单独授权。"
+    : targetActive === false
+      ? "停用账号不能授予"
+      : "历史采购价属于成本信息；撤销后该账号下一次请求立即不可见。";
 
   async function save(values: EditUserFields) {
     if (saving) return;
     setSaving(true);
     setError(null);
     try {
-      const updated = await updateUser(user.id, {
-        display_name: values.display_name.trim(),
-        role: isCurrentUser ? user.role : values.role,
-        active: isCurrentUser ? user.active : values.active,
-      });
+      // 并发编辑防护：仅发送被实际改动过的字段（isFieldTouched 且值不同于打开弹窗时 user 上的值），
+      // 只改显示名的保存不会用弹窗打开时的陈旧 role/active/can_view_purchase 静默覆盖别人刚做的改动；
+      // 后端 PATCH 本就是 exclude_unset 的部分更新。编辑自己时角色与启停状态不可改，一律不发送。
+      const displayName = values.display_name.trim();
+      const body: { display_name?: string; role?: User["role"]; active?: boolean; can_view_purchase?: boolean } = {};
+      if (form.isFieldTouched("display_name") && displayName !== user.display_name) body.display_name = displayName;
+      if (!isCurrentUser && form.isFieldTouched("role") && values.role !== user.role) body.role = values.role;
+      if (!isCurrentUser && form.isFieldTouched("active") && values.active !== user.active) body.active = values.active;
+      const role = isCurrentUser ? user.role : values.role;
+      const finalActive = isCurrentUser ? user.active : values.active;
+      // 授权开关同样仅在 touched 且值不同于初始时发送；目标角色为管理员时不发送，
+      // 由后端清除残留标志并写提升撤销审计。最终状态为停用（finalActive === false，包括启用开关
+      // 折腾一圈改回初始值、active 不进请求体的情况）时不得携带授权 true（停用状态不可授予，
+      // 后端按最终生效状态判定必 422）；显式撤销（false 且不同于初始值）仍照常发送。
+      const purchaseChanged = role !== "admin"
+        && form.isFieldTouched("can_view_purchase")
+        && values.can_view_purchase !== user.can_view_purchase
+        && !(finalActive === false && values.can_view_purchase);
+      if (purchaseChanged) body.can_view_purchase = values.can_view_purchase;
+      if (Object.keys(body).length === 0) {
+        // 什么都没改：不发 PATCH，也不走已保存回调。已保存回调会提示「账号已更新」，
+        // 编辑自己时还会用列表里的旧数据触发 onCurrentUserChanged，覆盖当前登录状态。
+        onUnchanged();
+        onClose();
+        return;
+      }
+      const updated = await updateUser(user.id, body);
       onSaved(updated);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -154,7 +191,7 @@ function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
     >
       <Typography.Paragraph style={{ overflowWrap: "anywhere" }}>账号：{user.username}</Typography.Paragraph>
       {isCurrentUser && <Alert type="info" showIcon message="管理员不能禁用自己或降低自己的角色权限。" style={{ marginBottom: 16 }} />}
-      <Form form={form} layout="vertical" preserve={false} initialValues={{ display_name: user.display_name, role: user.role, active: user.active }} onFinish={save} disabled={saving}>
+      <Form form={form} layout="vertical" preserve={false} initialValues={{ display_name: user.display_name, role: user.role, active: user.active, can_view_purchase: user.can_view_purchase }} onFinish={save} disabled={saving}>
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
         <Form.Item name="display_name" label="显示名" rules={displayNameRules}>
           <Input autoComplete="off" maxLength={100} />
@@ -164,6 +201,9 @@ function EditUserModal({ user, isCurrentUser, onClose, onSaved }: {
         </Form.Item>
         <Form.Item name="active" label="账号状态" valuePropName="checked">
           <Switch checkedChildren="启用" unCheckedChildren="停用" disabled={saving || isCurrentUser} />
+        </Form.Item>
+        <Form.Item name="can_view_purchase" label="查看采购价" valuePropName="checked" extra={purchaseExtra}>
+          <Switch checkedChildren="已授权" unCheckedChildren="未授权" disabled={saving || targetRole === "admin" || targetActive === false} />
         </Form.Item>
         <button type="submit" hidden disabled={saving}>保存</button>
       </Form>
@@ -271,6 +311,12 @@ export default function AccountsPage({ currentUser, onCurrentUserChanged, onCurr
     },
     { title: "显示名", dataIndex: "display_name", width: 160, ellipsis: true },
     { title: "角色", dataIndex: "role", width: 110, render: (role: User["role"]) => role === "admin" ? "管理员" : "普通员工" },
+    {
+      title: "查看采购价", dataIndex: "can_view_purchase", width: 110,
+      render: (granted: boolean, user) => user.role === "admin"
+        ? <Tag>默认可见</Tag>
+        : <Tag color={granted ? "green" : "default"}>{granted ? "已授权" : "未授权"}</Tag>,
+    },
     { title: "状态", dataIndex: "active", width: 90, render: (active: boolean) => <Tag color={active ? "green" : "default"}>{active ? "启用" : "停用"}</Tag> },
     {
       title: "创建时间（北京）", dataIndex: "created_at", width: 180,
@@ -296,7 +342,7 @@ export default function AccountsPage({ currentUser, onCurrentUserChanged, onCurr
       <div className="page-header">
         <div>
           <h1 id="accounts-title">账号管理</h1>
-          <p className="sub">创建员工账号，管理角色、启停状态和密码。</p>
+          <p className="sub">创建员工账号，管理角色、启停状态、采购价授权和密码。</p>
         </div>
         <Space wrap>
           <Button icon={<ReloadOutlined aria-hidden="true" />} loading={loading} onClick={() => setReload((value) => value + 1)}>刷新</Button>
@@ -309,7 +355,7 @@ export default function AccountsPage({ currentUser, onCurrentUserChanged, onCurr
         columns={columns}
         dataSource={users}
         loading={loading}
-        scroll={{ x: 920 }}
+        scroll={{ x: 1020 }}
         style={{ maxWidth: "100%" }}
         locale={{ emptyText: error ? "账号列表暂时无法显示" : "暂无账号" }}
         pagination={{
@@ -322,7 +368,7 @@ export default function AccountsPage({ currentUser, onCurrentUserChanged, onCurr
         }}
       />
       {dialog?.type === "create" && <CreateUserModal onClose={() => setDialog(null)} onSaved={(user) => saved(user, true)} />}
-      {dialog?.type === "edit" && <EditUserModal user={dialog.user} isCurrentUser={dialog.user.id === currentUser.id} onClose={() => setDialog(null)} onSaved={(user) => saved(user, false)} />}
+      {dialog?.type === "edit" && <EditUserModal user={dialog.user} isCurrentUser={dialog.user.id === currentUser.id} onClose={() => setDialog(null)} onUnchanged={() => { void notice.info("未修改"); }} onSaved={(user) => saved(user, false)} />}
       {dialog?.type === "password" && <ResetPasswordModal
         user={dialog.user}
         isCurrentUser={dialog.user.id === currentUser.id}

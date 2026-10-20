@@ -1,3 +1,4 @@
+import { uploadStageLabel } from "../uploads/uploadStageLabel";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { Button, Space } from "antd";
 import { UploadOutlined } from "@ant-design/icons";
@@ -15,22 +16,6 @@ export interface UploadActions {
   previewLoaded: (id: number) => void;
 }
 
-function statusLabel(item: PnUploadItem) {
-  switch (item.stage) {
-    case "queued": return item.uploaded ? "等待确认" : "等待上传";
-    case "preparing": return "处理照片中";
-    case "paused": return "已暂停";
-    case "waiting_cloud": return "等待云服务恢复";
-    case "signing": return "准备上传";
-    case "uploading": return `上传中 ${item.progress}%`;
-    case "registering": return item.intake ? "文件已传完，提交收件箱" : "已上传，正在确认归档";
-    case "receiving": return "服务器接收中，尚未确认保存";
-    case "done": if (item.intake) return item.inbox?.status === "assigned" ? "已归入 PN 图集" : item.inbox?.status === "assigning" ? "共享已保存，后台归档中" : "共享已保存，等待归类"; return item.restored ? "已恢复到图集" : "已加入图集";
-    case "duplicate": return "已有同图，已合并";
-    case "failed": return item.uploaded ? "已上传，归档待重试" : "上传失败";
-    case "cancelled": return "已取消";
-  }
-}
 
 export function UploadPreview({ item, loaded }: { item: PnUploadItem; loaded: () => void }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -43,7 +28,7 @@ export function PnUploadStrip({ items, actions }: { items: PnUploadItem[]; actio
   return <ul className="pn-upload-strip" aria-label="本次上传图片">{items.map((item) => <li key={item.id} className={`pn-upload-photo is-${item.stage}`}>
     <div className="pn-upload-preview"><UploadPreview item={item} loaded={() => actions.previewLoaded(item.id)} /></div>
     <span className="pn-upload-name" title={item.image?.filename || item.name}>{item.image?.filename || item.name}</span>
-    <span className="pn-upload-status" role="status">{statusLabel(item)}</span>
+    <span className="pn-upload-status" role="status">{uploadStageLabel(item)}</span>
     {item.stage === "uploading" && <progress value={item.progress} max={100} aria-label={`${item.name} 上传进度`} />}
     {(item.error || item.stage === "paused") && <span className={["waiting_cloud", "paused"].includes(item.stage) ? "pn-upload-notice" : "pn-upload-error"} role={["waiting_cloud", "paused"].includes(item.stage) ? "status" : "alert"}>{item.stage === "paused" ? "手动暂停，点击继续恢复。" : item.error}</span>}
     <Space size={4} wrap>

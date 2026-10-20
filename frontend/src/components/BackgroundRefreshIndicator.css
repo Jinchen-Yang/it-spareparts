@@ -1,0 +1,26 @@
+.background-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex: 0 0 64px;
+  width: 64px;
+  height: 20px;
+  line-height: 20px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--c-text2);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.product-detail-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.product-detail-summary > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

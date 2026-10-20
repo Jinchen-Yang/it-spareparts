@@ -1,5 +1,6 @@
+import { uploadStageLabel } from "../uploads/uploadStageLabel";
 import { Link } from "react-router-dom";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { UploadPreview } from "./PnDropUpload";
 import { Button, Progress, Space } from "antd";
 import { DownOutlined, UpOutlined, CloudUploadOutlined } from "@ant-design/icons";
@@ -7,7 +8,7 @@ import { canCancelUpload, canPauseUpload, isUnfinished, isUploading, type PnUplo
 
 export const formatBytes = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${Math.round(bytes)} B`;
 export const formatEta = (seconds: number | null) => seconds === null ? "计算中" : seconds < 60 ? `${Math.ceil(seconds)} 秒` : `${Math.ceil(seconds / 60)} 分钟`;
-const labels = { queued: "等待上传", preparing: "处理照片", signing: "准备续传", uploading: "上传中", registering: "确认归档", receiving: "服务器接收中，尚未确认保存", waiting_cloud: "等待云服务恢复", paused: "已暂停", done: "已完成", duplicate: "已有同图", failed: "上传失败", cancelled: "已取消" };
+
 
 export function uploadTotals(items: PnUploadItem[]) {
   const effective = items.filter((item) => item.stage !== "cancelled");
@@ -21,6 +22,18 @@ export function uploadTotals(items: PnUploadItem[]) {
 export default function FloatingUploadPanel({ queue, items, storageNotice, restoring }: { queue: PnUploadQueue; items: PnUploadItem[]; storageNotice: string | null; restoring: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const [page, setPage] = useState(0);
+  const panel = useRef<HTMLElement>(null);
+  const visiblePanel = items.length > 0;
+  useLayoutEffect(() => {
+    const element = panel.current;
+    if (!visiblePanel || !element) return;
+    const style = document.documentElement.style;
+    const measure = () => style.setProperty("--upload-panel-height", `${element.getBoundingClientRect().height}px`);
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(element);
+    return () => { observer?.disconnect(); style.removeProperty("--upload-panel-height"); };
+  }, [visiblePanel]);
   if (!items.length) return null;
   const totals = uploadTotals(items);
   const shared = items.filter((item) => item.intake && item.stage === "done").length;
@@ -28,7 +41,7 @@ export default function FloatingUploadPanel({ queue, items, storageNotice, resto
   const transferText = !totals.remaining ? shared ? "共享已保存，可继续归类" : "归档完成" : items.some((item) => item.stage === "receiving") ? "服务器接收中，尚未确认保存" : items.some((item) => item.stage === "waiting_cloud") ? "等待服务恢复，任务已保留" : items.some((item) => item.stage === "uploading") ? `文件传输 ${totals.progress}% · ${formatBytes(totals.speed)}/秒` : items.some((item) => item.stage === "registering") ? "文件已传完，登记中" : items.some((item) => item.stage === "failed") ? "待重试，尚未全部归档" : items.some((item) => item.stage === "paused") ? "已暂停，进度已保留" : "正在准备上传";
   const currentPage = Math.min(page, Math.floor((items.length - 1) / 100));
   const visible = [...items.filter(isUnfinished), ...items.filter((item) => !isUnfinished(item))].slice(currentPage * 100, (currentPage + 1) * 100);
-  return <aside className={`global-upload-panel${expanded ? " is-expanded" : ""}`} aria-label="全局上传面板">
+  return <aside ref={panel} className={`global-upload-panel${expanded ? " is-expanded" : ""}`} aria-label="全局上传面板">
     <button className="global-upload-bar" type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} aria-controls="global-upload-details">
       <CloudUploadOutlined aria-hidden="true" /><span><strong>{totals.remaining ? `待完成 ${totals.remaining} 张` : "上传已完成"}</strong><small>{shared ? `已归档 ${totals.completed - shared} · 共享已保存 ${shared} / 共 ${totals.count}` : `已归档 ${totals.completed}/${totals.count}`} · {transferText}</small></span>{expanded ? <DownOutlined aria-hidden="true" /> : <UpOutlined aria-hidden="true" />}
     </button>
@@ -47,7 +60,7 @@ export default function FloatingUploadPanel({ queue, items, storageNotice, resto
       <ul className="global-upload-files" aria-label="全局上传任务">{visible.map((item) => <li key={item.id}>
         <UploadPreview item={item} loaded={() => queue.previewLoaded(item.id)} />
         <div className="global-upload-file"><strong className="pn-text">{(item.pn?.pn_display || "待归类")}</strong><span className="global-upload-name" title={item.name}>{item.name}</span>
-          <span role="status">{item.intake && item.stage === "done" ? item.inbox?.status === "assigned" ? "已归档" : "共享已保存" : item.intake && item.stage === "registering" ? "文件已传完，提交收件箱" : labels[item.stage]}{item.stage === "uploading" ? ` · 文件传输 ${item.progress}%` : ""}</span>
+          <span role="status">{uploadStageLabel(item)}</span>
           {item.stage === "uploading" && <><progress max={100} value={item.progress} aria-label={`${item.name} 上传进度`} /><small>{formatBytes(item.speed || 0)}/秒 · 剩余 {formatEta(item.eta ?? null)}</small></>}
           {(item.error || item.stage === "paused") && <span role={["waiting_cloud", "paused"].includes(item.stage) ? "status" : "alert"} className={["waiting_cloud", "paused"].includes(item.stage) ? "pn-upload-notice" : "pn-upload-error"}>{item.stage === "paused" ? "手动暂停，点击继续恢复。" : item.error}</span>}
           {item.inboxId && <Link to={`/inbox?item=${encodeURIComponent(item.inboxId)}`}>查看共享任务</Link>}

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from app.schema_base import StrictInput
 from app.services.pn import normalize_pn
-from app.services.price_reference import ReferencePrice
+from app.services.price_reference import ReferencePrice, SalesAverageCalculation
 
 MAX_IMPORT_ROWS = 5000
 MAX_FILE_BYTES = 10 * 1024 * 1024
@@ -25,6 +25,9 @@ class PriceReferenceResponse(BaseModel):
     prices: list[ReferencePrice] = Field(max_length=100)
     reference_only: Literal[True] = True
     purchase_restricted: bool = Field(description="当前用户无权查看采购价，与记录是否存在无关")
+    calculation: SalesAverageCalculation | None = Field(
+        default=None, description="销售均价口径；旧上游未提供时为空，不参与采购价权限判断"
+    )
 
 
 class NormalizedImportRow(StrictInput):

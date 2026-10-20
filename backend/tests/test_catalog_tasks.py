@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 
 from app.agents.jobs import apply_fields, claim_research, fail_research
 from app.config import Settings
-from app.models import PN, AgentJob, AgentRun, now_utc
+from app.models import PN, SKU, AgentJob, AgentRun, now_utc
 from app.services.catalog import refresh_catalog
 from app.services.itsp_catalog import sync_due_catalog
 
@@ -45,7 +45,7 @@ def test_missing_fields_survive_single_manual_confirmation_and_have_no_image_dep
     changed = patch(client, pn, summary="人工简介").json()
     assert changed["fill_status"] == "confirmed"
     assert not changed["catalog_completeness"]["complete"]
-    rows = client.get("/api/catalog-tasks").json()["items"]
+    rows = client.get("/api/catalog-tasks", params={"scope": "all"}).json()["items"]
     assert rows[0]["pn_id"] == pn["id"]
     assert {x["field"] for x in rows[0]["completeness"]["missing_fields"]} == {
         "good_title",
@@ -63,8 +63,13 @@ def test_missing_fields_survive_single_manual_confirmation_and_have_no_image_dep
     ).json()
     assert changed["catalog_completeness"]["complete"]
     assert not changed["has_image"]
-    assert client.get("/api/catalog-tasks").json()["total"] == 0
-    assert client.get("/api/catalog-tasks?status=complete").json()["total"] == 1
+    assert client.get("/api/catalog-tasks", params={"scope": "all"}).json()["total"] == 0
+    assert (
+        client.get("/api/catalog-tasks", params={"status": "complete", "scope": "all"}).json()[
+            "total"
+        ]
+        == 1
+    )
 
 
 @pytest.mark.parametrize(
@@ -215,6 +220,7 @@ def test_shared_claim_is_atomic_and_filters_do_not_hide_claimed_tasks(login_clie
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(claim, range(2)))
     assert sorted(x.status_code for x in results) == [200, 409]
+    # 零库存 PN 已被认领：默认人口凭「已指派」保留，无需切换全部。
     assert clients[0].get("/api/catalog-tasks").json()["total"] == 1
     assert clients[0].get("/api/catalog-tasks?assignee=unassigned").json()["total"] == 0
     people = clients[1].get("/api/catalog-tasks/assignees").json()["items"]
@@ -283,6 +289,54 @@ def test_upstream_ambiguity_is_visible_as_a_conflict(login_client, postgres_data
         refresh_catalog(session, model)
     rows = client.get("/api/catalog-tasks?reason=conflict").json()["items"]
     assert rows[0]["completeness"]["conflicts"][0]["reason"] == "upstream_review"
+
+
+def test_tasks_default_population_stock_review_or_assigned_and_all_scope(
+    login_client, postgres_database, users
+):
+    """默认人口排除导入的零库存 PN；有库存、上游待核对、已指派任一命中即保留。"""
+    client = login_client()
+    stocked = create(client, "POP-STOCK")
+    review = create(client, "POP-REVIEW")
+    claimed = create(client, "POP-CLAIM")
+    zero = create(client, "POP-ZERO")
+    with postgres_database.sessions.begin() as session:
+        good = select(SKU).where(SKU.pn_id == UUID(stocked["id"]), SKU.grade == "good")
+        session.scalars(good).one().qty_on_hand = 1
+        model = session.get(PN, UUID(review["id"]))
+        model.itsp_snapshot = {"status": "exact", "needs_review": True, "fields": {}}
+        refresh_catalog(session, model)
+    claim = client.post(
+        f"/api/pn/{claimed['id']}/catalog-assignment",
+        json={"expected_revision": 0, "assignee_id": str(users["staff"].id)},
+    )
+    assert claim.status_code == 200, claim.text
+    default = client.get("/api/catalog-tasks").json()
+    assert default["total"] == 3
+    assert {item["pn_id"] for item in default["items"]} == {
+        stocked["id"],
+        review["id"],
+        claimed["id"],
+    }
+    everything = client.get("/api/catalog-tasks", params={"scope": "all"}).json()
+    assert everything["total"] == 4
+    assert {item["pn_id"] for item in everything["items"]} == {
+        stocked["id"],
+        review["id"],
+        claimed["id"],
+        zero["id"],
+    }
+    # 计数与分页同条件：超末页返回同一范围总数；非法范围值 422。
+    assert client.get("/api/catalog-tasks", params={"page": 50}).json()["total"] == 3
+    assert client.get("/api/catalog-tasks", params={"scope": "bogus"}).status_code == 422
+    # 与负责人筛选组合：默认人口内只剩已指派的 claimed。
+    mine = client.get("/api/catalog-tasks", params={"assignee": str(users["staff"].id)}).json()
+    assert {item["pn_id"] for item in mine["items"]} == {claimed["id"]}
+    # 坏件库存同样计入好坏合计：zero 补一件坏件后进入默认人口。
+    with postgres_database.sessions.begin() as session:
+        bad = select(SKU).where(SKU.pn_id == UUID(zero["id"]), SKU.grade == "bad")
+        session.scalars(bad).one().qty_on_hand = 1
+    assert client.get("/api/catalog-tasks").json()["total"] == 4
 
 
 def test_threshold_below_seventy_percent_is_configuration_error():

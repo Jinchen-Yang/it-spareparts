@@ -39,6 +39,25 @@ RULES = {
     ],
 }
 UNKNOWN = {"", "-", "--", "未知", "待填", "待确认", "unknown", "n/a", "null", "none"}
+# 与 0021 的 catalog_space 一致；只修剪两端，不逐字符转换整段商品描述。
+TEXT_WHITESPACE = (
+    "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\u00a0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
+
+
+def upstream_review_condition():
+    """上游 needs_review 的 SQL 真值：与冲突谓词同一 JSON 真假值语义。
+
+    字符串 "false" 等也是 Python bool() 真值，不能强转 SQL boolean；
+    缺键或脏值返回 False，不抛错。待办默认人口与缺项冲突共用此判定。
+    """
+    review = PN.itsp_snapshot["needs_review"]
+    false_values = [
+        cast(literal(value), JSONB) for value in ("null", "false", "0", '""', "[]", "{}")
+    ]
+    return func.coalesce(review.not_in(false_values), False)
 
 
 def completeness_conditions():
@@ -49,7 +68,10 @@ def completeness_conditions():
     """
 
     def present_text(value):
-        return func.catalog_value_present(func.to_jsonb(value))
+        # 这些列都是文本，无需 JSON 往返或递归校验。占位值没有内部空白，
+        # fold 不改变字符数；多取一字可保证 "unknown 产品" 不被截成占位值。
+        prefix = func.left(func.btrim(value, TEXT_WHITESPACE), max(map(len, UNKNOWN)) + 1)
+        return func.coalesce(func.catalog_ascii_fold(prefix).not_in(sorted(UNKNOWN)), False)
 
     missing = [~present_text(getattr(PN, name)) for name in ("brand", "category_major", "summary")]
     for grade in ("good", "bad"):
@@ -141,12 +163,7 @@ def completeness_conditions():
             )
         )
     )
-    review = PN.itsp_snapshot["needs_review"]
-    # 与Python bool(JSON值)一致；字符串"false"也是真值，不能强转SQL boolean。
-    false_values = [
-        cast(literal(value), JSONB) for value in ("null", "false", "0", '""', "[]", "{}")
-    ]
-    conflict = or_(conflict, func.coalesce(review.not_in(false_values), False))
+    conflict = or_(conflict, upstream_review_condition())
     return or_(*missing), conflict
 
 

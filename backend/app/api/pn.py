@@ -1,6 +1,6 @@
 """PN 列表、详情、人工建档及新 PN 同事务补全入队。"""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
@@ -36,10 +36,18 @@ def list_pn(
     category: Annotated[str | None, Query(max_length=100)] = None,
     missing_image: bool | None = None,
     fill_status: FillStatus | None = None,
+    stock: Annotated[Literal["in_stock", "all"], Query()] = "in_stock",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
     conditions = list(active_catalog())
+    if stock == "in_stock":
+        # D-36：列表默认只看有库存。qty_on_hand 非负，任一 SKU 大于 0
+        # 即好坏件在手合计大于 0，与资料待办排序的库存口径一致；
+        # 页内窗口计数与超末页回退计数共用这里的全部条件。
+        conditions.append(
+            select(SKU.id).where(SKU.pn_id == PN.id, SKU.qty_on_hand > 0).exists()
+        )
     predicate, rank = query_parts(database, q)
     if predicate is not None:
         conditions.append(predicate)

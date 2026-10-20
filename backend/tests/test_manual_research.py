@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.agents.adapters import HTTPResearch
 from app.agents.jobs import claim_research
@@ -77,9 +77,9 @@ def test_migration_single_head_zero_drift_and_audit_blocks_downgrade(postgres_da
         config.attributes["connection"] = connection
         command.upgrade(config, "head")
         command.check(config)
-        # 后续0021堆叠时，先在空业务结构上回到本用例负责的0020。
-        command.downgrade(config, "0020_manual_research")
-        connection.commit()
+    # 0022 的 ORM 含 users.can_view_purchase，低于 0022 的 schema 不能再走 ORM 访问 users；
+    # 因此先在 head 上用真实入口构造人工请求，再排空可由快照重建的 0021 脏队列
+    # （守卫报错要求的“先排空队列”），越过无业务守卫的 0022 回到本用例负责的 0020。
     with postgres_database.sessions.begin() as session:
         pn = PN(
             pn_norm="DOWNGRADE-GUARD",
@@ -92,6 +92,12 @@ def test_migration_single_head_zero_drift_and_audit_blocks_downgrade(postgres_da
         from app.agents.jobs import enqueue_research
 
         enqueue_research(session, pn, actor_id=users["admin"].id, request_id=uuid4())
+    with postgres_database.engine.begin() as connection:
+        connection.execute(text("DELETE FROM nocodb_projection_dirty"))
+    with postgres_database.engine.connect() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0020_manual_research")
+        connection.commit()
     with postgres_database.engine.connect() as connection:
         config.attributes["connection"] = connection
         with pytest.raises(RuntimeError, match="拒绝破坏性降级"):

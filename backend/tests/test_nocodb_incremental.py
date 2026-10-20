@@ -198,3 +198,87 @@ def test_native_edit_after_projection_read_keeps_pending_status(
     assert row["c13"] == "并发原生草稿"
     assert row["draft_version"] > row["processed_version"]
     assert row["sync_status"] == "pending"
+
+
+def test_pure_catalog_shell_is_not_projected_until_it_gains_stock(
+    login_client, postgres_database, projection, users
+):
+    """目录导入配套门槛：零库存且无人工资料/图片/入库历史的 PN 不进库存投影。"""
+    client = login_client()
+    _, _, _, target, stock = setup(
+        client, postgres_database, projection, users["admin"].id, rows=[detail("A")]
+    )
+    drain(postgres_database, projection)
+    with postgres_database.sessions.begin() as session:
+        shell = PN(
+            pn_norm="PROJ-SHELL",
+            pn_display="PROJ-SHELL",
+            created_by=users["staff"].id,
+            skus=[SKU(grade="good"), SKU(grade="bad")],
+        )
+        stocked = PN(
+            pn_norm="PROJ-STOCK",
+            pn_display="PROJ-STOCK",
+            created_by=users["staff"].id,
+            skus=[SKU(grade="good"), SKU(grade="bad")],
+        )
+        session.add_all([shell, stocked])
+        session.flush()
+        session.execute(
+            update(SKU).where(SKU.pn_id == stocked.id, SKU.grade == "good").values(qty_on_hand=3)
+        )
+    assert drain(postgres_database, projection) >= 1
+    with projection[0].connect() as connection:
+        shell_row = connection.execute(select(stock).where(stock.c.pn_id == shell.id)).first()
+        stocked_row = (
+            connection.execute(select(stock).where(stock.c.pn_id == stocked.id)).mappings().one()
+        )
+        assert shell_row is None  # 纯壳不生成 pn_stock 行
+        assert stocked_row["shop_good_qty"] == 3
+    # 壳日后入库：sku 触发器再发事件，届时自然进入投影。
+    with postgres_database.sessions.begin() as session:
+        session.execute(
+            update(SKU).where(SKU.pn_id == shell.id, SKU.grade == "good").values(qty_on_hand=2)
+        )
+    assert drain(postgres_database, projection) >= 1
+    with projection[0].connect() as connection:
+        revived = (
+            connection.execute(select(stock).where(stock.c.pn_id == shell.id)).mappings().one()
+        )
+        assert revived["shop_good_qty"] == 2 and revived["sync_status"] == "synced"
+
+
+def test_gated_pn_with_legacy_projection_row_is_zeroed_not_left_stale(
+    login_client, postgres_database, projection, users
+):
+    """升级前旧代码投影过的行，门槛生效后随下一次事件清零停用，不留陈旧 synced 行。"""
+    client = login_client()
+    _, _, _, _, stock = setup(
+        client, postgres_database, projection, users["admin"].id, rows=[detail("A")]
+    )
+    drain(postgres_database, projection)
+    with postgres_database.sessions.begin() as session:
+        pn = PN(
+            pn_norm="PROJ-LEGACY",
+            pn_display="PROJ-LEGACY",
+            created_by=users["staff"].id,
+            manual_catalog={"brand": "人工品牌"},
+            skus=[SKU(grade="good"), SKU(grade="bad")],
+        )
+        session.add(pn)
+        session.flush()
+        pn_id = pn.id
+    # 有历史人工资料 → 合格，正常投影（模拟升级前已存在 pn_stock 行的状态）。
+    assert drain(postgres_database, projection) >= 1
+    with projection[0].connect() as connection:
+        row = connection.execute(select(stock).where(stock.c.pn_id == pn_id)).mappings().one()
+        assert row["sync_status"] == "synced"
+    # 人工资料清空后所有门槛腿都不再合格；catalog_active 变更再发一次 dirty。
+    with postgres_database.sessions.begin() as session:
+        pn = session.get(PN, pn_id)
+        pn.manual_catalog = {}
+        pn.catalog_active = False
+    assert drain(postgres_database, projection) >= 1
+    with projection[0].connect() as connection:
+        row = connection.execute(select(stock).where(stock.c.pn_id == pn_id)).mappings().one()
+        assert row["sync_status"] == "inactive" and row["shop_good_qty"] == 0

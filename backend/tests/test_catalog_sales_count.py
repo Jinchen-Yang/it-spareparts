@@ -88,13 +88,23 @@ def test_snapshots_consumer_validates_count_without_guessing_zero(fields, count,
         ({"partId": True}, "mismatch"),
         ({"pnStd": "OTHER-PN"}, "mismatch"),
         ({"status": "inactive"}, "inactive"),
-        ({"isExcluded": True}, "inactive"),
+        ({"isExcluded": True}, "exact"),
     ],
 )
 def test_unmatched_or_inactive_snapshot_never_carries_a_count(fields, status):
     result = provider_for({**fields, "salesRecordCount": 999}).fetch({"a": "REAL-PN"})["a"]
     assert result["status"] == status
-    assert result["sales_record_count"] is None
+    if status != "exact":
+        assert result["sales_record_count"] is None
+
+
+def test_excluded_snapshot_still_projects_fields_per_d36():
+    # D-36：治理排除仍建品投影字段；isExcluded 不再判 inactive。
+    result = provider_for({"isExcluded": True, "description": "排除件描述"}).fetch({"a": "REAL-PN"})[
+        "a"
+    ]
+    assert result["status"] == "exact"
+    assert result["fields"]["summary"] == "排除件描述"
 
 
 def stored_snapshot(pn, count, *, part_id=7):
@@ -183,7 +193,7 @@ def test_tasks_defend_against_invalid_count_or_changed_identity(login_client, po
             }
             if index == 13:
                 pn.pn_norm = pn.pn_display = "RENAMED"
-    response = client.get("/api/catalog-tasks", params={"status": "all"})
+    response = client.get("/api/catalog-tasks", params={"status": "all", "scope": "all"})
     assert response.status_code == 200, response.text
     assert [UUID(item["pn_id"]) for item in response.json()["items"]] == [
         ids[0],
@@ -205,9 +215,9 @@ def test_count_remains_private_in_every_catalog_response(login_client, postgres_
     for path in [
         f"/api/pn/{identity}/sources",
         f"/api/pn/{identity}",
-        "/api/pn",
+        "/api/pn?stock=all",
         "/api/pn/suggest?q=PRIVATE-COUNT",
-        "/api/catalog-tasks?status=all",
+        "/api/catalog-tasks?status=all&scope=all",
     ]:
         response = client.get(path)
         assert response.status_code == 200, response.text
@@ -320,13 +330,13 @@ def test_count_and_page_use_same_sales_snapshot(login_client, postgres_database)
 
     event.listen(postgres_database.engine, "after_cursor_execute", write_after_count)
     try:
-        response = client.get("/api/catalog-tasks?status=all&page_size=1")
+        response = client.get("/api/catalog-tasks?status=all&scope=all&page_size=1")
     finally:
         event.remove(postgres_database.engine, "after_cursor_execute", write_after_count)
     assert fired
     assert response.status_code == 200, response.text
     assert response.json()["total"] == 2
     assert response.json()["items"][0]["pn_id"] == str(ids[0])
-    assert client.get("/api/catalog-tasks?status=all&page_size=1").json()["items"][0][
+    assert client.get("/api/catalog-tasks?status=all&scope=all&page_size=1").json()["items"][0][
         "pn_id"
     ] == str(ids[1])

@@ -28,7 +28,7 @@
 | POST | `/api/inbox/{id}/confirm` | 人工确认共享照片归入已有或新建 PN | {expected_revision,idempotency_key,pn_id? \| new_pn?,is_defect?} | InboxItem，202 | 目标二选一；未知结果重试相同键与目标。接收后后台登记，不能把 assigning 当成已归档。新 PN 冲突需人工选择已有商品。 | 共享图片收件箱、手机拍照建档、批量上传 |
 | POST | `/api/inbox/{id}/retry` | 重试共享图片后台失败步骤 | {expected_revision} | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
 | DELETE | `/api/inbox/{id}` | 有审计地移除尚未归类的共享图片 | query: expected_revision | InboxItem | — | 共享图片收件箱、手机拍照建档、批量上传 |
-| GET | `/api/catalog-tasks` | 按PN查看资料缺项和负责人 | q,status=incomplete\|complete\|all,assignee=me\|unassigned\|UUID,reason=missing\|conflict,page,page_size | PageResult&lt;CatalogTask&gt; | 数据库先筛选，再按好坏库存合计降序、销售记录数降序（NULL最后）、PN.id升序分页；搜索只筛选，精确匹配不越过裁定排序。计数和当前页共用REPEATABLE READ快照，多次翻页不固定为同一快照。销售记录数只消费主数据库v1 /snapshots可信聚合值，旧版缺字段保持NULL；仅用于排序，不返回计数或销售明细。完整度独立于AI任务与图片状态，不返回工作簿个人业务字段。 | 资料待办 |
+| GET | `/api/catalog-tasks` | 按PN查看资料缺项和负责人 | q,status=incomplete\|complete\|all,assignee=me\|unassigned\|UUID,reason=missing\|conflict,scope=default\|all,page,page_size | PageResult&lt;CatalogTask&gt; | 默认人口排除导入的零库存 PN：好坏库存合计大于 0、上游 needs_review 或已指派任一命中即保留，scope=all 返回全部有效 PN；排序口径不变。数据库先筛选，再按好坏库存合计降序、销售记录数降序（NULL最后）、PN.id升序分页；搜索只筛选，精确匹配不越过裁定排序。计数和当前页共用REPEATABLE READ快照，多次翻页不固定为同一快照。销售记录数只消费主数据库v1 /snapshots可信聚合值，旧版缺字段保持NULL；仅用于排序，不返回计数或销售明细。完整度独立于AI任务与图片状态，不返回工作簿个人业务字段。 | 资料待办 |
 | GET | `/api/catalog-tasks/assignees` | 读取可分派资料的员工 | — | { items: CatalogAssignee[] } | 所有员工可读，仅有效员工id和显示名。 | 资料待办 |
 | POST | `/api/pn/{id}/catalog-assignment` | 认领、分派或释放PN资料待办 | { expected_revision, assignee_id: UUID\|null } | { pn_id, assignee_id, revision } | 负责人版本不一致返回409，审计操作者和前后负责人。 | 资料待办 |
 | GET | `/api/pn/{id}/catalog-audit` | 查看逐字段人工修改记录 | — | PageResult&lt;CatalogAudit&gt; | 包含操作者、前后值与资料版本，AI原始来源记录另行保留。 | PN 详情、资料待办 |
@@ -49,7 +49,7 @@
 | POST | `/api/imports/{id}/revert` | 按原因撤销整批入库 | { reason } | ImportBatch | 任一 SKU 库存不足则整批拒绝，不部分撤销。 | 库存导入 |
 | POST | `/api/sku/{id}/adjust` | 按盘点结果修正数量 | { quantity, expected_revision, reason } | Sku | 所有登录员工可修正，必须写原因。版本冲突后重新读取数量，由员工重新确认。 | PN 详情 |
 | GET | `/api/sku/{id}/ledger` | 读取数量变动流水 | query: page, page_size | PageResult&lt;StockLedgerItem&gt; | 仅数量、原因、操作人和时间，不含 SN。 | PN 详情 |
-| GET | `/api/pn/{id}/price-ref` | 只读查询有权查看的历史售价与采购价 | — | PriceReference { pn, prices, reference_only, purchase_restricted } | 所有登录员工可查售价，当前仅管理员可查采购价。无权时整条过滤 purchase 记录且 purchase_restricted=true，即使上游无采购记录也明确受限；false 时无记录才表示暂无数据。参考价不等于定价；未配置或暂不可用返回 503。不向 it-spareparts 写入数据。 | PN 详情 |
+| GET | `/api/pn/{id}/price-ref` | 只读查询有权查看的历史售价、采购价及双税基均价 | — | PriceReference { pn, prices, reference_only, purchase_restricted, calculation? } | 所有登录员工可查售价和销售均价；采购价仅管理员和被管理员授权的员工可查（账号管理里的“查看采购价”授权）。无权时按 users.can_view_purchase 整条过滤 purchase 记录且 purchase_restricted=true，管理员恒可见；false 且没有 purchase 条目时只显示“采购价：暂无数据”，不附窗口或天数；“暂无数据”表示本次响应没有采购价条目；在 itsp 已提供采购均价时通常意味着窗口内无合格采购样本，但商城无法区分上游未提供的情况，不表示历史从未采购。it-spareparts 从销售单、采购单分别计算销售均价、采购均价，共用最近 N 个日历日（默认含今天 30 天）、指数时间衰减半衰期（默认 7 天）与加权方法；采购来源为 itsp采购均价。每类均价返回含税/不含税两条及该类样本行数、订单数、窗口、最近/最旧日期、名义样本数；purchase 复用 latest_sale_date/oldest_sale_date 表示采购日期，nominal_sample_count = 该税基上的金额按名义 13% 推算得到的样本行数（含税行即推算含税、未税行即推算未税），不代表实际票面税率。purchase 带口径字段时独立校验两条税基不同且字段完整，不与 calculation 的销售样本校验；旧逐笔 purchase 仍兼容。顶层 calculation 仅描述销售样本，回显实际窗口、衰减和筛选口径，旧上游未提供时为空；前端从采购行 window 计算 N，不借销售样本计数或日期。参考价不等于定价；上游 409 对应商城 409，detail 为“该 PN 在主数据库中对应多个型号，无法给出参考价”，前端提示在主数据库处理别名或合并并隐藏刷新；未配置、其它数据源故障或响应无效仍返回 503，与合法空样本 200 区分。成功、PN 不存在、身份歧义及数据源故障响应继续 no-store, private，不向 it-spareparts 写入数据。需与 itsp 配套 PR 同步部署并由 itsp 先上线，否则授权用户仍会看到采购暂无数据。 | PN 详情 |
 | GET | `/api/exports/{kind}.csv` | 导出库存、商品或待填 PN | kind: stock / products / pending-pn | 带 BOM 的流式 CSV 文件 | 固定读取快照，每批200个PN，按COLLATE C字节序PN升序；库存与待填导出不查询图库，商品导出每PN只查一张通用主图。不含SN；前导空白后=、@以及正负号后的函数/引用运算公式加单引号，保留正负号后紧跟数字的值（-48V、+5V、负数）及所有负号开头PN；前导tab/CR/LF仍转义。下载最多等待20分钟，浏览器收妥Blob后保存，文件仍受本机可用内存限制；商品主图链接会过期。 | 库存导入 |
 | GET | `/api/import-archives` | 管理员查询原始工作簿档案 | query: page, page_size | PageResult&lt;ImportArchive&gt; | 含业务校验失败但工作簿可读取的档案；只在管理员页面展示。 | 原始导入档案 |
 | GET | `/api/import-archives/{id}/raw-rows` | 管理员逐行查看原始工作簿 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 保留表头、无表头列、原始类型、格式、公式及缓存值。 | 原始导入档案 |
@@ -63,7 +63,7 @@
 | POST | `/api/auth/login` | 账号密码登录 | { username, password } | Session { user, csrf_token } | 服务端设置 HttpOnly 会话 cookie；密码和令牌不写入浏览器持久存储。 | 登录 |
 | GET | `/api/auth/me` | 恢复当前登录状态 | — | Session { user, csrf_token } | 401 时清除前端用户数据和 CSRF 令牌，返回登录页。 | 登录、商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | POST | `/api/auth/logout` | 注销当前会话 | — | 204，无响应体 | 写请求携带 X-CSRF-Token；服务端清除会话 cookie。 | 商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
-| GET | `/api/pn` | 查询 PN 商品列表 | query: q, category, missing_image, fill_status, page, page_size | PageResult&lt;Pn&gt;，含 display_summary、main_image 和 gallery_revision | display_summary 是只读派生的中文展示简介，原始 summary 保留；category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认包含有效零库存商品，隐藏仅作辅助下单编号的历史记录。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。 | 商品列表、批量上传、手机商品、PN 别名合并 |
+| GET | `/api/pn` | 查询 PN 商品列表 | query: q, category, missing_image, fill_status, stock=in_stock\|all（默认 in_stock）, page, page_size | PageResult&lt;Pn&gt;，含 display_summary、main_image 和 gallery_revision | display_summary 是只读派生的中文展示简介，原始 summary 保留；category 为大类；q 同时检索实收/下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配。默认只看有库存（任一好坏件在手合计大于 0），stock=all 包含有效零库存商品；隐藏仅作辅助下单编号的历史记录。零库存商品详情、联想和检索不受影响，仍可补图和编辑资料。列表仅加载主图缩略图；通用主图排除瑕疵图。仅有瑕疵图时 has_image=true、main_image=null。 | 商品列表、手机商品 |
 | GET | `/api/pn/{id}` | 读取 PN 详情、图库、候选图与好坏件描述 | — | Pn，含 display_summary、两个 SKU、images、candidates、main_image、gallery_revision | display_summary 仅用于展示；编辑仍读取原始 summary。图库和候选只返回未删除图片；瑕疵图只在坏件视图展示。缩略图未就绪时不自动加载原图。全局上传队列在登记完成后限时回读缩略图元数据。 | PN 详情、手机拍照建档、手机商品、手机原图、PN 别名合并、全局上传队列 |
 | GET | `/api/pn/suggest` | 实时联想商品 | query: q, limit（默认 8；归档、合并与手机拍摄选择器为 10，范围 1–20） | { items: PnSuggestion[], query } | 检索实收 PN、辅助下单 PN、描述、品牌、制造商、品类和参数，支持 *、? 通配；命中辅助 PN 时返回 matched_ordered_pns。 | 商品列表、手机商品、混合批量上传、PN 别名合并、手机拍照建档 |
 | GET | `/api/pn/{id}/sources` | 读取商品字段来源和 Excel 辅助描述 | — | PnSources { field_sources, source_conflicts, excel_descriptions, itsp_snapshot } | 逐字段保留人工、上游、Excel 和 AI 来源；仅包含商品资料。 | PN 详情 |
@@ -72,8 +72,8 @@
 | GET | `/api/pn/lookup` | 按完整 PN 精确查找已有资料 | query: raw | Pn，未找到为 404 | 用于手动确认 PN 和并发新建冲突恢复。未找到才提供明确新建按钮；网络失败不会被当作新 PN。 | 手机拍照建档 |
 | PATCH | `/api/pn/{id}` | 人工修改 PN 参数和好坏件描述 | PnUpdate { expected_catalog_revision, brand?, manufacturer?, category_major?, category_minor?, summary?, specs_patch?, skus?: [{ grade, title?, description? }] } | Pn | 必传打开编辑时的 expected_catalog_revision；缺失或过期返回409，保留输入供人工核对，不自动重试覆盖。仅提交实际变更字段；specs_patch 仅含变更键，null 删除参数；SKU 仅含变更的标题/描述，保留并发补全的其他值。人工清空也保留意图。不在此调整库存。 | PN 详情 |
 | GET | `/api/users` | 管理员查看账号列表 | query: page, page_size（默认 20，上限 100） | PageResult&lt;User&gt; | — | 账号管理 |
-| POST | `/api/users` | 管理员创建账号 | { username, password, display_name, role } | 201，User | 账号去首尾空白后长度 3–64；密码 8–128；显示名 1–100。 | 账号管理 |
-| PATCH | `/api/users/{id}` | 修改账号显示名、角色和启停状态 | { display_name?, role?, active? } | User | 仅管理员；后端保护最后一个有效管理员。 | 账号管理 |
+| POST | `/api/users` | 管理员创建账号 | { username, password, display_name, role, can_view_purchase? } | 201，User | 账号去首尾空白后长度 3–64；密码 8–128；显示名 1–100。can_view_purchase 默认 false，创建时授权会写审计。 | 账号管理 |
+| PATCH | `/api/users/{id}` | 修改账号显示名、角色、启停状态和采购价授权 | { display_name?, role?, active?, can_view_purchase? } | User | 仅管理员；后端保护最后一个有效管理员。can_view_purchase 授予/撤销写审计，对被授权账号的下一个请求立即生效；停用账号同时撤销授权（审计 reason=deactivated），停用状态不可授予，重新启用不自动恢复。前端仅发送被实际改动过的字段（含采购价开关），避免并发编辑时覆盖他人改动；无改动时不发请求；停用请求不携带授权 true，显式撤销的 false 仍发送。 | 账号管理 |
 | POST | `/api/users/{id}/reset-password` | 管理员重置账号密码 | { password } | 204，无响应体 | 重置后撤销该账号已有会话，需要重新登录。 | 账号管理 |
 
 ## 按页面
@@ -102,7 +102,7 @@
 - `POST /api/pn/{id}/retry-research` — 明确重试已失败的资料任务
 - `POST /api/sku/{id}/adjust` — 按盘点结果修正数量
 - `GET /api/sku/{id}/ledger` — 读取数量变动流水
-- `GET /api/pn/{id}/price-ref` — 只读查询有权查看的历史售价与采购价
+- `GET /api/pn/{id}/price-ref` — 只读查询有权查看的历史售价、采购价及双税基均价
 - `GET /api/auth/me` — 恢复当前登录状态
 - `POST /api/auth/logout` — 注销当前会话
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
@@ -126,7 +126,6 @@
 - `DELETE /api/inbox/{id}` — 有审计地移除尚未归类的共享图片
 - `GET /api/auth/me` — 恢复当前登录状态
 - `POST /api/auth/logout` — 注销当前会话
-- `GET /api/pn` — 查询 PN 商品列表
 
 ### 手机拍照建档
 
@@ -168,7 +167,6 @@
 - `GET /api/alias-merges/{id}` — 读取合并进度与结果
 - `POST /api/alias-merges/{id}/retry` — 恢复失败的 PN 合并任务
 - `POST /api/alias-merges/{id}/cancel` — 取消尚未完成的 PN 合并并解除预留
-- `GET /api/pn` — 查询 PN 商品列表
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
 - `GET /api/pn/suggest` — 实时联想商品
 
@@ -232,7 +230,7 @@
 - `POST /api/auth/logout` — 注销当前会话
 - `GET /api/users` — 管理员查看账号列表
 - `POST /api/users` — 管理员创建账号
-- `PATCH /api/users/{id}` — 修改账号显示名、角色和启停状态
+- `PATCH /api/users/{id}` — 修改账号显示名、角色、启停状态和采购价授权
 - `POST /api/users/{id}/reset-password` — 管理员重置账号密码
 
 ### 手机原图
