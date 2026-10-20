@@ -486,3 +486,10 @@ a { text-decoration: none; }
 
 .intake-group { padding: 12px; margin-bottom: 16px; border: 1px solid var(--c-border); border-radius: 10px; background: var(--c-inset); }
 .intake-group p { margin: 8px 0 0; color: var(--c-text2); }
+
+.catalog-tasks-table .ant-table-cell { overflow-wrap: anywhere; }
+.catalog-tasks-table .stack > ul { margin-block: 0; padding-inline-start: var(--c-space-xl); }
+.catalog-task-expand.ant-btn { padding: 0; width: var(--c-space-xxl); height: var(--c-space-xxl); }
+@media (--shop-mobile) {
+  .catalog-task-expand.ant-btn { width: calc(var(--c-space-xxl) + var(--c-space-md)); height: calc(var(--c-space-xxl) + var(--c-space-md)); }
+}

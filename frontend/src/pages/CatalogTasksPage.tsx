@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Card, Empty, Input, Pagination, Select, Space, Spin, Tag, Typography } from "antd";
+import { Button, Empty, Input, Pagination, Select, Space, Spin, Table, Tag, Typography } from "antd";
+import { DownOutlined, RightOutlined } from "@ant-design/icons";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { prefetchProduct, usePageCache } from "../cache/PageCache";
 import { useAuth } from "../auth/AuthContext";
 import { assignCatalogTask, getCatalogAssignees, listCatalogTasks, type CatalogTask, type CatalogTaskQuery } from "../api/catalogTasks";
 import RequestError from "../components/RequestError";
+import { tokens } from "../tokens";
 
 const reasons: Record<string, string> = { missing: "尚未填写", manual_empty: "人工明确留空，自动补全受保护", invalid_or_missing_unit: "数值或单位待核对", source_conflict: "来源不一致", upstream_review: "上游标记待核对" };
 export default function CatalogTasksPage() {
@@ -47,11 +49,24 @@ export default function CatalogTasksPage() {
     {error && <RequestError className="" message={error} onRetry={() => { setError(null); void listing.refetch(); }} />}
     {listing.error && <RequestError className="" message={listing.error.message} onRetry={() => void listing.refetch()} />}
     {staff.error && <RequestError className="" message={staff.error.message} onRetry={() => void staff.refetch()} />}
-    {loading ? <div role="status"><Spin /> 正在读取资料待办…</div> : !tasks.length ? <Empty description={scope === "all" || query.q || query.assignee || query.reason || query.status === "complete" ? "没有符合条件的资料待办" : "没有符合条件的资料待办；零库存 PN 未列入默认范围，可切换「全部 PN」查看"} /> : tasks.map((task) => <Card key={task.pn_id} title={<Link to={`/pn/${encodeURIComponent(task.pn_id)}`} onMouseEnter={() => prefetchProduct(cache, task.pn_id)} onFocus={() => prefetchProduct(cache, task.pn_id)}>{task.pn_display}</Link>} extra={<Tag color={task.completeness.complete ? "green" : "orange"}>{task.completeness.complete ? "资料完整" : "待完善"}</Tag>}>
-      <Typography.Paragraph>{task.summary || "商品简介待填"}</Typography.Paragraph>
-      <ul>{[...task.completeness.missing_fields, ...task.completeness.conflicts].map((issue) => <li key={`${issue.reason}:${issue.field}`}><strong>{issue.label}</strong> · {reasons[issue.reason] || issue.reason}{issue.source ? ` · 来源：${issue.source}` : ""}</li>)}</ul>
-      <Space wrap><span>负责人：{task.assignee?.display_name || "未认领"}</span><Button disabled={!!busy || task.assignee?.id === user?.id} loading={busy === task.pn_id} onClick={() => void assign(task, user!.id)}>我来处理</Button><Select aria-label={`分派 ${task.pn_display}`} allowClear placeholder="分派给员工" style={{ width: 150 }} disabled={!!busy} value={task.assignee?.id} onChange={(value) => void assign(task, value ?? null)} options={people.map((person) => ({ value: person.id, label: person.display_name }))} /><Link to={`/pn/${encodeURIComponent(task.pn_id)}`} onMouseEnter={() => prefetchProduct(cache, task.pn_id)} onFocus={() => prefetchProduct(cache, task.pn_id)}>核对并编辑资料</Link></Space>
-    </Card>)}
-    <Pagination current={query.page || 1} pageSize={20} total={total} showSizeChanger={false} onChange={(page) => setQuery((previous) => ({ ...previous, page }))} />
+    {loading ? <div role="status"><Spin /> 正在读取资料待办…</div> : !tasks.length ? <Empty description={scope === "all" || query.q || query.assignee || query.reason || query.status === "complete" ? "没有符合条件的资料待办" : "没有符合条件的资料待办；零库存 PN 未列入默认范围，可切换「全部 PN」查看"} /> : <Table<CatalogTask>
+      className="catalog-tasks-table" size="small" tableLayout="fixed" rowKey="pn_id" dataSource={tasks} pagination={false}
+      columns={[
+        { title: "PN", key: "pn", render: (_, task) => <Link to={`/pn/${encodeURIComponent(task.pn_id)}`} onMouseEnter={() => prefetchProduct(cache, task.pn_id)} onFocus={() => prefetchProduct(cache, task.pn_id)}>{task.pn_display}</Link> },
+        { title: "状态", key: "status", width: tokens.space.xxl * 3, render: (_, task) => <Tag color={task.completeness.complete ? "green" : "orange"}>{task.completeness.complete ? "资料完整" : "待完善"}</Tag> },
+        { title: "负责人", key: "assignee", width: tokens.space.xxl * 2 + tokens.space.lg, render: (_, task) => task.assignee?.display_name || "未认领" },
+      ]}
+      expandable={{
+        columnTitle: "详情",
+        columnWidth: tokens.space.xxl + tokens.space.lg + tokens.space.md,
+        expandIcon: ({ expanded, onExpand, record }) => <Button className="catalog-task-expand" type="text" aria-label={`${expanded ? "收起" : "展开"} ${record.pn_display}`} aria-expanded={expanded} icon={expanded ? <DownOutlined /> : <RightOutlined />} onClick={(event) => onExpand(record, event)} />,
+        expandedRowRender: (task) => <div className="stack">
+          <Typography.Paragraph>{task.summary || "商品简介待填"}</Typography.Paragraph>
+          <ul>{[...task.completeness.missing_fields, ...task.completeness.conflicts].map((issue) => <li key={`${issue.reason}:${issue.field}`}><strong>{issue.label}</strong> · {reasons[issue.reason] || issue.reason}{issue.source ? ` · 来源：${issue.source}` : ""}</li>)}</ul>
+          <Space wrap><span>负责人：{task.assignee?.display_name || "未认领"}</span><Button disabled={!!busy || task.assignee?.id === user?.id} loading={busy === task.pn_id} onClick={() => void assign(task, user!.id)}>我来处理</Button><Select aria-label={`分派 ${task.pn_display}`} allowClear placeholder="分派给员工" style={{ width: 150 }} disabled={!!busy} value={task.assignee?.id} onChange={(value) => void assign(task, value ?? null)} options={people.map((person) => ({ value: person.id, label: person.display_name }))} /><Link to={`/pn/${encodeURIComponent(task.pn_id)}`} onMouseEnter={() => prefetchProduct(cache, task.pn_id)} onFocus={() => prefetchProduct(cache, task.pn_id)}>核对并编辑资料</Link></Space>
+        </div>,
+      }}
+    />}
+    {!!tasks.length && <Pagination current={query.page || 1} pageSize={20} total={total} showSizeChanger={false} onChange={(page) => setQuery((previous) => ({ ...previous, page }))} />}
   </section>;
 }

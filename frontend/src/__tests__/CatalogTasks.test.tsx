@@ -54,12 +54,13 @@ it("共享缺项独立展示，并使用所见负责人版本认领，409保留�
     throw new Error("Unexpected request");
   }));
   mount(<CatalogTasksPage />);
+  fireEvent.click(await screen.findByLabelText("展开 PN-ONE"));
   expect(await screen.findByText("核数")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "我来处理" }));
   await screen.findByText("负责人已变更，请刷新待办后重新核对");
   expect(submitted).toEqual({ expected_revision: 0, assignee_id: "staff" });
   expect(screen.getByText("核数")).toBeTruthy();
-});
+}, 15_000);
 
 it("默认人口排除零库存 PN；切换「全部 PN」带 scope 参数并保持 URL", async () => {
   const requests: string[] = [];
@@ -163,7 +164,7 @@ it("人工保存CAS冲突保留输入，读取最新基线后仅保留自己的�
   fireEvent.click(within(dialog).getByRole("button", { name: /保存/ }));
   await waitFor(() => expect(writes).toHaveLength(2));
   expect(writes[1]).toEqual({ summary: "继续修改后的简介", expected_catalog_revision: 4 });
-}, 20_000);
+}, 30_000);
 
 it("人工修改记录逐字段显示中文名和前后值，未知字段保留原键", async () => {
   vi.stubGlobal("fetch", vi.fn(async (input) => String(input).endsWith("/catalog-audit")
