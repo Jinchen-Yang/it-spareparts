@@ -26,7 +26,7 @@ describe("两仓设计 token 公共契约 (itsp 408 / #68)", () => {
     expect(tokens.fontSize).toEqual({ xs: 12, sm: 13, md: 14, lg: 16, xl: 20, xxl: 24 });
     expect(tokens.radius).toEqual({ sm: 4, md: 6, lg: 8 });
     expect(keys(tokens.shadow)).toEqual(["card", "input", "none"]);
-    expect(tokens.breakpoint).toEqual({ xs: 480, sm: 576, md: 768, lg: 992, xl: 1200, xxl: 1600 });
+    expect(tokens.breakpoint).toEqual({ mobile: 700, xs: 480, sm: 576, md: 768, lg: 992, xl: 1200, xxl: 1600 });
     expect(tokens.layout).toEqual({ headerHeight: 64, contentPadding: 22, mobileContentPadding: 16 });
     expect(tokenCssVariables["--c-layout-mobile-header-height"]).toBe("56px");
   });
@@ -52,7 +52,7 @@ describe("两仓设计 token 公共契约 (itsp 408 / #68)", () => {
     const desktop = navigation.match(/\.app-layout > \.app-header\s*\{([^}]+)\}/)?.[1] ?? "";
     expect(desktop).toContain("height: var(--c-layout-header-height)");
     expect(desktop).toContain("min-height: var(--c-layout-header-height)");
-    const mobile = navigation.slice(navigation.indexOf("@media (max-width: 700px)"));
+    const mobile = navigation.slice(navigation.indexOf("@media (--shop-mobile)"));
     expect(mobile).toContain("min-height: var(--c-layout-mobile-header-height)");
     expect(mobile).toContain("height: var(--c-layout-mobile-header-height)");
     expect(css).toMatch(/\.app-header\s*\{[^}]*min-height: var\(--c-layout-header-height\)/);

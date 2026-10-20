@@ -14,7 +14,7 @@
 .mobile-active-filters .ant-tag-close-icon { display: inline-flex; justify-content: center; align-items: center; flex: 0 0 32px; min-height: 32px; border: 0; background: transparent; color: inherit; cursor: pointer; }
 .mobile-active-filters .ant-tag-close-icon:focus-visible { outline: 2px solid var(--c-accent); outline-offset: -2px; }
 
-@media (max-width: 700px) {
+@media (--shop-mobile) {
   .product-catalog.mobile-catalog > .page-header { align-items: center; margin-bottom: 4px; }
   .product-catalog.mobile-catalog > .page-header .sub,
   .product-catalog.mobile-catalog > .pn-upload-guidance { display: none; }

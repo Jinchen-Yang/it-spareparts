@@ -24,7 +24,12 @@ const AliasMergePage = lazy(() => import("./pages/AliasMergePage"));
 
 function ProductRoute({ detail = false, mobile }: { detail?: boolean; mobile: boolean }) {
   const location = useLocation();
-  return mobile ? <Navigate to={`/m${location.pathname}${location.search}`} replace /> : detail ? <ProductDetailPage /> : <ProductListPage />;
+  const mobilePath = location.pathname.startsWith("/m/");
+  if (mobile !== mobilePath) {
+    const path = mobile ? `/m${location.pathname}` : location.pathname.slice(2);
+    return <Navigate to={`${path}${location.search}${location.hash}`} replace />;
+  }
+  return detail ? <ProductDetailPage mobile={mobile} /> : <ProductListPage mobile={mobile} />;
 }
 
 function AppContent() {
@@ -43,8 +48,8 @@ function AppContent() {
           <PageLoadBoundary key={location.pathname}><Suspense fallback={<div className="loading-panel" role="status"><Spin /><span>正在打开页面…</span></div>}><Routes>
             <Route path="/pn" element={<ProductRoute mobile={mobile} />} />
             <Route path="/pn/:id" element={<ProductRoute detail mobile={mobile} />} />
-            <Route path="/m/pn" element={<ProductListPage mobile />} />
-            <Route path="/m/pn/:id" element={<ProductDetailPage mobile />} />
+            <Route path="/m/pn" element={<ProductRoute mobile={mobile} />} />
+            <Route path="/m/pn/:id" element={<ProductRoute detail mobile={mobile} />} />
             <Route path="/m/pn/:id/photos" element={<OriginalPhotosPage />} />
             <Route path="/upload" element={<BulkUploadPage />} />
             <Route path="/m/capture" element={<PhoneCapturePage />} />

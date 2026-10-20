@@ -30,13 +30,13 @@
 .mobile-navigation-drawer .ant-drawer-content-wrapper { max-height: calc(100dvh - 56px); }
 .mobile-navigation-drawer .ant-drawer-body { padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
 
-@media (min-width: 701px) and (max-width: 1050px) {
+@media (--shop-desktop) and (max-width: 1050px) {
   .app-layout > .app-header { gap: 12px; padding: 0 20px; }
   .app-header .brand-link { gap: 8px; }
   .app-header .account-name { max-width: 100px; }
 }
 
-@media (max-width: 700px) {
+@media (--shop-mobile) {
   .app-layout { --mobile-tabbar-space: calc(56px + env(safe-area-inset-bottom, 0px)); }
   .app-layout > .app-header { min-height: var(--c-layout-mobile-header-height); height: var(--c-layout-mobile-header-height); padding: 0 16px; gap: 16px; }
   .app-layout > .app-header .brand-link { gap: 8px; }
