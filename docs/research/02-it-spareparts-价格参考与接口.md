@@ -72,6 +72,6 @@ it-spareparts 对任一 PN（稳定键 dim_part.id）可给出：逐笔销售价
 - 商城（本仓库）消费的销售均价参考接口为主数据库受信域下的只读 `GET /api/integrations/resale/parts/price-reference`，由商城适配器按完整实收 PN 追加 `?pn=`；既有 Bearer、5 秒整请求上限、256 KiB、禁止重定向和压缩的传输约束不变。
 - 按金臣 2026-10-19 09:33Z 裁定：窗口默认近 30 天（`RESALE_PRICE_REFERENCE_WINDOW_DAYS`，1–366），结束日为 Asia/Shanghai 的 `business_today()`，起始日含在窗口内；按订单日期做指数时间衰减，半衰期默认 7 天（`RESALE_PRICE_REFERENCE_HALF_LIFE_DAYS`，>0、上限 3650），数量加权每行权重 `qty × 0.5^(age_days/half_life)`，逐行等权为 `0.5^(age_days/half_life)`。计划中旧的“12 个月”默认不再适用。
 - 方法名为 `time_decay_qty_weighted`／`time_decay_line_weighted`；响应同时返回含税、不含税两个加权均价，以及 `sample_count`、`order_count`、`window`、`latest_sale_date`、`oldest_sale_date`、`nominal_sample_count`。顶层 `calculation` 带 `decay=exponential_half_life`、`window_days`、`half_life_days`、日期口径/时区、订单状态、过滤条件、税口径、币种与汇总计数。
-- `nominal_sample_count` 是未税价按名义 13% 从含税价推算的样本行数，不代表实际票面税率；老上游不提供该字段时商城不推断，按旧逐笔格式回退展示。
+- `nominal_sample_count` = 该税基上的金额按名义 13% 推算得到的样本行数（含税行即推算含税、未税行即推算未税），不代表实际票面税率；老上游不提供该字段时商城不推断，按旧逐笔格式回退展示。
 - 商城严格 DTO 对新增字段全部可选，且仅在顶层 `calculation` 存在时校验双税基、样本/订单计数、窗口与最新/最旧日期的一致性；采购价仍按 `users.can_view_purchase` 在 API 层整条过滤，售价继续向所有登录员工开放。
 - 本轮商城侧为本地候选，未部署、无迁移；itsp 生产者实现以对应仓库 PR 为准，本仓不宣称其已上线。

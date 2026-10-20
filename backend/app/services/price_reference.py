@@ -13,6 +13,15 @@ from app.config import validate_price_reference_endpoint
 
 _RESPONSE_LIMIT = 256 * 1024
 _REQUEST_TIMEOUT = 5.0
+_AVERAGE_METADATA_FIELDS = (
+    "tax_basis",
+    "sample_count",
+    "order_count",
+    "window",
+    "latest_sale_date",
+    "oldest_sale_date",
+    "nominal_sample_count",
+)
 
 TaxBasis = Literal["inc_tax", "ex_tax"]
 
@@ -21,8 +30,12 @@ class PriceReferenceUnavailable(Exception):
     pass
 
 
+class PriceReferenceAmbiguous(Exception):
+    pass
+
+
 class ReferenceWindow(BaseModel):
-    """销售均价统计窗口，闭区间。"""
+    """参考均价统计窗口，闭区间。"""
 
     model_config = ConfigDict(extra="forbid")
     start: date
@@ -42,7 +55,8 @@ class ReferencePrice(BaseModel):
     currency: str = Field(default="CNY", pattern=r"^[A-Z]{3}$")
     occurred_at: datetime
     source: str = Field(max_length=256)
-    # 销售均价扩展均为可选：旧生产者不返回时按原逐笔价格展示，不推断税基或样本。
+    # 均价扩展均为可选：旧生产者不返回时按原逐笔价格展示，不推断税基或样本。
+    # purchase 复用 latest/oldest_sale_date 字段，语义为最新/最旧采购日期。
     tax_basis: TaxBasis | None = None
     sample_count: int | None = Field(default=None, ge=0, strict=True)
     order_count: int | None = Field(default=None, ge=0, strict=True)
@@ -68,13 +82,13 @@ class ReferencePrice(BaseModel):
         if self.window is not None:
             for day in (self.latest_sale_date, self.oldest_sale_date):
                 if day is not None and not self.window.start <= day <= self.window.end:
-                    raise ValueError("销售日期必须位于统计窗口内")
+                    raise ValueError("交易日期必须位于统计窗口内")
         if (
             self.oldest_sale_date is not None
             and self.latest_sale_date is not None
             and self.oldest_sale_date > self.latest_sale_date
         ):
-            raise ValueError("最旧销售日不能晚于最近销售日")
+            raise ValueError("最旧交易日不能晚于最近交易日")
         return self
 
 
@@ -139,6 +153,41 @@ class PriceReferenceResult(BaseModel):
     calculation: SalesAverageCalculation | None = None
 
     @model_validator(mode="after")
+    def consistent_purchase_average(self) -> "PriceReferenceResult":
+        purchase_prices = [price for price in self.prices if price.kind == "purchase"]
+        if not any(
+            getattr(price, name) is not None
+            for price in purchase_prices
+            for name in _AVERAGE_METADATA_FIELDS
+        ):
+            # 全部为旧逐笔采购价时保持原契约，不借用销售 calculation 推断口径。
+            return self
+        if len(purchase_prices) != 2:
+            raise ValueError("采购均价必须同时包含含税与不含税两条")
+        for price in purchase_prices:
+            if any(getattr(price, name) is None for name in _AVERAGE_METADATA_FIELDS):
+                raise ValueError("采购均价条目必须包含完整口径字段")
+            if price.sample_count == 0 or price.order_count == 0:
+                raise ValueError("无合格采购样本时不能返回采购均价条目")
+        if {price.tax_basis for price in purchase_prices} != {"inc_tax", "ex_tax"}:
+            raise ValueError("同一响应的采购均价税基必须不同")
+        first, second = purchase_prices
+        if any(
+            getattr(first, name) != getattr(second, name)
+            for name in (
+                "sample_count",
+                "order_count",
+                "window",
+                "latest_sale_date",
+                "oldest_sale_date",
+                "currency",
+            )
+        ):
+            raise ValueError("采购均价条目之间的样本口径不一致")
+        # 顶层 calculation 仅描述销售样本，不与采购条目交叉校验。
+        return self
+
+    @model_validator(mode="after")
     def consistent_sales_average(self) -> "PriceReferenceResult":
         calculation = self.calculation
         if calculation is None:
@@ -153,18 +202,7 @@ class PriceReferenceResult(BaseModel):
             return self
         seen_tax_bases: set[str] = set()
         for price in sale_prices:
-            if any(
-                getattr(price, name) is None
-                for name in (
-                    "tax_basis",
-                    "sample_count",
-                    "order_count",
-                    "window",
-                    "latest_sale_date",
-                    "oldest_sale_date",
-                    "nominal_sample_count",
-                )
-            ):
+            if any(getattr(price, name) is None for name in _AVERAGE_METADATA_FIELDS):
                 raise ValueError("销售均价条目必须包含完整口径字段")
             if price.tax_basis in seen_tax_bases:
                 raise ValueError("同一响应的销售均价税基必须不同")
@@ -213,6 +251,8 @@ class HttpPriceReferenceProvider:
                 async with client.stream(
                     "GET", self.endpoint, params={"pn": pn}, headers=headers
                 ) as response:
+                    if response.status_code == 409:
+                        raise PriceReferenceAmbiguous("该 PN 在主数据库中对应多个型号")
                     if response.status_code != 200:
                         raise ValueError("参考价响应无效")
                     if (

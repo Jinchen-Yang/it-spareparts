@@ -38,6 +38,7 @@ from app.services.import_adapter import (
 )
 from app.services.inventory import adjust_stock, confirm_import, preview_import, revert_import
 from app.services.price_reference import (
+    PriceReferenceAmbiguous,
     PriceReferenceProvider,
     PriceReferenceUnavailable,
     get_price_provider,
@@ -358,6 +359,12 @@ def price_ref(
     database.rollback()
     try:
         result = provider.get_prices(pn_norm)
+    except PriceReferenceAmbiguous:
+        raise HTTPException(
+            409,
+            "该 PN 在主数据库中对应多个型号，无法给出参考价",
+            headers=PRICE_REF_NO_STORE_HEADERS,
+        ) from None
     except PriceReferenceUnavailable:
         raise HTTPException(
             503,

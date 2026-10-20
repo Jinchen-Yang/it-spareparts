@@ -12,11 +12,29 @@ from app.services import price_reference
 from app.services.price_reference import HttpPriceReferenceProvider, PriceReferenceUnavailable
 
 SALES_AVERAGE_FIXTURE = Path(__file__).parent / "fixtures" / "price_reference_sales_average.json"
+PURCHASE_AVERAGE_FIXTURE = Path(__file__).parent / "fixtures" / "price_reference_with_purchase.json"
+# 原样复制自 it-spareparts backend/tests/fixtures/resale_price_reference_contract.json @ 32ab2a6f。
+RESALE_CONTRACT_FIXTURE = (
+    Path(__file__).parent / "fixtures" / "resale_price_reference_contract.json"
+)
 
 
 def sales_average_payload() -> dict:
     """跨库契约示例：与 it-spareparts 测试夹具逐字相同。"""
     return json.loads(SALES_AVERAGE_FIXTURE.read_text(encoding="utf-8"))
+
+
+def purchase_average_payload() -> dict:
+    """采购均价契约合成示例；采购样本数及日期与顶层销售口径不同。"""
+    return json.loads(PURCHASE_AVERAGE_FIXTURE.read_text(encoding="utf-8"))
+
+
+def test_purchase_average_requires_both_tax_bases_without_calculation():
+    payload = purchase_average_payload()
+    payload.pop("calculation")
+    payload["prices"] = payload["prices"][2:3]
+    with pytest.raises(ValidationError):
+        price_reference.PriceReferenceResult.model_validate(payload)
 
 
 def mutate_price(payload: dict, index: int = 0, **changes) -> None:
@@ -211,6 +229,29 @@ def test_price_provider_only_get_and_reference_only():
     assert result.reference_only is True
 
 
+def test_ambiguous_price_provider_does_not_read_or_expose_upstream_body():
+    class ForbiddenStream(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            raise AssertionError("歧义错误不应读取上游私有错误详情")
+            yield b""  # pragma: no cover
+
+        async def aclose(self):
+            self.closed = True
+
+    stream = ForbiddenStream()
+    provider = HttpPriceReferenceProvider(
+        "https://reference.invalid/price",
+        "test-token",
+        transport=httpx.MockTransport(lambda _: httpx.Response(409, stream=stream)),
+    )
+    with pytest.raises(price_reference.PriceReferenceAmbiguous) as failure:
+        provider.get_prices("DEMO-PN")
+    assert str(failure.value) == "该 PN 在主数据库中对应多个型号"
+    assert stream.closed
+
+
 @pytest.mark.parametrize(
     "upstream",
     [
@@ -375,26 +416,61 @@ def test_complete_sales_average_example_is_parsed_and_forwarded(login_client, te
     assert forwarded.headers["Cache-Control"] == "no-store, private"
 
 
-def test_purchase_rows_with_sales_average_fields_are_still_filtered(login_client, test_app):
-    payload = sales_average_payload()
-    payload["prices"].insert(
-        0,
-        {
-            "kind": "purchase",
-            "amount": "98765.4321",
-            "currency": "USD",
-            "occurred_at": "2025-01-02T03:04:05Z",
-            "source": "采购私有来源",
-            "tax_basis": "inc_tax",
-            "sample_count": 1,
-            "order_count": 1,
-            "window": {"start": "2025-01-01", "end": "2025-01-31"},
-            "latest_sale_date": "2025-01-02",
-            "oldest_sale_date": "2025-01-02",
-            "nominal_sample_count": 0,
-        },
+def test_shared_resale_contract_parses_and_respects_purchase_permissions(
+    login_client, test_app, users
+):
+    payload = json.loads(RESALE_CONTRACT_FIXTURE.read_bytes())
+    parsed = price_reference.PriceReferenceResult.model_validate(payload)
+    assert parsed.model_dump(mode="json") == payload
+    assert [row.tax_basis for row in parsed.prices if row.kind == "purchase"] == [
+        "inc_tax",
+        "ex_tax",
+    ]
+
+    def handler(request):
+        assert request.method == "GET"
+        assert request.url.params["pn"] == payload["pn"]
+        assert request.headers["Authorization"] == "Bearer test-token"
+        return response(data=payload)
+
+    test_app.state.price_provider = HttpPriceReferenceProvider(
+        "https://reference.invalid/api/integrations/resale/parts/price-reference",
+        "test-token",
+        transport=httpx.MockTransport(handler),
     )
-    upstream = price_reference.PriceReferenceResult.model_validate(payload)
+    admin = login_client("admin")
+    created = admin.post("/api/pn", json={"pn_display": payload["pn"]})
+    assert created.status_code == 201, created.text
+    endpoint = f"/api/pn/{created.json()['id']}/price-ref"
+    staff = login_client("staff")
+
+    restricted = staff.get(endpoint)
+    assert restricted.status_code == 200, restricted.text
+    assert restricted.json() == {
+        **payload,
+        "prices": [row for row in payload["prices"] if row["kind"] == "sale"],
+        "purchase_restricted": True,
+    }
+    assert restricted.headers["Cache-Control"] == "no-store, private"
+
+    granted = admin.patch(f"/api/users/{users['staff'].id}", json={"can_view_purchase": True})
+    assert granted.status_code == 200, granted.text
+    for caller in (admin, staff):
+        allowed = caller.get(endpoint)
+        assert allowed.status_code == 200, allowed.text
+        assert allowed.json() == {**payload, "purchase_restricted": False}
+        assert len([row for row in allowed.json()["prices"] if row["kind"] == "purchase"]) == 2
+        assert allowed.headers["Cache-Control"] == "no-store, private"
+
+
+def test_purchase_averages_are_filtered_by_current_user_grant(login_client, test_app, users):
+    payload = purchase_average_payload()
+    provider = HttpPriceReferenceProvider(
+        "https://reference.invalid/price",
+        "test-token",
+        transport=httpx.MockTransport(lambda _: response(data=payload)),
+    )
+    upstream = provider.get_prices("DEMO-PN")
     assert upstream.model_dump(mode="json") == payload
 
     class Provider:
@@ -406,26 +482,42 @@ def test_purchase_rows_with_sales_average_fields_are_still_filtered(login_client
     created = admin.post("/api/pn", json={"pn_display": "DEMO-PN"})
     assert created.status_code == 201, created.text
     test_app.state.price_provider = Provider()
-    staff = login_client("staff").get(f"/api/pn/{created.json()['id']}/price-ref")
-    assert staff.status_code == 200, staff.text
-    assert staff.json() == {
-        **sales_average_payload(),
-        "purchase_restricted": True,
-    }
-    for secret in ("98765.4321", "USD", "2025-01-02", "采购私有来源"):
-        assert secret not in staff.text
-    admin_view = admin.get(f"/api/pn/{created.json()['id']}/price-ref")
+    staff = login_client("staff")
+    endpoint = f"/api/pn/{created.json()['id']}/price-ref"
+
+    def assert_restricted():
+        result = staff.get(endpoint)
+        assert result.status_code == 200, result.text
+        assert result.json() == {**sales_average_payload(), "purchase_restricted": True}
+        assert result.headers["Cache-Control"] == "no-store, private"
+        for secret in ("88.00", "78.38", "2026-10-17", "2026-10-10", "itsp采购均价"):
+            assert secret not in result.text
+
+    assert_restricted()
+    admin_view = admin.get(endpoint)
     assert admin_view.status_code == 200, admin_view.text
     assert admin_view.json() == {**payload, "purchase_restricted": False}
+    assert admin_view.headers["Cache-Control"] == "no-store, private"
+    granted = admin.patch(f"/api/users/{users['staff'].id}", json={"can_view_purchase": True})
+    assert granted.status_code == 200, granted.text
+    authorized_view = staff.get(endpoint)
+    assert authorized_view.status_code == 200, authorized_view.text
+    assert authorized_view.json() == {**payload, "purchase_restricted": False}
+    assert authorized_view.headers["Cache-Control"] == "no-store, private"
+    revoked = admin.patch(f"/api/users/{users['staff'].id}", json={"can_view_purchase": False})
+    assert revoked.status_code == 200, revoked.text
+    assert_restricted()
+    assert upstream.model_dump(mode="json") == payload
 
 
-def test_legacy_response_without_sales_average_fields_is_still_accepted():
+@pytest.mark.parametrize("kind", ["sale", "purchase"])
+def test_legacy_response_without_sales_average_fields_is_still_accepted(kind):
     payload = {
         "pn": "OLD-PN",
         "reference_only": True,
         "prices": [
             {
-                "kind": "sale",
+                "kind": kind,
                 "amount": "12.30",
                 "currency": "CNY",
                 "occurred_at": "2026-01-01T00:00:00+08:00",
@@ -438,6 +530,175 @@ def test_legacy_response_without_sales_average_fields_is_still_accepted():
     assert result.prices[0].tax_basis is None
     assert result.prices[0].sample_count is None
     assert result.model_dump(mode="json", exclude_none=True) == payload
+
+
+@pytest.mark.parametrize("calculation_mode", ["sales", "empty_sales", "absent"])
+def test_purchase_average_sample_metadata_is_independent_of_sales_calculation(calculation_mode):
+    payload = purchase_average_payload()
+    if calculation_mode == "empty_sales":
+        payload["prices"] = payload["prices"][2:]
+        mutate_calculation(
+            payload,
+            sample_count=0,
+            order_count=0,
+            latest_sale_date=None,
+            oldest_sale_date=None,
+        )
+    elif calculation_mode == "absent":
+        payload.pop("calculation")
+    purchases = [price for price in payload["prices"] if price["kind"] == "purchase"]
+    for price in purchases:
+        # 顶层 calculation 只有销售语义；不能据此否决内部一致的采购样本。
+        price.update(window={"start": "2026-10-01", "end": "2026-10-18"}, currency="USD")
+    purchases[0]["nominal_sample_count"] = 0
+    purchases[0]["amount"] = "0"
+    provider = HttpPriceReferenceProvider(
+        "https://reference.invalid/price",
+        "test-token",
+        transport=httpx.MockTransport(lambda _: response(data=payload)),
+    )
+    result = provider.get_prices("DEMO-PN")
+    assert result.model_dump(mode="json", exclude_none=calculation_mode == "absent") == payload
+
+
+@pytest.mark.parametrize("explicit_nulls", [False, True])
+def test_legacy_purchase_rows_remain_valid_alongside_sales_calculation(explicit_nulls):
+    payload = purchase_average_payload()
+    for price in payload["prices"][2:]:
+        for field in (
+            "tax_basis",
+            "sample_count",
+            "order_count",
+            "window",
+            "latest_sale_date",
+            "oldest_sale_date",
+            "nominal_sample_count",
+        ):
+            if explicit_nulls:
+                price[field] = None
+            else:
+                price.pop(field)
+    result = price_reference.PriceReferenceResult.model_validate(payload)
+    assert len(result.prices) == 4
+    assert all(price.tax_basis is None for price in result.prices[2:])
+
+
+@pytest.mark.parametrize("calculation_mode", ["sales", "empty_sales", "absent"])
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "null"])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "tax_basis",
+        "sample_count",
+        "order_count",
+        "window",
+        "latest_sale_date",
+        "oldest_sale_date",
+        "nominal_sample_count",
+    ],
+)
+def test_purchase_average_requires_every_metadata_field(field, missing, calculation_mode):
+    payload = purchase_average_payload()
+    if missing:
+        payload["prices"][2].pop(field)
+    else:
+        payload["prices"][2][field] = None
+    if calculation_mode == "empty_sales":
+        payload["prices"] = payload["prices"][2:]
+        mutate_calculation(
+            payload,
+            sample_count=0,
+            order_count=0,
+            latest_sale_date=None,
+            oldest_sale_date=None,
+        )
+    elif calculation_mode == "absent":
+        payload.pop("calculation")
+    with pytest.raises(ValidationError):
+        price_reference.PriceReferenceResult.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "tax_basis",
+        "sample_count",
+        "order_count",
+        "window",
+        "latest_sale_date",
+        "oldest_sale_date",
+        "nominal_sample_count",
+    ],
+)
+def test_any_purchase_average_field_requires_complete_pair(field):
+    payload = purchase_average_payload()
+    payload.pop("calculation")
+    purchase = payload["prices"][2]
+    metadata = {
+        "tax_basis",
+        "sample_count",
+        "order_count",
+        "window",
+        "latest_sale_date",
+        "oldest_sale_date",
+        "nominal_sample_count",
+    }
+    payload["prices"] = [
+        {key: value for key, value in purchase.items() if key not in metadata or key == field}
+    ]
+    with pytest.raises(ValidationError):
+        price_reference.PriceReferenceResult.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"tax_basis": "inc_tax"},
+        {"sample_count": 4},
+        {"order_count": 1},
+        {"window": {"start": "2026-09-21", "end": "2026-10-19"}},
+        {"latest_sale_date": "2026-10-18"},
+        {"oldest_sale_date": "2026-10-11"},
+        {"currency": "USD"},
+        {"sample_count": 0, "order_count": 0, "nominal_sample_count": 0},
+        {"order_count": 0},
+        {"order_count": 4},
+        {"nominal_sample_count": 4},
+        {"sample_count": "3"},
+        {"sample_count": True},
+        {"latest_sale_date": "2026-10-20"},
+        {"oldest_sale_date": "2026-09-19"},
+        {"oldest_sale_date": "2026-10-18"},
+        {"window": {"start": "2026-10-20", "end": "2026-10-19"}},
+        {"unexpected_purchase_field": True},
+    ],
+)
+def test_purchase_average_rejects_inconsistent_metadata(changes):
+    payload = purchase_average_payload()
+    payload["prices"][3].update(changes)
+    provider = HttpPriceReferenceProvider(
+        "https://reference.invalid/price",
+        "test-token",
+        transport=httpx.MockTransport(lambda _: response(data=payload)),
+    )
+    with pytest.raises(PriceReferenceUnavailable):
+        provider.get_prices("DEMO-PN")
+
+
+def test_purchase_average_rejects_extra_purchase_rows():
+    payload = purchase_average_payload()
+    payload["prices"].append(payload["prices"][2].copy())
+    with pytest.raises(ValidationError):
+        price_reference.PriceReferenceResult.model_validate(payload)
+
+
+@pytest.mark.parametrize("sample_count,order_count", [(0, 0), (3, 0)])
+def test_purchase_average_requires_nonempty_samples_and_orders(sample_count, order_count):
+    payload = purchase_average_payload()
+    for price in payload["prices"][2:]:
+        price.update(sample_count=sample_count, order_count=order_count, nominal_sample_count=0)
+    with pytest.raises(ValidationError):
+        price_reference.PriceReferenceResult.model_validate(payload)
 
 
 def test_empty_sales_average_keeps_calculation(login_client, test_app):

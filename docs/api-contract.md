@@ -49,7 +49,7 @@
 | POST | `/api/imports/{id}/revert` | 按原因撤销整批入库 | { reason } | ImportBatch | 任一 SKU 库存不足则整批拒绝，不部分撤销。 | 库存导入 |
 | POST | `/api/sku/{id}/adjust` | 按盘点结果修正数量 | { quantity, expected_revision, reason } | Sku | 所有登录员工可修正，必须写原因。版本冲突后重新读取数量，由员工重新确认。 | PN 详情 |
 | GET | `/api/sku/{id}/ledger` | 读取数量变动流水 | query: page, page_size | PageResult&lt;StockLedgerItem&gt; | 仅数量、原因、操作人和时间，不含 SN。 | PN 详情 |
-| GET | `/api/pn/{id}/price-ref` | 只读查询有权查看的历史售价、销售均价与采购价 | — | PriceReference { pn, prices, reference_only, purchase_restricted, calculation? } | 所有登录员工可查售价和销售均价；采购价仅管理员和被管理员授权的员工可查（账号管理里的“查看采购价”授权）。无权时整条过滤 purchase 记录且 purchase_restricted=true，即使上游无采购记录也明确受限；false 时无记录才表示暂无数据。销售均价由 it-spareparts 默认按最近 30 个日历日（含今天）、指数时间衰减半衰期 7 天计算，实际窗口与半衰期以 calculation 为准；同时返回含税/不含税两条及样本行数、订单数、统计窗口、最近/最旧销售日与名义样本数。calculation 回显实际窗口、衰减和筛选口径，旧上游未提供时为空。前端从响应字段展示，不写死 30 天或 7 天。参考价不等于定价；未配置、数据源故障或响应无效返回 503，与合法空样本（200、prices=[]、calculation 计数为 0）区分。不向 it-spareparts 写入数据。 | PN 详情 |
+| GET | `/api/pn/{id}/price-ref` | 只读查询有权查看的历史售价、采购价及双税基均价 | — | PriceReference { pn, prices, reference_only, purchase_restricted, calculation? } | 所有登录员工可查售价和销售均价；采购价仅管理员和被管理员授权的员工可查（账号管理里的“查看采购价”授权）。无权时按 users.can_view_purchase 整条过滤 purchase 记录且 purchase_restricted=true，管理员恒可见；false 且没有 purchase 条目时只显示“采购价：暂无数据”，不附窗口或天数；“暂无数据”表示本次响应没有采购价条目；在 itsp 已提供采购均价时通常意味着窗口内无合格采购样本，但商城无法区分上游未提供的情况，不表示历史从未采购。it-spareparts 从销售单、采购单分别计算销售均价、采购均价，共用最近 N 个日历日（默认含今天 30 天）、指数时间衰减半衰期（默认 7 天）与加权方法；采购来源为 itsp采购均价。每类均价返回含税/不含税两条及该类样本行数、订单数、窗口、最近/最旧日期、名义样本数；purchase 复用 latest_sale_date/oldest_sale_date 表示采购日期，nominal_sample_count = 该税基上的金额按名义 13% 推算得到的样本行数（含税行即推算含税、未税行即推算未税），不代表实际票面税率。purchase 带口径字段时独立校验两条税基不同且字段完整，不与 calculation 的销售样本校验；旧逐笔 purchase 仍兼容。顶层 calculation 仅描述销售样本，回显实际窗口、衰减和筛选口径，旧上游未提供时为空；前端从采购行 window 计算 N，不借销售样本计数或日期。参考价不等于定价；上游 409 对应商城 409，detail 为“该 PN 在主数据库中对应多个型号，无法给出参考价”，前端提示在主数据库处理别名或合并并隐藏刷新；未配置、其它数据源故障或响应无效仍返回 503，与合法空样本 200 区分。成功、PN 不存在、身份歧义及数据源故障响应继续 no-store, private，不向 it-spareparts 写入数据。需与 itsp 配套 PR 同步部署并由 itsp 先上线，否则授权用户仍会看到采购暂无数据。 | PN 详情 |
 | GET | `/api/exports/{kind}.csv` | 导出库存、商品或待填 PN | kind: stock / products / pending-pn | 带 BOM 的流式 CSV 文件 | 固定读取快照，每批200个PN，按COLLATE C字节序PN升序；库存与待填导出不查询图库，商品导出每PN只查一张通用主图。不含SN；前导空白后=、@以及正负号后的函数/引用运算公式加单引号，保留正负号后紧跟数字的值（-48V、+5V、负数）及所有负号开头PN；前导tab/CR/LF仍转义。下载最多等待20分钟，浏览器收妥Blob后保存，文件仍受本机可用内存限制；商品主图链接会过期。 | 库存导入 |
 | GET | `/api/import-archives` | 管理员查询原始工作簿档案 | query: page, page_size | PageResult&lt;ImportArchive&gt; | 含业务校验失败但工作簿可读取的档案；只在管理员页面展示。 | 原始导入档案 |
 | GET | `/api/import-archives/{id}/raw-rows` | 管理员逐行查看原始工作簿 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 保留表头、无表头列、原始类型、格式、公式及缓存值。 | 原始导入档案 |
@@ -102,7 +102,7 @@
 - `POST /api/pn/{id}/retry-research` — 明确重试已失败的资料任务
 - `POST /api/sku/{id}/adjust` — 按盘点结果修正数量
 - `GET /api/sku/{id}/ledger` — 读取数量变动流水
-- `GET /api/pn/{id}/price-ref` — 只读查询有权查看的历史售价、销售均价与采购价
+- `GET /api/pn/{id}/price-ref` — 只读查询有权查看的历史售价、采购价及双税基均价
 - `GET /api/auth/me` — 恢复当前登录状态
 - `POST /api/auth/logout` — 注销当前会话
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
