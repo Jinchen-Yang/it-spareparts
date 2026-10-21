@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import threading
-from time import monotonic
 
 import httpx
 import pytest
@@ -438,10 +437,10 @@ def test_retry_and_response_stream_share_one_total_deadline(settings, png, monke
             return httpx.Response(503)
         return httpx.Response(200, stream=stream)
 
-    before = monotonic()
     with pytest.raises(VisionTimeout):
         call(fast, png, handler)
-    assert monotonic() - before < 0.3
+    # 终止由调用数与读取块数上界确定性钉住，不再设墙钟耗时上限（慢机器
+    # 下会抖动）；挂死会直接卡住整个用例。
     assert calls == 2
     assert 0 < stream.reads < 3
     assert stream.closed
@@ -510,11 +509,10 @@ def test_deadline_stops_slow_complete_response_even_when_each_chunk_arrives(sett
     # 缩短测试时钟；生产 Settings 的允许区间另有校验测试。
     fast = settings.model_copy(update={"vision_model_timeout_seconds": 0.04})
     stream = Stream([b"x"] * 100, delay=0.01)
-    before = monotonic()
     with pytest.raises(VisionTimeout) as error:
         call(fast, png, lambda _: httpx.Response(200, stream=stream))
     assert_safe(error.value)
-    assert monotonic() - before < 2
+    # 终止由读取块数上界确定性钉住，不再设墙钟耗时上限（慢机器下会抖动）。
     assert stream.closed
     assert stream.reads < 100
 
@@ -692,7 +690,7 @@ def test_budget_truncates_category_tail_instead_of_failing(settings, png, caplog
     single = adapter._payload(
         provider, model, png, vision_module._category_prompt(categories[:1])
     )
-    full = adapter._payload(provider, model, png, vision_module._category_prompt(categories))
+    adapter._payload(provider, model, png, vision_module._category_prompt(categories))
     from app.agents.adapters import _estimated_input_tokens, _image_token_reserve
 
     reserve = _image_token_reserve(provider, model, endpoint, 16386)

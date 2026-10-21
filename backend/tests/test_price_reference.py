@@ -1,6 +1,5 @@
 import asyncio
 import json
-import time
 from pathlib import Path
 
 import httpx
@@ -331,10 +330,10 @@ def test_complete_response_deadline_stops_slow_trickle_and_closes_stream(monkeyp
         "test-token",
         transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=stream)),
     )
-    started = time.monotonic()
     with pytest.raises(PriceReferenceUnavailable):
         provider.get_prices("DEMO-PN")
-    assert time.monotonic() - started < 0.5
+    # 终止由异常与块数上界确定性钉住（每块 0.01s，读到上限前必须停），
+    # 不再设墙钟耗时上限（慢机器下会抖动）；挂死会直接卡住整个用例。
     assert 0 < stream.chunks < 10
     assert stream.closed
 

@@ -135,6 +135,133 @@ def test_canonical_category_structural_and_english_tokens(major, minor, expected
     assert canonical_category(major, minor) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # 钉住 Riser 组合的归并现状：与核心部件组合时按前置部件归类
+        # （内存/硬盘规则在板卡之前），只有服务器语境的 Riser 才落板卡。
+        ("Memory Riser", "内存"),
+        ("Riser for memory", "内存"),
+        ("SSD Riser", "硬盘"),
+        ("PCIe Riser Card", "板卡"),
+    ],
+)
+def test_canonical_category_riser_combinations_follow_component(text, expected):
+    assert canonical_category(text, "") == expected
+
+
+@pytest.mark.parametrize(
+    ("major", "minor", "expected"),
+    [
+        # Riser 归板卡需要服务器语境：Card/Board、PCIe/PCI-E/PCI 前缀或
+        # 整串裸 Riser；「handlebar riser」（车把增高件）不带语境，按
+        # 品类未知处理，不误归板卡。
+        ("Handlebar Riser", "", None),
+        ("handlebar riser", "", None),
+        ("Bicycle Riser", "", None),
+        ("Riser Assembly", "", None),
+        ("Riser Cardboard", "", None),
+        ("Surpriser Board", "", None),
+        ("Surpriser Card", "", None),
+        ("PCIe Riserside", "", None),
+        ("SuperPCIe Riser", "", None),
+        ("2U Riser", "", None),
+        ("Riser Board", "", "板卡"),
+        ("PCIe Riser", "", "板卡"),
+        ("PCI-E Riser", "", "板卡"),
+        ("PCI Riser", "", "板卡"),
+    ],
+)
+def test_canonical_category_riser_requires_server_context(major, minor, expected):
+    assert canonical_category(major, minor) == expected
+
+
+@pytest.mark.parametrize(
+    ("major", "minor", "expected"),
+    [
+        # 数字粘连的 RAM 写法仍归内存：边界只挡字母不挡数字。
+        ("16GRAM", "", "内存"),
+        ("RAM16G", "", "内存"),
+        ("32GBRAM", "", "内存"),
+        ("16GB RAM", "", "内存"),
+        ("8Gbram", "", "内存"),
+        ("DDR4 3200 RAM", "", "内存"),
+        # 字母粘连的英文长词依旧不得命中（整词边界 + 显式 GB 式）。
+        ("Frame", "", None),
+        ("Program", "", None),
+        ("PARAMETER", "", None),
+        ("Tram", "", None),
+        ("5Grams", "", None),
+    ],
+)
+def test_canonical_category_digit_glued_ram_hits_memory(major, minor, expected):
+    assert canonical_category(major, minor) == expected
+
+
+@pytest.mark.parametrize(
+    ("major", "minor", "expected"),
+    [
+        # 结构件英文词补齐：Blank/Blanking/Filler/Bracket/Rail/Bezel/Cage，
+        # 「Hard Drive Blank」「Memory Blank」「DIMM Blank」与「内存挡片」
+        # 同口径归结构件，不被前置核心词（硬盘/内存）抢先。
+        ("Hard Drive Blank", "", "配件结构件"),
+        ("HDD Blank", "", "配件结构件"),
+        ("Memory Blank", "", "配件结构件"),
+        ("DIMM Blank", "", "配件结构件"),
+        ("Blanking Panel", "", "配件结构件"),
+        ("Filler Panel", "", "配件结构件"),
+        ("Fan Bracket", "", "配件结构件"),
+        ("Server Rail", "", "配件结构件"),
+        ("Rails", "", "配件结构件"),
+        ("Front Bezel", "", "配件结构件"),
+        ("Hard Drive Cage", "", "配件结构件"),
+        # HDD/SSD/HD 与 Tray/Caddy 的纯字母粘连式由显式组合覆盖。
+        ("HDDTray", "", "配件结构件"),
+        ("SSDCaddy", "", "配件结构件"),
+        # Battery/BBU 归电池电容；RAID 前缀不抢走（同「RAID卡电池」）。
+        ("Battery", "", "电池电容"),
+        ("RAID Battery", "", "电池电容"),
+        ("BBU", "", "电池电容"),
+        ("RAID BBU", "", "电池电容"),
+    ],
+)
+def test_canonical_category_structural_english_words(major, minor, expected):
+    assert canonical_category(major, minor) == expected
+
+
+@pytest.mark.parametrize(
+    ("major", "minor", "expected"),
+    [
+        # 分隔符变体：连字符/零分隔的英文复合词仍按原口径归类。
+        ("Hard-Drive", "", "硬盘"),
+        ("HardDrive", "", "硬盘"),
+        ("Heat sink", "", "风扇散热"),
+        ("Heat-Sink", "", "风扇散热"),
+        ("PowerSupply", "", "电源"),
+        ("Power-Supply", "", "电源"),
+    ],
+)
+def test_canonical_category_separator_variants(major, minor, expected):
+    assert canonical_category(major, minor) == expected
+
+
+@pytest.mark.parametrize(
+    ("major", "minor", "expected"),
+    [
+        # 全角字母/数字先 NFKC 折半再比对；常规中文不受影响。
+        ("ＲＡＭ", "", "内存"),
+        ("ＨＤＤ", "", "硬盘"),
+        ("Ｆａｎ", "", "风扇散热"),
+        ("ＰｏｗｅｒＳｕｐｐｌｙ", "", "电源"),
+        ("内存条 ＤＤＲ４", "", "内存"),
+        ("硬盘", "", "硬盘"),
+        ("服务器配件", "", None),
+    ],
+)
+def test_canonical_category_nfkc_normalizes_fullwidth(major, minor, expected):
+    assert canonical_category(major, minor) == expected
+
+
 def test_sanitize_category_option_bounds():
     assert sanitize_category_option("硬盘") == "硬盘"
     assert sanitize_category_option(" unknown ") == UNKNOWN_CATEGORY
@@ -172,11 +299,15 @@ def test_options_cached_until_reset(postgres_database):
 
     with postgres_database.sessions() as session:
         owner = session.scalar(select(User.id).limit(1))
-        session.add(PN(pn_display="DISK-1", pn_norm="DISK-1", created_by=owner, category_major="硬盘"))
+        session.add(
+            PN(pn_display="DISK-1", pn_norm="DISK-1", created_by=owner, category_major="硬盘")
+        )
         session.flush()
         first = recognition_category_options(session)
         assert first == ("硬盘",)
-        session.add(PN(pn_display="CPU-1", pn_norm="CPU-1", created_by=owner, category_major="处理器"))
+        session.add(
+            PN(pn_display="CPU-1", pn_norm="CPU-1", created_by=owner, category_major="处理器")
+        )
         session.flush()
         # TTL 内继续使用同一列表，不逐次识别查询。
         assert recognition_category_options(session) == ("硬盘",)
