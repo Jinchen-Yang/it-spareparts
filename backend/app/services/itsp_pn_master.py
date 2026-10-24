@@ -13,6 +13,7 @@ from pydantic import AnyHttpUrl
 
 from app.config import Settings
 from app.services.itsp_catalog import (
+    ITSP_SPEC_UNITS,
     SHOP_FIELD_TO_ITSP,
     itsp_spec_key,
     map_snapshot,
@@ -453,6 +454,26 @@ def map_detail(detail: dict) -> dict:
         raise PnMasterUnavailable("主数据服务返回格式无效") from None
 
 
+def normalize_spec_units(specs: dict) -> dict:
+    """给 itsp 参数 payload 补齐规范单位；None（删除该键）原样保留。
+
+    写穿与清洗共用：itsp 的 validate_manual_specs 要求 unit 与 SPEC_KEYS 完全一致，
+    仅按中文键映射成英文键还不够，容量/转速等必须带 GB/RPM 等单位。
+    """
+    normalized = {}
+    for key, item in specs.items():
+        if item is None:
+            normalized[key] = None
+        elif isinstance(item, dict):
+            normalized[key] = {
+                **item,
+                "unit": ITSP_SPEC_UNITS.get(key, item.get("unit")),
+            }
+        else:
+            normalized[key] = item
+    return normalized
+
+
 def build_write_payload(
     changes: dict, snapshot: dict | None = None
 ) -> tuple[dict, dict, list[str]]:
@@ -493,7 +514,7 @@ def build_write_payload(
             if item is None or item == ""
             else {"value": str(item), "unit": None, "numeric_value": None}
         )
-    return fields, specs, unmapped
+    return fields, normalize_spec_units(specs), unmapped
 
 
 def applied_field_keys(response: dict, sent: dict) -> list[str]:

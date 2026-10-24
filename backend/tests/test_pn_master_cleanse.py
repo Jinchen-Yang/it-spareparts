@@ -72,6 +72,8 @@ class FakeItsp:
         self.write_requests = []
         self.request_ids = []
         self.request_bodies = []
+        self.create_calls = 0
+        self.hide_lookup = set()
 
     # ---------------------------------------------------------------- 构造
     def add_part(
@@ -181,6 +183,10 @@ class FakeItsp:
 
     def _lookup(self, pn_raw):
         normalized = normalize_pn(pn_raw)
+        if normalized in self.hide_lookup:
+            return httpx.Response(
+                200, json={"status": "not_found", "exact": None, "candidates": []}
+            )
         matches = []
         kind = None
         for part in self.parts.values():
@@ -214,6 +220,7 @@ class FakeItsp:
 
     def _create(self, request, body):
         self._record(request, body)
+        self.create_calls += 1
         pn_std = body["pn_std"].strip().upper()
         for part in self.parts.values():
             if part["pn_std"].upper() == pn_std:
@@ -228,7 +235,7 @@ class FakeItsp:
                     },
                 )
         near = self.near_duplicates.get(pn_std)
-        if near:
+        if near and not body.get("force"):
             return httpx.Response(
                 409,
                 json={"detail": {"code": "near_duplicate", "near_duplicates": near}},
@@ -744,6 +751,8 @@ def test_s4_pn_exists_active_binds_and_tombstone_conflicts(
     fake = FakeItsp()
     fake.add_part(7001, "CLEANSE-EXISTS")
     fake.add_part(7002, "CLEANSE-TOMB", status="merged", merged_into_id=7001)
+    # 隐藏 lookup 的 exact 结果，专门覆盖 create 返回 409 的兜底分支。
+    fake.hide_lookup.update({"CLEANSE-EXISTS", "CLEANSE-TOMB"})
     settings = make_settings(postgres_settings)
     with database.sessions.begin() as session:
         user = users["admin"]
@@ -778,6 +787,7 @@ def _seed_s5(database, users, fake):
             "brand": None,
             "manufacturer": "同值制造商",
             "category_major": "itsp品类",
+            "category_minor": "itsp二级",
             "summary": None,
             "description": None,
         },
@@ -800,6 +810,7 @@ def _seed_s5(database, users, fake):
                 "brand": "shop品牌",
                 "manufacturer": "同值制造商",
                 "category_major": "shop品类",
+                "category_minor": "shop二级",
                 "summary": "shop简介",
                 "specs": {"缓存": "128MB", "容量": "1.6TB"},
             },
@@ -824,6 +835,7 @@ def test_s5_four_cases(postgres_database, users, postgres_settings, tmp_path):
     ]
     assert len(patches) == 1
     assert patches[0]["brand"] == "shop品牌"
+    assert patches[0]["category_minor"] == "shop二级"
     assert patches[0]["summary"] == "shop简介"
     assert "manufacturer" not in patches[0]
     puts = [
@@ -928,6 +940,7 @@ def test_s5_unknown_lock_is_conservative(
 
     assert not fake.write_requests
     assert len(run.manual_conflicts) == 1
+    assert run.counts["s5_locked_fields_missing"] == 1
 
 
 # ---------------------------------------------------------------- 只读与断言
@@ -1087,5 +1100,291 @@ def test_s1_merges_itsp_and_mirrors_unbound_link(
                     AuditLog.action == "pn.cleanse_link_merge",
                 )
             )
+            is not None
+        )
+
+
+def test_force_create_default_and_csv_parser(tmp_path):
+    from app.services.pn_master_cleanse import FORCE_CREATE_PNS
+
+    assert "中兴R5300G4服务器整机" in FORCE_CREATE_PNS
+    path = tmp_path / "force.csv"
+    path.write_text("PN,备注\nCLEANSE-FORCE-1,x\nCLEANSE-FORCE-2,y\n", encoding="utf-8")
+    assert PnCleanse._read_force_create(path) == {
+        normalize_pn("CLEANSE-FORCE-1"),
+        normalize_pn("CLEANSE-FORCE-2"),
+    }
+    headerless = tmp_path / "force-no-header.csv"
+    headerless.write_text("PN-123\nCLEANSE-FORCE-3\n", encoding="utf-8")
+    assert PnCleanse._read_force_create(headerless) == {
+        normalize_pn("PN-123"),
+        normalize_pn("CLEANSE-FORCE-3"),
+    }
+
+
+def test_s4_force_creates_default_d10_pn(
+    postgres_database, users, postgres_settings, tmp_path
+):
+    database = postgres_database
+    fake = FakeItsp()
+    fake.near_duplicates["中兴R5300G4服务器整机"] = [
+        {"pn_std": "中兴 R5300 G4 硬盘盘架", "description": "盘架", "reason": "归一化后完全相同"}
+    ]
+    settings = make_settings(postgres_settings)
+    with database.sessions.begin() as session:
+        pn = make_pn(session, users["admin"], "中兴R5300G4服务器整机")
+        pn_id = pn.id
+
+    run = runner(database, settings, fake, tmp_path)
+    run._run_s4()
+    run._write_manifests()
+
+    assert fake.create_calls == 2
+    assert fake.request_bodies[0]["force"] is False
+    assert fake.request_bodies[1]["force"] is True
+    with database.sessions() as session:
+        link = session.scalar(
+            select(CatalogPartLink).where(CatalogPartLink.pn_id == pn_id)
+        )
+        assert link is not None and link.status == "active"
+    assert run.counts["s4_force_create"] == 1
+    assert fake.parts[link.part_id]["pn_std"] == "中兴R5300G4服务器整机"
+
+
+def test_s4_lookup_precheck_binds_without_post(
+    postgres_database, users, postgres_settings, tmp_path
+):
+    database = postgres_database
+    fake = FakeItsp()
+    fake.add_part(7001, "CLEANSE-LOOKUP")
+    settings = make_settings(postgres_settings)
+    with database.sessions.begin() as session:
+        pn = make_pn(session, users["admin"], "CLEANSE-LOOKUP")
+        pn_id = pn.id
+
+    run = runner(database, settings, fake, tmp_path)
+    run._run_s4()
+
+    assert fake.create_calls == 0
+    with database.sessions() as session:
+        assert session.get(CatalogPartLink, ("itsp", 7001)).pn_id == pn_id
+
+
+def test_s4_near_dup_decisions_four_cases(
+    postgres_database, users, postgres_settings, tmp_path
+):
+    database = postgres_database
+    fake = FakeItsp()
+    fake.add_part(7201, "DECISION-TARGET-1")
+    fake.add_part(7202, "DECISION-TARGET-2")
+    fake.add_part(7203, "DECISION-TARGET-3")
+    fake.near_duplicates.update(
+        {
+            "CLEANSE-DEC-A": [{"pn_std": "NEAR-A", "description": "a", "reason": "x"}],
+            "CLEANSE-DEC-B": [{"pn_std": "NEAR-B", "description": "b", "reason": "x"}],
+            "CLEANSE-DEC-C": [{"pn_std": "NEAR-C", "description": "c", "reason": "x"}],
+            "CLEANSE-DEC-D": [{"pn_std": "NEAR-D", "description": "d", "reason": "x"}],
+            "CLEANSE-DEC-E": [{"pn_std": "NEAR-E", "description": "e", "reason": "x"}],
+            "CLEANSE-DEC-F": [{"pn_std": "NEAR-F", "description": "f", "reason": "x"}],
+        }
+    )
+    settings = make_settings(postgres_settings)
+    products = {}
+    with database.sessions.begin() as session:
+        for name in ("A", "B", "C", "D", "E", "F"):
+            pn = make_pn(session, users["admin"], f"CLEANSE-DEC-{name}")
+            products[name] = str(pn.id)
+
+    decision_path = tmp_path / "near.csv"
+    with decision_path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(
+            [
+                "序号",
+                "shop PN",
+                "好件",
+                "坏件",
+                "shop 描述",
+                "候选1 PN",
+                "候选1 说明",
+                "候选2 PN",
+                "候选2 说明",
+                "候选3 PN",
+                "候选3 说明",
+                "其余候选",
+                "裁决（填：新建 / 候选1 / 候选2 / 候选3 / 其他已有PN）",
+                "备注",
+                "商品ID",
+            ]
+        )
+        def write_decision(
+            seq, pn, candidate_1, decision, product_id, candidate_2=""
+        ):
+            writer.writerow(
+                [
+                    seq,
+                    pn,
+                    0,
+                    0,
+                    "",
+                    candidate_1,
+                    "",
+                    candidate_2,
+                    "",
+                    "",
+                    "",
+                    "",
+                    decision,
+                    "",
+                    product_id,
+                ]
+            )
+
+        write_decision(1, "CLEANSE-DEC-A", "NEAR-A", "新建", products["A"])
+        write_decision(2, "CLEANSE-DEC-B", "DECISION-TARGET-1", "候选1", products["B"])
+        write_decision(3, "CLEANSE-DEC-C", "", "DECISION-TARGET-2", products["C"])
+        write_decision(4, "CLEANSE-DEC-D", "MISSING-TARGET", "候选1", products["D"])
+        write_decision(5, "CLEANSE-DEC-E", "NEAR-E", "", products["E"])
+        write_decision(
+            6, "CLEANSE-DEC-F", "", "候选2", products["F"], "DECISION-TARGET-3"
+        )
+
+    entries = PnCleanse._read_near_dup_decisions(decision_path)
+    run = runner(database, settings, fake, tmp_path, near_dup_decisions=entries)
+    run._run_s4()
+    run._write_manifests()
+
+    assert fake.create_calls == 2  # A 的 force 新建 + E 的普通 near_duplicate
+    with database.sessions() as session:
+        links = {
+            name: session.scalar(
+                select(CatalogPartLink).where(CatalogPartLink.pn_id == products[name])
+            )
+            for name in products
+        }
+        assert links["A"] is not None and links["A"].status == "active"
+        assert links["B"] is not None and links["B"].part_id == 7201
+        assert links["C"] is not None and links["C"].part_id == 7202
+        assert links["D"] is None
+        assert links["E"] is None
+        assert links["F"] is not None and links["F"].part_id == 7203
+    assert any(alias["pn_raw"] == "CLEANSE-DEC-B" for alias in fake.aliases.values())
+    assert any(alias["pn_raw"] == "CLEANSE-DEC-C" for alias in fake.aliases.values())
+    conflicts = list(csv.DictReader((tmp_path / "conflicts.csv").open(encoding="utf-8-sig")))
+    assert any("MISSING-TARGET" in row["原因"] for row in conflicts)
+    near = list(
+        csv.DictReader((tmp_path / "near_duplicates.csv").open(encoding="utf-8-sig"))
+    )
+    assert {row["PN"] for row in near} == {"CLEANSE-DEC-E"}
+    assert run.counts["s4_near_decision_create"] == 1
+    assert run.counts["s4_near_decision_bind"] == 3
+    assert run.counts["s4_near_duplicate"] == 1
+
+
+def test_second_apply_into_new_out_dir_skips_known_near_duplicates(
+    postgres_database, users, postgres_settings, tmp_path
+):
+    database = postgres_database
+    fake = FakeItsp()
+    fake.add_part(255294, "0302A6DE", status="merged", merged_into_id=7407)
+    fake.add_part(7407, "0231A8K1")
+    fake.add_part(
+        8446, "HP惠普 331FLR 789897-001 629135-B21 629133-002", aliases=["789897-001"]
+    )
+    fake.near_duplicates["CLEANSE-NEAR-R2"] = [
+        {"pn_std": "CLEANSE-NEAR-OLD", "description": "候选", "reason": "近似(匹配度 0.9)"}
+    ]
+    settings = make_settings(postgres_settings)
+    with database.sessions.begin() as session:
+        real = make_pn(session, users["admin"], "789897-001")
+        shell = make_pn(
+            session, users["admin"], "HP惠普 331FLR 789897-001 629135-B21 629133-002", active=False
+        )
+        add_link(session, 3816, None, pn_std="789897-001", status="merged", merged_into=8446)
+        add_link(session, 8446, real)
+        add_link(session, 255294, None, pn_std="0302A6DE", status="merged", merged_into=7407)
+        make_pn(session, users["admin"], "CLEANSE-NEAR-R2")
+        shell_id = shell.id
+    assert shell_id
+
+    first = runner(database, settings, fake, tmp_path / "first", d2_pairs=())
+    first.apply()
+    assert first.write_count == 0
+    assert fake.create_calls == 1
+    assert all(ok for _, ok, _ in first.assertions), first.assertions
+
+    second = runner(database, settings, fake, tmp_path / "second", d2_pairs=())
+    second.apply()
+    assert second.write_count == 0
+    assert fake.create_calls == 1  # 没有第二次 POST /parts
+    assert all(ok for _, ok, _ in second.assertions), second.assertions
+    journal = [
+        json.loads(line)
+        for line in (tmp_path / "second" / "journal.jsonl").read_text().splitlines()
+    ]
+    assert not [record for record in journal if record["write"]]
+    assert any(
+        record["action"] == "create_part"
+        and isinstance(record["result"], dict)
+        and record["result"].get("status") == "skip_known_near_duplicate"
+        for record in journal
+    )
+
+
+def test_s5_unlocked_same_value_is_written(
+    postgres_database, users, postgres_settings, tmp_path
+):
+    database = postgres_database
+    fake = FakeItsp()
+    fake.add_part(5419, "CLEANSE-S5S", fields={"brand": "同值"}, locked_fields=[])
+    settings = make_settings(postgres_settings)
+    with database.sessions.begin() as session:
+        pn = make_pn(session, users["admin"], "CLEANSE-S5S", manual={"brand": "同值"})
+        add_link(session, 5419, pn)
+        pn_id = pn.id
+
+    run = runner(database, settings, fake, tmp_path)
+    run._run_s5({})
+
+    patches = [
+        body for request, body in zip(fake.write_requests, fake.request_bodies)
+        if request.method == "PATCH"
+    ]
+    assert len(patches) == 1 and patches[0]["brand"] == "同值"
+    with database.sessions() as session:
+        assert not session.get(PN, pn_id).manual_catalog
+    assert run.counts["s5_locked_fields_missing"] == 0
+
+
+def test_force_create_overrides_known_near_duplicate(
+    postgres_database, users, postgres_settings, tmp_path
+):
+    database = postgres_database
+    fake = FakeItsp()
+    fake.near_duplicates["CLEANSE-FORCE-KNOWN"] = [
+        {"pn_std": "NEAR-OLD", "description": "旧候选", "reason": "近似"}
+    ]
+    settings = make_settings(postgres_settings)
+    with database.sessions.begin() as session:
+        pn = make_pn(session, users["admin"], "CLEANSE-FORCE-KNOWN")
+        pn_id = pn.id
+
+    run = runner(
+        database,
+        settings,
+        fake,
+        tmp_path,
+        force_create={"CLEANSE-FORCE-KNOWN"},
+    )
+    run.known_near_duplicates = {
+        str(pn_id): [{"pn_std": "NEAR-OLD", "description": "旧候选", "reason": "近似"}]
+    }
+    run._run_s4()
+
+    assert fake.create_calls == 2
+    assert fake.request_bodies[-1]["force"] is True
+    with database.sessions() as session:
+        assert (
+            session.scalar(select(CatalogPartLink).where(CatalogPartLink.pn_id == pn_id))
             is not None
         )

@@ -36,6 +36,7 @@ from app.services.itsp_pn_master import (
     PnMasterRejected,
     PnMasterUnavailable,
     build_pn_master_client,
+    normalize_spec_units,
 )
 from app.services.pn import normalize_pn
 from app.services.pn_master_sync import run_sync
@@ -54,9 +55,8 @@ D1_SHELL_PN = "HP惠普 331FLR 789897-001 629135-B21 629133-002"
 D1_MERGED_LINK_PART_ID = 3816
 D1_TARGET_PART_ID = 8446
 
-# D2 前六个：shop 写法 → 已有 itsp part。第七个（中兴R5300G4服务器整机）本应在
-# itsp 新建，但 itsp 已有 compact 相同的「中兴 R5300 G4 硬盘盘架」，按 TASK S4
-# 的「不带 force，near_duplicate 不建」转 near_duplicates.csv 交人工。
+# D2 前六个：shop 写法 → 已有 itsp part。第七个（中兴R5300G4服务器整机）按 D10
+# 强制新建；itsp 会把它判为与 part 78134（R5300 G4 硬盘盘架）近似。
 D2_PAIRS: tuple[tuple[str, int], ...] = (
     ("G0508SDPSA_170200", 9229),
     ("YZMB-00882-104", 1054),
@@ -65,6 +65,14 @@ D2_PAIRS: tuple[tuple[str, int], ...] = (
     ("BROCADE X6-4整机", 314656),
     ("SUN T5-2整机", 5796),
 )
+
+# D10：默认强制新建清单。itsp 的 near_duplicate 只是提示，业务已确认此 PN 是整机，
+# 与 part 78134 的硬盘盘架不是同一商品；仅此一个默认 force。
+FORCE_CREATE_PNS: tuple[str, ...] = ("中兴R5300G4服务器整机",)
+
+# D9：这两个 shop 商品各自与已 link 的商品共用同一 itsp 型号，保持两个商品不合并；
+# S3 的「非空壳不动 + conflicts.csv」就是该决定的实现。
+D9_CONFLICT_PNS: tuple[str, ...] = ("V100-PCIE-16G", "BROCADE X6-4整机")
 
 # 人工清单字段名沿用 docs/pn-shared/待人工裁决_字段冲突18处.csv 的写法。
 FIELD_LABELS = {
@@ -326,12 +334,24 @@ class PnCleanse:
         out: Path,
         *,
         d2_pairs: tuple[tuple[str, int], ...] | None = None,
+        force_create=None,
+        near_dup_decisions=None,
     ):
         self.sessions = sessions
         self.settings = settings
         self.provider = provider
         self.out = Path(out)
         self.d2_pairs = D2_PAIRS if d2_pairs is None else tuple(d2_pairs)
+        self.force_create = {
+            normalize_pn(value)
+            for value in (*FORCE_CREATE_PNS, *(force_create or ()))
+        }
+        self.near_dup_decisions: list[dict] = []
+        self._near_decision_index: dict[str, dict] = {}
+        self._decision_processed: set[str] = set()
+        self.known_near_duplicates: dict[str, list[dict]] = {}
+        if near_dup_decisions:
+            self._register_near_decisions(near_dup_decisions)
         self.journal = _Journal(self.out / "journal.jsonl")
         self.counts: Counter = Counter()
         self.write_count = 0
@@ -375,8 +395,25 @@ class PnCleanse:
         )
         return plan_payload
 
-    def apply(self, *, decisions: Path | None = None) -> dict:
+    def apply(
+        self,
+        *,
+        decisions: Path | None = None,
+        near_dup_decisions: Path | None = None,
+        force_create: Path | None = None,
+    ) -> dict:
         self.out.mkdir(parents=True, exist_ok=True)
+        if force_create:
+            self.force_create.update(self._read_force_create(force_create))
+        if near_dup_decisions:
+            self.near_dup_decisions = []
+            self._near_decision_index = {}
+            self._decision_processed = set()
+            self._register_near_decisions(
+                self._read_near_dup_decisions(near_dup_decisions)
+            )
+        # 必须在 journal 以 "w" 打开前读取上一轮清单/日志，否则会被本次截断。
+        self.known_near_duplicates = self._load_known_near_duplicates()
         self.journal.open()
         with self.sessions() as session:
             shop_before = _shop_snapshot(session)
@@ -988,6 +1025,314 @@ class PnCleanse:
                     real = self._product_by_norm(session, display)
                     self._add_conflict(real, part_id, "别名已属于其他 part", display)
 
+    # ---------------------------------------------------------------- S4 预检 / 裁决 / 已知近似重复
+    @staticmethod
+    def _read_force_create(path: Path) -> set[str]:
+        """读取强制新建清单：优先含 PN 的列，否则取第一列；一行一个 PN。"""
+        values: set[str] = set()
+        with Path(path).open(encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.reader(handle))
+        if not rows:
+            return values
+        header = [cell.strip() for cell in rows[0]]
+        header_names = {"PN", "SHOP PN", "SHOP_PN", "PN号", "PN码"}
+        has_header = any(cell.upper() in header_names for cell in header)
+        index = 0
+        if has_header:
+            for position, cell in enumerate(header):
+                if cell.upper() in header_names or (
+                    "PN" in cell.upper() and "候选" not in cell
+                ):
+                    index = position
+                    break
+        for row in rows[1:] if has_header else rows:
+            if index < len(row):
+                value = row[index].strip()
+                if value:
+                    values.add(normalize_pn(value))
+        return values
+
+    @staticmethod
+    def _read_near_dup_decisions(path: Path) -> list[dict]:
+        """读取业务审核表：shop PN / 裁决 / 商品ID / 候选1-3 PN。"""
+        entries: list[dict] = []
+        with Path(path).open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if not reader.fieldnames:
+                return entries
+
+            def pick(row, *names):
+                for name in names:
+                    for key, value in row.items():
+                        if key and key.strip().lower() == name.lower():
+                            return value
+                for name in names:
+                    for key, value in row.items():
+                        if key and name.lower() in key.lower():
+                            return value
+                return None
+
+            for row in reader:
+                decision = _text(pick(row, "裁决"))
+                if not decision:
+                    continue
+                entries.append(
+                    {
+                        "pn": _text(pick(row, "shop PN", "PN")),
+                        "product_id": _text(pick(row, "商品ID")),
+                        "decision": decision,
+                        "candidates": {
+                            str(number): _text(pick(row, f"候选{number} PN"))
+                            for number in (1, 2, 3)
+                        },
+                    }
+                )
+        return entries
+
+    def _register_near_decisions(self, entries) -> None:
+        for entry in entries:
+            decision = _text(entry.get("decision"))
+            if not decision:
+                continue
+            pn = _text(entry.get("pn"))
+            product_id = _text(entry.get("product_id"))
+            if product_id:
+                try:
+                    product_id = str(UUID(product_id))
+                except (ValueError, TypeError):
+                    pass
+            normalized = {
+                "decision": decision,
+                "pn": pn,
+                "pn_norm": normalize_pn(pn),
+                "product_id": product_id,
+                "candidates": {
+                    str(key): _text(value)
+                    for key, value in (entry.get("candidates") or {}).items()
+                },
+            }
+            self.near_dup_decisions.append(normalized)
+            if product_id:
+                self._near_decision_index[product_id] = normalized
+            if pn:
+                self._near_decision_index[normalize_pn(pn)] = normalized
+
+    def _near_decision(self, pn_id, pn_norm):
+        return self._near_decision_index.get(str(pn_id)) or self._near_decision_index.get(
+            pn_norm
+        )
+
+    def _load_known_near_duplicates(self) -> dict[str, list[dict]]:
+        """汇总上一轮近似重复：out 目录 CSV / journal + shop 审计留档。
+
+        第二次 apply 可能换 out 目录；审计表是跨目录的持久记录，命中后直接跳过
+        POST /parts，保证重复运行不再请求建号。
+        """
+        known: dict[str, list[dict]] = {}
+
+        def add(key: str, candidates: list) -> None:
+            if not key:
+                return
+            bucket = known.setdefault(key, [])
+            for candidate in candidates:
+                candidate = (
+                    candidate
+                    if isinstance(candidate, dict)
+                    else {"pn_std": "", "description": "", "reason": str(candidate)}
+                )
+                if candidate not in bucket:
+                    bucket.append(candidate)
+
+        csv_path = self.out / "near_duplicates.csv"
+        if csv_path.exists():
+            try:
+                with csv_path.open(encoding="utf-8-sig", newline="") as handle:
+                    for row in csv.DictReader(handle):
+                        candidate = {
+                            "pn_std": _text(row.get("候选PN")),
+                            "description": _text(row.get("候选说明")),
+                            "reason": _text(row.get("原因")) or "上一轮近似重复",
+                        }
+                        add(_text(row.get("商品ID")), [candidate])
+                        add(normalize_pn(row.get("PN") or ""), [candidate])
+            except (OSError, csv.Error, ValueError):
+                pass
+
+        journal_path = self.out / "journal.jsonl"
+        if journal_path.exists():
+            try:
+                for line in journal_path.read_text(encoding="utf-8").splitlines():
+                    record = json.loads(line)
+                    if record.get("action") != "create_part":
+                        continue
+                    result = record.get("result")
+                    if not isinstance(result, dict) or result.get("status") != "near_duplicate":
+                        continue
+                    candidates = result.get("candidates") or [
+                        {"pn_std": "", "description": "", "reason": "上一轮近似重复"}
+                    ]
+                    add(_text(record.get("object")), candidates)
+            except (OSError, json.JSONDecodeError, TypeError):
+                pass
+
+        with self.sessions() as session:
+            recorded = session.execute(
+                select(AuditLog.entity_id, AuditLog.detail).where(
+                    AuditLog.action == "pn.cleanse_near_duplicate"
+                )
+            ).all()
+        for entity_id, detail in recorded:
+            detail = detail or {}
+            candidates = detail.get("candidates") or [
+                {"pn_std": "", "description": "", "reason": "历史近似重复"}
+            ]
+            add(str(entity_id), candidates)
+            add(normalize_pn(detail.get("pn") or ""), candidates)
+        return known
+
+    def _known_near_candidates(self, pn_id, pn_norm):
+        for key in (str(pn_id), pn_norm):
+            if key and key in self.known_near_duplicates:
+                return self.known_near_duplicates[key]
+        return None
+
+    def _record_near_duplicate_rows(self, pn_id, display: str, candidates) -> None:
+        if not candidates:
+            candidates = [{"pn_std": "", "description": "", "reason": "近似重复"}]
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                candidate = {"pn_std": "", "description": "", "reason": str(candidate)}
+            self.near_duplicates.append(
+                [
+                    display,
+                    str(pn_id),
+                    _text(candidate.get("pn_std")),
+                    _text(candidate.get("description")),
+                    _text(candidate.get("reason")),
+                ]
+            )
+        self.near_duplicate_pn_ids.add(pn_id)
+
+    def _add_known_near_duplicate(self, pn_id, display: str, candidates) -> None:
+        self._record_near_duplicate_rows(pn_id, display, candidates)
+        self.counts["s4_near_duplicate_known"] += 1
+
+    def _add_near_duplicate(self, pn_id, display: str, detail: dict, rid) -> None:
+        candidates = (detail or {}).get("near_duplicates") or []
+        self._record_near_duplicate_rows(pn_id, display, candidates)
+        self.counts["s4_near_duplicate"] += 1
+        # 持久化到 shop 审计：下一次 apply（可能换 out 目录）据此跳过重复建号请求。
+        with self.sessions.begin() as session:
+            _audit(
+                session,
+                pn_id,
+                "pn.cleanse_near_duplicate",
+                {
+                    "step": "S4",
+                    "pn": display,
+                    "candidates": candidates,
+                    "request_id": str(rid) if rid else None,
+                },
+            )
+
+    def _lookup_checked(self, pn_raw: str) -> dict:
+        try:
+            return self._lookup(pn_raw)
+        except PnMasterUnavailable as failure:
+            raise CleanseError(f"lookup 失败 {pn_raw}: {failure}") from None
+
+    def _bind_existing_part(
+        self, pn_id, part_id: int, pn_std: str, version, rid
+    ) -> str | None:
+        """绑定已有 part；若它已绑定另一个有效商品则返回该商品名，避免抢占。"""
+        with self.sessions.begin() as session:
+            link = session.get(
+                CatalogPartLink, (SOURCE_NAMESPACE, part_id), with_for_update=True
+            )
+            if link is not None and link.pn_id is not None and link.pn_id != pn_id:
+                holder = session.get(PN, link.pn_id)
+                if (
+                    holder is not None
+                    and holder.catalog_active
+                    and holder.merged_into_id is None
+                ):
+                    return holder.pn_display
+            pn = session.get(PN, pn_id, with_for_update=True)
+            if pn is None:
+                return None
+            self._bind_link(
+                session,
+                part_id=part_id,
+                pn=pn,
+                pn_std=pn_std,
+                version=version,
+                step="S4",
+                request_id_value=rid,
+            )
+        return None
+
+    def _finish_existing_link(
+        self, pn_id, part_id: int, pn_std: str, display: str, rid, version=None
+    ) -> bool:
+        holder = self._bind_existing_part(pn_id, part_id, pn_std, version, rid)
+        if holder:
+            self._add_conflict(
+                None,
+                part_id,
+                "命中的 part 已绑定其他有效商品",
+                holder,
+                pn_id=pn_id,
+                display=display,
+            )
+            return False
+        return True
+
+    def _finish_create_link(self, pn_id, part_id, response, forgetting, rid) -> None:
+        with self.sessions.begin() as session:
+            pn = session.get(PN, pn_id, with_for_update=True)
+            if pn is None:
+                return
+            self._bind_link(
+                session,
+                part_id=part_id,
+                pn=pn,
+                pn_std=response.get("pn_std") or pn.pn_display,
+                version=response.get("version"),
+                step="S4",
+                request_id_value=rid,
+            )
+            if forgetting:
+                forget_manual_catalog_fields(pn, forgetting)
+                refresh_catalog(session, pn)
+                _audit(
+                    session,
+                    pn.id,
+                    "pn.cleanse_manual_forget",
+                    {"step": "S4", "part_id": part_id, "fields": sorted(forgetting)},
+                )
+                self.counts["s4_forget"] += len(forgetting)
+
+    def _finish_created(self, pn_id, response: dict, forgetting, rid, *, forced=False):
+        part_id = response["part_id"]
+        if part_id not in self.before_part_ids:
+            self.s4_created += 1
+        self.counts["s4_create"] += 1
+        self.write_count += 1
+        self.journal.write(
+            "S4",
+            pn_id,
+            "create_part",
+            {
+                "status": "created",
+                "part_id": part_id,
+                "pn_std": response.get("pn_std"),
+                "forced": forced,
+            },
+            rid,
+            write=True,
+        )
+        self._finish_create_link(pn_id, part_id, response, forgetting, rid)
+
     def _run_s4(self) -> None:
         with self.sessions() as session:
             rows = session.execute(
@@ -1021,9 +1366,80 @@ class PnCleanse:
                 if active_link is not None:
                     continue
                 display = pn.pn_display
+                pn_norm = pn.pn_norm
                 fields, specs, forgetting = self._build_create_payload(pn)
             if len(display) > 128:
-                self._add_conflict(None, None, "PN 超过 itsp 128 字符上限", display, pn_id=pn_id)
+                self._add_conflict(
+                    None,
+                    None,
+                    "PN 超过 itsp 128 字符上限",
+                    display,
+                    pn_id=pn_id,
+                    display=display,
+                )
+                continue
+            decision = self._near_decision(pn_id, pn_norm)
+            if decision is not None:
+                self._apply_near_decision(
+                    pn_id, display, pn_norm, decision, fields, specs, forgetting
+                )
+                continue
+            # M6：先 lookup 预检，命中 active part 直接绑定，不再 POST /parts。
+            lookup = self._lookup_checked(display)
+            status = lookup.get("status")
+            exact = lookup.get("exact") or {}
+            if (
+                status in {"exact", "alias"}
+                and exact.get("status") == "active"
+                and type(exact.get("part_id")) is int
+            ):
+                if self._finish_existing_link(
+                    pn_id,
+                    exact["part_id"],
+                    exact.get("pn_std") or display,
+                    display,
+                    None,
+                ):
+                    self.counts["s4_lookup_bind"] += 1
+                self.journal.write("S4", pn_id, "lookup", "bind", write=False)
+                continue
+            if status == "merged":
+                self._add_conflict(
+                    None,
+                    exact.get("part_id"),
+                    "lookup 命中已合并 part",
+                    _text(exact.get("pn_std")),
+                    pn_id=pn_id,
+                    display=display,
+                )
+                self.journal.write("S4", pn_id, "lookup", "merged", write=False)
+                continue
+            if status == "ambiguous":
+                self._add_conflict(
+                    None,
+                    None,
+                    "lookup 返回多个候选",
+                    "",
+                    pn_id=pn_id,
+                    display=display,
+                )
+                self.journal.write("S4", pn_id, "lookup", "ambiguous", write=False)
+                continue
+            # 强制新建清单覆盖历史近似重复；否则上一轮已知的近似重复直接跳过。
+            known = (
+                None
+                if pn_norm in self.force_create
+                else self._known_near_candidates(pn_id, pn_norm)
+            )
+            if known is not None:
+                self._add_known_near_duplicate(pn_id, display, known)
+                self.journal.write(
+                    "S4",
+                    pn_id,
+                    "create_part",
+                    {"status": "skip_known_near_duplicate"},
+                    write=False,
+                )
                 continue
             rid = request_id("S4", pn_id)
             try:
@@ -1037,8 +1453,20 @@ class PnCleanse:
                 )
             except PnMasterRejected as failure:
                 if failure.code == "near_duplicate":
-                    self._add_near_duplicate(pn_id, display, failure.detail)
-                    self.journal.write("S4", pn_id, "create_part", "near_duplicate", rid)
+                    candidates = failure.detail.get("near_duplicates") or []
+                    if pn_norm in self.force_create:
+                        self._force_create_part(
+                            pn_id, display, fields, specs, forgetting, candidates, rid
+                        )
+                    else:
+                        self._add_near_duplicate(pn_id, display, failure.detail, rid)
+                        self.journal.write(
+                            "S4",
+                            pn_id,
+                            "create_part",
+                            {"status": "near_duplicate", "candidates": candidates},
+                            rid,
+                        )
                 elif failure.code == "pn_exists":
                     self._handle_pn_exists(pn_id, display, failure.detail, rid)
                 else:
@@ -1048,46 +1476,80 @@ class PnCleanse:
                 continue
             except PnMasterUnavailable as failure:
                 raise CleanseError(f"建档失败 {display}: {failure}") from None
-            part_id = response["part_id"]
-            if part_id not in self.before_part_ids:
-                self.s4_created += 1
-            self.counts["s4_create"] += 1
-            self.write_count += 1
-            self.journal.write(
-                "S4",
-                pn_id,
-                "create_part",
-                {"part_id": part_id, "pn_std": response.get("pn_std")},
-                rid,
-                write=True,
-            )
-            self._finish_create_link(pn_id, part_id, response, forgetting, rid)
+            self._finish_created(pn_id, response, forgetting, rid)
+        self._check_unprocessed_near_decisions()
 
-    def _handle_pn_exists(self, pn_id, display, detail, rid) -> None:
+    def _force_create_part(
+        self, pn_id, display: str, fields, specs, forgetting, candidates, rid
+    ) -> None:
+        """D10 / 裁决「新建」：近似重复后带 force=true 重试一次。
+
+        重试改用自己的确定性幂等键：请求体已变，复用第一次的键会被 itsp 422。
+        """
+        force_rid = request_id("S4-force", pn_id)
+        self.journal.write(
+            "S4",
+            pn_id,
+            "create_part",
+            {"status": "force_retry", "candidates": candidates},
+            rid,
+            write=False,
+        )
         try:
-            lookup = self._lookup(display)
+            response = self.provider.create_part(
+                pn_std=display,
+                fields=fields,
+                specs=specs,
+                force=True,
+                actor_user=ACTOR_USER,
+                request_id=force_rid,
+            )
+        except PnMasterRejected as failure:
+            if failure.code == "pn_exists":
+                self._handle_pn_exists(pn_id, display, failure.detail, force_rid)
+            elif failure.code == "near_duplicate":
+                self._add_near_duplicate(pn_id, display, failure.detail, force_rid)
+                self.journal.write(
+                    "S4",
+                    pn_id,
+                    "create_part",
+                    {"status": "force_near_duplicate"},
+                    force_rid,
+                )
+            else:
+                raise CleanseError(
+                    f"强制建档被拒绝 {display}: {failure.code or failure}"
+                ) from None
+            return
         except PnMasterUnavailable as failure:
-            raise CleanseError(f"lookup 失败 {display}: {failure}") from None
+            raise CleanseError(f"强制建档失败 {display}: {failure}") from None
+        self.counts["s4_force_create"] += 1
+        self._finish_created(pn_id, response, forgetting, force_rid, forced=True)
+
+    def _handle_pn_exists(self, pn_id, display: str, detail, rid) -> None:
+        lookup = self._lookup_checked(display)
         exact = lookup.get("exact") or {}
         status = lookup.get("status")
         exact_is_active = (
             status in {"exact", "alias"}
-            and exact.get("part_id")
+            and type(exact.get("part_id")) is int
             and exact.get("status") == "active"
         )
         if exact_is_active:
-            self.counts["s4_pn_exists_bind"] += 1
+            if self._finish_existing_link(
+                pn_id, exact["part_id"], exact.get("pn_std") or display, display, rid
+            ):
+                self.counts["s4_pn_exists_bind"] += 1
             self.journal.write(
                 "S4", pn_id, "create_part", "pn_exists_bind", rid, write=False
             )
-            self._finish_existing_link(pn_id, exact["part_id"], exact.get("pn_std") or display, rid)
             return
         if detail.get("status") == "active" and type(detail.get("part_id")) is int:
-            self.counts["s4_pn_exists_bind"] += 1
+            if self._finish_existing_link(pn_id, detail["part_id"], display, display, rid):
+                self.counts["s4_pn_exists_bind"] += 1
             self.journal.write(
                 "S4", pn_id, "create_part", "pn_exists_bind", rid, write=False
             )
-            self._finish_existing_link(pn_id, detail["part_id"], display, rid)
             return
         self.counts["s4_pn_exists_tombstone"] += 1
         self._add_conflict(
@@ -1096,48 +1558,212 @@ class PnCleanse:
             "itsp 已存在同名墓碑，未绑定",
             display,
             pn_id=pn_id,
+            display=display,
         )
         self.journal.write("S4", pn_id, "create_part", "pn_exists_tombstone", rid)
 
-    def _finish_existing_link(self, pn_id, part_id, pn_std, rid) -> None:
-        with self.sessions.begin() as session:
-            pn = session.get(PN, pn_id, with_for_update=True)
-            if pn is None:
-                return
-            self._bind_link(
-                session,
-                part_id=part_id,
-                pn=pn,
-                pn_std=pn_std,
-                version=None,
-                step="S4",
-                request_id_value=rid,
+    def _apply_near_decision(
+        self, pn_id, display: str, pn_norm: str, decision: dict, fields, specs, forgetting
+    ) -> None:
+        self._mark_decision_processed(pn_id, decision)
+        text = _text(decision.get("decision"))
+        if text == "新建":
+            rid = request_id("S4-decision-new", pn_id)
+            self.journal.write(
+                "S4",
+                pn_id,
+                "apply_near_decision",
+                {"status": "force_create", "decision": text},
+                rid,
+                write=False,
             )
-
-    def _finish_create_link(self, pn_id, part_id, response, forgetting, rid) -> None:
-        with self.sessions.begin() as session:
-            pn = session.get(PN, pn_id, with_for_update=True)
-            if pn is None:
-                return
-            self._bind_link(
-                session,
-                part_id=part_id,
-                pn=pn,
-                pn_std=response.get("pn_std") or pn.pn_display,
-                version=response.get("version"),
-                step="S4",
-                request_id_value=rid,
-            )
-            if forgetting:
-                forget_manual_catalog_fields(pn, forgetting)
-                refresh_catalog(session, pn)
-                _audit(
-                    session,
-                    pn.id,
-                    "pn.cleanse_manual_forget",
-                    {"step": "S4", "part_id": part_id, "fields": sorted(forgetting)},
+            try:
+                response = self.provider.create_part(
+                    pn_std=display,
+                    fields=fields,
+                    specs=specs,
+                    force=True,
+                    actor_user=ACTOR_USER,
+                    request_id=rid,
                 )
-                self.counts["s4_forget"] += len(forgetting)
+            except PnMasterRejected as failure:
+                if failure.code == "pn_exists":
+                    self._add_conflict(
+                        None,
+                        failure.detail.get("part_id"),
+                        "裁决新建但 itsp 已存在同名 part",
+                        "",
+                        pn_id=pn_id,
+                        display=display,
+                    )
+                elif failure.code == "near_duplicate":
+                    self._add_conflict(
+                        None,
+                        None,
+                        "裁决新建仍被 itsp 判定近似重复",
+                        "",
+                        pn_id=pn_id,
+                        display=display,
+                    )
+                else:
+                    raise CleanseError(
+                        f"裁决新建被拒绝 {display}: {failure.code or failure}"
+                    ) from None
+                return
+            except PnMasterUnavailable as failure:
+                raise CleanseError(f"裁决新建失败 {display}: {failure}") from None
+            self.counts["s4_near_decision_create"] += 1
+            self._finish_created(pn_id, response, forgetting, rid, forced=True)
+            return
+
+        if text in {"候选1", "候选2", "候选3"}:
+            target = _text((decision.get("candidates") or {}).get(text[-1]))
+            source = text
+        else:
+            target = text
+            source = "其他已有PN"
+        if not target:
+            self._add_conflict(
+                None,
+                None,
+                f"裁决 {source} 没有给出目标 PN",
+                "",
+                pn_id=pn_id,
+                display=display,
+            )
+            self.journal.write(
+                "S4",
+                pn_id,
+                "apply_near_decision",
+                {"status": "missing_target", "decision": text},
+                write=False,
+            )
+            return
+        lookup = self._lookup_checked(target)
+        exact = lookup.get("exact") or {}
+        status = lookup.get("status")
+        if (
+            status not in {"exact", "alias"}
+            or exact.get("status") != "active"
+            or type(exact.get("part_id")) is not int
+        ):
+            self._add_conflict(
+                None,
+                exact.get("part_id"),
+                f"裁决目标 {target} 未命中 active part",
+                "",
+                pn_id=pn_id,
+                display=display,
+            )
+            self.journal.write(
+                "S4",
+                pn_id,
+                "apply_near_decision",
+                {"status": "target_not_found", "decision": text, "target": target},
+                write=False,
+            )
+            return
+        part_id = exact["part_id"]
+        try:
+            detail = self._part(part_id)
+        except CleanseError:
+            self._add_conflict(
+                None,
+                part_id,
+                f"裁决目标 {target} 的 part 读取失败",
+                "",
+                pn_id=pn_id,
+                display=display,
+            )
+            return
+        for alias in detail.get("aliases") or []:
+            if alias.get("pn_raw") == display and alias.get("part_id") != part_id:
+                self._add_conflict(
+                    None,
+                    part_id,
+                    "shop 写法别名已属于其他 part",
+                    _text(alias.get("pn_std")),
+                    pn_id=pn_id,
+                    display=display,
+                )
+                return
+        if not self._finish_existing_link(
+            pn_id,
+            part_id,
+            exact.get("pn_std") or target,
+            display,
+            None,
+            detail.get("version"),
+        ):
+            return
+        alias_status = self._ensure_alias(part_id, display, step="S4", detail=detail)
+        if alias_status == "conflict":
+            self._add_conflict(
+                None,
+                part_id,
+                "别名已属于其他 part",
+                target,
+                pn_id=pn_id,
+                display=display,
+            )
+        self.counts["s4_near_decision_bind"] += 1
+        self.journal.write(
+            "S4",
+            pn_id,
+            "apply_near_decision",
+            {"status": "bound", "decision": text, "target": target, "part_id": part_id},
+            write=True,
+        )
+
+    def _mark_decision_processed(self, pn_id, decision: dict) -> None:
+        self._decision_processed.add(str(pn_id))
+        if decision.get("product_id"):
+            self._decision_processed.add(str(decision["product_id"]))
+        if decision.get("pn_norm"):
+            self._decision_processed.add(str(decision["pn_norm"]))
+
+    def _check_unprocessed_near_decisions(self) -> None:
+        """裁决表里没有落到候选循环的条目：商品不存在/已停用或已被其他流程处理。"""
+        for entry in self.near_dup_decisions:
+            with self.sessions() as session:
+                pn = None
+                product_id = _text(entry.get("product_id"))
+                if product_id:
+                    try:
+                        pn = session.get(PN, UUID(product_id))
+                    except (ValueError, TypeError):
+                        pn = None
+                if pn is None and entry.get("pn_norm"):
+                    pn = session.scalar(
+                        select(PN).where(PN.pn_norm == entry["pn_norm"])
+                    )
+                if pn is None:
+                    self._add_conflict(
+                        None,
+                        None,
+                        "裁决对应的 shop 商品不存在",
+                        "",
+                        display=entry.get("pn") or product_id or "未知 PN",
+                    )
+                    continue
+                keys = {str(pn.id), str(entry.get("product_id") or ""), entry.get("pn_norm")}
+                if keys & self._decision_processed:
+                    continue
+                has_link = session.scalar(
+                    select(CatalogPartLink.part_id).where(
+                        CatalogPartLink.source_namespace == SOURCE_NAMESPACE,
+                        CatalogPartLink.status == "active",
+                        CatalogPartLink.pn_id == pn.id,
+                    )
+                )
+                if has_link is not None:
+                    continue
+                self._add_conflict(
+                    pn,
+                    None,
+                    "裁决未执行（商品已停用/合并或不在候选集）",
+                    "",
+                )
 
     def _build_create_payload(self, pn: PN) -> tuple[dict, dict, list[str]]:
         fields, specs, forgetting = {}, {}, []
@@ -1169,15 +1795,11 @@ class PnCleanse:
             if key is None or key not in ITSP_SPEC_UNITS or not text or len(text) > 128:
                 self.counts["s4_spec_local_only"] += 1
                 continue
-            specs[key] = {
-                "value": text,
-                "unit": ITSP_SPEC_UNITS[key],
-                "numeric_value": None,
-            }
+            specs[key] = {"value": text, "unit": None, "numeric_value": None}
             manual_specs = (pn.manual_catalog or {}).get("specs") or {}
             if name in manual_specs and _text(manual_specs[name]) == text:
                 forgetting.append(f"specs.{name}")
-        return fields, specs, forgetting
+        return fields, normalize_spec_units(specs), forgetting
 
     def _run_s5(self, decisions: dict) -> None:
         with self.sessions() as session:
@@ -1250,7 +1872,13 @@ class PnCleanse:
                     forgets.append(shop_key)
                 continue
             if _text(itsp_value) == value:
-                forgets.append(shop_key)
+                # 锁定且同值只需移除本地；未锁定的同值也要 PATCH，把 shop 人工值
+                # 在 itsp 落成 locked，避免下次导入覆盖。
+                if base["locked"](shop_key):
+                    forgets.append(shop_key)
+                else:
+                    writes[shop_key] = value
+                    write_forgets.append(shop_key)
             elif _text(itsp_value) and base["locked"](shop_key):
                 conflict_rows.append(
                     (
@@ -1285,7 +1913,11 @@ class PnCleanse:
                     spec_forgets.append(f"specs.{name}")
                 continue
             if current_value == text:
-                forgets.append(f"specs.{name}")
+                if (current or {}).get("source") == "manual":
+                    forgets.append(f"specs.{name}")
+                else:
+                    specs[key] = text
+                    spec_forgets.append(f"specs.{name}")
             elif current_value and (current or {}).get("source") == "manual":
                 conflict_rows.append(
                     (
@@ -1306,16 +1938,17 @@ class PnCleanse:
             "spec_forgets": spec_forgets,
             "forgets": forgets,
             "conflict_rows": conflict_rows,
+            "locked_known": base["known"],
         }
 
     def _lock_context(self, pn: PN, detail: dict) -> dict:
-        """返回 locked(field)。契约 PartDetail 不返回 locked_fields 时保守视为已锁定。"""
+        """返回 locked(field)。
+
+        新契约在 PartDetail 返回 locked_fields；旧 itsp 没有该键时按第一轮的保守
+        口径全部视为已锁定，只写空值，避免覆盖无法确认的人工值。
+        """
         locked_fields = detail.get("locked_fields")
         known = isinstance(locked_fields, list)
-        if not known:
-            snapshot = pn.itsp_snapshot or {}
-            locked_fields = snapshot.get("locked_fields")
-            known = isinstance(locked_fields, list)
         locked = set(locked_fields or []) if known else set()
 
         def is_locked(shop_key: str) -> bool:
@@ -1323,9 +1956,7 @@ class PnCleanse:
                 return True
             itsp_key = SHOP_FIELD_TO_ITSP.get(shop_key, shop_key)
             if shop_key == "summary":
-                if "summary" in locked or "description" in locked:
-                    return True
-                return False
+                return "summary" in locked or "description" in locked
             return itsp_key in locked
 
         return {"locked": is_locked, "known": known}
@@ -1356,6 +1987,8 @@ class PnCleanse:
             if pn is None:
                 return
             classified = self._classify_s5(session, pn, detail, decisions)
+        if not classified["locked_known"]:
+            self.counts["s5_locked_fields_missing"] += 1
         writes = classified["writes"]
         specs = classified["specs"]
         forgets = list(dict.fromkeys(classified["forgets"]))
@@ -1483,12 +2116,8 @@ class PnCleanse:
                 "numeric_value": item.get("numeric_value"),
             }
         for key, value in specs.items():
-            payload[key] = {
-                "value": value,
-                "unit": ITSP_SPEC_UNITS[key],
-                "numeric_value": None,
-            }
-        return payload
+            payload[key] = {"value": value, "unit": None, "numeric_value": None}
+        return normalize_spec_units(payload)
 
     def _manual_conflict_label(self, field_key: str) -> str:
         if field_key.startswith("specs."):
@@ -1501,28 +2130,18 @@ class PnCleanse:
             return _text((manual.get("specs") or {}).get(field_key[6:]))
         return _text(manual.get(field_key))
 
-    def _add_near_duplicate(self, pn_id, display: str, detail: dict) -> None:
-        candidates = detail.get("near_duplicates") or []
-        if not candidates:
-            self.near_duplicates.append([display, str(pn_id), "", "", "近似重复"])
-        for candidate in candidates:
-            self.near_duplicates.append(
-                [
-                    display,
-                    str(pn_id),
-                    candidate.get("pn_std", ""),
-                    _text(candidate.get("description")),
-                    _text(candidate.get("reason")),
-                ]
-            )
-        self.near_duplicate_pn_ids.add(pn_id)
-        self.counts["s4_near_duplicate"] += 1
-
     def _add_conflict(
-        self, pn, part_id, reason: str, holder: str = "", *, pn_id=None
+        self,
+        pn,
+        part_id,
+        reason: str,
+        holder: str = "",
+        *,
+        pn_id=None,
+        display: str | None = None,
     ) -> None:
         product_id = pn.id if pn is not None else pn_id
-        display = pn.pn_display if pn is not None else str(product_id)
+        display = pn.pn_display if pn is not None else (display or str(product_id))
         self.conflicts.append(
             [display, str(product_id) if product_id else "", part_id or "", reason, holder]
         )
@@ -1712,6 +2331,13 @@ class PnCleanse:
         ]
         for key, value in sorted(self.counts.items()):
             lines.append(f"| {key} | {value} |")
+        if self.counts.get("s5_locked_fields_missing"):
+            lines += [
+                "",
+                "> ⚠️ 兼容提示："
+                f"{self.counts['s5_locked_fields_missing']} 个 part 的 PartDetail 没有 "
+                "locked_fields（旧 itsp），S5 按保守口径全部视为已锁定。",
+            ]
         lines += [
             "",
             "## 人工清单",
@@ -1811,6 +2437,12 @@ def main(
     parser.add_argument("command", choices=["plan", "apply"])
     parser.add_argument("--out", required=True, help="输出目录")
     parser.add_argument("--decisions", type=Path, help="已填写裁决列的 manual_conflicts CSV")
+    parser.add_argument(
+        "--force-create", type=Path, help="追加强制新建的 shop PN 清单 CSV（D10 默认仍生效）"
+    )
+    parser.add_argument(
+        "--near-dup-decisions", type=Path, help="近似重复人工审核裁决 CSV"
+    )
     args = parser.parse_args(argv)
 
     owns_database = database is None
@@ -1828,7 +2460,11 @@ def main(
                 "out": str(args.out),
             }
         else:
-            result = runner.apply(decisions=args.decisions)
+            result = runner.apply(
+                decisions=args.decisions,
+                near_dup_decisions=args.near_dup_decisions,
+                force_create=args.force_create,
+            )
         print(json.dumps(result, ensure_ascii=False, default=str))
         return 0
     except CleanseAssertionError as failure:

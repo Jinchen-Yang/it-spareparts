@@ -155,7 +155,7 @@ def test_payload_maps_known_specs_and_keeps_unknown_keys_local():
     )
     assert fields == {"brand": "H3C", "summary": "描述"}
     assert specs == {
-        "capacity": {"value": "16 GB", "unit": None, "numeric_value": None}
+        "capacity": {"value": "16 GB", "unit": "GB", "numeric_value": None}
     }
     assert unmapped == ["未知参数"]
 
@@ -220,8 +220,8 @@ def test_payload_preserves_other_upstream_manual_specs():
     }
     _, specs, unmapped = build_write_payload({"specs": {"容量": "16 GB"}}, snapshot)
     assert specs == {
-        "capacity": {"value": "16 GB", "unit": None, "numeric_value": None},
-        "rpm": {"value": "10K", "unit": None, "numeric_value": None},
+        "capacity": {"value": "16 GB", "unit": "GB", "numeric_value": None},
+        "rpm": {"value": "10K", "unit": "RPM", "numeric_value": None},
     }
     assert unmapped == []
 
@@ -332,3 +332,19 @@ def test_build_client_prefers_explicit_base_url():
         build_pn_master_client(settings).url
         == "http://127.0.0.1:18101/api/integrations/pn-master"
     )
+
+
+def test_normalize_spec_units_keeps_delete_rows_and_unknown_keys():
+    from app.services.itsp_pn_master import normalize_spec_units
+
+    assert normalize_spec_units(
+        {
+            "capacity": {"value": "1TB", "unit": None, "numeric_value": None},
+            "rpm": None,
+            "unknown": {"value": "x", "unit": "U", "numeric_value": None},
+        }
+    ) == {
+        "capacity": {"value": "1TB", "unit": "GB", "numeric_value": None},
+        "rpm": None,
+        "unknown": {"value": "x", "unit": "U", "numeric_value": None},
+    }

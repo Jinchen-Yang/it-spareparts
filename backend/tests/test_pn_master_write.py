@@ -194,7 +194,7 @@ def test_write_through_updates_itsp_then_projects_snapshot(
     assert fake.calls[1][0] == "specs"
     assert fake.calls[1][2] == "v2"  # 参数写入以字段写入后的新版本为基线
     assert fake.calls[1][3] == {
-        "capacity": {"value": "16 GB", "unit": None, "numeric_value": None}
+        "capacity": {"value": "16 GB", "unit": "GB", "numeric_value": None}
     }
     with postgres_database.sessions() as session:
         pn = session.get(PN, pn_id)
@@ -502,3 +502,27 @@ def test_locked_fields_do_not_override_updated(
         assert pn.brand == "新品牌"
         assert "brand" not in pn.manual_catalog
         assert pn.itsp_snapshot["fields"]["brand"] == "新品牌"
+
+
+def test_write_through_specs_use_canonical_units(
+    postgres_settings, postgres_database, users, monkeypatch
+):
+    pn_id, part_id, pn_std, revision = create_product(
+        postgres_database,
+        users,
+        snapshot_fields={"specs": {"接口": "SAS"}},
+    )
+    fake = FakeMaster(pn_std=pn_std)
+    monkeypatch.setattr("app.api.pn.build_pn_master_client", lambda settings: fake)
+    with signed_in(settings_for(postgres_settings), postgres_database) as client:
+        response = client.patch(
+            f"/api/pn/{pn_id}",
+            json={
+                "expected_catalog_revision": revision,
+                "specs_patch": {"容量": "16 GB", "转速": "10K"},
+            },
+        )
+    assert response.status_code == 200, response.text
+    specs_call = next(call for call in fake.calls if call[0] == "specs")
+    assert specs_call[3]["capacity"]["unit"] == "GB"
+    assert specs_call[3]["rpm"]["unit"] == "RPM"
