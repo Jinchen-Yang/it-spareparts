@@ -202,12 +202,23 @@ class ItsPpPnMaster:
             raise PnMasterUnavailable("主数据服务返回格式无效")
         return data
 
-    def changes(self, after: str | None, limit: int, *, actor_user: str) -> dict:
+    def changes(
+        self,
+        after: str | None = None,
+        limit: int = 500,
+        *,
+        since: str | None = None,
+        actor_user: str,
+    ) -> dict:
+        if after is not None and since is not None:
+            raise ValueError("after 与 since 互斥")
         if not 1 <= limit <= 500:
             raise ValueError("changes 页大小必须为 1 至 500")
         params = {"limit": limit}
         if after is not None:
             params["after"] = after
+        if since is not None:
+            params["since"] = since
         data = self._read("GET", "/changes", params=params, actor_user=actor_user)
         items = data.get("items")
         if (
@@ -231,6 +242,11 @@ class ItsPpPnMaster:
         body = {"baseline_version": baseline_version, **fields}
         data = self._write("PATCH", f"/parts/{int(part_id)}", body=body, actor_user=actor_user)
         self._validate_write(data, {"part_id", "version"})
+        updated = data.get("updated")
+        if not isinstance(updated, list) or not all(
+            isinstance(item, str) for item in updated
+        ):
+            raise PnMasterUnavailable("主数据响应异常")
         return data
 
     def put_specs(
@@ -413,15 +429,15 @@ def build_write_payload(
 
 
 def applied_field_keys(response: dict, sent: dict) -> list[str]:
-    """itsp PATCH 响应中的 updated/locked_fields 决定哪些字段已真正写入。"""
+    """只认响应 updated（字段名列表，参数项形如 specs.<key>）。
+
+    locked_fields 表示“人工改过、重导不覆盖”，不是拒绝写入；不能据此推断
+    写入结果。响应缺 updated 属协议错误，调用方按 503 处理且本地零改动。
+    """
     updated = response.get("updated")
-    if isinstance(updated, dict):
-        return [key for key in sent if key in updated]
-    if isinstance(updated, list) and all(isinstance(item, str) for item in updated):
-        return [key for key in sent if key in updated]
-    locked = response.get("locked_fields")
-    locked = set(locked) if isinstance(locked, list) else set()
-    return [key for key in sent if key not in locked]
+    if not isinstance(updated, list) or not all(isinstance(item, str) for item in updated):
+        raise PnMasterUnavailable("主数据响应异常")
+    return [key for key in sent if key in updated]
 
 
 def apply_write_to_snapshot(
@@ -439,6 +455,7 @@ def apply_write_to_snapshot(
     """用写穿结果更新本地快照，保持 _project_catalog 读取的 fields/spec_details 结构。"""
     updated = dict(snapshot or {})
     local_fields = dict(updated.get("fields") or {})
+    previous_summary = local_fields.get("summary")
     written = set(written_field_keys)
     for shop_key, itsp_key in SHOP_FIELD_TO_ITSP.items():
         if itsp_key not in written:
@@ -468,6 +485,13 @@ def apply_write_to_snapshot(
         local_fields["specs"] = local_specs
         updated["spec_details"] = details
     updated["fields"] = local_fields
+    if "summary" in written:
+        # M1：快照保留两个原值；写穿只改变 summary，description 原值继续保留。
+        # 旧快照没有 raw 区时，用当前投影值作为 description 的兼容起点。
+        raw_fields = dict(updated.get("pn_master_fields") or {})
+        raw_fields.setdefault("description", previous_summary)
+        raw_fields["summary"] = fields.get("summary")
+        updated["pn_master_fields"] = raw_fields
     if part_id is not None:
         updated["part_id"] = part_id
     if pn_std:

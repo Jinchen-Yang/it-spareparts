@@ -275,16 +275,14 @@ def snapshot_fields(snapshot: dict) -> tuple[dict, dict]:
         "categoryMinor": "category_minor",
     }
     fields = {}
-    # 新主数据接口显式返回 summary（中文简介）时以它为准；null 表示人工清空，
-    # 不再用旧 description 回填。旧 /snapshots 没有该键时继续读 description。
-    if "summary" in snapshot:
-        value = snapshot.get("summary")
-        if isinstance(value, str) and value.strip():
-            fields["summary"] = value.strip()[:20000]
-    else:
+    # M1：itsp 新 summary 列存量全空，不能把空值当成人工清空。非空 summary
+    # 优先；为空/缺失时回退旧 description。两者都空时不产出 summary 键，
+    # 由 _project_catalog 保留 shop 已有显示值。
+    value = snapshot.get("summary")
+    if not (isinstance(value, str) and value.strip()):
         value = snapshot.get("description")
-        if isinstance(value, str) and value.strip():
-            fields["summary"] = value.strip()[:20000]
+    if isinstance(value, str) and value.strip():
+        fields["summary"] = value.strip()[:20000]
     for source, target in mapping.items():
         value = snapshot.get(source)
         if isinstance(value, str) and value.strip():
@@ -360,6 +358,11 @@ def map_snapshot(snapshot: dict) -> dict:
         "sales_record_count_pn_norm": normalize_pn(snapshot["pnStd"]),
         "fields": fields,
         "spec_details": details,
+        # M1：保留 itsp 两个原值；shop summary 的投影规则在 snapshot_fields 中。
+        "pn_master_fields": {
+            "summary": snapshot.get("summary"),
+            "description": snapshot.get("description"),
+        },
     }
 
 

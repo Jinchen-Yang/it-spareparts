@@ -226,11 +226,13 @@ AI 入队、领取和结果发布、打包创建与结果发布均检查合并�
 
 ### PN 主数据写穿与增量同步（默认关闭）
 
-`PN_MASTER_WRITE_THROUGH=false` 时 `PATCH /api/pn/{id}` 与既有行为完全一致。开启后，若该商品有 `catalog_part_link` 的 `source_namespace='itsp' AND status='active'` 映射，共享资料字段（品牌、制造商、品类、简介、参数）先写 itsp `/api/integrations/pn-master`，成功后才更新本地快照与投影；itsp 409／503 时本地零改动。主数据版本取本地快照的 `pn_master_version`，首次写穿前需先跑一次增量同步。好/坏件标题与描述仍只写本地；无法映射的 shop 参数键保留为人工值，并在 PATCH 响应的 `pn_master_unmapped_specs` 中列出。服务密钥只放私有环境 `ITSP_PN_MASTER_TOKEN`（itsp 只存 SHA-256）；`ITSP_CATALOG_URL` 复用既有只读接口根地址推导同源 `/api/integrations/pn-master`。
+`PN_MASTER_WRITE_THROUGH=false` 时 `PATCH /api/pn/{id}` 与既有行为完全一致。开启后，若该商品有 `catalog_part_link` 的 `source_namespace='itsp' AND status='active'` 映射，共享资料字段（品牌、制造商、品类、简介、参数）先写 itsp `/api/integrations/pn-master`，成功后才更新本地快照与投影；itsp 409／503 或 PATCH 响应缺 `updated` 时本地零改动。主数据版本取本地快照的 `pn_master_version`，首次写穿前需先跑一次增量同步。好/坏件标题与描述仍只写本地；无法映射的 shop 参数键保留为人工值，并在 PATCH 响应的 `pn_master_unmapped_specs` 中列出。服务密钥只放私有环境 `ITSP_PN_MASTER_TOKEN`（itsp 只存 SHA-256）；`ITSP_CATALOG_URL` 复用既有只读接口根地址推导同源 `/api/integrations/pn-master`。
+
+shop 简介的读取规则：itsp `summary` 非空时用它，为空/缺失时回退 itsp `description`；两者都为空时保留 shop 已有显示值，不会因上游空值清空。写穿修改简介只发 itsp `summary`，不会改写 `description`。写穿字段与参数分两次 HTTP 写入，若第一次成功、第二次失败，两边可能短暂不一致；下一次增量同步会按 itsp 结果收敛。
 
 ```bash
 python -m app.services.pn_master_sync --once
 python -m app.services.pn_master_sync --max-pages 10
 ```
 
-同步按 `/changes` 游标增量读取，每次从 `cursor_updated_at - PN_MASTER_SYNC_OVERLAP_SECONDS`（默认 600 秒）回退重读，并按 `version` 去重；只处理 active link 的 part，用 `/parts/batch-get` 取详情后更新快照与投影；merged 墓碑只计数。另一个同步进程持顾问锁时命令返回 `busy`。
+同步按 `/changes` 增量读取：每轮首页用 `since=<cursor_updated_at - PN_MASTER_SYNC_OVERLAP_SECONDS>`（默认 600 秒）回退重读，续页一律用 `after=<next_cursor>`；首次运行不带 `since`/`after` 全量翻页。`after` 是不透明游标，不能自行构造；`since` 失败按整轮失败处理，不推进水位。重复行按 `version` 去重；只处理 active link 的 part，用 `/parts/batch-get` 取详情后更新快照与投影；merged 墓碑只计数。另一个同步进程持顾问锁时命令返回 `busy`。PATCH 的 `locked_fields` 表示人工改过、重导不覆盖，不是写入拒绝；写穿只认响应 `updated`。

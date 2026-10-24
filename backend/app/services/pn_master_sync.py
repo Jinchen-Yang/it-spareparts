@@ -21,7 +21,6 @@ from app.models import PN, now_utc
 from app.pn_master_models import PnMasterSyncState
 from app.services.catalog import refresh_catalog
 from app.services.itsp_pn_master import (
-    PnMasterBadRequest,
     PnMasterNotConfigured,
     PnMasterUnavailable,
     build_pn_master_client,
@@ -81,14 +80,17 @@ def _read_state(sessions) -> _State:
         return _State(state.cursor, state.cursor_updated_at)
 
 
-def _changes_after(state: _State, settings: Settings) -> str | None:
-    """重叠窗口按 cursor_updated_at 回退；缺少时间时沿用上游 cursor。"""
+def _first_page_params(state: _State, settings: Settings) -> tuple[str | None, str | None]:
+    """首页参数：有更新时间用 since 回退；否则用已保存的 after；首轮都为空。
+
+    契约规定 after 是不透明游标，不能自行构造；按时间回读必须用 since。
+    """
     if state.cursor_updated_at is not None and settings.pn_master_sync_overlap_seconds > 0:
         start = state.cursor_updated_at - timedelta(
             seconds=settings.pn_master_sync_overlap_seconds
         )
-        return start.isoformat()
-    return state.cursor
+        return None, start.isoformat()
+    return state.cursor, None
 
 
 def _validate_envelope(envelope: dict, after: str | None) -> None:
@@ -177,6 +179,13 @@ def _apply_detail(session, part_id: int, detail: dict, now) -> str:
         if key in old:
             snapshot[key] = old[key]
     snapshot["pn_master_version"] = detail["version"]
+    # M1：同时保留 itsp summary 与 description 原值，供后续写穿/回退计算。
+    raw_fields = detail.get("fields") or {}
+    old_raw = old.get("pn_master_fields") or {}
+    snapshot["pn_master_fields"] = {
+        "summary": raw_fields.get("summary", old_raw.get("summary")),
+        "description": raw_fields.get("description", old_raw.get("description")),
+    }
     snapshot["checked_at"] = now.isoformat()
     snapshot["fetch_started_at"] = now.isoformat()
     snapshot.pop("error", None)
@@ -203,24 +212,21 @@ def _safe_error(failure: Exception) -> str:
 def _run(sessions, settings: Settings, provider, *, max_pages: int | None, actor_user: str):
     started = time.monotonic()
     state = _read_state(sessions)
-    after = _changes_after(state, settings)
+    after, since = _first_page_params(state, settings)
     counts = Counter()
     pages = 0
+    max_seen = None
     error = None
     try:
         while max_pages is None or pages < max_pages:
             if pages >= SAFE_PAGE_LIMIT:
                 raise PnMasterUnavailable("主数据 changes 页数超出安全上限")
-            try:
-                envelope = provider.changes(after, CHANGES_LIMIT, actor_user=actor_user)
-            except PnMasterBadRequest:
-                # 契约没有规定 after 的编码。优先按 cursor_updated_at 回退重叠
-                # 窗口；若上游只接受自己的不透明 cursor，退回已保存 cursor，
-                # 保证同步仍可继续（此时没有 10 分钟重叠，版本去重仍生效）。
-                if pages != 0 or after == state.cursor or state.cursor is None:
-                    raise
-                after = state.cursor
-                envelope = provider.changes(after, CHANGES_LIMIT, actor_user=actor_user)
+            envelope = provider.changes(
+                after=after,
+                limit=CHANGES_LIMIT,
+                since=since,
+                actor_user=actor_user,
+            )
             _validate_envelope(envelope, after)
             items = envelope["items"]
             page_cursor = envelope.get("next_cursor")
@@ -233,6 +239,8 @@ def _run(sessions, settings: Settings, provider, *, max_pages: int | None, actor
                 key=lambda value: value or datetime.min.replace(tzinfo=UTC),
                 default=None,
             )
+            if page_time is not None and (max_seen is None or page_time > max_seen):
+                max_seen = page_time
 
             linked = _linked_targets(sessions, list(candidates))
             counts["unlinked"] += len(set(candidates) - set(linked))
@@ -265,15 +273,16 @@ def _run(sessions, settings: Settings, provider, *, max_pages: int | None, actor
                     session.add(state_row)
                 if items:
                     state_row.cursor = page_cursor
-                    if page_time is not None:
-                        state_row.cursor_updated_at = page_time
+                    if max_seen is not None:
+                        state_row.cursor_updated_at = max_seen
                 state_row.last_run_at = now
                 state_row.last_error = None
                 session.flush()
             pages += 1
             if not envelope.get("has_more"):
                 break
-            after = page_cursor
+            # 续页只能用上游 next_cursor；since 仅用于每轮首页。
+            after, since = page_cursor, None
     except Exception as failure:  # noqa: BLE001 - CLI 需要把任何失败落到 last_error
         error = _safe_error(failure)
         if not isinstance(failure, PnMasterUnavailable):

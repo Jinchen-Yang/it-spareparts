@@ -33,6 +33,7 @@ def create_product(
     version="v1",
     link_status="active",
     brand="旧品牌",
+    summary="",
     with_link=True,
 ):
     suffix = uuid4().hex[:8]
@@ -50,6 +51,7 @@ def create_product(
             pn_norm=pn_norm,
             pn_display=pn_norm,
             created_by=users["admin"].id,
+            summary=summary,
             itsp_snapshot=snapshot,
         )
         session.add(pn)
@@ -70,20 +72,34 @@ def create_product(
         return pn.id, pn_norm, pn.catalog_revision
 
 
-def detail(part_id, version, *, pn_std="SYNC", brand="新品牌"):
+_UNSET = object()
+
+
+def detail(
+    part_id,
+    version,
+    *,
+    pn_std="SYNC",
+    brand="新品牌",
+    summary=_UNSET,
+    description="新描述",
+):
+    fields = {
+        "description": description,
+        "brand": brand,
+        "manufacturer": "新华三",
+        "category_major": "网络设备",
+        "category_minor": "交换机",
+    }
+    if summary is not _UNSET:
+        fields["summary"] = summary
     return {
         "part_id": part_id,
         "pn_std": pn_std,
         "status": "active",
         "merged_into_id": None,
         "version": version,
-        "fields": {
-            "description": "新描述",
-            "brand": brand,
-            "manufacturer": "新华三",
-            "category_major": "网络设备",
-            "category_minor": "交换机",
-        },
+        "fields": fields,
         "specs": {"capacity": {"value": "16 GB", "unit": None, "source": "manual"}},
     }
 
@@ -111,8 +127,8 @@ class FakeProvider:
         self.change_calls = []
         self.batch_calls = []
 
-    def changes(self, after, limit, *, actor_user):
-        self.change_calls.append(after)
+    def changes(self, after=None, limit=500, *, since=None, actor_user):
+        self.change_calls.append((after, since))
         if self.error is not None:
             raise self.error
         index = min(len(self.change_calls) - 1, len(self.pages) - 1)
@@ -165,7 +181,7 @@ def test_first_run_full_pagination_updates_only_linked_active_parts(
     assert result["updated"] == 1
     assert result["merged"] == 1
     assert result["unlinked"] == 1
-    assert provider.change_calls == [None, "cursor-1"]
+    assert provider.change_calls == [(None, None), ("cursor-1", None)]
     assert provider.batch_calls == [[101]]
     with postgres_database.sessions() as session:
         pn = session.get(PN, pn1)
@@ -197,7 +213,7 @@ def test_overlap_window_rereads_but_version_dedup_skips(
         postgres_database.sessions, settings_for(postgres_settings), provider=first
     )
     assert result["updated"] == 1
-    assert first.change_calls == [None]
+    assert first.change_calls == [(None, None)]
 
     second = FakeProvider(
         [page_data], details={201: detail(201, "2026-10-24T08:00:00+00:00")}
@@ -208,7 +224,7 @@ def test_overlap_window_rereads_but_version_dedup_skips(
     assert result["status"] == "completed"
     assert result["updated"] == 0
     assert result["unchanged"] == 1
-    assert second.change_calls == ["2026-10-24T07:50:00+00:00"]
+    assert second.change_calls == [(None, "2026-10-24T07:50:00+00:00")]
     assert second.batch_calls == []
     with postgres_database.sessions() as session:
         pn = session.get(PN, pn_id)
@@ -297,38 +313,36 @@ def test_unconfigured_returns_without_network(postgres_settings, postgres_databa
     assert result["status"] == "unconfigured"
 
 
-class BadCursorProvider(FakeProvider):
-    def changes(self, after, limit, *, actor_user):
-        self.change_calls.append(after)
-        if len(self.change_calls) == 1:
-            raise PnMasterBadRequest("游标无效")
-        index = min(len(self.change_calls) - 2, len(self.pages) - 1)
-        return self.pages[index]
+class SinceErrorProvider(FakeProvider):
+    def changes(self, after=None, limit=500, *, since=None, actor_user):
+        self.change_calls.append((after, since))
+        if since is not None:
+            raise PnMasterBadRequest("since 无效")
+        return self.pages[0]
 
 
-def test_opaque_cursor_falls_back_without_losing_sync(
+def test_since_failure_fails_run_and_does_not_advance_state(
     postgres_settings, postgres_database, users
 ):
     create_product(postgres_database, users, part_id=501, version="v2")
-    # 先写入一个带时间的游标，下一轮才会尝试时间回退。
     first = FakeProvider(
         [page([change(501, "2026-10-24T08:00:00+00:00")])],
         details={501: detail(501, "2026-10-24T08:00:00+00:00")},
     )
     run_sync(postgres_database.sessions, settings_for(postgres_settings), provider=first)
-    provider = BadCursorProvider(
-        [page([change(501, "2026-10-24T08:00:00+00:00")], cursor="cursor-2")],
-        details={501: detail(501, "2026-10-24T08:00:00+00:00")},
-    )
+    saved = state(postgres_database)
+    assert saved.cursor == "cursor-1"
+    assert saved.cursor_updated_at == datetime(2026, 10, 24, 8, 0, tzinfo=UTC)
+    provider = SinceErrorProvider([page([])])
     result = run_sync(
         postgres_database.sessions, settings_for(postgres_settings), provider=provider
     )
-    assert result["status"] == "completed"
-    assert provider.change_calls == [
-        "2026-10-24T07:50:00+00:00",
-        "cursor-1",
-    ]
-    assert result["unchanged"] == 1
+    assert result["status"] == "failed"
+    assert provider.change_calls == [(None, "2026-10-24T07:50:00+00:00")]
+    saved_after = state(postgres_database)
+    assert saved_after.cursor == "cursor-1"
+    assert saved_after.cursor_updated_at == datetime(2026, 10, 24, 8, 0, tzinfo=UTC)
+    assert saved_after.last_error and "since 无效" in saved_after.last_error
 
 
 class DailySnapshotProvider:
@@ -381,3 +395,56 @@ def test_daily_snapshot_switch_off_does_not_add_master_version(
     with postgres_database.sessions() as session:
         pn = session.get(PN, pn_id)
         assert "pn_master_version" not in pn.itsp_snapshot
+
+
+def test_sync_summary_prefers_nonempty_itsp_summary(
+    postgres_settings, postgres_database, users
+):
+    pn_id, _, _ = create_product(postgres_database, users, part_id=701)
+    provider = FakeProvider(
+        [page([change(701, "v2")])],
+        details={
+            701: detail(701, "v2", summary="itsp 简介", description="旧描述")
+        },
+    )
+    run_sync(postgres_database.sessions, settings_for(postgres_settings), provider=provider)
+    with postgres_database.sessions() as session:
+        pn = session.get(PN, pn_id)
+        assert pn.summary == "itsp 简介"
+        assert pn.itsp_snapshot["pn_master_fields"] == {
+            "summary": "itsp 简介",
+            "description": "旧描述",
+        }
+
+
+def test_sync_summary_null_falls_back_to_description(
+    postgres_settings, postgres_database, users
+):
+    pn_id, _, _ = create_product(postgres_database, users, part_id=702)
+    provider = FakeProvider(
+        [page([change(702, "v2")])],
+        details={
+            702: detail(702, "v2", summary=None, description="来自 description")
+        },
+    )
+    run_sync(postgres_database.sessions, settings_for(postgres_settings), provider=provider)
+    with postgres_database.sessions() as session:
+        pn = session.get(PN, pn_id)
+        assert pn.summary == "来自 description"
+
+
+def test_sync_summary_empty_does_not_clear_existing_display(
+    postgres_settings, postgres_database, users
+):
+    pn_id, _, _ = create_product(
+        postgres_database, users, part_id=703, summary="shop 已有简介"
+    )
+    provider = FakeProvider(
+        [page([change(703, "v2")])],
+        details={703: detail(703, "v2", summary=None, description=None)},
+    )
+    run_sync(postgres_database.sessions, settings_for(postgres_settings), provider=provider)
+    with postgres_database.sessions() as session:
+        pn = session.get(PN, pn_id)
+        assert pn.summary == "shop 已有简介"
+        assert pn.itsp_snapshot["fields"].get("summary") is None

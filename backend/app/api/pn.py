@@ -375,11 +375,16 @@ def update_pn(
                     raise HTTPException(
                         503, str(failure) or "主数据服务暂不可用"
                     ) from None
-                written_fields = (
-                    applied_field_keys(patch_response, fields_payload)
-                    if patch_response is not None
-                    else []
-                )
+                try:
+                    written_fields = (
+                        applied_field_keys(patch_response, fields_payload)
+                        if patch_response is not None
+                        else []
+                    )
+                except PnMasterUnavailable as failure:
+                    raise HTTPException(
+                        503, str(failure) or "主数据响应异常"
+                    ) from None
                 written_flat = [
                     shop_key
                     for shop_key, itsp_key in SHOP_FIELD_TO_ITSP.items()

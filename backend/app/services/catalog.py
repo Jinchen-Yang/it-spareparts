@@ -176,6 +176,8 @@ def _project_catalog(pn: PN, rows) -> None:
         {**{key: getattr(pn, key) for key in CATALOG_FIELDS}, "specs": pn.specs or {}}
     )
     # 没有来源记录的既有非空字段保留为历史资料；首次新导入的空对象不会产生此来源。
+    # M1：itsp summary/description 都为空时上游不产出 summary，不能把 shop
+    # 已有显示值清掉；把既有值按 legacy 保留，等上游出现非空简介再覆盖。
     legacy = {
         key: value
         for key, value in existing.items()
@@ -183,6 +185,7 @@ def _project_catalog(pn: PN, rows) -> None:
         and (
             key not in (pn.field_sources or {})
             or (pn.field_sources or {}).get(key, {}).get("source") == "legacy"
+            or (key == "summary" and key not in upstream)
         )
     }
     selected, sources = {}, {}

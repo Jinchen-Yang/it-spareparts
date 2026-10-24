@@ -117,25 +117,31 @@ class FakeMaster:
         specs_version="v3",
         patch_error=None,
         specs_error=None,
+        include_updated=True,
+        locked_fields=None,
     ):
         self.pn_std = pn_std
         self.patch_version = patch_version
         self.specs_version = specs_version
         self.patch_error = patch_error
         self.specs_error = specs_error
+        self.include_updated = include_updated
+        self.locked_fields = list(locked_fields or [])
         self.calls = []
 
     def patch_part(self, part_id, *, baseline_version, fields, actor_user):
         self.calls.append(("patch", part_id, baseline_version, dict(fields), actor_user))
         if self.patch_error is not None:
             raise self.patch_error
-        return {
+        response = {
             "part_id": part_id,
             "pn_std": self.pn_std,
             "version": self.patch_version,
-            "updated": list(fields),
-            "locked_fields": [],
+            "locked_fields": self.locked_fields,
         }
+        if self.include_updated:
+            response["updated"] = list(fields)
+        return response
 
     def put_specs(self, part_id, *, baseline_version, specs, actor_user):
         self.calls.append(("specs", part_id, baseline_version, dict(specs), actor_user))
@@ -198,6 +204,10 @@ def test_write_through_updates_itsp_then_projects_snapshot(
         assert pn.itsp_snapshot["pn_master_version"] == "v3"
         assert pn.itsp_snapshot["fields"]["brand"] == "H3C"
         assert pn.itsp_snapshot["fields"]["summary"] == "新描述"
+        assert pn.itsp_snapshot["pn_master_fields"] == {
+            "summary": "新描述",
+            "description": "旧描述",
+        }
         assert pn.itsp_snapshot["fields"]["specs"] == {"容量": "16 GB"}
         assert pn.manual_catalog["specs"] == {"未知参数": "保留"}
         assert "brand" not in pn.manual_catalog and "summary" not in pn.manual_catalog
@@ -451,3 +461,44 @@ def test_only_unmapped_specs_stays_local_without_itsp_call(
         assert pn.specs == {"容量": "8 GB", "未知参数": "仅本地"}
         assert pn.manual_catalog["specs"] == {"未知参数": "仅本地"}
         assert pn.itsp_snapshot.get("pn_master_version") == "v1"
+
+
+def test_patch_response_without_updated_is_protocol_error(
+    postgres_settings, postgres_database, users, monkeypatch
+):
+    pn_id, _, pn_std, revision = create_product(postgres_database, users)
+    before = product_state(postgres_database, pn_id)
+    fake = FakeMaster(pn_std=pn_std, include_updated=False)
+    monkeypatch.setattr("app.api.pn.build_pn_master_client", lambda settings: fake)
+    with signed_in(settings_for(postgres_settings), postgres_database) as client:
+        response = client.patch(
+            f"/api/pn/{pn_id}",
+            json={"expected_catalog_revision": revision, "brand": "新品牌"},
+        )
+    assert response.status_code == 503
+    assert response.json()["detail"] == "主数据响应异常"
+    assert product_state(postgres_database, pn_id) == before
+
+
+def test_locked_fields_do_not_override_updated(
+    postgres_settings, postgres_database, users, monkeypatch
+):
+    pn_id, _, pn_std, revision = create_product(
+        postgres_database, users, manual={"brand": "旧人工品牌"}
+    )
+    fake = FakeMaster(
+        pn_std=pn_std, locked_fields=["brand"], patch_version="v2"
+    )
+    monkeypatch.setattr("app.api.pn.build_pn_master_client", lambda settings: fake)
+    with signed_in(settings_for(postgres_settings), postgres_database) as client:
+        response = client.patch(
+            f"/api/pn/{pn_id}",
+            json={"expected_catalog_revision": revision, "brand": "新品牌"},
+        )
+    assert response.status_code == 200, response.text
+    with postgres_database.sessions() as session:
+        pn = session.get(PN, pn_id)
+        # updated 含 brand，即使 locked_fields 也声明 brand，仍以 updated 为准。
+        assert pn.brand == "新品牌"
+        assert "brand" not in pn.manual_catalog
+        assert pn.itsp_snapshot["fields"]["brand"] == "新品牌"

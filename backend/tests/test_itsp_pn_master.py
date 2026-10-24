@@ -226,17 +226,21 @@ def test_payload_preserves_other_upstream_manual_specs():
     assert unmapped == []
 
 
-def test_shop_summary_prefers_itsp_summary_and_respects_explicit_clear():
+def test_shop_summary_prefers_nonempty_summary_and_falls_back_to_description():
     from app.services.itsp_catalog import map_snapshot
 
     mapped = map_snapshot(
         {"partId": 1, "pnStd": "ABC", "description": "旧描述", "summary": "新简介"}
     )
     assert mapped["fields"]["summary"] == "新简介"
-    cleared = map_snapshot(
+    fallback = map_snapshot(
         {"partId": 1, "pnStd": "ABC", "description": "旧描述", "summary": None}
     )
-    assert "summary" not in cleared["fields"]
+    assert fallback["fields"]["summary"] == "旧描述"
+    empty = map_snapshot(
+        {"partId": 1, "pnStd": "ABC", "description": None, "summary": ""}
+    )
+    assert "summary" not in empty["fields"]
 
 
 def test_bad_request_is_not_retried():
@@ -251,3 +255,46 @@ def test_bad_request_is_not_retried():
     with pytest.raises(PnMasterBadRequest):
         client(handler).changes("bad-cursor", 500, actor_user=ACTOR)
     assert len(calls) == 1
+
+
+def test_changes_uses_since_and_keeps_after_opaque():
+    seen = []
+
+    def handler(request):
+        seen.append(dict(request.url.params))
+        return httpx.Response(
+            200, json={"items": [], "has_more": False, "next_cursor": None}
+        )
+
+    master = client(handler)
+    master.changes(limit=500, since="2026-10-24T07:50:00+00:00", actor_user=ACTOR)
+    master.changes("opaque-cursor", 500, actor_user=ACTOR)
+    assert seen == [
+        {"limit": "500", "since": "2026-10-24T07:50:00+00:00"},
+        {"limit": "500", "after": "opaque-cursor"},
+    ]
+    with pytest.raises(ValueError, match="互斥"):
+        master.changes("opaque-cursor", 500, since="2026-10-24T07:50:00+00:00", actor_user=ACTOR)
+
+
+def test_patch_without_updated_is_protocol_error():
+    def handler(request):
+        return httpx.Response(
+            200, json={"part_id": 1, "pn_std": "ABC", "version": "v2"}
+        )
+
+    with pytest.raises(PnMasterUnavailable, match="主数据响应异常"):
+        client(handler).patch_part(
+            1, baseline_version="v1", fields={"brand": "H3C"}, actor_user=ACTOR
+        )
+
+
+def test_applied_field_keys_only_trusts_updated():
+    from app.services.itsp_pn_master import applied_field_keys
+
+    assert applied_field_keys(
+        {"updated": ["brand", "summary", "specs.capacity"]},
+        {"brand": "H3C", "summary": "简介", "manufacturer": "新华三"},
+    ) == ["brand", "summary"]
+    with pytest.raises(PnMasterUnavailable, match="主数据响应异常"):
+        applied_field_keys({"locked_fields": ["brand"]}, {"brand": "H3C"})
