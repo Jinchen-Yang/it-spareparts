@@ -58,6 +58,35 @@ def record_manual_catalog_fields(pn: PN, changed_values: dict) -> None:
     }
 
 
+def forget_manual_catalog_fields(pn: PN, keys) -> None:
+    """已写入主数据的字段交还 itsp 来源，同时清掉兼容旧数据的 ai_field_revisions。
+
+    _manual_values 会从 ai_field_revisions 反推人工值；只删 manual_catalog
+    会让已写穿的字段继续被旧保护记录重新加回人工优先级。
+    """
+    manual = deepcopy(pn.manual_catalog or {})
+    specs = manual.get("specs") if isinstance(manual.get("specs"), dict) else None
+    revisions = dict(pn.ai_field_revisions or {})
+    dropped_spec = False
+    for key in keys:
+        if key.startswith("specs."):
+            name = key[6:]
+            if specs is not None:
+                specs.pop(name, None)
+            revisions.pop(key, None)
+            dropped_spec = True
+        else:
+            manual.pop(key, None)
+            revisions.pop(key, None)
+    if specs is not None and not specs:
+        manual.pop("specs", None)
+    # 旧版只记录整组 "specs"：不清掉会重新保护刚写穿的参数键。
+    if dropped_spec:
+        revisions.pop("specs", None)
+    pn.manual_catalog = manual
+    pn.ai_field_revisions = revisions
+
+
 def _excel_values(rows) -> tuple[dict, dict, list]:
     grouped = defaultdict(list)
     for row in rows:

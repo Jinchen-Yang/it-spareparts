@@ -36,13 +36,14 @@ def test_all_migrations_render_postgresql_sql_without_a_database():
         "catalog_import_state",
         "catalog_import_run",
         "integration_request_log",
+        "pn_master_sync_state",
     ):
         assert f"CREATE TABLE {table}" in sql
 
 
 def test_migration_chain_has_a_single_head():
     heads = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_heads()
-    assert heads == ["0024_gallery_integration"]
+    assert heads == ["0025_pn_master_sync"]
 
 
 @pytest.mark.postgres
@@ -119,3 +120,28 @@ def test_catalog_import_tables_round_trip_and_keep_business_rows(postgres_databa
         assert links == []
         kept = session.scalar(select(PN).where(PN.pn_norm == "MIGRATION-IMPORT"))
         assert kept is not None
+
+
+@pytest.mark.postgres
+def test_pn_master_sync_state_round_trip(postgres_database):
+    """0025 只新增单行水位表；降级删表、再升级后结构与约束恢复。"""
+    config = Config(str(ALEMBIC_CONFIG))
+    with postgres_database.engine.connect() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0024_gallery_integration")
+        connection.commit()
+        names = set(inspect(connection).get_table_names(schema=postgres_database.test_schema))
+        assert "pn_master_sync_state" not in names
+    with postgres_database.engine.connect() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
+        connection.commit()
+        names = set(inspect(connection).get_table_names(schema=postgres_database.test_schema))
+        assert "pn_master_sync_state" in names
+        columns = {
+            column["name"]
+            for column in inspect(connection).get_columns(
+                "pn_master_sync_state", schema=postgres_database.test_schema
+            )
+        }
+        assert columns == {"id", "cursor", "cursor_updated_at", "last_run_at", "last_error"}

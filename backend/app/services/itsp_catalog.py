@@ -188,6 +188,81 @@ class ItspCatalog:
         }
 
 
+# itsp 参数英文键 → shop 中文键。speed 在内存品类下写作“速度等级”，其余写作“速率”；
+# 反向写穿时需要两个中文键都能回到同一个 itsp 键。
+SPEC_NAMES = {
+    "capacity": "容量",
+    "interface": "接口",
+    "form_factor": "尺寸",
+    "rpm": "转速",
+    "generation": "内存代际",
+    "frequency": "频率",
+    "rank": "Rank",
+    "cache": "缓存",
+    "cache_size": "缓存",
+    "l3_cache": "三级缓存",
+    "cores": "核数",
+    "cpu_cores": "核数",
+    "core_count": "核数",
+    "number_of_cores": "核数",
+    "核心数": "核数",
+    "threads": "线程数",
+    "thread_count": "线程数",
+    "number_of_threads": "线程数",
+    "socket": "插槽",
+    "cpu_socket": "插槽",
+    "socket_type": "插槽",
+    "base_frequency": "主频",
+    "base_clock": "主频",
+    "turbo_frequency": "睿频",
+    "boost_clock": "睿频",
+    "part_type": "部件类型",
+    "speed": "速率",
+}
+
+
+# shop 资料字段 → itsp PartDetail fields 键；主数据接口新增 summary 后同名共享。
+# 旧 /snapshots 没有 summary 时，snapshot_fields 仍回退到 description。
+SHOP_FIELD_TO_ITSP = {
+    "brand": "brand",
+    "manufacturer": "manufacturer",
+    "category_major": "category_major",
+    "category_minor": "category_minor",
+    "summary": "summary",
+}
+
+
+def _normalize_spec_key(key: str) -> str:
+    return re.sub(r"[\s_-]+", "", key).lower()
+
+
+# 同一中文键有多个英文别名时取声明顺序中的第一个，保证写穿结果确定。
+_SPEC_KEY_BY_NAME: dict[str, str] = {}
+_SPEC_KEY_BY_NORMALIZED_NAME: dict[str, str] = {}
+_ENGLISH_SPEC_KEY_BY_NORMALIZED: dict[str, str] = {}
+for _english, _chinese in SPEC_NAMES.items():
+    _SPEC_KEY_BY_NAME.setdefault(_chinese, _english)
+    _SPEC_KEY_BY_NORMALIZED_NAME.setdefault(_normalize_spec_key(_chinese), _english)
+    _ENGLISH_SPEC_KEY_BY_NORMALIZED.setdefault(_normalize_spec_key(_english), _english)
+# 内存品类的展示名与通用“速率”共用 itsp speed 键。
+_SPEC_KEY_BY_NAME.setdefault("速度等级", "speed")
+_SPEC_KEY_BY_NORMALIZED_NAME.setdefault(_normalize_spec_key("速度等级"), "speed")
+
+
+def itsp_spec_key(shop_key: str) -> str | None:
+    """shop 中文参数键反查 itsp 英文键；未知键返回 None，保留为本地人工值。"""
+    if not isinstance(shop_key, str) or not shop_key.strip():
+        return None
+    key = shop_key.strip()
+    if key in _SPEC_KEY_BY_NAME:
+        return _SPEC_KEY_BY_NAME[key]
+    normalized = _normalize_spec_key(key)
+    if normalized in _SPEC_KEY_BY_NORMALIZED_NAME:
+        return _SPEC_KEY_BY_NORMALIZED_NAME[normalized]
+    # 人工直接输入合法英文键时沿用原键，不把已知键误判为无法映射。
+    return _ENGLISH_SPEC_KEY_BY_NORMALIZED.get(normalized)
+
+
 def snapshot_fields(snapshot: dict) -> tuple[dict, dict]:
     """把 /snapshots 与 /list 共用的 camelCase 商品字段转成本地资料候选。
 
@@ -195,55 +270,42 @@ def snapshot_fields(snapshot: dict) -> tuple[dict, dict]:
     两条消费路径复用，不做人工覆盖或来源冲突判断。
     """
     mapping = {
-        "description": "summary",
         "brand": "brand",
         "categoryMajor": "category_major",
         "categoryMinor": "category_minor",
     }
     fields = {}
+    # 新主数据接口显式返回 summary（中文简介）时以它为准；null 表示人工清空，
+    # 不再用旧 description 回填。旧 /snapshots 没有该键时继续读 description。
+    if "summary" in snapshot:
+        value = snapshot.get("summary")
+        if isinstance(value, str) and value.strip():
+            fields["summary"] = value.strip()[:20000]
+    else:
+        value = snapshot.get("description")
+        if isinstance(value, str) and value.strip():
+            fields["summary"] = value.strip()[:20000]
     for source, target in mapping.items():
         value = snapshot.get(source)
         if isinstance(value, str) and value.strip():
             fields[target] = value.strip()[: 20000 if target == "summary" else 100]
-    # 主数据本身的商品描述可补出未单列的制造商；不从客户/订单字段推断。
     parsed = parse_description(fields.get("summary", ""))["fields"]
-    if parsed.get("manufacturer"):
+    # 主数据明确返回 manufacturer 时（包括 null/空）以它为准，清空不会被描述解析回填；
+    # 旧快照没有该键时仍从商品描述补出未单列的制造商。
+    if "manufacturer" in snapshot:
+        value = snapshot.get("manufacturer")
+        if isinstance(value, str) and value.strip():
+            fields["manufacturer"] = value.strip()[:100]
+    elif parsed.get("manufacturer"):
         fields["manufacturer"] = parsed["manufacturer"]
     specs, details = {}, {}
-    spec_names = {
-        "capacity": "容量",
-        "interface": "接口",
-        "form_factor": "尺寸",
-        "rpm": "转速",
-        "generation": "内存代际",
-        "frequency": "频率",
-        "rank": "Rank",
-        "cache": "缓存",
-        "cache_size": "缓存",
-        "l3_cache": "三级缓存",
-        "cores": "核数",
-        "cpu_cores": "核数",
-        "core_count": "核数",
-        "number_of_cores": "核数",
-        "核心数": "核数",
-        "threads": "线程数",
-        "thread_count": "线程数",
-        "number_of_threads": "线程数",
-        "socket": "插槽",
-        "cpu_socket": "插槽",
-        "socket_type": "插槽",
-        "base_frequency": "主频",
-        "base_clock": "主频",
-        "turbo_frequency": "睿频",
-        "boost_clock": "睿频",
-        "part_type": "部件类型",
-        "speed": "速度等级"
-        if parsed.get("category_major") == "内存"
-        or "内存" in str(fields.get("category_major", "")) + str(fields.get("category_minor", ""))
-        else "速率",
-    }
+    spec_names = dict(SPEC_NAMES)
+    if parsed.get("category_major") == "内存" or "内存" in str(
+        fields.get("category_major", "")
+    ) + str(fields.get("category_minor", "")):
+        spec_names["speed"] = "速度等级"
     # 仅归一已知参数名的书写差异；未知键及原始 key/value/unit 保持可追溯。
-    spec_names = {re.sub(r"[\s_-]+", "", key).lower(): value for key, value in spec_names.items()}
+    spec_names = {_normalize_spec_key(key): value for key, value in spec_names.items()}
     specs_source = snapshot.get("specs")
     for item in (specs_source if isinstance(specs_source, list) else [])[:100]:
         if not isinstance(item, dict) or not isinstance(item.get("key"), str):
@@ -388,7 +450,20 @@ def sync_catalog(
                     "fetch_started_at": now.isoformat(),
                 }
             else:
-                pn.itsp_snapshot = {**snapshots[str(row.id)], "fetch_started_at": now.isoformat()}
+                snapshot = {**snapshots[str(row.id)], "fetch_started_at": now.isoformat()}
+                if snapshot.get("status") == "exact":
+                    # 每日 /snapshots 刷新不能丢掉写穿所需的乐观并发基线；
+                    # 只在开关打开时补写新键，关闭时仅保留已有键，避免改变旧行为。
+                    version = (
+                        snapshot.get("upstream_updated_at")
+                        if settings.pn_master_write_through
+                        else None
+                    )
+                    if not isinstance(version, str) or not version:
+                        version = (pn.itsp_snapshot or {}).get("pn_master_version")
+                    if isinstance(version, str) and version:
+                        snapshot["pn_master_version"] = version
+                pn.itsp_snapshot = snapshot
                 exact += pn.itsp_snapshot["status"] == "exact"
                 refresh_catalog(session, pn)
     return {"status": "unavailable" if error else "ok", "checked": len(candidates), "exact": exact}

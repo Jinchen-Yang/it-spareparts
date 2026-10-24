@@ -68,6 +68,12 @@ class Settings(BaseSettings):
     itsp_catalog_url: AnyHttpUrl | None = None
     itsp_catalog_token: SecretStr = SecretStr("")
     itsp_catalog_refresh_hours: int = Field(default=24, ge=1, le=168)
+    # 人工资料写穿主数据库：默认关闭；关闭时不构造客户端、不改变 PATCH 行为。
+    pn_master_write_through: bool = False
+    # shop 是调用方，持有明文服务密钥；itsp 只保存其 SHA-256。
+    itsp_pn_master_token: SecretStr = SecretStr("")
+    # /changes 游标回退重叠窗口；重复行再按 version 去重。
+    pn_master_sync_overlap_seconds: int = Field(default=600, ge=0, le=86400)
     # itsp 调用 shop 图库的服务密钥 SHA-256；为空时整组接口 503（默认关闭）。
     gallery_integration_token_sha256: SecretStr = SecretStr("")
     # D-36 目录导入：消费 resale v1 /list，默认关闭；契约见 docs/integrations/ 下文档。

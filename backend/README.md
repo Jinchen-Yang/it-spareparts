@@ -223,3 +223,14 @@ AI worker 在单个 agent 进程内使用有界线程池，`AI_WORKER_CONCURRENC
 AI 入队、领取和结果发布、打包创建与结果发布均检查合并预留和已合并状态；合并期间不接收新任务或旧 worker 写入。当前新增迁移链为 `0009_import_skipped_rows` → `0010_receipt_archive` → `0011_catalog_sources` → `0012_catalog_search`。人工别名合并独立于下单／实收关系，导入不会自动调用它。
 
 新增写模块必须在持有 PN 行锁后调用 `app.services.alias_guard.assert_pn_writable`；AI 入队/结果发布、打包创建也适用。`pn_merge` 与 `pn_merge_reservation` 是实际模型，不使用只打标签、不合并图库的替代实现。原库存迁移为 `0007_inventory`，合并迁移为 `0008_alias_merges`。
+
+### PN 主数据写穿与增量同步（默认关闭）
+
+`PN_MASTER_WRITE_THROUGH=false` 时 `PATCH /api/pn/{id}` 与既有行为完全一致。开启后，若该商品有 `catalog_part_link` 的 `source_namespace='itsp' AND status='active'` 映射，共享资料字段（品牌、制造商、品类、简介、参数）先写 itsp `/api/integrations/pn-master`，成功后才更新本地快照与投影；itsp 409／503 时本地零改动。主数据版本取本地快照的 `pn_master_version`，首次写穿前需先跑一次增量同步。好/坏件标题与描述仍只写本地；无法映射的 shop 参数键保留为人工值，并在 PATCH 响应的 `pn_master_unmapped_specs` 中列出。服务密钥只放私有环境 `ITSP_PN_MASTER_TOKEN`（itsp 只存 SHA-256）；`ITSP_CATALOG_URL` 复用既有只读接口根地址推导同源 `/api/integrations/pn-master`。
+
+```bash
+python -m app.services.pn_master_sync --once
+python -m app.services.pn_master_sync --max-pages 10
+```
+
+同步按 `/changes` 游标增量读取，每次从 `cursor_updated_at - PN_MASTER_SYNC_OVERLAP_SECONDS`（默认 600 秒）回退重读，并按 `version` 去重；只处理 active link 的 part，用 `/parts/batch-get` 取详情后更新快照与投影；merged 墓碑只计数。另一个同步进程持顾问锁时命令返回 `busy`。

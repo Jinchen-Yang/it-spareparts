@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -11,12 +11,27 @@ from sqlalchemy.orm import selectinload
 
 from app.agents.jobs import record_manual_fields
 from app.auth import AuthDep, SessionDep
-from app.models import PN, SKU, ImportBatch, ImportRow, StockTxn, now_utc
+from app.models import PN, SKU, CatalogPartLink, ImportBatch, ImportRow, StockTxn, now_utc
 from app.schemas import FillStatus, PnCreate, PnDetail, PnPage, PnSuggestions, PnUpdate
 from app.services.alias_guard import assert_pn_writable, resolve_pn
-from app.services.catalog import catalog_sources, record_manual_catalog_fields, refresh_catalog
+from app.services.catalog import (
+    CATALOG_FIELDS,
+    catalog_sources,
+    forget_manual_catalog_fields,
+    record_manual_catalog_fields,
+    refresh_catalog,
+)
 from app.services.catalog_search import active_catalog, matched_orders, query_parts
 from app.services.gallery import StorageDep
+from app.services.itsp_catalog import SHOP_FIELD_TO_ITSP, itsp_spec_key
+from app.services.itsp_pn_master import (
+    PnMasterConflict,
+    PnMasterUnavailable,
+    applied_field_keys,
+    apply_write_to_snapshot,
+    build_pn_master_client,
+    build_write_payload,
+)
 from app.services.pn import normalize_pn
 from app.services.product_views import (
     search_rows_statement,
@@ -232,7 +247,12 @@ def create_pn(payload: PnCreate, database: SessionDep, auth: AuthDep, storage: S
 
 @router.patch("/{pn_id}", response_model=PnDetail)
 def update_pn(
-    pn_id: UUID, payload: PnUpdate, database: SessionDep, auth: AuthDep, storage: StorageDep
+    pn_id: UUID,
+    payload: PnUpdate,
+    database: SessionDep,
+    auth: AuthDep,
+    storage: StorageDep,
+    request: Request,
 ):
     pn = database.scalar(
         select(PN)
@@ -289,7 +309,102 @@ def update_pn(
             # 新客户端仅提交相对表单基线修改过的字段；即使并发来源恰好
             # 写入同值，也必须保留这一次明确的人工决定。
             changes[key] = value
+
+    settings = request.app.state.settings
+    unmapped_specs: list[str] = []
+    written_flat: list[str] = []
+    wrote_to_itsp = False
+    shared = {
+        key: value for key, value in changes.items() if key in CATALOG_FIELDS or key == "specs"
+    }
+    if settings.pn_master_write_through and shared:
+        link = database.scalar(
+            select(CatalogPartLink).where(
+                CatalogPartLink.source_namespace == "itsp",
+                CatalogPartLink.pn_id == pn.id,
+                CatalogPartLink.status == "active",
+            )
+        )
+        if link is not None and link.pn_id is not None:
+            fields_payload, specs_payload, unmapped_specs = build_write_payload(
+                shared, pn.itsp_snapshot
+            )
+            changed_spec_names = [
+                name
+                for name in (shared.get("specs") or {})
+                if name not in unmapped_specs and itsp_spec_key(name) in specs_payload
+            ]
+            # 只有无法映射的参数变化时不应为了“整组替换”空跑 PUT。
+            if not changed_spec_names:
+                specs_payload = {}
+            if fields_payload or specs_payload:
+                try:
+                    client = build_pn_master_client(settings)
+                except PnMasterUnavailable as failure:
+                    raise HTTPException(
+                        503, str(failure) or "主数据写入未配置"
+                    ) from None
+                baseline = (pn.itsp_snapshot or {}).get("pn_master_version")
+                if not isinstance(baseline, str) or not baseline:
+                    # 没有 itsp 版本就无法满足乐观并发；不能退化为只改本地。
+                    raise HTTPException(503, "主数据版本未同步，请稍后重试")
+                try:
+                    version = baseline
+                    patch_response = specs_response = None
+                    if fields_payload:
+                        patch_response = client.patch_part(
+                            link.part_id,
+                            baseline_version=version,
+                            fields=fields_payload,
+                            actor_user=auth.user.username,
+                        )
+                        version = patch_response["version"]
+                    if specs_payload:
+                        specs_response = client.put_specs(
+                            link.part_id,
+                            baseline_version=version,
+                            specs=specs_payload,
+                            actor_user=auth.user.username,
+                        )
+                        version = specs_response["version"]
+                except PnMasterConflict:
+                    raise HTTPException(
+                        409, "主数据已被他人修改，请刷新后重试"
+                    ) from None
+                except PnMasterUnavailable as failure:
+                    raise HTTPException(
+                        503, str(failure) or "主数据服务暂不可用"
+                    ) from None
+                written_fields = (
+                    applied_field_keys(patch_response, fields_payload)
+                    if patch_response is not None
+                    else []
+                )
+                written_flat = [
+                    shop_key
+                    for shop_key, itsp_key in SHOP_FIELD_TO_ITSP.items()
+                    if itsp_key in written_fields
+                ]
+                written_flat.extend(f"specs.{name}" for name in changed_spec_names)
+                result = patch_response or specs_response or {}
+                pn.itsp_snapshot = apply_write_to_snapshot(
+                    pn.itsp_snapshot or {},
+                    fields=fields_payload,
+                    written_field_keys=written_fields,
+                    changed_spec_names=(
+                        changed_spec_names if specs_response is not None else None
+                    ),
+                    specs_response=specs_response,
+                    version=version,
+                    checked_at=now_utc().isoformat(),
+                    part_id=result.get("part_id", link.part_id),
+                    pn_std=result.get("pn_std"),
+                )
+                wrote_to_itsp = True
+
     record_manual_catalog_fields(pn, changes)
+    if wrote_to_itsp:
+        forget_manual_catalog_fields(pn, written_flat)
     changed_fields = []
     if payload.skus:
         by_grade = {sku.grade: sku for sku in pn.skus}
@@ -321,4 +436,7 @@ def update_pn(
     pn.confidence = None
     pn.updated_at = now_utc()
     database.commit()
-    return serialize_pn(pn, storage)
+    result = serialize_pn(pn, storage)
+    if isinstance(result, PnDetail):
+        result.pn_master_unmapped_specs = sorted(set(unmapped_specs))
+    return result

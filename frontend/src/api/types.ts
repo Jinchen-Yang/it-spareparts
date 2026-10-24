@@ -61,6 +61,8 @@ export interface Pn {
   gallery_revision: number;
   images?: PnImage[];
   candidates?: PnImage[];
+  // 写穿主数据时无法映射、仍保存在本地的参数键；非写穿响应为空。
+  pn_master_unmapped_specs?: string[];
   created_at: string;
   updated_at: string;
   skus: Sku[];

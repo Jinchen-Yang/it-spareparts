@@ -187,6 +187,8 @@ class PnResponse(BaseModel):
 class PnDetail(PnResponse):
     images: list[ImageResponse]
     candidates: list[ImageResponse]
+    # 写穿主数据时无法映射的本地参数键；非写穿请求为空。不暴露参数值。
+    pn_master_unmapped_specs: list[str] = Field(default_factory=list)
 
 
 class PnPage(BaseModel):
