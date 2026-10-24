@@ -35,13 +35,14 @@ def test_all_migrations_render_postgresql_sql_without_a_database():
         "catalog_import_conflict",
         "catalog_import_state",
         "catalog_import_run",
+        "integration_request_log",
     ):
         assert f"CREATE TABLE {table}" in sql
 
 
 def test_migration_chain_has_a_single_head():
     heads = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_heads()
-    assert heads == ["0023_catalog_import"]
+    assert heads == ["0024_gallery_integration"]
 
 
 @pytest.mark.postgres

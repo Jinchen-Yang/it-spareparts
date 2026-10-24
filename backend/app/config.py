@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     itsp_catalog_url: AnyHttpUrl | None = None
     itsp_catalog_token: SecretStr = SecretStr("")
     itsp_catalog_refresh_hours: int = Field(default=24, ge=1, le=168)
+    # itsp 调用 shop 图库的服务密钥 SHA-256；为空时整组接口 503（默认关闭）。
+    gallery_integration_token_sha256: SecretStr = SecretStr("")
     # D-36 目录导入：消费 resale v1 /list，默认关闭；契约见 docs/integrations/ 下文档。
     catalog_import_enabled: bool = False
     catalog_import_page_size: int = Field(default=200, ge=1, le=500)

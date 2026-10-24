@@ -378,6 +378,7 @@ from app.collaboration_models import (  # noqa: E402, F401
     WorkbookEdit,
 )
 from app.inbox_models import ImageInbox, InboxJob  # noqa: E402, F401
+from app.integration_models import IntegrationRequestLog  # noqa: E402, F401
 from app.inventory_models import ImportBatch, ImportRow, StockTxn  # noqa: E402, F401
 from app.manual_research_models import ManualResearchRequest  # noqa: E402, F401
 from app.nocodb_bridge_models import NocoRowState, NocoSheet  # noqa: E402, F401
