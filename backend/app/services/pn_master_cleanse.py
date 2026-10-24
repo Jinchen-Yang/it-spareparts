@@ -16,6 +16,7 @@
 import argparse
 import csv
 import json
+import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -140,6 +141,15 @@ def _text(value) -> str:
 
 def _present(value) -> bool:
     return value is not None and str(value).strip() != ""
+
+
+def _normalize_decision_label(value: str) -> str:
+    """裁决标签容忍空格（「候选 1」等价「候选1」）；自定义 PN 保留原样。"""
+    text = (value or "").strip()
+    compact = re.sub(r"\s+", "", text)
+    if compact in {"新建", "候选1", "候选2", "候选3"}:
+        return compact
+    return text
 
 
 def _valid_product_conditions():
@@ -431,6 +441,7 @@ class PnCleanse:
             self._run_s2()
             self._run_s3()
             self._run_s4()
+            self._run_alias_ensure()
             self._run_s5(self._read_decisions(decisions) if decisions else {})
             self._run_s6()
             with self.sessions() as session:
@@ -577,6 +588,7 @@ class PnCleanse:
         for alias in detail.get("aliases") or []:
             if alias.get("pn_raw") == pn_raw:
                 if alias.get("part_id") == part_id:
+                    self.counts[f"{step}_alias_exists"] += 1
                     return "exists"
                 self.counts[f"{step}_alias_conflict"] += 1
                 return "conflict"
@@ -591,6 +603,7 @@ class PnCleanse:
         except PnMasterRejected as failure:
             if failure.code == "alias_exists":
                 if failure.detail.get("part_id") == part_id:
+                    self.counts[f"{step}_alias_exists"] += 1
                     return "exists"
                 self.counts[f"{step}_alias_conflict"] += 1
                 return "conflict"
@@ -599,6 +612,123 @@ class PnCleanse:
         self.write_count += 1
         return "created"
 
+    # ---------------------------------------------------------------- S4.5 别名补登记
+    def _alias_candidates(self):
+        """shop 写法与 itsp pn_std 不同、且已绑定有效商品的 link。
+
+        D1/D2/M4 裁决/带别名的 lookup 绑定都可能在上次运行的中断点漏登记别名；
+        单独扫一遍，保证补登记可重跑。
+        """
+        with self.sessions() as session:
+            rows = session.execute(
+                select(
+                    PN.id,
+                    PN.pn_display,
+                    CatalogPartLink.part_id,
+                    CatalogPartLink.pn_std,
+                )
+                .join(
+                    CatalogPartLink,
+                    (CatalogPartLink.pn_id == PN.id)
+                    & (CatalogPartLink.source_namespace == SOURCE_NAMESPACE)
+                    & (CatalogPartLink.status == "active"),
+                )
+                .where(*_valid_product_conditions())
+                .order_by(PN.created_at, PN.id)
+            ).all()
+        return [
+            (pn_id, display, part_id, pn_std)
+            for pn_id, display, part_id, pn_std in rows
+            if normalize_pn(display) != normalize_pn(pn_std)
+        ]
+
+    def _run_alias_ensure(self) -> None:
+        candidates = self._alias_candidates()
+        if not candidates:
+            self.counts["S4.5_alias_none"] += 1
+            self.journal.write("S4.5", "aliases", "ensure_alias", "none", write=False)
+            return
+        for pn_id, display, part_id, pn_std in candidates:
+            try:
+                detail = self._part(part_id)
+            except CleanseError as failure:
+                self.counts["S4.5_alias_unavailable"] += 1
+                self._add_conflict(
+                    None,
+                    part_id,
+                    f"别名核对读取 part 失败: {failure}",
+                    pn_std,
+                    pn_id=pn_id,
+                    display=display,
+                )
+                continue
+            if detail.get("status") != "active":
+                self.counts["S4.5_alias_unavailable"] += 1
+                self._add_conflict(
+                    None,
+                    part_id,
+                    "link 指向已合并 part，无法登记别名",
+                    pn_std,
+                    pn_id=pn_id,
+                    display=display,
+                )
+                continue
+            status = self._ensure_alias(part_id, display, step="S4.5", detail=detail)
+            if status == "conflict":
+                self._add_conflict(
+                    None,
+                    part_id,
+                    "shop 写法别名已属于其他 part",
+                    pn_std,
+                    pn_id=pn_id,
+                    display=display,
+                )
+            self.journal.write(
+                "S4.5",
+                part_id,
+                "ensure_alias",
+                status,
+                request_id("S4.5-alias", part_id),
+                write=status == "created",
+            )
+
+    def _plan_alias_ensure(self) -> list[_PlanItem]:
+        candidates = self._alias_candidates()
+        if not candidates:
+            return [_PlanItem("S4.5", "ensure_alias", {"count": 0})]
+        part_ids = sorted({candidate[2] for candidate in candidates})
+        details = {}
+        for start in range(0, len(part_ids), 200):
+            batch = self.provider.batch_get(
+                part_ids[start : start + 200], actor_user=ACTOR_USER
+            )
+            details.update({item["part_id"]: item for item in batch["items"]})
+        items = []
+        for pn_id, display, part_id, pn_std in candidates:
+            detail = details.get(part_id)
+            if detail is None or detail.get("status") != "active":
+                action = "conflict"
+            else:
+                existing = [
+                    alias
+                    for alias in detail.get("aliases") or []
+                    if alias.get("pn_raw") == display
+                ]
+                if any(alias.get("part_id") == part_id for alias in existing):
+                    action = "exists"
+                elif existing:
+                    action = "conflict"
+                else:
+                    action = "create_alias"
+            items.append(
+                _PlanItem(
+                    "S4.5",
+                    action,
+                    {"pn": display, "part_id": part_id, "pn_std": pn_std},
+                )
+            )
+        return items
+
     # ---------------------------------------------------------------- 计划
     def _plan_items(self, shop: dict, itsp: dict) -> list[_PlanItem]:
         items: list[_PlanItem] = []
@@ -606,6 +736,7 @@ class PnCleanse:
         items.append(self._plan_s2())
         items.extend(self._plan_s3())
         items.extend(self._plan_s4())
+        items.extend(self._plan_alias_ensure())
         items.extend(self._plan_s5())
         items.append(
             _PlanItem(
@@ -1073,7 +1204,7 @@ class PnCleanse:
                 return None
 
             for row in reader:
-                decision = _text(pick(row, "裁决"))
+                decision = _normalize_decision_label(_text(pick(row, "裁决")))
                 if not decision:
                     continue
                 entries.append(
@@ -1566,7 +1697,7 @@ class PnCleanse:
         self, pn_id, display: str, pn_norm: str, decision: dict, fields, specs, forgetting
     ) -> None:
         self._mark_decision_processed(pn_id, decision)
-        text = _text(decision.get("decision"))
+        text = _normalize_decision_label(_text(decision.get("decision")))
         if text == "新建":
             rid = request_id("S4-decision-new", pn_id)
             self.journal.write(

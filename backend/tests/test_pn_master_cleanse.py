@@ -1241,12 +1241,12 @@ def test_s4_near_dup_decisions_four_cases(
             )
 
         write_decision(1, "CLEANSE-DEC-A", "NEAR-A", "新建", products["A"])
-        write_decision(2, "CLEANSE-DEC-B", "DECISION-TARGET-1", "候选1", products["B"])
+        write_decision(2, "CLEANSE-DEC-B", "DECISION-TARGET-1", "候选 1", products["B"])
         write_decision(3, "CLEANSE-DEC-C", "", "DECISION-TARGET-2", products["C"])
         write_decision(4, "CLEANSE-DEC-D", "MISSING-TARGET", "候选1", products["D"])
         write_decision(5, "CLEANSE-DEC-E", "NEAR-E", "", products["E"])
         write_decision(
-            6, "CLEANSE-DEC-F", "", "候选2", products["F"], "DECISION-TARGET-3"
+            6, "CLEANSE-DEC-F", "", "候选 2", products["F"], "DECISION-TARGET-3"
         )
 
     entries = PnCleanse._read_near_dup_decisions(decision_path)
@@ -1388,3 +1388,79 @@ def test_force_create_overrides_known_near_duplicate(
             session.scalar(select(CatalogPartLink).where(CatalogPartLink.pn_id == pn_id))
             is not None
         )
+
+
+def test_decision_label_tolerates_spaces():
+    from app.services.pn_master_cleanse import _normalize_decision_label
+
+    assert _normalize_decision_label("候选 1") == "候选1"
+    assert _normalize_decision_label("候选2") == "候选2"
+    assert _normalize_decision_label(" 新建 ") == "新建"
+    assert _normalize_decision_label("DELL R730 整机") == "DELL R730 整机"
+
+
+def test_alias_ensure_backfills_missing_and_is_idempotent(
+    postgres_database, users, postgres_settings, tmp_path
+):
+    database = postgres_database
+    fake = FakeItsp()
+    fake.add_part(7301, "ITS-PN-7301")
+    settings = make_settings(postgres_settings)
+    with database.sessions.begin() as session:
+        pn = make_pn(session, users["admin"], "CLEANSE-ALIAS-7301")
+        add_link(session, 7301, pn, pn_std="ITS-PN-7301")
+
+    run = runner(database, settings, fake, tmp_path)
+    before = len(fake.write_requests)
+    run._run_alias_ensure()
+    assert len(fake.write_requests) == before + 1
+    assert any(
+        alias["pn_raw"] == "CLEANSE-ALIAS-7301" and alias["part_id"] == 7301
+        for alias in fake.aliases.values()
+    )
+    run._run_alias_ensure()
+    assert len(fake.write_requests) == before + 1  # 第二次零请求
+    assert run.counts["S4.5_alias_create"] == 1
+    assert run.counts["S4.5_alias_exists"] == 1
+
+
+def test_alias_ensure_existing_is_zero_request(
+    postgres_database, users, postgres_settings, tmp_path
+):
+    database = postgres_database
+    fake = FakeItsp()
+    fake.add_part(7302, "ITS-PN-7302", aliases=["CLEANSE-ALIAS-7302"])
+    settings = make_settings(postgres_settings)
+    with database.sessions.begin() as session:
+        pn = make_pn(session, users["admin"], "CLEANSE-ALIAS-7302")
+        add_link(session, 7302, pn, pn_std="ITS-PN-7302")
+
+    run = runner(database, settings, fake, tmp_path)
+    run._run_alias_ensure()
+    assert not fake.write_requests
+    assert run.counts["S4.5_alias_exists"] == 1
+
+
+def test_alias_ensure_other_part_conflicts_and_writes_csv(
+    postgres_database, users, postgres_settings, tmp_path
+):
+    database = postgres_database
+    fake = FakeItsp()
+    fake.add_part(7303, "ITS-PN-7303")
+    fake.add_part(7304, "OTHER-PN-7304", aliases=["CLEANSE-ALIAS-CONFLICT"])
+    settings = make_settings(postgres_settings)
+    with database.sessions.begin() as session:
+        pn = make_pn(session, users["admin"], "CLEANSE-ALIAS-CONFLICT")
+        add_link(session, 7303, pn, pn_std="ITS-PN-7303")
+
+    run = runner(database, settings, fake, tmp_path)
+    run._run_alias_ensure()
+    run._write_manifests()
+    # 另一种 part 的别名在目标详情里看不到，只能靠 POST 的 409 发现；不应写成新别名。
+    assert not any(
+        alias["pn_raw"] == "CLEANSE-ALIAS-CONFLICT" and alias["part_id"] == 7303
+        for alias in fake.aliases.values()
+    )
+    conflicts = list(csv.DictReader((tmp_path / "conflicts.csv").open(encoding="utf-8-sig")))
+    assert any(row["part_id"] == "7303" for row in conflicts)
+    assert run.counts["S4.5_alias_conflict"] == 1
