@@ -236,3 +236,16 @@ python -m app.services.pn_master_sync --max-pages 10
 ```
 
 同步按 `/changes` 增量读取：每轮首页用 `since=<cursor_updated_at - PN_MASTER_SYNC_OVERLAP_SECONDS>`（默认 600 秒）回退重读，续页一律用 `after=<next_cursor>`；首次运行不带 `since`/`after` 全量翻页。`after` 是不透明游标，不能自行构造；`since` 失败按整轮失败处理，不推进水位。重复行按 `version` 去重；只处理 active link 的 part，用 `/parts/batch-get` 取详情后更新快照与投影；merged 墓碑只计数。另一个同步进程持顾问锁时命令返回 `busy`。PATCH 的 `locked_fields` 表示人工改过、重导不覆盖，不是写入拒绝；写穿只认响应 `updated`。
+
+### PN 主数据清洗（D1–D7，先演练后执行）
+
+清洗命令按「合并历史 → 唯一重复组 → 六个对接 → 其余建档 → 人工资料并入 → 同步 → 前后核对」顺序执行，每一步先读当前状态、已完成即跳过：
+
+```bash
+python -m app.services.pn_master_cleanse plan  --out <目录>              # 只读：生成 before.json / plan.json / REPORT.md
+python -m app.services.pn_master_cleanse apply --out <目录> [--decisions <csv>]
+```
+
+`apply` 在 `--out` 下写 `before.json`、`after.json`、`journal.jsonl`、`near_duplicates.csv`、`conflicts.csv`、`manual_conflicts.csv` 与 `REPORT.md`。itsp 写请求的 `X-Request-Id` 由 `uuid5(固定命名空间, "<步骤>:<shop pn_id 或 part_id>")` 生成，中断后重跑命中 itsp 幂等回放；`X-Actor-User` 固定 `pn-cleanse`。每个商品的 shop 侧改动在 itsp 成功之后单独小事务提交，并写 `audit_log`（`actor_id` 为空、`detail.actor="pn-cleanse"`）。
+
+配置沿用 `DATABASE_URL`、`ITSP_CATALOG_URL`（推导同源 `/api/integrations/pn-master`）与 `ITSP_PN_MASTER_TOKEN`；本地 http 演练可加设 `ITSP_BASE_URL` 显式指定服务根地址，生产无需配置。S7 任一断言失败时命令以非零退出并在 `REPORT.md` 标 `❌`。`conflicts.csv` 是需要人工裁决的映射冲突；`near_duplicates.csv` 是 itsp 判定近似重复而未建档的商品；`manual_conflicts.csv` 沿用业务提供的《待人工裁决_字段冲突18处.csv》列格式，填好「裁决」列后通过 `--decisions` 重跑即可按 `itsp` / `shop` / 自定义新值处理。
