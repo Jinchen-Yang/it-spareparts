@@ -73,7 +73,7 @@ def run_once(
     # 各类任务轮转；旧AI图片积压或大量清理不应永久压住员工图库。
     processors = [
         lambda: cleanup_one(sessions, storage),
-        lambda: process_one_merge(sessions, storage, cloud),
+        lambda: process_one_merge(sessions, storage, cloud, settings=settings),
         lambda: recover_ai_image(sessions, cloud, storage),
         lambda: recover_one(sessions, cloud, storage),
         lambda: _process_image_job(sessions, storage, cloud, settings),

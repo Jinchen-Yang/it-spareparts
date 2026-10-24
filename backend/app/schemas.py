@@ -181,6 +181,8 @@ class PnResponse(BaseModel):
     skus: list[SkuResponse]
     gallery_revision: int
     merged_into_id: UUID | None = None
+    # 当前 active itsp link 的 part_id；无 link 时为空，前端据此决定是否请求主数据。
+    master_part_id: int | None = None
     main_image: ImageResponse | None = None
 
 

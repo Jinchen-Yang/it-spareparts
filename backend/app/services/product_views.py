@@ -57,7 +57,9 @@ def serialize_search_row(pn, main_image, upstream_review, storage):
     return result
 
 
-def serialize_pn(pn: PN, storage: Storage, *, detail: bool = True) -> PnResponse:
+def serialize_pn(
+    pn: PN, storage: Storage, *, detail: bool = True, master_part_id: int | None = None
+) -> PnResponse:
     gallery = sorted(
         (image for image in pn.images if image.status == "gallery"),
         key=lambda image: (image.sort_order, image.created_at, image.id),
@@ -66,6 +68,7 @@ def serialize_pn(pn: PN, storage: Storage, *, detail: bool = True) -> PnResponse
     from app.services.catalog_tasks import completeness
 
     base = PnResponse.model_validate(pn)
+    base.master_part_id = master_part_id
     base.catalog_completeness = completeness(pn)
     base.display_summary = display_summary(pn)
     base.main_image = serialize_image(main, storage) if main else None

@@ -120,11 +120,21 @@ class ItsPpPnMaster:
             headers["X-Request-Id"] = str(request_id)
         return headers
 
-    def _send(self, method: str, path: str, *, body=None, params=None, actor_user, request_id=None):
+    def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        body=None,
+        params=None,
+        actor_user,
+        request_id=None,
+        timeout=_TIMEOUT,
+    ):
         headers = self._headers(actor_user, request_id=request_id)
         try:
             with httpx.Client(
-                transport=self.transport, timeout=_TIMEOUT, follow_redirects=False
+                transport=self.transport, timeout=timeout, follow_redirects=False
             ) as client:
                 with client.stream(
                     method, f"{self.url}{path}", json=body, params=params, headers=headers
@@ -175,7 +185,9 @@ class ItsPpPnMaster:
     def _read(self, method: str, path: str, *, body=None, params=None, actor_user):
         return self._send(method, path, body=body, params=params, actor_user=actor_user)
 
-    def _write(self, method: str, path: str, *, body, actor_user, request_id=None):
+    def _write(
+        self, method: str, path: str, *, body, actor_user, request_id=None, timeout=_TIMEOUT
+    ):
         # 清洗任务传 uuid5 固定幂等键；普通写穿仍每次生成新 UUID。
         request_id = request_id or uuid4()
         for attempt in range(_WRITE_RETRIES + 1):
@@ -186,6 +198,7 @@ class ItsPpPnMaster:
                     body=body,
                     actor_user=actor_user,
                     request_id=request_id,
+                    timeout=timeout,
                 )
             except _Transient:
                 # 只有网络/传输失败可安全重放；HTTP 409/503 等是明确响应，不重试。
@@ -335,6 +348,7 @@ class ItsPpPnMaster:
         reason: str,
         actor_user: str,
         request_id=None,
+        timeout=_TIMEOUT,
     ) -> dict:
         return self._write(
             "POST",
@@ -346,6 +360,7 @@ class ItsPpPnMaster:
             },
             actor_user=actor_user,
             request_id=request_id,
+            timeout=timeout,
         )
 
     def unmerge(self, *, merge_log_id: int, actor_user: str) -> dict:
@@ -356,12 +371,21 @@ class ItsPpPnMaster:
             actor_user=actor_user,
         )
 
-    def rename_part(self, part_id: int, *, new_pn_std: str, reason: str, actor_user: str) -> dict:
+    def rename_part(
+        self,
+        part_id: int,
+        *,
+        new_pn_std: str,
+        reason: str,
+        actor_user: str,
+        request_id=None,
+    ) -> dict:
         return self._write(
             "POST",
             f"/parts/{int(part_id)}/rename",
             body={"new_pn_std": new_pn_std, "reason": reason},
             actor_user=actor_user,
+            request_id=request_id,
         )
 
     def create_alias(
@@ -375,8 +399,14 @@ class ItsPpPnMaster:
             request_id=request_id,
         )
 
-    def delete_alias(self, alias_id: int, *, actor_user: str) -> dict:
-        return self._write("DELETE", f"/aliases/{int(alias_id)}", body=None, actor_user=actor_user)
+    def delete_alias(self, alias_id: int, *, actor_user: str, request_id=None) -> dict:
+        return self._write(
+            "DELETE",
+            f"/aliases/{int(alias_id)}",
+            body=None,
+            actor_user=actor_user,
+            request_id=request_id,
+        )
 
     @staticmethod
     def _validate_detail(detail: dict) -> None:

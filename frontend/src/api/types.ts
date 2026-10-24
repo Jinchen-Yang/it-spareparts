@@ -51,6 +51,7 @@ export interface Pn {
   ordered_pns?: string[];
   matched_ordered_pns?: string[];
   catalog_active?: boolean;
+  master_part_id?: number | null;
   category_major: string | null;
   category_minor: string | null;
   summary: string | null;

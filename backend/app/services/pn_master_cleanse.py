@@ -20,7 +20,6 @@ import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid5
 
@@ -29,7 +28,7 @@ from sqlalchemy import func, select
 from app.catalog_import_models import CatalogPartLink
 from app.config import Settings, get_settings
 from app.db import Database
-from app.models import PN, SKU, AuditLog, Image, ImportRow, StockTxn, now_utc
+from app.models import PN, SKU, AuditLog, Image, now_utc
 from app.services.catalog import forget_manual_catalog_fields, refresh_catalog
 from app.services.itsp_catalog import ITSP_SPEC_UNITS, SHOP_FIELD_TO_ITSP, itsp_spec_key
 from app.services.itsp_pn_master import (
@@ -40,6 +39,11 @@ from app.services.itsp_pn_master import (
     normalize_spec_units,
 )
 from app.services.pn import normalize_pn
+from app.services.pn_master_identity import (
+    bind_link,
+    ensure_alias,
+    is_pure_shell,
+)
 from app.services.pn_master_sync import run_sync
 
 ACTOR_USER = "pn-cleanse"
@@ -123,18 +127,6 @@ def request_id(step: str, key) -> UUID:
     return uuid5(NAMESPACE, f"{step}:{key}")
 
 
-def _parse_version(value) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=UTC)
-    return stamp.astimezone(UTC)
-
-
 def _text(value) -> str:
     return str(value).strip() if value is not None else ""
 
@@ -154,38 +146,6 @@ def _normalize_decision_label(value: str) -> str:
 
 def _valid_product_conditions():
     return (PN.catalog_active.is_(True), PN.merged_into_id.is_(None))
-
-
-def is_pure_shell(session, pn: PN) -> bool:
-    """纯空壳：好坏库存 0、无 stock_txn、无未删除图片、无入库明细、无人工资料。"""
-    if pn.manual_catalog:
-        return False
-    stock = session.scalar(
-        select(func.coalesce(func.sum(SKU.qty_on_hand), 0)).where(SKU.pn_id == pn.id)
-    )
-    if stock:
-        return False
-    if session.scalar(
-        select(StockTxn.id)
-        .join(SKU, SKU.id == StockTxn.sku_id)
-        .where(SKU.pn_id == pn.id)
-        .limit(1)
-    ):
-        return False
-    if session.scalar(
-        select(Image.id)
-        .where(Image.pn_id == pn.id, Image.status != "deleted")
-        .limit(1)
-    ):
-        return False
-    if session.scalar(
-        select(ImportRow.id)
-        .join(SKU, SKU.id == ImportRow.sku_id)
-        .where(SKU.pn_id == pn.id)
-        .limit(1)
-    ):
-        return False
-    return True
 
 
 def _audit(session, pn_id: UUID, action: str, detail: dict) -> None:
@@ -508,31 +468,6 @@ class PnCleanse:
             raise CleanseError(f"找不到有效 shop 商品: {display}")
         return pn
 
-    def _clear_other_links(self, session, pn_id: UUID, keep_part_id: int, *, step: str):
-        others = list(
-            session.scalars(
-                select(CatalogPartLink).where(
-                    CatalogPartLink.source_namespace == SOURCE_NAMESPACE,
-                    CatalogPartLink.pn_id == pn_id,
-                    CatalogPartLink.part_id != keep_part_id,
-                )
-            )
-        )
-        for link in others:
-            link.pn_id = None
-            _audit(
-                session,
-                pn_id,
-                "pn.cleanse_link_unbind",
-                {"step": step, "part_id": link.part_id, "reason": "pn_id 唯一，先解绑旧 link"},
-            )
-            self.counts[f"{step}_unbind"] += 1
-            self.write_count += 1
-        # 部分唯一索引是立即约束：必须先把旧 pn_id 落成 NULL，再绑定新 link。
-        if others:
-            session.flush()
-        return others
-
     def _bind_link(
         self,
         session,
@@ -544,73 +479,40 @@ class PnCleanse:
         step: str,
         request_id_value=None,
     ) -> CatalogPartLink:
-        self._clear_other_links(session, pn.id, part_id, step=step)
-        link = session.get(CatalogPartLink, (SOURCE_NAMESPACE, part_id))
-        now = now_utc()
-        upstream_at = _parse_version(version) or now
-        if link is None:
-            link = CatalogPartLink(
-                source_namespace=SOURCE_NAMESPACE,
-                part_id=part_id,
-                pn_id=pn.id,
-                pn_std=pn_std[:256],
-                status="active",
-                merged_into_part_id=None,
-                upstream_updated_at=upstream_at,
-                last_seen_at=now,
-            )
-            session.add(link)
-        else:
-            link.pn_id = pn.id
-            link.pn_std = pn_std[:256]
-            link.status = "active"
-            link.merged_into_part_id = None
-            link.upstream_updated_at = upstream_at
-            link.last_seen_at = now
-        _audit(
+        link, unbound = bind_link(
             session,
-            pn.id,
-            "pn.cleanse_link_bind",
-            {
-                "step": step,
-                "part_id": part_id,
-                "pn_std": pn_std,
-                "request_id": str(request_id_value) if request_id_value else None,
-            },
+            part_id=part_id,
+            pn=pn,
+            pn_std=pn_std,
+            version=version,
+            step=step,
+            actor=ACTOR_USER,
+            request_id_value=request_id_value,
         )
+        self.counts[f"{step}_unbind"] += len(unbound)
         self.counts[f"{step}_bind"] += 1
-        self.write_count += 1
+        self.write_count += 1 + len(unbound)
         return link
 
     def _ensure_alias(self, part_id: int, pn_raw: str, *, step: str, detail=None) -> str:
         """登记 shop 写法别名；409 alias_exists 且同 part 视为已完成。"""
         detail = detail or self._part(part_id)
-        for alias in detail.get("aliases") or []:
-            if alias.get("pn_raw") == pn_raw:
-                if alias.get("part_id") == part_id:
-                    self.counts[f"{step}_alias_exists"] += 1
-                    return "exists"
-                self.counts[f"{step}_alias_conflict"] += 1
-                return "conflict"
-        rid = request_id(f"{step}-alias", part_id)
-        try:
-            self.provider.create_alias(
-                pn_raw=pn_raw,
-                part_id=part_id,
-                actor_user=ACTOR_USER,
-                request_id=rid,
-            )
-        except PnMasterRejected as failure:
-            if failure.code == "alias_exists":
-                if failure.detail.get("part_id") == part_id:
-                    self.counts[f"{step}_alias_exists"] += 1
-                    return "exists"
-                self.counts[f"{step}_alias_conflict"] += 1
-                return "conflict"
-            raise
-        self.counts[f"{step}_alias_create"] += 1
-        self.write_count += 1
-        return "created"
+        status = ensure_alias(
+            self.provider,
+            part_id,
+            pn_raw,
+            actor_user=ACTOR_USER,
+            request_id=request_id(f"{step}-alias", part_id),
+            detail=detail,
+        )
+        if status == "created":
+            self.counts[f"{step}_alias_create"] += 1
+            self.write_count += 1
+        elif status == "exists":
+            self.counts[f"{step}_alias_exists"] += 1
+        else:
+            self.counts[f"{step}_alias_conflict"] += 1
+        return status
 
     # ---------------------------------------------------------------- S4.5 别名补登记
     def _alias_candidates(self):

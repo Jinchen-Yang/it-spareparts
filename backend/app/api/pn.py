@@ -169,7 +169,8 @@ def lookup_pn(
                 ],
             },
         )
-    return serialize_pn(resolve_pn(database, pn.id), storage)
+    resolved = resolve_pn(database, pn.id)
+    return serialize_pn(resolved, storage, master_part_id=_master_part_id(database, resolved.id))
 
 
 @router.get("/{pn_id}", response_model=PnDetail)
@@ -181,7 +182,7 @@ def get_pn(pn_id: UUID, database: SessionDep, auth: AuthDep, storage: StorageDep
         raise HTTPException(404, "PN 不存在")
     if pn.merged_into_id is not None:
         return RedirectResponse(f"/api/pn/{resolve_pn(database, pn.id).id}", status_code=307)
-    return serialize_pn(pn, storage)
+    return serialize_pn(pn, storage, master_part_id=_master_part_id(database, pn.id))
 
 
 @router.get("/{pn_id}/sources")
@@ -243,6 +244,16 @@ def create_pn(payload: PnCreate, database: SessionDep, auth: AuthDep, storage: S
         database.rollback()
         raise HTTPException(409, "该 PN 已存在，请打开已有商品") from None
     return serialize_pn(pn, storage)
+
+
+def _master_part_id(database, pn_id: UUID) -> int | None:
+    return database.scalar(
+        select(CatalogPartLink.part_id).where(
+            CatalogPartLink.source_namespace == "itsp",
+            CatalogPartLink.pn_id == pn_id,
+            CatalogPartLink.status == "active",
+        )
+    )
 
 
 @router.patch("/{pn_id}", response_model=PnDetail)
@@ -441,7 +452,9 @@ def update_pn(
     pn.confidence = None
     pn.updated_at = now_utc()
     database.commit()
-    result = serialize_pn(pn, storage)
+    result = serialize_pn(
+        pn, storage, master_part_id=_master_part_id(database, pn.id)
+    )
     if isinstance(result, PnDetail):
         result.pn_master_unmapped_specs = sorted(set(unmapped_specs))
     return result

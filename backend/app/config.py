@@ -73,6 +73,8 @@ class Settings(BaseSettings):
     itsp_base_url: AnyHttpUrl | None = None
     # 人工资料写穿主数据库：默认关闭；关闭时不构造客户端、不改变 PATCH 行为。
     pn_master_write_through: bool = False
+    # itsp 已合并的墓碑是否跟随到 shop 合并；默认关闭时只计数。
+    pn_master_follow_merges: bool = False
     # shop 是调用方，持有明文服务密钥；itsp 只保存其 SHA-256。
     itsp_pn_master_token: SecretStr = SecretStr("")
     # /changes 游标回退重叠窗口；重复行再按 version 去重。

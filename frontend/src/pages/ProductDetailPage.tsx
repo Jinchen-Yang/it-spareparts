@@ -15,6 +15,7 @@ import ImageBundleDownload from "../components/ImageBundleDownload";
 import PnAiPanel from "../components/PnAiPanel";
 import StockPanel from "../components/StockPanel";
 import PriceReference from "../components/PriceReference";
+import PnMasterPanel from "../components/PnMasterPanel";
 import { useQuery } from "@tanstack/react-query";
 import { mergeProductSnapshot, productOptions, rememberProduct, rememberStock, usePageCache } from "../cache/PageCache";
 
@@ -234,6 +235,7 @@ function ProductDetailContent({ mobile = false }: { mobile?: boolean }) {
             <PnGallery key={pn.id} pn={pn} onPnChange={updateGallery} grade={mobile ? grade : undefined} hideGradeControl={mobile} />
           </div>
           <ProductProvenance key={`sources:${pn.id}`} pnId={pn.id} revision={pn.updated_at} />
+          {pn.master_part_id ? <PnMasterPanel key={`master:${pn.id}`} pnId={pn.id} /> : null}
           <PriceReference key={`price:${pn.id}`} pnId={pn.id} />
           <div className="grade-grid">
             {(mobile ? [grade] : ["good", "bad"] as Grade[]).map((grade) => {

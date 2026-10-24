@@ -26,6 +26,7 @@ from app.services.itsp_pn_master import (
     build_pn_master_client,
     map_detail,
 )
+from app.services.pn_master_follow import follow_merge
 
 logger = logging.getLogger(__name__)
 
@@ -116,19 +117,27 @@ def _validate_envelope(envelope: dict, after: str | None) -> None:
             raise PnMasterUnavailable("主数据 changes 返回格式无效")
 
 
-def _active_candidates(items: list[dict]) -> tuple[dict[int, dict], Counter]:
-    """按 part_id 取每页最后一条 active 变更；merged 墓碑只计数。"""
+def _active_candidates(
+    items: list[dict],
+) -> tuple[dict[int, dict], dict[int, int], Counter]:
+    """按 part_id 取每页最后一条 active 变更；merged 墓碑单独返回。"""
     counts = Counter()
     candidates: dict[int, dict] = {}
+    tombstones: dict[int, int] = {}
     for item in items:
         if item["status"] == "merged":
             counts["merged"] += 1
+            target = item.get("merged_into_id")
+            if type(target) is int and target > 0:
+                tombstones[item["part_id"]] = target
+            else:
+                counts["merged_unresolved"] += 1
             continue
         if item["status"] != "active":
             counts["skipped"] += 1
             continue
         candidates[item["part_id"]] = item
-    return candidates, counts
+    return candidates, tombstones, counts
 
 
 def _linked_targets(sessions, part_ids: list[int]) -> dict[int, tuple]:
@@ -152,7 +161,7 @@ def _linked_targets(sessions, part_ids: list[int]) -> dict[int, tuple]:
     }
 
 
-def _apply_detail(session, part_id: int, detail: dict, now) -> str:
+def apply_detail(session, part_id: int, detail: dict, now) -> str:
     """锁内重新校验 link 与版本；返回 updated／unchanged／missing。"""
     link = session.scalar(
         select(CatalogPartLink)
@@ -190,6 +199,9 @@ def _apply_detail(session, part_id: int, detail: dict, now) -> str:
     snapshot["fetch_started_at"] = now.isoformat()
     snapshot.pop("error", None)
     pn.itsp_snapshot = snapshot
+    link.pn_std = detail["pn_std"][:256]
+    link.upstream_updated_at = _parse_version(detail["version"]) or now
+    link.last_seen_at = now
     refresh_catalog(session, pn)
     return "updated"
 
@@ -217,6 +229,8 @@ def _run(sessions, settings: Settings, provider, *, max_pages: int | None, actor
     pages = 0
     max_seen = None
     error = None
+    tombstones: dict[int, int] = {}
+    followed: set[int] = set()
     try:
         while max_pages is None or pages < max_pages:
             if pages >= SAFE_PAGE_LIMIT:
@@ -230,9 +244,10 @@ def _run(sessions, settings: Settings, provider, *, max_pages: int | None, actor
             _validate_envelope(envelope, after)
             items = envelope["items"]
             page_cursor = envelope.get("next_cursor")
-            candidates, page_counts = _active_candidates(items)
+            candidates, page_tombstones, page_counts = _active_candidates(items)
             counts.update(page_counts)
-            if page_counts.get("merged"):
+            tombstones.update(page_tombstones)
+            if page_counts.get("merged") and not settings.pn_master_follow_merges:
                 logger.info("PN 主数据 merged 墓碑 %s 条，仅计数不处理", page_counts["merged"])
             page_time = max(
                 (_parse_version(item.get("version")) for item in items),
@@ -264,8 +279,13 @@ def _run(sessions, settings: Settings, provider, *, max_pages: int | None, actor
                 for part_id, detail in details.items():
                     if detail.get("status") == "merged":
                         counts["merged"] += 1
+                        target = detail.get("merged_into_id")
+                        if type(target) is int and target > 0:
+                            tombstones[part_id] = target
+                        else:
+                            counts["merged_unresolved"] += 1
                         continue
-                    outcome = _apply_detail(session, part_id, detail, now)
+                    outcome = apply_detail(session, part_id, detail, now)
                     counts[outcome] += 1
                 state_row = session.get(PnMasterSyncState, 1, with_for_update=True)
                 if state_row is None:
@@ -278,6 +298,20 @@ def _run(sessions, settings: Settings, provider, *, max_pages: int | None, actor
                 state_row.last_run_at = now
                 state_row.last_error = None
                 session.flush()
+            if settings.pn_master_follow_merges:
+                for source_part_id, target_part_id in tombstones.items():
+                    if source_part_id in followed:
+                        continue
+                    followed.add(source_part_id)
+                    outcome = follow_merge(
+                        sessions,
+                        settings,
+                        provider,
+                        source_part_id=source_part_id,
+                        target_part_id=target_part_id,
+                        actor_user=actor_user,
+                    )
+                    counts[f"follow_{outcome}"] += 1
             pages += 1
             if not envelope.get("has_more"):
                 break
@@ -299,6 +333,11 @@ def _run(sessions, settings: Settings, provider, *, max_pages: int | None, actor
         "unlinked": counts.get("unlinked", 0),
         "missing": counts.get("missing", 0),
         "skipped": counts.get("skipped", 0),
+        "follow_merged": counts.get("follow_merged", 0),
+        "follow_rebound": counts.get("follow_rebound", 0),
+        "follow_conflict": counts.get("follow_conflict", 0),
+        "follow_already": counts.get("follow_already", 0),
+        "follow_skipped": counts.get("follow_skipped", 0),
         "error": error,
         "elapsed_seconds": round(time.monotonic() - started, 3),
     }

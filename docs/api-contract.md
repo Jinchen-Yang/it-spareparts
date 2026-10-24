@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 67 个接口，涉及 15 个页面。
+共 71 个接口，涉及 15 个页面。
 
 ## 按接口
 
@@ -60,6 +60,10 @@
 | GET | `/api/alias-merges/{id}` | 读取合并进度与结果 | — | AliasMerge { status, copied, total, attempts, error_code } | — | PN 别名合并 |
 | POST | `/api/alias-merges/{id}/retry` | 恢复失败的 PN 合并任务 | — | AliasMerge | 沿原快照和已完成的图片复制继续，不重新记账。 | PN 别名合并 |
 | POST | `/api/alias-merges/{id}/cancel` | 取消尚未完成的 PN 合并并解除预留 | — | AliasMerge | 已完成的合并不能撤销；取消后重新操作必须重新预览。 | PN 别名合并 |
+| GET | `/api/pn/{id}/master` | 读取商品对应的 itsp 主数据 | — | MasterPart；未对接或开关关闭为 404 | 只读展示 itsp 主档、来源和别名；不改变 shop 实收 PN。 | PN 详情 |
+| POST | `/api/pn/{id}/master/rename` | 修改 itsp 主档 PN | { new_pn_std, reason } | MasterPart | 成功后只更新 link 的 pn_std 与快照，shop 的 pn_display 不变。 | PN 详情 |
+| POST | `/api/pn/{id}/master/aliases` | 登记 shop 来源的 itsp 别名 | { pn_raw } | MasterAlias | 同一 part 已存在时返回已有别名；属于其他 part 时 409。 | PN 详情 |
+| DELETE | `/api/pn/{id}/master/aliases/{alias_id}` | 停用 shop 来源的 itsp 别名 | — | { deleted, alias_id } | 只能停用当前 part 下的 shop 来源别名。 | PN 详情 |
 | POST | `/api/auth/login` | 账号密码登录 | { username, password } | Session { user, csrf_token } | 服务端设置 HttpOnly 会话 cookie；密码和令牌不写入浏览器持久存储。 | 登录 |
 | GET | `/api/auth/me` | 恢复当前登录状态 | — | Session { user, csrf_token } | 401 时清除前端用户数据和 CSRF 令牌，返回登录页。 | 登录、商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
 | POST | `/api/auth/logout` | 注销当前会话 | — | 204，无响应体 | 写请求携带 X-CSRF-Token；服务端清除会话 cookie。 | 商品列表、PN 详情、批量上传、手机拍照建档、账号管理 |
@@ -103,6 +107,10 @@
 - `POST /api/sku/{id}/adjust` — 按盘点结果修正数量
 - `GET /api/sku/{id}/ledger` — 读取数量变动流水
 - `GET /api/pn/{id}/price-ref` — 只读查询有权查看的历史售价、销售均价与采购价
+- `GET /api/pn/{id}/master` — 读取商品对应的 itsp 主数据
+- `POST /api/pn/{id}/master/rename` — 修改 itsp 主档 PN
+- `POST /api/pn/{id}/master/aliases` — 登记 shop 来源的 itsp 别名
+- `DELETE /api/pn/{id}/master/aliases/{alias_id}` — 停用 shop 来源的 itsp 别名
 - `GET /api/auth/me` — 恢复当前登录状态
 - `POST /api/auth/logout` — 注销当前会话
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述

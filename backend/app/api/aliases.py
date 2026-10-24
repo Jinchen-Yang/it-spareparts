@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import func, select
 
 from app.alias_schemas import MergeCreate, MergePage, MergePair, MergePreview, MergeResponse
@@ -46,8 +46,16 @@ def preview(payload: MergePair, database: SessionDep, auth: AuthDep):
 
 
 @router.post("", response_model=MergeResponse, status_code=202)
-def create(payload: MergeCreate, database: SessionDep, auth: AuthDep):
-    return merge_response(prepare_merge(database, payload, auth.user.id))
+def create(payload: MergeCreate, database: SessionDep, auth: AuthDep, request: Request):
+    return merge_response(
+        prepare_merge(
+            database,
+            payload,
+            auth.user.id,
+            settings=request.app.state.settings,
+            actor_user=auth.user.username,
+        )
+    )
 
 
 @router.get("/{merge_id}", response_model=MergeResponse)
