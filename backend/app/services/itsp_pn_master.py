@@ -39,6 +39,23 @@ class PnMasterBadRequest(PnMasterUnavailable):
     """请求头/游标/参数被上游拒绝；调用方可以换一种已保存的游标再试。"""
 
 
+class PnMasterRejected(PnMasterBadRequest):
+    """上游返回明确的业务冲突/不存在（409/404 等），带契约里的 detail。
+
+    ``code``/``detail`` 供调用方区分 pn_exists、near_duplicate、alias_exists；
+    既有的 ``except PnMasterBadRequest`` / ``PnMasterUnavailable`` 行为不变。
+    """
+
+    def __init__(self, status: int, detail: dict):
+        message = (
+            detail.get("message") if isinstance(detail.get("message"), str) else ""
+        ) or f"主数据请求被拒绝({status})"
+        super().__init__(message)
+        self.status = status
+        self.detail = detail
+        self.code = detail.get("code") if isinstance(detail.get("code"), str) else None
+
+
 class _Transient(PnMasterUnavailable):
     """网络/传输失败；只有这类错误可以用同一幂等键重试。"""
 
@@ -70,9 +87,16 @@ def pn_master_base_url(catalog_url: AnyHttpUrl | str) -> str:
 
 def build_pn_master_client(settings: Settings) -> "ItsPpPnMaster":
     token = settings.itsp_pn_master_token.get_secret_value().strip()
-    if not settings.itsp_catalog_url or not token:
+    if not token:
         raise PnMasterNotConfigured("主数据写入未配置")
-    return ItsPpPnMaster(pn_master_base_url(settings.itsp_catalog_url), token)
+    if settings.itsp_base_url:
+        # 显式地址优先：允许本地 http 演练，生产仍可用 ITSP_CATALOG_URL 同源推导。
+        url = f"{str(settings.itsp_base_url).rstrip('/')}/api/integrations/pn-master"
+    elif settings.itsp_catalog_url:
+        url = pn_master_base_url(settings.itsp_catalog_url)
+    else:
+        raise PnMasterNotConfigured("主数据写入未配置")
+    return ItsPpPnMaster(url, token)
 
 
 class ItsPpPnMaster:
@@ -130,6 +154,8 @@ class ItsPpPnMaster:
     @staticmethod
     def _error_detail(response: httpx.Response) -> dict:
         try:
+            # 流式响应必须先 read() 才能读错误体；否则把 409 误报成协议错误。
+            response.read()
             payload = response.json()
         except (ValueError, TypeError, AttributeError):
             return {}
@@ -141,15 +167,16 @@ class ItsPpPnMaster:
         if failure.status == 409 and failure.detail.get("code") == "version_conflict":
             current = failure.detail.get("current_version")
             raise PnMasterConflict(current if isinstance(current, str) else None) from None
-        if failure.status in {400, 422}:
-            raise PnMasterBadRequest("主数据请求被拒绝") from None
+        if failure.status in {400, 404, 409, 422}:
+            raise PnMasterRejected(failure.status, failure.detail) from None
         raise PnMasterUnavailable("主数据服务暂不可用") from None
 
     def _read(self, method: str, path: str, *, body=None, params=None, actor_user):
         return self._send(method, path, body=body, params=params, actor_user=actor_user)
 
-    def _write(self, method: str, path: str, *, body, actor_user):
-        request_id = uuid4()
+    def _write(self, method: str, path: str, *, body, actor_user, request_id=None):
+        # 清洗任务传 uuid5 固定幂等键；普通写穿仍每次生成新 UUID。
+        request_id = request_id or uuid4()
         for attempt in range(_WRITE_RETRIES + 1):
             try:
                 return self._send(
@@ -237,10 +264,22 @@ class ItsPpPnMaster:
         return data
 
     def patch_part(
-        self, part_id: int, *, baseline_version: str, fields: dict, actor_user: str
+        self,
+        part_id: int,
+        *,
+        baseline_version: str,
+        fields: dict,
+        actor_user: str,
+        request_id=None,
     ) -> dict:
         body = {"baseline_version": baseline_version, **fields}
-        data = self._write("PATCH", f"/parts/{int(part_id)}", body=body, actor_user=actor_user)
+        data = self._write(
+            "PATCH",
+            f"/parts/{int(part_id)}",
+            body=body,
+            actor_user=actor_user,
+            request_id=request_id,
+        )
         self._validate_write(data, {"part_id", "version"})
         updated = data.get("updated")
         if not isinstance(updated, list) or not all(
@@ -250,11 +289,21 @@ class ItsPpPnMaster:
         return data
 
     def put_specs(
-        self, part_id: int, *, baseline_version: str, specs: dict, actor_user: str
+        self,
+        part_id: int,
+        *,
+        baseline_version: str,
+        specs: dict,
+        actor_user: str,
+        request_id=None,
     ) -> dict:
         body = {"baseline_version": baseline_version, "specs": specs}
         data = self._write(
-            "PUT", f"/parts/{int(part_id)}/specs", body=body, actor_user=actor_user
+            "PUT",
+            f"/parts/{int(part_id)}/specs",
+            body=body,
+            actor_user=actor_user,
+            request_id=request_id,
         )
         self._validate_write(data, {"part_id", "version", "specs"})
         if not isinstance(data.get("specs"), dict):
@@ -262,14 +311,29 @@ class ItsPpPnMaster:
         return data
 
     def create_part(
-        self, *, pn_std: str, fields: dict, specs: dict, force: bool, actor_user: str
+        self,
+        *,
+        pn_std: str,
+        fields: dict,
+        specs: dict,
+        force: bool,
+        actor_user: str,
+        request_id=None,
     ) -> dict:
         body = {"pn_std": pn_std, **fields, "specs": specs, "force": force}
-        data = self._write("POST", "/parts", body=body, actor_user=actor_user)
+        data = self._write(
+            "POST", "/parts", body=body, actor_user=actor_user, request_id=request_id
+        )
         return data
 
     def merge_parts(
-        self, *, source_part_id: int, target_part_id: int, reason: str, actor_user: str
+        self,
+        *,
+        source_part_id: int,
+        target_part_id: int,
+        reason: str,
+        actor_user: str,
+        request_id=None,
     ) -> dict:
         return self._write(
             "POST",
@@ -280,6 +344,7 @@ class ItsPpPnMaster:
                 "reason": reason,
             },
             actor_user=actor_user,
+            request_id=request_id,
         )
 
     def unmerge(self, *, merge_log_id: int, actor_user: str) -> dict:
@@ -298,12 +363,15 @@ class ItsPpPnMaster:
             actor_user=actor_user,
         )
 
-    def create_alias(self, *, pn_raw: str, part_id: int, actor_user: str) -> dict:
+    def create_alias(
+        self, *, pn_raw: str, part_id: int, actor_user: str, request_id=None
+    ) -> dict:
         return self._write(
             "POST",
             "/aliases",
             body={"pn_raw": pn_raw, "part_id": int(part_id)},
             actor_user=actor_user,
+            request_id=request_id,
         )
 
     def delete_alias(self, alias_id: int, *, actor_user: str) -> dict:

@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     itsp_catalog_url: AnyHttpUrl | None = None
     itsp_catalog_token: SecretStr = SecretStr("")
     itsp_catalog_refresh_hours: int = Field(default=24, ge=1, le=168)
+    # 主数据接口根地址可显式配置（演练库是 http://127.0.0.1）；未配置时沿用
+    # ITSP_CATALOG_URL 同源推导，生产无需新增配置。
+    itsp_base_url: AnyHttpUrl | None = None
     # 人工资料写穿主数据库：默认关闭；关闭时不构造客户端、不改变 PATCH 行为。
     pn_master_write_through: bool = False
     # shop 是调用方，持有明文服务密钥；itsp 只保存其 SHA-256。
@@ -115,7 +118,7 @@ class Settings(BaseSettings):
             raise ValueError("NOCODB_SHOP_ORIGIN 仅填写同源网站 origin，不含路径或凭据")
         return value
 
-    @field_validator("price_reference_url", "itsp_catalog_url", mode="before")
+    @field_validator("price_reference_url", "itsp_catalog_url", "itsp_base_url", mode="before")
     @classmethod
     def empty_price_url(cls, value):
         return None if isinstance(value, str) and not value.strip() else value

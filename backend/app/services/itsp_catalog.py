@@ -231,6 +231,21 @@ SHOP_FIELD_TO_ITSP = {
     "summary": "summary",
 }
 
+# 写 itsp 手工参数时单位必须与 itsp spec_extract.SPEC_KEYS 完全一致（契约 §写接口）；
+# 中文键先经 itsp_spec_key 映射，再补齐规范单位。空值表示该键无单位。
+ITSP_SPEC_UNITS = {
+    "part_type": None,
+    "capacity": "GB",
+    "interface": None,
+    "speed": "Gbps",
+    "rpm": "RPM",
+    "cache": "MB",
+    "form_factor": None,
+    "generation": None,
+    "frequency": "MHz",
+    "rank": None,
+}
+
 
 def _normalize_spec_key(key: str) -> str:
     return re.sub(r"[\s_-]+", "", key).lower()

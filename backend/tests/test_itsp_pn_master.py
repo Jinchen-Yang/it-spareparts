@@ -298,3 +298,37 @@ def test_applied_field_keys_only_trusts_updated():
     ) == ["brand", "summary"]
     with pytest.raises(PnMasterUnavailable, match="主数据响应异常"):
         applied_field_keys({"locked_fields": ["brand"]}, {"brand": "H3C"})
+
+
+def test_conflict_error_body_is_read_from_stream():
+    from app.services.itsp_pn_master import PnMasterRejected
+
+    def handler(request):
+        return httpx.Response(
+            409,
+            json={
+                "detail": {
+                    "code": "near_duplicate",
+                    "near_duplicates": [{"pn_std": "NEAR", "reason": "归一化后完全相同"}],
+                }
+            },
+        )
+
+    with pytest.raises(PnMasterRejected) as failure:
+        client(handler).create_part(
+            pn_std="NEW", fields={}, specs={}, force=False, actor_user=ACTOR
+        )
+    assert failure.value.status == 409
+    assert failure.value.code == "near_duplicate"
+    assert failure.value.detail["near_duplicates"][0]["pn_std"] == "NEAR"
+
+
+def test_build_client_prefers_explicit_base_url():
+    settings = Settings(
+        itsp_base_url="http://127.0.0.1:18101",
+        itsp_pn_master_token=SecretStr("secret"),
+    )
+    assert (
+        build_pn_master_client(settings).url
+        == "http://127.0.0.1:18101/api/integrations/pn-master"
+    )
