@@ -485,13 +485,14 @@ def apply_write_to_snapshot(
         local_fields["specs"] = local_specs
         updated["spec_details"] = details
     updated["fields"] = local_fields
+    # M1：写穿成功后快照保留 summary/description 两个原值。只改 summary 时
+    # description 原值继续保留；旧快照没有 raw 区时用当前投影值兼容起步。
+    raw_fields = dict(updated.get("pn_master_fields") or {})
+    raw_fields.setdefault("summary", previous_summary)
+    raw_fields.setdefault("description", previous_summary)
     if "summary" in written:
-        # M1：快照保留两个原值；写穿只改变 summary，description 原值继续保留。
-        # 旧快照没有 raw 区时，用当前投影值作为 description 的兼容起点。
-        raw_fields = dict(updated.get("pn_master_fields") or {})
-        raw_fields.setdefault("description", previous_summary)
         raw_fields["summary"] = fields.get("summary")
-        updated["pn_master_fields"] = raw_fields
+    updated["pn_master_fields"] = raw_fields
     if part_id is not None:
         updated["part_id"] = part_id
     if pn_std:
