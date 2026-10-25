@@ -127,6 +127,24 @@ def _resolve_conflicts(session, part_id, now):
         row.last_seen_at = now
 
 
+MERGE_CONFLICT_KINDS = ("tombstone_existing", "shop_already_merged")
+
+
+def resolve_merge_conflicts(session, part_id, now):
+    """只清结合并跟随相关的两类冲突；其他类别保持原状。"""
+    result = session.execute(
+        update(CatalogImportConflict)
+        .where(
+            CatalogImportConflict.source_namespace == NAMESPACE,
+            CatalogImportConflict.part_id == part_id,
+            CatalogImportConflict.kind.in_(MERGE_CONFLICT_KINDS),
+            CatalogImportConflict.status == "open",
+        )
+        .values(status="resolved", last_seen_at=now)
+    )
+    return result.rowcount
+
+
 def _parse_upstream_time(value):
     """只接受带时区的 ISO 8601；其余按缺失处理，不猜时间。"""
     if not isinstance(value, str):
@@ -650,6 +668,7 @@ def _apply_merged(session, item, part_id, link, page, locked, actor, counts, now
         counts["skipped"] += 1
         return
     clean = True
+    target = None
     if merged_into == part_id:
         _record_conflict(session, part_id, "tombstone_not_root", {"reason": "self"}, now, counts)
         clean = False
@@ -698,7 +717,18 @@ def _apply_merged(session, item, part_id, link, page, locked, actor, counts, now
             clean = False
             pn = None
     if pn is not None:
-        if _is_pure_shell(session, pn, actor.id):
+        consistent = (
+            target is not None
+            and target.status == "active"
+            and target.pn_id is not None
+            and pn.merged_into_id == target.pn_id
+        )
+        if consistent:
+            # shop 写穿/跟随合并已经完成：源 PA 已并入 B 当前绑定的商品。
+            # 只清结这两类冲突；其他未清结冲突仍保持 open，交人工处理。
+            resolve_merge_conflicts(session, part_id, now)
+            clean = False
+        elif _is_pure_shell(session, pn, actor.id):
             # 墓碑对纯目录壳可逆下架；有业务引用的商品保持上架转人工。
             if pn.catalog_active:
                 pn.catalog_active = False

@@ -59,7 +59,7 @@
 | GET | `/api/alias-merges` | 读取 PN 合并任务记录 | query: page=1, page_size=20 | PageResult&lt;AliasMerge&gt; | — | PN 别名合并 |
 | GET | `/api/alias-merges/{id}` | 读取合并进度与结果 | — | AliasMerge { status, copied, total, attempts, error_code } | — | PN 别名合并 |
 | POST | `/api/alias-merges/{id}/retry` | 恢复失败的 PN 合并任务 | — | AliasMerge | 沿原快照和已完成的图片复制继续，不重新记账。 | PN 别名合并 |
-| POST | `/api/alias-merges/{id}/cancel` | 取消尚未完成的 PN 合并并解除预留 | — | AliasMerge | 已完成的合并不能撤销；取消后重新操作必须重新预览。 | PN 别名合并 |
+| POST | `/api/alias-merges/{id}/cancel` | 取消尚未完成的 PN 合并并解除预留 | — | AliasMerge | 已写穿主数据的任务返回 409（只能重试）；已完成的合并不能撤销；取消后重新操作必须重新预览。 | PN 别名合并 |
 | GET | `/api/pn/{id}/master` | 读取商品对应的 itsp 主数据 | — | MasterPart；未对接或开关关闭为 404 | 只读展示 itsp 主档、来源和别名；不改变 shop 实收 PN。 | PN 详情 |
 | POST | `/api/pn/{id}/master/rename` | 修改 itsp 主档 PN | { new_pn_std, reason } | MasterPart | 成功后只更新 link 的 pn_std 与快照，shop 的 pn_display 不变。 | PN 详情 |
 | POST | `/api/pn/{id}/master/aliases` | 登记 shop 来源的 itsp 别名 | { pn_raw } | MasterAlias | 同一 part 已存在时返回已有别名；属于其他 part 时 409。 | PN 详情 |

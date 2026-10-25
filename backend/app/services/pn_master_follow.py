@@ -7,14 +7,15 @@
 
 import logging
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.catalog_import_models import CatalogPartLink
-from app.models import PN, AuditLog, now_utc
+from app.models import PN, AliasMerge, AuditLog, now_utc
 from app.pn_master_models import PnMasterMergeConflict
 from app.services import alias_merges
+from app.services.catalog_import import resolve_merge_conflicts
 from app.services.itsp_pn_master import PnMasterRejected, PnMasterUnavailable
 from app.services.pn_master_identity import (
     SOURCE_NAMESPACE,
@@ -30,6 +31,26 @@ ACTOR = "itsp-follow-merge"
 
 def _valid(pn: PN | None) -> bool:
     return pn is not None and pn.catalog_active and pn.merged_into_id is None
+
+
+def _existing_merge(sessions, pa_id, pb_id) -> AliasMerge | None:
+    """PA→PB 的进行中或已完成 shop 合并任务；失败/取消不算已处理。"""
+    with sessions() as session:
+        return session.scalar(
+            select(AliasMerge)
+            .where(
+                AliasMerge.source_pn_id == pa_id,
+                AliasMerge.target_pn_id == pb_id,
+                AliasMerge.status.in_(("queued", "running", "applied")),
+            )
+            .order_by(AliasMerge.created_at.desc())
+            .limit(1)
+        )
+
+
+def _resolve_import_conflicts(sessions, part_id: int) -> None:
+    with sessions.begin() as session:
+        resolve_merge_conflicts(session, int(part_id), now_utc())
 
 
 def record_conflict(
@@ -135,9 +156,12 @@ def _rebind(
         link_a, link_b, pa, pb = _read_links(session, source_part_id, target_part_id)
         if link_a is None:
             return "skipped"
-        if link_a.status == "merged" and link_a.merged_into_part_id == int(target_part_id):
-            return "already"
-        if link_a.status != "active" or pa is None or not _valid(pa):
+        if (
+            link_a.status not in {"active", "merged"}
+            or pa is None
+            or not _valid(pa)
+            or pa.merged_into_id is not None
+        ):
             return "conflict"
         shell = pb if pb is not None and is_pure_shell(session, pb) else None
         if link_b is not None and link_b.pn_id is not None and pb is not None and shell is None:
@@ -207,6 +231,9 @@ def _both_products(sessions, *, pa: PN, pb: PN, source_part_id: int, target_part
             detail={"error": type(failure).__name__},
         )
         return "conflict"
+    if merge.status == "failed":
+        with sessions() as database:
+            merge = alias_merges.change_merge_state(database, merge.id, actor_id, cancel=False)
     if merge.status == "cancelled":
         record_conflict(
             sessions,
@@ -261,29 +288,37 @@ def follow_merge(
         return "conflict"
     with sessions() as session:
         link_a, link_b, pa, pb = _read_links(session, source_part_id, target_part_id)
-        if link_a is None:
+        if link_a is None or link_a.pn_id is None or pa is None:
             return "skipped"
-        if link_a.status == "merged":
-            if link_a.merged_into_part_id == target_part_id:
+        if link_a.status not in {"active", "merged"}:
+            return "skipped"
+        if pa.merged_into_id is not None:
+            if pb is not None and pa.merged_into_id == pb.id:
+                _resolve_conflict(sessions, source_part_id, target_part_id)
+                _resolve_import_conflicts(sessions, source_part_id)
                 return "already"
             record_conflict(
                 sessions,
                 source_part_id=source_part_id,
                 target_part_id=target_part_id,
-                kind="already_merged_elsewhere",
-                pn_id=pa.id if pa is not None else None,
-                detail={"merged_into_part_id": link_a.merged_into_part_id},
+                kind="source_merged_elsewhere",
+                pn_id=pa.id,
+                detail={"merged_into_pn_id": str(pa.merged_into_id)},
             )
             return "conflict"
-        if link_a.status != "active" or pa is None or not _valid(pa):
+        if not _valid(pa):
             record_conflict(
                 sessions,
                 source_part_id=source_part_id,
                 target_part_id=target_part_id,
                 kind="source_not_active",
-                pn_id=pa.id if pa is not None else None,
+                pn_id=pa.id,
             )
             return "conflict"
+        if pb is not None and _existing_merge(sessions, pa.id, pb.id) is not None:
+            _resolve_conflict(sessions, source_part_id, target_part_id)
+            _resolve_import_conflicts(sessions, source_part_id)
+            return "already"
         if (
             link_b is not None
             and link_b.status == "active"
@@ -326,8 +361,9 @@ def follow_merge(
             source_part_id=source_part_id,
             target_part_id=target_part_id,
         )
-        if outcome == "merged":
+        if outcome in {"merged", "already"}:
             _resolve_conflict(sessions, source_part_id, target_part_id)
+            _resolve_import_conflicts(sessions, source_part_id)
         return outcome
 
     if not pn_std:
@@ -386,4 +422,5 @@ def follow_merge(
         )
     elif outcome in {"rebound", "already"}:
         _resolve_conflict(sessions, source_part_id, target_part_id)
+        _resolve_import_conflicts(sessions, source_part_id)
     return outcome

@@ -6,6 +6,7 @@ PN_MASTER_SYNC_OVERLAP_SECONDS（默认 10 分钟）重读，重复行再按 ver
 """
 
 import argparse
+import json
 import logging
 import time
 from collections import Counter
@@ -18,7 +19,7 @@ from app.catalog_import_models import CatalogPartLink
 from app.config import Settings, get_settings
 from app.db import Database
 from app.models import PN, now_utc
-from app.pn_master_models import PnMasterSyncState
+from app.pn_master_models import PnMasterMergeConflict, PnMasterSyncState
 from app.services.catalog import refresh_catalog
 from app.services.itsp_pn_master import (
     PnMasterNotConfigured,
@@ -386,14 +387,42 @@ def run_sync(
             lock_session.rollback()
 
 
+def open_conflicts(sessions) -> list[dict]:
+    """只读列出未解决的跟随合并冲突；不含凭据或其他业务字段。"""
+    with sessions() as session:
+        rows = session.scalars(
+            select(PnMasterMergeConflict)
+            .where(PnMasterMergeConflict.status == "open")
+            .order_by(PnMasterMergeConflict.first_seen_at, PnMasterMergeConflict.id)
+        ).all()
+        return [
+            {
+                "source_part_id": row.source_part_id,
+                "target_part_id": row.target_part_id,
+                "reason": row.kind,
+                "first_seen_at": row.first_seen_at.isoformat(),
+                "last_seen_at": row.last_seen_at.isoformat(),
+                "pn_id": str(row.pn_id) if row.pn_id is not None else None,
+            }
+            for row in rows
+        ]
+
+
 def main():
     parser = argparse.ArgumentParser(description="从主数据库增量同步 PN 资料快照")
     parser.add_argument("--once", action="store_true", help="只处理一页")
     parser.add_argument("--max-pages", type=int)
+    parser.add_argument(
+        "--conflicts", action="store_true", help="只读列出未解决的跟随合并冲突"
+    )
     args = parser.parse_args()
     settings = get_settings()
     database = Database(settings)
     try:
+        if args.conflicts:
+            for row in open_conflicts(database.sessions):
+                print(json.dumps(row, ensure_ascii=False, sort_keys=True))
+            return
         max_pages = 1 if args.once else args.max_pages
         print(run_sync(database.sessions, settings, max_pages=max_pages))
     finally:

@@ -72,6 +72,10 @@ def merge_response(merge: AliasMerge) -> MergeResponse:
         total=len(copies),
         attempts=merge.attempts,
         error_code=merge.error_code,
+        itsp_written=bool(
+            ((merge.snapshot or {}).get("itsp_merge") or {}).get("written")
+            or ((merge.snapshot or {}).get("itsp_merge") or {}).get("master_merged")
+        ),
         created_at=merge.created_at,
         applied_at=merge.applied_at,
     )
@@ -251,7 +255,18 @@ def queue_follow_merge(database: Session, *, source_id: UUID, target_id: UUID, a
         version_token=preview.version_token,
         idempotency_key=idempotency_key,
     )
-    return prepare_merge(database, payload, actor_id, sync_itsp=False)
+    merge = prepare_merge(database, payload, actor_id, sync_itsp=False)
+    # itsp 在进入跟随时已经合并；这类任务同样不能取消，否则会留下
+    # “主数据已合并、shop 未合并”的不一致。与人工写穿共用取消守卫。
+    meta = dict(merge.snapshot or {})
+    itsp_meta = dict(meta.get("itsp_merge") or {})
+    # follow 分支只用于取消守卫；publish 不再重复改 link（源 link 已镜像）。
+    itsp_meta["case"] = "follow"
+    itsp_meta["master_merged"] = True
+    meta["itsp_merge"] = itsp_meta
+    merge.snapshot = meta
+    database.commit()
+    return merge
 
 
 def _actor_username(database: Session, actor_id: UUID) -> str:
@@ -442,6 +457,7 @@ def prepare_merge(
             except PnMasterUnavailable as failure:
                 raise HTTPException(503, str(failure) or "主数据服务暂不可用") from None
             mirror_link_merged(database, source_link, target_link.part_id)
+            snapshot["itsp_merge"]["written"] = True
             database.add(
                 AuditLog(
                     actor_id=actor_id,
@@ -504,6 +520,15 @@ def change_merge_state(
     if merge.status == "applied":
         raise HTTPException(409, "合并已完成，不能取消或重复启动")
     if cancel:
+        itsp_meta = (merge.snapshot or {}).get("itsp_merge") or {}
+        if itsp_meta.get("written") or itsp_meta.get("master_merged"):
+            raise HTTPException(
+                409,
+                {
+                    "code": "merge_written_to_master",
+                    "message": "主数据已合并，只能重试，不能取消",
+                },
+            )
         if merge.status != "cancelled":
             merge.status = "cancelled"
             merge.lease_token = None

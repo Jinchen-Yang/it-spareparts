@@ -1,14 +1,18 @@
 """跟随 itsp 合并墓碑：两侧商品、仅源 link 改绑空壳、冲突与开关关闭。"""
 
+import json
+import sys
+
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.config import Settings
 from app.models import PN, SKU, AliasMerge, AuditLog, CatalogPartLink, now_utc
 from app.pn_master_models import PnMasterMergeConflict
-from app.services.alias_merges import process_one_merge
+from app.services.alias_merges import change_merge_state, process_one_merge
 from app.services.cloud_images import FakeCloudImages
-from app.services.pn_master_sync import run_sync
+from app.services.pn_master_sync import main, open_conflicts, run_sync
 from app.services.storage import MemoryStorage
 
 pytestmark = pytest.mark.postgres
@@ -143,8 +147,12 @@ def test_both_products_create_shop_merge_and_mirror_source(
     again = run(postgres_database, settings, provider)
     assert again["follow_merged"] == 0
     with postgres_database.sessions() as session:
-        assert session.scalar(select(AliasMerge).where(AliasMerge.status == "queued")) is not None
+        merge = session.scalar(select(AliasMerge))
+        assert merge is not None and merge.status == "queued"
         assert len(session.scalars(select(AliasMerge)).all()) == 1
+        with pytest.raises(HTTPException) as error:
+            change_merge_state(session, merge.id, users["admin"].id, cancel=True)
+        assert error.value.status_code == 409
     storage, cloud = MemoryStorage(), None
     cloud = FakeCloudImages(storage)
     assert process_one_merge(
@@ -251,3 +259,52 @@ def test_follow_switch_defaults_false_and_reads_environment(monkeypatch):
     assert Settings().pn_master_follow_merges is False
     monkeypatch.setenv("PN_MASTER_FOLLOW_MERGES", "true")
     assert Settings().pn_master_follow_merges is True
+
+
+def test_conflicts_cli_lists_only_open_rows(
+    postgres_settings, postgres_database, users, monkeypatch, capsys
+):
+    pa = create_product(postgres_database, users, "FOLLOW-CLI-PA")
+    pb = create_product(
+        postgres_database, users, "FOLLOW-CLI-PB", active=False, quantity=1
+    )
+    add_link(postgres_database, pa, 9601, pn_std="A-STD")
+    add_link(postgres_database, pb, 9602, pn_std="B-STD")
+    settings = settings_for(postgres_settings)
+    run(postgres_database, settings, FakeProvider([(9601, 9602)]))
+    with postgres_database.sessions.begin() as session:
+        session.add(
+            PnMasterMergeConflict(
+                source_part_id=9603,
+                target_part_id=9604,
+                kind="target_bound",
+                detail={},
+                status="resolved",
+                first_seen_at=now_utc(),
+                last_seen_at=now_utc(),
+            )
+        )
+    assert len(open_conflicts(postgres_database.sessions)) == 1
+    class _Database:
+        sessions = postgres_database.sessions
+
+        def dispose(self):
+            return None
+
+    monkeypatch.setattr("app.services.pn_master_sync.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.pn_master_sync.Database", lambda value: _Database())
+    monkeypatch.setattr(sys, "argv", ["pn-master-sync", "--conflicts"])
+    main()
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert payload["source_part_id"] == 9601 and payload["target_part_id"] == 9602
+    assert payload["reason"] == "target_bound"
+    assert set(payload) == {
+        "source_part_id",
+        "target_part_id",
+        "reason",
+        "first_seen_at",
+        "last_seen_at",
+        "pn_id",
+    }

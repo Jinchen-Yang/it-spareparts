@@ -338,3 +338,91 @@ def test_switch_off_does_not_construct_client_or_touch_links(
     assert fake.merge_calls == [] and fake.alias_calls == []
     assert link(postgres_database, source).status == "active"
     assert link(postgres_database, source).merged_into_part_id is None
+
+
+def test_cancel_written_through_merge_is_blocked_and_retry_keeps_request(
+    postgres_settings, postgres_database, users, monkeypatch
+):
+    settings = settings_for(postgres_settings)
+    source = create_product(
+        postgres_database, users, "WRITE-CANCEL-SOURCE", part_id=7601, pn_std="A"
+    )
+    target = create_product(
+        postgres_database, users, "WRITE-CANCEL-TARGET", part_id=7602, pn_std="B"
+    )
+    fake = FakeMaster()
+    monkeypatch.setattr(
+        "app.services.alias_merges.build_pn_master_client", lambda settings: fake
+    )
+    with signed_in(settings, postgres_database) as client:
+        response = client.post(
+            "/api/alias-merges", json=pair_body(client, source, target)
+        )
+        assert response.status_code == 202, response.text
+        merge_id = response.json()["id"]
+        assert response.json()["itsp_written"] is True
+        blocked = client.post(f"/api/alias-merges/{merge_id}/cancel")
+        assert blocked.status_code == 409
+        assert blocked.json()["detail"]["code"] == "merge_written_to_master"
+        assert "主数据已合并" in blocked.json()["detail"]["message"]
+        with postgres_database.sessions() as session:
+            assert session.get(AliasMerge, UUID(merge_id)).status == "queued"
+        # 失败任务仍可重试；重试不会重复调用 itsp，原请求号保持不变。
+        with postgres_database.sessions.begin() as session:
+            merge = session.get(AliasMerge, UUID(merge_id))
+            merge.status = "failed"
+            merge.error_code = "cloud_copy_or_publish_failed"
+        retried = client.post(f"/api/alias-merges/{merge_id}/retry")
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["status"] == "queued"
+        assert len(fake.merge_calls) == 1
+
+
+@pytest.mark.parametrize("case", ["target_only", "source_only", "none", "switch_off"])
+def test_cancel_other_link_combinations_and_switch_off_remain_allowed(
+    postgres_settings, postgres_database, users, monkeypatch, case
+):
+    settings = settings_for(postgres_settings, enabled=case != "switch_off")
+    suffix = {
+        "target_only": "TO",
+        "source_only": "SO",
+        "none": "NONE",
+        "switch_off": "OFF",
+    }[case]
+    source_part = (
+        7701
+        if case == "switch_off"
+        else 7711
+        if case == "source_only"
+        else None
+    )
+    target_part = 7702 if case in {"target_only", "switch_off"} else None
+    source = create_product(
+        postgres_database,
+        users,
+        f"WRITE-CANCEL-{suffix}-SOURCE",
+        part_id=source_part,
+        pn_std="A" if source_part else None,
+    )
+    target = create_product(
+        postgres_database,
+        users,
+        f"WRITE-CANCEL-{suffix}-TARGET",
+        part_id=target_part,
+        pn_std="B" if target_part else None,
+    )
+    fake = FakeMaster()
+    monkeypatch.setattr(
+        "app.services.alias_merges.build_pn_master_client", lambda settings: fake
+    )
+    with signed_in(settings, postgres_database) as client:
+        response = client.post(
+            "/api/alias-merges", json=pair_body(client, source, target)
+        )
+        assert response.status_code == 202, response.text
+        merge_id = response.json()["id"]
+        assert response.json()["itsp_written"] is False
+        cancelled = client.post(f"/api/alias-merges/{merge_id}/cancel")
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "cancelled"
+    assert fake.merge_calls == []
