@@ -15,8 +15,9 @@ concurrency:
 jobs:
   backend:
     name: 后端离线测试与数据库迁移
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 私有仓库：在 jinchen-dev 开发虚拟机的自托管 runner 上跑（GitHub 托管 runner 受账单限制）。
+    runs-on: [self-hosted, linux, jinchen-dev]
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:15
@@ -24,8 +25,9 @@ jobs:
           POSTGRES_USER: shop
           POSTGRES_PASSWORD: shop
           POSTGRES_DB: shop_test
+        # 宿主端口随机分配，避免同机多个 runner 并行时抢 5432。
         ports:
-          - 5432:5432
+          - 5432
         options: >-
           --health-cmd "pg_isready -U shop -d shop_test"
           --health-interval 5s
@@ -33,8 +35,6 @@ jobs:
           --health-retries 12
     env:
       APP_ENV: test
-      DATABASE_URL: postgresql+psycopg://shop:shop@localhost:5432/shop_test
-      TEST_DATABASE_URL: postgresql+psycopg://shop:shop@localhost:5432/shop_test
     defaults:
       run:
         working-directory: backend
@@ -51,11 +51,15 @@ jobs:
       - name: 安装锁定依赖
         run: uv sync --locked --extra dev
       - name: 离线运行测试（仅允许访问本地测试数据库）
+        # job 上下文只能在步骤级 env 使用，所以库地址写在这里。
+        env:
+          DATABASE_URL: postgresql+psycopg://shop:shop@localhost:${{ job.services.postgres.ports['5432'] }}/shop_test
+          TEST_DATABASE_URL: postgresql+psycopg://shop:shop@localhost:${{ job.services.postgres.ports['5432'] }}/shop_test
         run: uv run --offline pytest
 
   frontend:
     name: 前端类型、构建与接口契约
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, jinchen-dev]
     timeout-minutes: 20
     defaults:
       run:
