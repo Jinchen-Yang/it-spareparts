@@ -6,7 +6,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.image_schemas import ImageResponse
+from app.image_schemas import ImageMutationResponse, ImageResponse, ImageUpdate
 from app.models import PN, AuditLog, Image, now_utc
 from app.services.alias_guard import assert_pn_writable
 from app.services.storage import Storage
@@ -55,6 +55,18 @@ def lock_pn(database: Session, pn_id) -> PN:
     return pn
 
 
+def locked_image(database: Session, image_id):
+    """锁住图片所属 PN 后重读；删除或处理中的图片对修改者不可见。"""
+    image = database.get(Image, image_id)
+    if image is None:
+        raise HTTPException(404, "图片不存在")
+    pn = lock_pn(database, image.pn_id)
+    database.refresh(image)
+    if image.status in {"deleted", "processing"}:
+        raise HTTPException(404, "图片已删除")
+    return pn, image
+
+
 def check_revision(pn: PN, expected: int) -> None:
     if pn.gallery_revision != expected:
         raise HTTPException(
@@ -86,3 +98,58 @@ def audit(database: Session, actor_id, image: Image, action: str, detail: dict) 
             actor_id=actor_id, action=action, entity="image", entity_id=image.id, detail=detail
         )
     )
+
+
+def apply_image_update(
+    database: Session,
+    pn: PN,
+    image: Image,
+    payload: ImageUpdate,
+    storage: Storage,
+    *,
+    actor_id,
+    audit_detail: dict | None = None,
+) -> ImageMutationResponse:
+    """在调用方持有的 PN 行锁内修改图库；是否提交由调用方决定。"""
+    check_revision(pn, payload.expected_revision)
+    before = (image.status, image.sort_order, image.is_defect)
+    gallery = gallery_images(database, pn)
+    if payload.status == "gallery" and image.status == "candidate":
+        image.status = "gallery"
+        image.sort_order = len(gallery)
+        gallery.append(image)
+    if payload.is_defect is not None:
+        image.is_defect = payload.is_defect
+    if payload.sort_order is not None:
+        if image.status != "gallery":
+            raise HTTPException(422, "候选图须先移入图库才能排序")
+        if payload.sort_order >= len(gallery):
+            raise HTTPException(422, "排序位置超出图库范围")
+        gallery.remove(image)
+        gallery.insert(payload.sort_order, image)
+        image.sort_order = payload.sort_order
+    if before != (image.status, image.sort_order, image.is_defect):
+        finish_change(database, pn, gallery)
+        detail = payload.model_dump(exclude_unset=True)
+        if audit_detail:
+            detail.update(audit_detail)
+        audit(database, actor_id, image, "image_update", detail)
+    return ImageMutationResponse(
+        image=serialize_image(image, storage), gallery_revision=pn.gallery_revision
+    )
+
+
+def soft_delete_image(
+    database: Session,
+    pn: PN,
+    image: Image,
+    *,
+    actor_id,
+    audit_detail: dict | None = None,
+) -> None:
+    """在调用方持有的 PN 行锁内软删除并压缩排序；是否提交由调用方决定。"""
+    gallery = [item for item in gallery_images(database, pn) if item.id != image.id]
+    image.status = "deleted"
+    image.deleted_at = now_utc()
+    finish_change(database, pn, gallery)
+    audit(database, actor_id, image, "image_delete", dict(audit_detail or {}))

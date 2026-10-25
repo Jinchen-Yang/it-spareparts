@@ -370,7 +370,11 @@ from app.catalog_import_models import (  # noqa: E402, F401
     CatalogImportState,
     CatalogPartLink,
 )
-from app.catalog_task_models import CatalogFieldAudit, CatalogQueueState, CatalogTask  # noqa: E402, F401
+from app.catalog_task_models import (  # noqa: E402, F401
+    CatalogFieldAudit,
+    CatalogQueueState,
+    CatalogTask,
+)
 from app.cloud_service_models import CloudServiceState  # noqa: E402, F401
 from app.collaboration_models import (  # noqa: E402, F401
     WorkbookCellOverride,
@@ -378,6 +382,8 @@ from app.collaboration_models import (  # noqa: E402, F401
     WorkbookEdit,
 )
 from app.inbox_models import ImageInbox, InboxJob  # noqa: E402, F401
+from app.integration_models import IntegrationRequestLog  # noqa: E402, F401
 from app.inventory_models import ImportBatch, ImportRow, StockTxn  # noqa: E402, F401
 from app.manual_research_models import ManualResearchRequest  # noqa: E402, F401
 from app.nocodb_bridge_models import NocoRowState, NocoSheet  # noqa: E402, F401
+from app.pn_master_models import PnMasterSyncState  # noqa: E402, F401

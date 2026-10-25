@@ -14,6 +14,7 @@ export * from "./bundles.ts";
 export * from "./agents.ts";
 export * from "./inventory.ts";
 export * from "./aliases.ts";
+export * from "./pnMaster.ts";
 export * from "./cloud-service.ts";
 export { CONTRACT, type EndpointSpec } from "./registry.ts";
 

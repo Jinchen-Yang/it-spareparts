@@ -14,16 +14,16 @@ from app.image_schemas import (
     ImageUpdate,
     RegisterImageInput,
 )
-from app.models import Image, now_utc
+from app.models import Image
 from app.services.cloud_images import CloudImages, get_cloud_images
 from app.services.gallery import (
     StorageDep,
-    audit,
+    apply_image_update,
     check_revision,
-    finish_change,
-    gallery_images,
     lock_pn,
+    locked_image,
     serialize_image,
+    soft_delete_image,
 )
 from app.services.registration import owned_ticket, prepare_intent, publish_intent
 
@@ -67,17 +67,6 @@ def register_image(
     )
 
 
-def locked_image(database, image_id: UUID):
-    image = database.get(Image, image_id)
-    if image is None:
-        raise HTTPException(404, "图片不存在")
-    pn = lock_pn(database, image.pn_id)
-    database.refresh(image)
-    if image.status in {"deleted", "processing"}:
-        raise HTTPException(404, "图片已删除")
-    return pn, image
-
-
 @router.patch("/{image_id}", response_model=ImageMutationResponse)
 def update_image(
     image_id: UUID,
@@ -88,31 +77,12 @@ def update_image(
     storage: StorageDep,
 ):
     pn, image = locked_image(database, image_id)
-    check_revision(pn, payload.expected_revision)
-    before = (image.status, image.sort_order, image.is_defect)
-    gallery = gallery_images(database, pn)
-    if payload.status == "gallery" and image.status == "candidate":
-        image.status = "gallery"
-        image.sort_order = len(gallery)
-        gallery.append(image)
-    if payload.is_defect is not None:
-        image.is_defect = payload.is_defect
-    if payload.sort_order is not None:
-        if image.status != "gallery":
-            raise HTTPException(422, "候选图须先移入图库才能排序")
-        if payload.sort_order >= len(gallery):
-            raise HTTPException(422, "排序位置超出图库范围")
-        gallery.remove(image)
-        gallery.insert(payload.sort_order, image)
-        image.sort_order = payload.sort_order
-    if before != (image.status, image.sort_order, image.is_defect):
-        finish_change(database, pn, gallery)
-        audit(database, auth.user.id, image, "image_update", payload.model_dump(exclude_unset=True))
+    result = apply_image_update(
+        database, pn, image, payload, storage, actor_id=auth.user.id
+    )
     database.commit()
     response.headers["ETag"] = f'"{pn.gallery_revision}"'
-    return ImageMutationResponse(
-        image=serialize_image(image, storage), gallery_revision=pn.gallery_revision
-    )
+    return result
 
 
 @router.delete("/{image_id}", status_code=204)
@@ -132,10 +102,6 @@ def delete_image(
         raise HTTPException(422, "图库版本号超出范围")
     pn, image = locked_image(database, image_id)
     check_revision(pn, revision)
-    gallery = [item for item in gallery_images(database, pn) if item.id != image.id]
-    image.status = "deleted"
-    image.deleted_at = now_utc()
-    finish_change(database, pn, gallery)
-    audit(database, auth.user.id, image, "image_delete", {})
+    soft_delete_image(database, pn, image, actor_id=auth.user.id)
     database.commit()
     response.headers["ETag"] = f'"{pn.gallery_revision}"'

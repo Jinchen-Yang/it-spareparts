@@ -13,7 +13,7 @@ export interface MergePreview {
 }
 export interface AliasMerge {
   id: string; source_pn_id: string; target_pn_id: string; source_pn: string; target_pn: string; status: "queued" | "running" | "failed" | "applied" | "cancelled";
-  copied: number; total: number; attempts: number; error_code: string | null; created_at: string; applied_at: string | null;
+  copied: number; total: number; attempts: number; error_code: string | null; itsp_written?: boolean; created_at: string; applied_at: string | null;
 }
 export interface MergePair { source_pn_id: string; target_pn_id: string }
 export const previewAliasMerge = endpoint(
@@ -37,6 +37,6 @@ export const retryAliasMerge = endpoint(
   (id: string, signal?: AbortSignal) => request<AliasMerge>(`/api/alias-merges/${encodeURIComponent(id)}/retry`, { method: "POST", signal }),
 );
 export const cancelAliasMerge = endpoint(
-  { method: "POST", path: "/api/alias-merges/{id}/cancel", summary: "取消尚未完成的 PN 合并并解除预留", pages: ["PN 别名合并"], response: "AliasMerge", notes: "已完成的合并不能撤销；取消后重新操作必须重新预览。" },
+  { method: "POST", path: "/api/alias-merges/{id}/cancel", summary: "取消尚未完成的 PN 合并并解除预留", pages: ["PN 别名合并"], response: "AliasMerge", notes: "已写穿主数据的任务返回 409（只能重试）；已完成的合并不能撤销；取消后重新操作必须重新预览。" },
   (id: string, signal?: AbortSignal) => request<AliasMerge>(`/api/alias-merges/${encodeURIComponent(id)}/cancel`, { method: "POST", signal }),
 );

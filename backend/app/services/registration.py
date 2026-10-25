@@ -21,6 +21,8 @@ from app.services.queue import enqueue_thumbnail
 from app.services.storage import ObjectNotFound, Storage, StorageError
 
 logger = logging.getLogger(__name__)
+# 外部集成没有 shop 用户时显式传 None；未传仍沿用上传票据所有者。
+_UNSET = object()
 
 
 def owned_ticket(database: Session, upload_id: UUID, actor_id: UUID, *, lock=False):
@@ -50,6 +52,7 @@ def reserve_remote_image(
     original_filename: str = "",
     source_url: str | None = None,
     is_defect: bool = False,
+    uploaded_by: UUID | None | object = _UNSET,
 ) -> tuple[Image, bool]:
     """调用方先锁 PN；只预留编号，不提交或发起网络操作。"""
     assert_pn_writable(database, pn)
@@ -73,7 +76,7 @@ def reserve_remote_image(
         source=source,
         source_url=source_url,
         is_defect=is_defect,
-        uploaded_by=actor_id,
+        uploaded_by=actor_id if uploaded_by is _UNSET else uploaded_by,
         status="processing",
         sort_order=0,
     )
@@ -130,7 +133,12 @@ def publish_remote_image(
 
 
 def prepare_intent(
-    database: Session, actor_id: UUID, payload: RegisterImageInput, cloud: CloudImages
+    database: Session,
+    actor_id: UUID,
+    payload: RegisterImageInput,
+    cloud: CloudImages,
+    *,
+    uploaded_by: UUID | None | object = _UNSET,
 ):
     from app.services.resumable import assert_ready
 
@@ -186,6 +194,7 @@ def prepare_intent(
         source=payload.source,
         original_filename=ticket.filename,
         is_defect=payload.is_defect,
+        uploaded_by=uploaded_by,
     )
     ticket.target_pn_id = pn.id
     database.add(UploadIntent(upload_id=ticket.id, image_id=image.id, source_etag=info.source_etag))
@@ -193,7 +202,16 @@ def prepare_intent(
     database.commit()
 
 
-def publish_intent(database: Session, upload_id: UUID, cloud: CloudImages, storage: Storage):
+def publish_intent(
+    database: Session,
+    upload_id: UUID,
+    cloud: CloudImages,
+    storage: Storage,
+    *,
+    actor_id: UUID | None | object = _UNSET,
+    audit_detail: dict | None = None,
+    before_commit=None,
+):
     """调用方已经鉴权或来自内部恢复队列；返回 image、PN、重复和恢复标记。"""
     ticket = database.get(UploadSession, upload_id)
     intent = database.get(UploadIntent, upload_id)
@@ -226,20 +244,28 @@ def publish_intent(database: Session, upload_id: UUID, cloud: CloudImages, stora
     if ticket.consumed_image_id is not None:
         if image.status == "deleted":
             raise HTTPException(409, "图片已删除，请重新选择文件上传")
+        if before_commit is not None:
+            before_commit(database, image, pn, True, False)
         database.commit()
         return image, pn, True, False
     duplicate, restored = publish_remote_image(
         database,
         pn,
         image,
-        actor_id=ticket.user_id,
-        audit_detail={"upload_id": str(ticket.id), "original_filename": ticket.filename},
+        actor_id=ticket.user_id if actor_id is _UNSET else actor_id,
+        audit_detail={
+            "upload_id": str(ticket.id),
+            "original_filename": ticket.filename,
+            **(audit_detail or {}),
+        },
     )
     ticket.consumed_image_id = image.id
     ticket.consumed_at = now_utc()
     intent.status = "done"
     intent.completed_at = now_utc()
     intent.error = None
+    if before_commit is not None:
+        before_commit(database, image, pn, duplicate, restored)
     database.commit()
     try:
         storage.delete_staging(source_key)

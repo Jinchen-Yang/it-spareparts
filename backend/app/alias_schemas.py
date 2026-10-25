@@ -45,6 +45,8 @@ class MergeResponse(BaseModel):
     total: int
     attempts: int
     error_code: str | None
+    # 创建阶段已成功写穿 itsp merge；此类任务只能重试/继续，不能取消。
+    itsp_written: bool = False
     created_at: datetime
     applied_at: datetime | None
 

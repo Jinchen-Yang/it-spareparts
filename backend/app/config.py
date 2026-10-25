@@ -68,6 +68,19 @@ class Settings(BaseSettings):
     itsp_catalog_url: AnyHttpUrl | None = None
     itsp_catalog_token: SecretStr = SecretStr("")
     itsp_catalog_refresh_hours: int = Field(default=24, ge=1, le=168)
+    # 主数据接口根地址可显式配置（演练库是 http://127.0.0.1）；未配置时沿用
+    # ITSP_CATALOG_URL 同源推导，生产无需新增配置。
+    itsp_base_url: AnyHttpUrl | None = None
+    # 人工资料写穿主数据库：默认关闭；关闭时不构造客户端、不改变 PATCH 行为。
+    pn_master_write_through: bool = False
+    # itsp 已合并的墓碑是否跟随到 shop 合并；默认关闭时只计数。
+    pn_master_follow_merges: bool = False
+    # shop 是调用方，持有明文服务密钥；itsp 只保存其 SHA-256。
+    itsp_pn_master_token: SecretStr = SecretStr("")
+    # /changes 游标回退重叠窗口；重复行再按 version 去重。
+    pn_master_sync_overlap_seconds: int = Field(default=600, ge=0, le=86400)
+    # itsp 调用 shop 图库的服务密钥 SHA-256；为空时整组接口 503（默认关闭）。
+    gallery_integration_token_sha256: SecretStr = SecretStr("")
     # D-36 目录导入：消费 resale v1 /list，默认关闭；契约见 docs/integrations/ 下文档。
     catalog_import_enabled: bool = False
     catalog_import_page_size: int = Field(default=200, ge=1, le=500)
@@ -107,7 +120,7 @@ class Settings(BaseSettings):
             raise ValueError("NOCODB_SHOP_ORIGIN 仅填写同源网站 origin，不含路径或凭据")
         return value
 
-    @field_validator("price_reference_url", "itsp_catalog_url", mode="before")
+    @field_validator("price_reference_url", "itsp_catalog_url", "itsp_base_url", mode="before")
     @classmethod
     def empty_price_url(cls, value):
         return None if isinstance(value, str) and not value.strip() else value

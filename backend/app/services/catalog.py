@@ -58,6 +58,35 @@ def record_manual_catalog_fields(pn: PN, changed_values: dict) -> None:
     }
 
 
+def forget_manual_catalog_fields(pn: PN, keys) -> None:
+    """已写入主数据的字段交还 itsp 来源，同时清掉兼容旧数据的 ai_field_revisions。
+
+    _manual_values 会从 ai_field_revisions 反推人工值；只删 manual_catalog
+    会让已写穿的字段继续被旧保护记录重新加回人工优先级。
+    """
+    manual = deepcopy(pn.manual_catalog or {})
+    specs = manual.get("specs") if isinstance(manual.get("specs"), dict) else None
+    revisions = dict(pn.ai_field_revisions or {})
+    dropped_spec = False
+    for key in keys:
+        if key.startswith("specs."):
+            name = key[6:]
+            if specs is not None:
+                specs.pop(name, None)
+            revisions.pop(key, None)
+            dropped_spec = True
+        else:
+            manual.pop(key, None)
+            revisions.pop(key, None)
+    if specs is not None and not specs:
+        manual.pop("specs", None)
+    # 旧版只记录整组 "specs"：不清掉会重新保护刚写穿的参数键。
+    if dropped_spec:
+        revisions.pop("specs", None)
+    pn.manual_catalog = manual
+    pn.ai_field_revisions = revisions
+
+
 def _excel_values(rows) -> tuple[dict, dict, list]:
     grouped = defaultdict(list)
     for row in rows:
@@ -147,6 +176,8 @@ def _project_catalog(pn: PN, rows) -> None:
         {**{key: getattr(pn, key) for key in CATALOG_FIELDS}, "specs": pn.specs or {}}
     )
     # 没有来源记录的既有非空字段保留为历史资料；首次新导入的空对象不会产生此来源。
+    # M1：itsp summary/description 都为空时上游不产出 summary，不能把 shop
+    # 已有显示值清掉；把既有值按 legacy 保留，等上游出现非空简介再覆盖。
     legacy = {
         key: value
         for key, value in existing.items()
@@ -154,6 +185,7 @@ def _project_catalog(pn: PN, rows) -> None:
         and (
             key not in (pn.field_sources or {})
             or (pn.field_sources or {}).get(key, {}).get("source") == "legacy"
+            or (key == "summary" and key not in upstream)
         )
     }
     selected, sources = {}, {}

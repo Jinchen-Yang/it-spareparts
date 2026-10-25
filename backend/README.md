@@ -223,3 +223,38 @@ AI worker 在单个 agent 进程内使用有界线程池，`AI_WORKER_CONCURRENC
 AI 入队、领取和结果发布、打包创建与结果发布均检查合并预留和已合并状态；合并期间不接收新任务或旧 worker 写入。当前新增迁移链为 `0009_import_skipped_rows` → `0010_receipt_archive` → `0011_catalog_sources` → `0012_catalog_search`。人工别名合并独立于下单／实收关系，导入不会自动调用它。
 
 新增写模块必须在持有 PN 行锁后调用 `app.services.alias_guard.assert_pn_writable`；AI 入队/结果发布、打包创建也适用。`pn_merge` 与 `pn_merge_reservation` 是实际模型，不使用只打标签、不合并图库的替代实现。原库存迁移为 `0007_inventory`，合并迁移为 `0008_alias_merges`。
+
+### PN 主数据写穿与增量同步（默认关闭）
+
+`PN_MASTER_WRITE_THROUGH=false` 时 `PATCH /api/pn/{id}` 与既有行为完全一致。开启后，若该商品有 `catalog_part_link` 的 `source_namespace='itsp' AND status='active'` 映射，共享资料字段（品牌、制造商、品类、简介、参数）先写 itsp `/api/integrations/pn-master`，成功后才更新本地快照与投影；itsp 409／503 或 PATCH 响应缺 `updated` 时本地零改动。主数据版本取本地快照的 `pn_master_version`，首次写穿前需先跑一次增量同步。好/坏件标题与描述仍只写本地；无法映射的 shop 参数键保留为人工值，并在 PATCH 响应的 `pn_master_unmapped_specs` 中列出。服务密钥只放私有环境 `ITSP_PN_MASTER_TOKEN`（itsp 只存 SHA-256）；`ITSP_CATALOG_URL` 复用既有只读接口根地址推导同源 `/api/integrations/pn-master`。
+
+shop 简介的读取规则：itsp `summary` 非空时用它，为空/缺失时回退 itsp `description`；两者都为空时保留 shop 已有显示值，不会因上游空值清空。写穿修改简介只发 itsp `summary`，不会改写 `description`。写穿字段与参数分两次 HTTP 写入，若第一次成功、第二次失败，两边可能短暂不一致；下一次增量同步会按 itsp 结果收敛。
+
+参数写入与清洗共用 `normalize_spec_units`：中文键映射成 itsp 英文键后，按 `ITSP_SPEC_UNITS` 补齐容量 GB、转速 RPM、速率 Gbps、缓存 MB、频率 MHz 等规范单位；`None` 表示删除该手工参数，原样保留。
+
+```bash
+python -m app.services.pn_master_sync --once
+python -m app.services.pn_master_sync --max-pages 10
+```
+
+同步按 `/changes` 增量读取：每轮首页用 `since=<cursor_updated_at - PN_MASTER_SYNC_OVERLAP_SECONDS>`（默认 600 秒）回退重读，续页一律用 `after=<next_cursor>`；首次运行不带 `since`/`after` 全量翻页。`after` 是不透明游标，不能自行构造；`since` 失败按整轮失败处理，不推进水位。重复行按 `version` 去重；只处理 active link 的 part，用 `/parts/batch-get` 取详情后更新快照与投影；merged 墓碑只计数。另一个同步进程持顾问锁时命令返回 `busy`。PATCH 的 `locked_fields` 表示人工改过、重导不覆盖，不是写入拒绝；写穿只认响应 `updated`。
+
+### PN 主数据清洗（D1–D7，先演练后执行）
+
+清洗命令按「合并历史 → 唯一重复组 → 六个对接 → 其余建档 → 人工资料并入 → 同步 → 前后核对」顺序执行，每一步先读当前状态、已完成即跳过：
+
+```bash
+python -m app.services.pn_master_cleanse plan  --out <目录>              # 只读：生成 before.json / plan.json / REPORT.md
+python -m app.services.pn_master_cleanse apply --out <目录> \
+    [--decisions <csv>] [--near-dup-decisions <csv>] [--force-create <csv>]
+```
+
+S4 之后、S5 之前有独立的「确保别名」步骤（S4.5）：扫描所有 shop 写法与 itsp `pn_std` 不同的已绑定商品，别名缺失则用确定性 uuid5 请求号补登记，已存在则零请求；用于 link 已绑定但上次在登记别名前中断的重跑。
+
+S5 使用 PartDetail 的 `locked_fields`：锁定且值不同转人工、锁定且同值只清本地、未锁定或 itsp 为空则写入；旧 itsp 没有该键时按保守口径全部视为锁定，并在 `REPORT.md` 计数提示。
+
+`apply` 在 `--out` 下写 `before.json`、`after.json`、`journal.jsonl`、`near_duplicates.csv`、`conflicts.csv`、`manual_conflicts.csv` 与 `REPORT.md`。itsp 写请求的 `X-Request-Id` 由 `uuid5(固定命名空间, "<步骤>:<shop pn_id 或 part_id>")` 生成，中断后重跑命中 itsp 幂等回放；`X-Actor-User` 固定 `pn-cleanse`。每个商品的 shop 侧改动在 itsp 成功之后单独小事务提交，并写 `audit_log`（`actor_id` 为空、`detail.actor="pn-cleanse"`）。
+
+配置沿用 `DATABASE_URL`、`ITSP_CATALOG_URL`（推导同源 `/api/integrations/pn-master`）与 `ITSP_PN_MASTER_TOKEN`；本地 http 演练可加设 `ITSP_BASE_URL` 显式指定服务根地址，生产无需配置。S7 任一断言失败时命令以非零退出并在 `REPORT.md` 标 `❌`。`conflicts.csv` 是需要人工裁决的映射冲突；`near_duplicates.csv` 是 itsp 判定近似重复而未建档的商品；`manual_conflicts.csv` 沿用业务提供的《待人工裁决_字段冲突18处.csv》列格式，填好「裁决」列后通过 `--decisions` 重跑即可按 `itsp` / `shop` / 自定义新值处理。
+
+近似重复按 D8 挂起：默认写 `near_duplicates.csv`，不建档；业务填好《待人工审核_近似重复63个.csv》后，用 `--near-dup-decisions <csv>` 按「新建 / 候选1-3 / 其他已有PN」执行（`候选 1` 等带空格写法等价），空裁决继续挂起，无法执行（lookup 不到、目标 part 已绑定其他有效商品等）转 `conflicts.csv`。`--force-create <csv>` 追加需要强制新建的 shop PN（D10 默认已含 `中兴R5300G4服务器整机`，仅此一个）。S4 先用 `lookup` 预检，命中 active part 直接绑定；上一轮已知的近似重复（当前 `--out` 的 CSV/journal 或 shop 审计留档）在无新裁决/强制清单时直接跳过，第二次 apply 不再发 `POST /parts`。

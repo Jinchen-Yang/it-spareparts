@@ -17,9 +17,11 @@ from app.api.collaboration import router as collaboration_router
 from app.api.health import router as health_router
 from app.api.images import router as images_router
 from app.api.inbox import router as inbox_router
+from app.api.integrations_gallery import router as integrations_gallery_router
 from app.api.inventory import router as inventory_router
 from app.api.nocodb_access import router as nocodb_access_router
 from app.api.pn import router as pn_router
+from app.api.pn_master import router as pn_master_router
 from app.api.recognize import router as recognize_router
 from app.api.system import router as system_router
 from app.api.uploads import router as uploads_router
@@ -154,6 +156,7 @@ def create_app(
     application.include_router(auth_router, prefix="/api")
     application.include_router(users_router, prefix="/api")
     application.include_router(pn_router, prefix="/api")
+    application.include_router(pn_master_router, prefix="/api")
     application.include_router(agents_router, prefix="/api")
     application.include_router(uploads_router, prefix="/api")
     application.include_router(images_router, prefix="/api")
@@ -162,6 +165,7 @@ def create_app(
     application.include_router(bundles_router, prefix="/api")
     application.include_router(recognize_router, prefix="/api")
     application.include_router(inventory_router, prefix="/api")
+    application.include_router(integrations_gallery_router, prefix="/api")
     application.include_router(collaboration_router, prefix="/api")
     application.include_router(nocodb_access_router, prefix="/api")
     application.include_router(aliases_router, prefix="/api")

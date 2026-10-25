@@ -195,3 +195,17 @@ it("重新选择立即使预览与人工确认失效，输入匹配PN也必须�
   const urls = mock.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith("/api/pn/suggest?"));
   expect(urls).toHaveLength(2); expect(urls.every((url) => url.endsWith("&limit=10"))).toBe(true);
 }, 30_000);
+
+it("已写穿主数据的合并任务禁止取消并显示原因，仍可重试", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path === "/api/alias-merges/job-one") return json({ ...job, status: "failed", itsp_written: true, error_code: "cloud_copy_or_publish_failed" });
+    if (path.endsWith("/retry")) return json({ ...job, status: "queued", itsp_written: true });
+    return usual(path);
+  }));
+  view("/aliases?job=job-one");
+  await screen.findByText("合并未完成");
+  expect(screen.getByRole("button", { name: "取消合并并解除预留" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByText("主数据已合并，只能重试，不能取消")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "继续合并" }).hasAttribute("disabled")).toBe(false);
+}, 30_000);

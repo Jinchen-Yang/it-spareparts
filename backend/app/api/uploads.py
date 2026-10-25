@@ -1,7 +1,6 @@
 """浏览器只获得临时对象的直传凭证，最终图库 key 仅由服务端写入。"""
 
-from datetime import timedelta
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Response
 from sqlalchemy import select
@@ -18,11 +17,12 @@ from app.image_schemas import (
     UploadSignInput,
     UploadSignResponse,
 )
-from app.models import PN, UploadSession, now_utc
+from app.models import PN
 from app.services import resumable
-from app.services.alias_guard import lock_writable_pns, resolve_pn
+from app.services.alias_guard import resolve_pn
 from app.services.gallery import StorageDep
 from app.services.pn import pn_from_filename
+from app.services.upload_sign import sign_upload as create_signed_upload
 
 router = APIRouter(prefix="/uploads", tags=["图片上传"])
 
@@ -89,29 +89,6 @@ def match_filenames(payload: UploadMatchInput, database: SessionDep, auth: AuthD
 
 @router.post("/sign", response_model=UploadSignResponse)
 def sign_upload(payload: UploadSignInput, database: SessionDep, auth: AuthDep, storage: StorageDep):
-    if payload.pn_id is not None:
-        lock_writable_pns(database, [payload.pn_id])
-    upload_id = uuid4()
-    key = f"uploads/{auth.user.id}/{upload_id}"
-    expires_at = now_utc() + timedelta(minutes=10)
-    form = storage.sign_upload(key, payload.bytes, payload.content_type, expires_at)
-    ticket = UploadSession(
-        target_pn_id=payload.pn_id,
-        id=upload_id,
-        user_id=auth.user.id,
-        staging_key=key,
-        filename=payload.filename,
-        bytes=payload.bytes,
-        content_type=payload.content_type,
-        expires_at=expires_at,
-    )
-    database.add(ticket)
+    result = create_signed_upload(database, auth.user.id, payload, storage)
     database.commit()
-    return UploadSignResponse(
-        upload_id=upload_id,
-        method=form.method,
-        url=form.url,
-        fields=form.fields,
-        headers=form.headers,
-        expires_at=form.expires_at,
-    )
+    return result

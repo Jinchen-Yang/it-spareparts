@@ -181,12 +181,16 @@ class PnResponse(BaseModel):
     skus: list[SkuResponse]
     gallery_revision: int
     merged_into_id: UUID | None = None
+    # 当前 active itsp link 的 part_id；无 link 时为空，前端据此决定是否请求主数据。
+    master_part_id: int | None = None
     main_image: ImageResponse | None = None
 
 
 class PnDetail(PnResponse):
     images: list[ImageResponse]
     candidates: list[ImageResponse]
+    # 写穿主数据时无法映射的本地参数键；非写穿请求为空。不暴露参数值。
+    pn_master_unmapped_specs: list[str] = Field(default_factory=list)
 
 
 class PnPage(BaseModel):

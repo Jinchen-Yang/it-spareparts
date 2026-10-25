@@ -13,10 +13,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  backend:
-    name: 后端离线测试与数据库迁移
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  backend-shard:
+    name: 后端测试分片 ${{ matrix.shard }}/3
+    # 私有仓库：在 jinchen-dev 开发虚拟机的自托管 runner 上跑（GitHub 托管 runner 受账单限制）。
+    # 单进程跑全量约 70 分钟，按文件大小轮转分 3 片并行，每片独立测试库。
+    runs-on: [self-hosted, linux, jinchen-dev]
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     services:
       postgres:
         image: postgres:15
@@ -24,8 +30,9 @@ jobs:
           POSTGRES_USER: shop
           POSTGRES_PASSWORD: shop
           POSTGRES_DB: shop_test
+        # 宿主端口随机分配，避免同机多个 runner 并行时抢 5432。
         ports:
-          - 5432:5432
+          - 5432
         options: >-
           --health-cmd "pg_isready -U shop -d shop_test"
           --health-interval 5s
@@ -33,8 +40,6 @@ jobs:
           --health-retries 12
     env:
       APP_ENV: test
-      DATABASE_URL: postgresql+psycopg://shop:shop@localhost:5432/shop_test
-      TEST_DATABASE_URL: postgresql+psycopg://shop:shop@localhost:5432/shop_test
     defaults:
       run:
         working-directory: backend
@@ -51,11 +56,29 @@ jobs:
       - name: 安装锁定依赖
         run: uv sync --locked --extra dev
       - name: 离线运行测试（仅允许访问本地测试数据库）
-        run: uv run --offline pytest
+        # job 上下文只能在步骤级 env 使用，所以库地址写在这里。
+        env:
+          DATABASE_URL: postgresql+psycopg://shop:shop@localhost:${{ job.services.postgres.ports['5432'] }}/shop_test
+          TEST_DATABASE_URL: postgresql+psycopg://shop:shop@localhost:${{ job.services.postgres.ports['5432'] }}/shop_test
+        run: |
+          files=$(find tests -name 'test_*.py' -printf '%s %p\n' | sort -k1,1nr -k2,2 \
+            | awk -v n=3 -v k=${{ matrix.shard }} '(NR-1)%n==k {print $2}')
+          uv run --offline pytest $files
+
+  # 分支保护要求的检查名保持不变：汇总三个分片的结果。
+  backend:
+    name: 后端离线测试与数据库迁移
+    needs: backend-shard
+    if: always()
+    runs-on: [self-hosted, linux, jinchen-dev]
+    timeout-minutes: 5
+    steps:
+      - name: 汇总分片结果
+        run: test "${{ needs.backend-shard.result }}" = success
 
   frontend:
     name: 前端类型、构建与接口契约
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, jinchen-dev]
     timeout-minutes: 30
     defaults:
       run:
@@ -72,7 +95,8 @@ jobs:
       - name: 检查 TypeScript 类型
         run: npm run typecheck
       - name: 运行离线页面测试
-        run: npm test
+        # 虚拟机报 20 核但宿主只给约 12 核，默认并行数会把界面测试挤到超时。
+        run: npm test -- --maxWorkers=4
       - name: 构建前端
         run: npm run build
       - name: 重新生成并检查接口契约

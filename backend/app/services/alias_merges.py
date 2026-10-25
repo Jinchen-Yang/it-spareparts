@@ -2,9 +2,10 @@
 
 import hashlib
 import json
+import logging
 from collections import defaultdict
 from datetime import timedelta
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from fastapi import HTTPException
 from sqlalchemy import and_, delete, or_, select, text, update
@@ -27,6 +28,7 @@ from app.models import (
     StockTxn,
     UploadIntent,
     UploadSession,
+    User,
     now_utc,
 )
 from app.services.alias_guard import assert_pn_writable
@@ -35,10 +37,26 @@ from app.services.cloud_images import CloudImages
 from app.services.cloud_service import CloudPaused
 from app.services.gallery import finish_change, gallery_images
 from app.services.image_names import image_filename
+from app.services.itsp_pn_master import (
+    PnMasterRejected,
+    PnMasterUnavailable,
+    build_pn_master_client,
+)
+from app.services.pn_master_identity import (
+    SYSTEM_USERNAME,
+    active_link_for_pn,
+    bind_link,
+    ensure_alias,
+    mirror_link_merged,
+)
 from app.services.queue import enqueue_thumbnail
 from app.services.storage import Storage
 
 LEASE_SECONDS = 120
+logger = logging.getLogger(__name__)
+# 合并请求的固定幂等命名空间；同一 shop 合并请求重试得到同一个 itsp 请求号。
+MERGE_NAMESPACE = UUID("5d0f1d4e-9b5a-5d3c-8e7a-2c4b6a8d0f21")
+FOLLOW_NAMESPACE = UUID("b4e7d2a1-6c3f-5a90-8d1e-7f2a9c4b6d30")
 
 
 def merge_response(merge: AliasMerge) -> MergeResponse:
@@ -54,6 +72,10 @@ def merge_response(merge: AliasMerge) -> MergeResponse:
         total=len(copies),
         attempts=merge.attempts,
         error_code=merge.error_code,
+        itsp_written=bool(
+            ((merge.snapshot or {}).get("itsp_merge") or {}).get("written")
+            or ((merge.snapshot or {}).get("itsp_merge") or {}).get("master_merged")
+        ),
         created_at=merge.created_at,
         applied_at=merge.applied_at,
     )
@@ -209,6 +231,49 @@ def _token(snapshot: dict) -> str:
     ).hexdigest()
 
 
+def itsp_merge_request_id(idempotency_key: UUID) -> UUID:
+    """同一 shop 合并请求（客户端幂等键）重试时复用 itsp 的请求号。"""
+    return uuid5(MERGE_NAMESPACE, f"merge:{idempotency_key}")
+
+
+def follow_merge_idempotency_key(source_id: UUID, target_id: UUID) -> UUID:
+    return uuid5(FOLLOW_NAMESPACE, f"follow:{source_id}:{target_id}")
+
+
+def queue_follow_merge(database: Session, *, source_id: UUID, target_id: UUID, actor_id: UUID):
+    """itsp 已合并后，用现有 shop 合并服务把 PA 并入 PB；重复调用返回同一任务。"""
+    idempotency_key = follow_merge_idempotency_key(source_id, target_id)
+    existing = database.scalar(
+        select(AliasMerge).where(AliasMerge.idempotency_key == idempotency_key)
+    )
+    if existing is not None:
+        return existing
+    preview = preview_merge(database, source_id, target_id, actor_id)
+    payload = MergeCreate(
+        source_pn_id=source_id,
+        target_pn_id=target_id,
+        version_token=preview.version_token,
+        idempotency_key=idempotency_key,
+    )
+    merge = prepare_merge(database, payload, actor_id, sync_itsp=False)
+    # itsp 在进入跟随时已经合并；这类任务同样不能取消，否则会留下
+    # “主数据已合并、shop 未合并”的不一致。与人工写穿共用取消守卫。
+    meta = dict(merge.snapshot or {})
+    itsp_meta = dict(meta.get("itsp_merge") or {})
+    # follow 分支只用于取消守卫；publish 不再重复改 link（源 link 已镜像）。
+    itsp_meta["case"] = "follow"
+    itsp_meta["master_merged"] = True
+    meta["itsp_merge"] = itsp_meta
+    merge.snapshot = meta
+    database.commit()
+    return merge
+
+
+def _actor_username(database: Session, actor_id: UUID) -> str:
+    user = database.get(User, actor_id)
+    return user.username if user is not None else "system"
+
+
 def _plan(snapshot: dict) -> list[dict]:
     target_hashes = {item["sha256"]: item for item in snapshot["target"]["images"]}
     result = []
@@ -297,7 +362,15 @@ def preview_merge(
     return result
 
 
-def prepare_merge(database: Session, payload: MergeCreate, actor_id: UUID) -> AliasMerge:
+def prepare_merge(
+    database: Session,
+    payload: MergeCreate,
+    actor_id: UUID,
+    *,
+    settings=None,
+    actor_user: str | None = None,
+    sync_itsp: bool = True,
+) -> AliasMerge:
     key = int.from_bytes(
         hashlib.sha256(f"alias:{payload.idempotency_key}".encode()).digest()[:8], signed=True
     )
@@ -343,6 +416,62 @@ def prepare_merge(database: Session, payload: MergeCreate, actor_id: UUID) -> Al
             target.next_image_no += 1
             item["target_filename"] = image_filename(target, item["file_no"], extension)
             item["target_key"] = f"img/{target.id}/{item['target_filename']}"
+    if settings is not None and settings.pn_master_write_through:
+        source_link = active_link_for_pn(database, source.id, lock=True)
+        target_link = active_link_for_pn(database, target.id, lock=True)
+        case = (
+            "both"
+            if source_link is not None and target_link is not None
+            else "source_only"
+            if source_link is not None
+            else "target_only"
+            if target_link is not None
+            else "none"
+        )
+        snapshot["itsp_merge"] = {
+            "case": case,
+            "source_part_id": source_link.part_id if source_link is not None else None,
+            "target_part_id": target_link.part_id if target_link is not None else None,
+        }
+        if sync_itsp and case == "both":
+            if not actor_user:
+                raise HTTPException(503, "主数据写入未配置操作人")
+            try:
+                client = build_pn_master_client(settings)
+            except PnMasterUnavailable as failure:
+                raise HTTPException(503, str(failure) or "主数据写入未配置") from None
+            request_id = itsp_merge_request_id(payload.idempotency_key)
+            try:
+                client.merge_parts(
+                    source_part_id=source_link.part_id,
+                    target_part_id=target_link.part_id,
+                    reason=f"shop 合并 PN 别名（{payload.idempotency_key}）",
+                    actor_user=actor_user,
+                    request_id=request_id,
+                    timeout=120,
+                )
+            except PnMasterRejected as failure:
+                raise HTTPException(
+                    409, f"主数据合并被拒绝：{failure}"
+                ) from None
+            except PnMasterUnavailable as failure:
+                raise HTTPException(503, str(failure) or "主数据服务暂不可用") from None
+            mirror_link_merged(database, source_link, target_link.part_id)
+            snapshot["itsp_merge"]["written"] = True
+            database.add(
+                AuditLog(
+                    actor_id=actor_id,
+                    action="pn.itsp_merge",
+                    entity="pn",
+                    entity_id=source.id,
+                    detail={
+                        "actor": f"shop:{actor_user}",
+                        "source_part_id": source_link.part_id,
+                        "target_part_id": target_link.part_id,
+                        "request_id": str(request_id),
+                    },
+                )
+            )
     merge = AliasMerge(
         source_pn_id=source.id,
         target_pn_id=target.id,
@@ -356,13 +485,19 @@ def prepare_merge(database: Session, payload: MergeCreate, actor_id: UUID) -> Al
     database.add_all(
         [PnMergeReservation(pn_id=pn.id, merge_id=merge.id) for pn in (source, target)]
     )
+    prepare_detail = {
+        "source_pn_id": str(source.id),
+        "target_pn_id": str(target.id),
+    }
+    if _actor_username(database, actor_id) == SYSTEM_USERNAME:
+        prepare_detail["actor"] = SYSTEM_USERNAME
     database.add(
         AuditLog(
             actor_id=actor_id,
             action="alias.prepare",
             entity="pn_merge",
             entity_id=merge.id,
-            detail={"source_pn_id": str(source.id), "target_pn_id": str(target.id)},
+            detail=prepare_detail,
         )
     )
     database.commit()
@@ -385,6 +520,15 @@ def change_merge_state(
     if merge.status == "applied":
         raise HTTPException(409, "合并已完成，不能取消或重复启动")
     if cancel:
+        itsp_meta = (merge.snapshot or {}).get("itsp_merge") or {}
+        if itsp_meta.get("written") or itsp_meta.get("master_merged"):
+            raise HTTPException(
+                409,
+                {
+                    "code": "merge_written_to_master",
+                    "message": "主数据已合并，只能重试，不能取消",
+                },
+            )
         if merge.status != "cancelled":
             merge.status = "cancelled"
             merge.lease_token = None
@@ -413,7 +557,9 @@ def change_merge_state(
     return merge
 
 
-def publish_merge(database: Session, merge_id: UUID, token: UUID) -> bool:
+def publish_merge(
+    database: Session, merge_id: UUID, token: UUID, *, settings=None
+) -> bool:
     merge, source, target = _locked_merge(database, merge_id)
     if (
         merge.status != "running"
@@ -510,6 +656,30 @@ def publish_merge(database: Session, merge_id: UUID, token: UUID) -> bool:
     finish_change(database, source, [])
     finish_change(database, target, gallery)
     source.merged_into_id = target.id
+    itsp_meta = (merge.snapshot or {}).get("itsp_merge") or {}
+    if settings is not None and settings.pn_master_write_through:
+        source_link = active_link_for_pn(database, source.id, lock=True)
+        target_link = active_link_for_pn(database, target.id, lock=True)
+        actor_user = _actor_username(database, merge.created_by)
+        case = itsp_meta.get("case")
+        if case == "both" and source_link is not None:
+            target_part_id = (
+                target_link.part_id if target_link is not None else itsp_meta["target_part_id"]
+            )
+            mirror_link_merged(database, source_link, target_part_id)
+        elif case == "source_only" and source_link is not None and target_link is None:
+            bind_link(
+                database,
+                part_id=source_link.part_id,
+                pn=target,
+                pn_std=source_link.pn_std,
+                version=source_link.upstream_updated_at.isoformat(),
+                step="merge",
+                actor=actor_user,
+                bind_action="pn.itsp_link_bind",
+                unbind_action="pn.itsp_link_unbind",
+                request_id_value=merge.id,
+            )
     # ImportRow 已转向目标 SKU；在现有 PN 锁和同一事务内重建来源与检索投影。
     refresh_catalog(database, target)
     refresh_catalog(database, source)
@@ -519,24 +689,67 @@ def publish_merge(database: Session, merge_id: UUID, token: UUID) -> bool:
     merge.locked_until = None
     merge.error_code = None
     database.execute(delete(PnMergeReservation).where(PnMergeReservation.merge_id == merge.id))
+    apply_detail = {
+        "source_pn_id": str(source.id),
+        "target_pn_id": str(target.id),
+        "images": len(merge.copy_manifest),
+    }
+    if _actor_username(database, merge.created_by) == SYSTEM_USERNAME:
+        apply_detail["actor"] = SYSTEM_USERNAME
     database.add(
         AuditLog(
             actor_id=merge.created_by,
             action="alias.apply",
             entity="pn_merge",
             entity_id=merge.id,
-            detail={
-                "source_pn_id": str(source.id),
-                "target_pn_id": str(target.id),
-                "images": len(merge.copy_manifest),
-            },
+            detail=apply_detail,
         )
     )
     database.commit()
     return True
 
 
-def process_one_merge(sessions, storage: Storage, cloud: CloudImages) -> bool:
+def _register_target_alias(sessions, settings, merge_id: UUID) -> None:
+    """只有目标有 link 的合并完成后登记源写法别名；失败只告警，不回滚合并。"""
+    with sessions() as database:
+        merge = database.get(AliasMerge, merge_id)
+        if merge is None or merge.status != "applied":
+            return
+        meta = (merge.snapshot or {}).get("itsp_merge") or {}
+        if meta.get("case") != "target_only" or not meta.get("target_part_id"):
+            return
+        part_id = int(meta["target_part_id"])
+        pn_raw = (merge.snapshot or {}).get("source", {}).get("pn") or ""
+        actor_user = _actor_username(database, merge.created_by)
+    if not pn_raw:
+        return
+    try:
+        client = build_pn_master_client(settings)
+        try:
+            detail = client.get_part(part_id, actor_user=actor_user)
+        except (PnMasterRejected, PnMasterUnavailable):
+            detail = None
+        outcome = ensure_alias(
+            client,
+            part_id,
+            pn_raw,
+            actor_user=actor_user,
+            request_id=uuid5(FOLLOW_NAMESPACE, f"merge-alias:{merge_id}"),
+            detail=detail,
+        )
+    except PnMasterUnavailable as failure:
+        logger.warning("PN 合并后别名登记失败 part=%s 原因=%s", part_id, failure)
+        return
+    except PnMasterRejected as failure:
+        outcome = "conflict"
+        logger.warning("PN 合并后别名登记被拒绝 part=%s code=%s", part_id, failure.code)
+    if outcome == "conflict":
+        logger.warning("PN 合并后别名已属于其他 part：%s -> %s", pn_raw, part_id)
+
+
+def process_one_merge(
+    sessions, storage: Storage, cloud: CloudImages, *, settings=None
+) -> bool:
     with sessions.begin() as database:
         now = now_utc()
         merge = database.scalar(
@@ -625,8 +838,11 @@ def process_one_merge(sessions, storage: Storage, cloud: CloudImages) -> bool:
                     merge.lease_token = None
                     merge.locked_until = None
                     return True
+        applied = False
         with sessions() as database:
-            publish_merge(database, merge_id, token)
+            applied = publish_merge(database, merge_id, token, settings=settings)
+        if applied and settings is not None and settings.pn_master_write_through:
+            _register_target_alias(sessions, settings, merge_id)
     except CloudPaused:
         with sessions.begin() as database:
             merge = database.scalar(
