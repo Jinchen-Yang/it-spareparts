@@ -307,6 +307,18 @@ def follow_merge(
             )
             return "conflict"
         if not _valid(pa):
+            # 目录导入可能先处理了同一墓碑：纯空壳 PA 已下架、源 link 已
+            # 镜像 merged。此时终态已经正确，不能误报 source_not_active。
+            if (
+                link_a.status == "merged"
+                and link_a.merged_into_part_id == target_part_id
+                and pa.merged_into_id is None
+                and not pa.catalog_active
+                and is_pure_shell(session, pa)
+            ):
+                _resolve_conflict(sessions, source_part_id, target_part_id)
+                _resolve_import_conflicts(sessions, source_part_id)
+                return "already"
             record_conflict(
                 sessions,
                 source_part_id=source_part_id,

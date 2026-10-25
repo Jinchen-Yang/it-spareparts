@@ -9,6 +9,7 @@ from app.alias_schemas import MergeCreate
 from app.catalog_import_models import CatalogImportConflict, CatalogPartLink
 from app.config import Settings
 from app.models import PN, SKU, AliasMerge, now_utc
+from app.pn_master_models import PnMasterMergeConflict
 from app.services.alias_merges import prepare_merge, preview_merge, process_one_merge
 from app.services.catalog_import import conflict_report, run_import
 from app.services.cloud_images import FakeCloudImages
@@ -50,7 +51,9 @@ def create_product(database, users, name, *, quantity=1):
         return pn.id
 
 
-def add_link(database, pn_id, part_id, pn_std):
+def add_link(
+    database, pn_id, part_id, pn_std, *, status="active", merged_into=None
+):
     with database.sessions.begin() as session:
         session.add(
             CatalogPartLink(
@@ -58,7 +61,8 @@ def add_link(database, pn_id, part_id, pn_std):
                 part_id=part_id,
                 pn_id=pn_id,
                 pn_std=pn_std,
-                status="active",
+                status=status,
+                merged_into_part_id=merged_into,
                 upstream_updated_at=now_utc(),
                 last_seen_at=now_utc(),
             )
@@ -149,13 +153,15 @@ class FakeMaster:
         return {"merge_log_id": 1}
 
 
-def run_import_page(database, source, target):
+def run_import_page(database, source, target, *, cursor="c1"):
+    page = envelope(
+        [item(source, f"PN-{source}", status="merged", merged_into=target)]
+    )
+    page["nextCursor"] = cursor
     return run_import(
         database.sessions,
         import_settings(),
-        provider=ListProvider(
-            envelope([item(source, f"PN-{source}", status="merged", merged_into=target)])
-        ),
+        provider=ListProvider(page),
     )
 
 
@@ -381,3 +387,98 @@ def test_catalog_import_tombstone_rebind_then_resolves_conflict(
         assert target is not None and target.pn_id == pa and target.status == "active"
         assert session.scalar(select(func.count()).select_from(AliasMerge)) == 0
     assert conflicts(postgres_database) == {"tombstone_existing": "resolved"}
+
+
+def test_directory_import_deactivated_shell_then_follow_is_already(
+    postgres_settings, postgres_database
+):
+    # 目录导入先建两个纯目录壳；给 B 加库存使其不再是纯空壳。
+    run_import(
+        postgres_database.sessions,
+        import_settings(),
+        provider=ListProvider(envelope([item(10701, "SHELL-A"), item(10702, "SHELL-B")])),
+    )
+    with postgres_database.sessions.begin() as session:
+        pb = session.scalar(select(PN).where(PN.pn_norm == "SHELL-B"))
+        assert pb is not None
+        next(sku for sku in pb.skus if sku.grade == "good").qty_on_hand = 1
+    imported = run_import_page(postgres_database, 10701, 10702, cursor="c2")
+    assert imported["deactivated_count"] == 1 and imported["conflict_count"] == 0
+    with postgres_database.sessions() as session:
+        pa = session.scalar(select(PN).where(PN.pn_norm == "SHELL-A"))
+        assert pa is not None and pa.catalog_active is False
+        link_a = session.scalar(
+            select(CatalogPartLink).where(CatalogPartLink.part_id == 10701)
+        )
+        assert link_a.status == "merged" and link_a.pn_id == pa.id
+        link_b = session.scalar(
+            select(CatalogPartLink).where(CatalogPartLink.part_id == 10702)
+        )
+        pb_id = link_b.pn_id
+        assert pb_id is not None
+    settings = follow_settings(postgres_settings)
+    first = run_sync(
+        postgres_database.sessions,
+        settings,
+        provider=SyncProvider(10701, 10702),
+    )
+    second = run_sync(
+        postgres_database.sessions,
+        settings,
+        provider=SyncProvider(10701, 10702),
+    )
+    assert first["follow_already"] == 1
+    assert second["follow_already"] == 1
+    with postgres_database.sessions() as session:
+        pa = session.scalar(select(PN).where(PN.pn_norm == "SHELL-A"))
+        link_b = session.scalar(
+            select(CatalogPartLink).where(CatalogPartLink.part_id == 10702)
+        )
+        assert pa.catalog_active is False
+        assert link_b.pn_id == pb_id and link_b.status == "active"
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(PnMasterMergeConflict)
+                .where(PnMasterMergeConflict.status == "open")
+            )
+            == 0
+        )
+
+
+def test_inactive_non_shell_source_still_records_source_not_active(
+    postgres_settings, postgres_database, users
+):
+    pa = create_product(postgres_database, users, "INACTIVE-PA", quantity=1)
+    pb = create_product(postgres_database, users, "INACTIVE-PB", quantity=1)
+    with postgres_database.sessions.begin() as session:
+        session.get(PN, pa).catalog_active = False
+    add_link(
+        postgres_database,
+        pa,
+        10801,
+        "A-STD",
+        status="merged",
+        merged_into=10802,
+    )
+    add_link(postgres_database, pb, 10802, "B-STD")
+    settings = follow_settings(postgres_settings)
+    first = run_sync(
+        postgres_database.sessions,
+        settings,
+        provider=SyncProvider(10801, 10802),
+    )
+    second = run_sync(
+        postgres_database.sessions,
+        settings,
+        provider=SyncProvider(10801, 10802),
+    )
+    assert first["follow_conflict"] == 1 and second["follow_conflict"] == 1
+    with postgres_database.sessions() as session:
+        rows = session.scalars(select(PnMasterMergeConflict)).all()
+        assert len(rows) == 1
+        assert rows[0].kind == "source_not_active" and rows[0].status == "open"
+        link_b = session.scalar(
+            select(CatalogPartLink).where(CatalogPartLink.part_id == 10802)
+        )
+        assert link_b.pn_id == pb and link_b.status == "active"
