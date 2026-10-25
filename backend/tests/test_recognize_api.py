@@ -297,11 +297,14 @@ def test_success_timing_log_records_phases_without_url_or_pn_text(
         "cloud_ms=",
         "model_ms=",
         "match_ms=",
+        "persist_ms=",
         "candidates=",
-        "categories=",
+        "category_count=",
     ):
         assert field in message
-    for forbidden in ("http", "fake-storage", "vision%2F", "EXISTING", "existing–pn"):
+    for forbidden in (
+        "http", "fake-storage", "vision%2F", "EXISTING", "existing–pn", "categories="
+    ):
         assert forbidden not in message
     # 失败路径不打这条耗时日志；caplog 记录跨 at_level 累积，仍应只有一条。
     vision.error = VisionUnavailable()
@@ -313,6 +316,71 @@ def test_success_timing_log_records_phases_without_url_or_pn_text(
         if record.name == "app.api.recognize" and "recognize.timing" in record.getMessage()
     ]
     assert len(timings) == 1
+
+
+def test_recognition_match_ms_excludes_ticket_recheck_and_commit(
+    login_client, storage, vision, monkeypatch, caplog
+):
+    """假时钟证明票据复核及两次提交只计入 persist_ms，匹配单独计时。"""
+    import logging
+
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    from app.api import recognize as recognize_module
+
+    client = login_client()
+    product(client, "EXISTING-PN", category_major="硬盘")
+    signed = stage(client, storage)
+    vision.result = VisionResult(candidates=[VisionCandidate("existing–pn", 0.9)])
+    elapsed_ms = 0
+    phases = []
+
+    def advance(phase, milliseconds):
+        nonlocal elapsed_ms
+        elapsed_ms += milliseconds
+        phases.append(phase)
+
+    def timed(original, phase, milliseconds):
+        def wrapped(*args, **kwargs):
+            result = original(*args, **kwargs)
+            advance(phase, milliseconds)
+            return result
+
+        return wrapped
+
+    monkeypatch.setattr(recognize_module, "perf_counter", lambda: elapsed_ms / 1000)
+    monkeypatch.setattr(
+        recognize_module,
+        "_ticket_snapshot",
+        timed(recognize_module._ticket_snapshot, "snapshot", 40),
+    )
+    monkeypatch.setattr(
+        recognize_module,
+        "match_recognized_candidates",
+        timed(recognize_module.match_recognized_candidates, "match", 25),
+    )
+
+    def committed(_session):
+        advance("commit", 70)
+
+    event.listen(Session, "after_commit", committed)
+    try:
+        with caplog.at_level(logging.INFO, logger="app.api.recognize"):
+            assert recognize(client, signed).status_code == 200
+    finally:
+        event.remove(Session, "after_commit", committed)
+
+    message = next(
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.api.recognize" and "recognize.timing" in record.getMessage()
+    )
+    fields = dict(part.split("=", 1) for part in message.split()[1:])
+    assert phases[-4:] == ["commit", "snapshot", "match", "commit"]
+    assert float(fields["match_ms"]) == 25
+    # 票据复核内的短事务提交 + 复核本身 + 匹配后最终提交。
+    assert float(fields["persist_ms"]) == 70 + 40 + 70
 
 
 def test_invalid_category_confidence_degrades_to_no_category(

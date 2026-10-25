@@ -60,7 +60,7 @@ jobs:
   frontend:
     name: 前端类型、构建与接口契约
     runs-on: [self-hosted, linux, jinchen-dev]
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: frontend

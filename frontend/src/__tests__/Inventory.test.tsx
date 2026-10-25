@@ -37,6 +37,7 @@ it("已配置时说明回收台账口径，xlsx 上传只生成预览", async ()
   render(view(<ImportPage />));
   await screen.findByText("已支持项目回收台账（.xlsx），可先上传预览。");
   expect(screen.getByText(configured.message)).toBeTruthy();
+  fireEvent.click(screen.getByText("导入规则与注意事项"));
   expect(screen.getByText(/每条实物明细计 1 件，按 PN 归集/)).toBeTruthy();
   expect(screen.getByText(/SN 空白不影响计数；「台账」工作表的汇总数量不参与计数/)).toBeTruthy();
   expect(screen.getByText(/缺少 PN 或好坏件的行自动跳过，正常行继续生成预览/)).toBeTruthy();
@@ -323,6 +324,80 @@ function salesAverageResult(): PriceResult {
   };
 }
 
+function purchaseAverageResult(): PriceResult {
+  const result = salesAverageResult();
+  result.prices.push(
+    {
+      kind: "purchase", amount: "113.00", currency: "CNY", occurred_at: "2026-10-18T00:00:00+08:00", source: "itsp采购均价",
+      tax_basis: "inc_tax", sample_count: 3, order_count: 1,
+      window: { start: "2026-09-20", end: "2026-10-19" },
+      latest_sale_date: "2026-10-18", oldest_sale_date: "2026-10-10", nominal_sample_count: 0,
+    },
+    {
+      kind: "purchase", amount: "100.00", currency: "CNY", occurred_at: "2026-10-18T00:00:00+08:00", source: "itsp采购均价",
+      tax_basis: "ex_tax", sample_count: 3, order_count: 1,
+      window: { start: "2026-09-20", end: "2026-10-19" },
+      latest_sale_date: "2026-10-18", oldest_sale_date: "2026-10-10", nominal_sample_count: 1,
+    },
+  );
+  return result;
+}
+
+it("采购均价展示双税基、独立采购样本和日期，不显示采购暂无数据", async () => {
+  vi.mocked(getPriceReference).mockResolvedValue(purchaseAverageResult());
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText("采购均价（近 30 天，时间衰减）含税");
+  expect(screen.getByText("采购均价（近 30 天，时间衰减）不含税")).toBeTruthy();
+  expect(screen.getByText("113.00 CNY")).toBeTruthy();
+  expect(screen.getByText("100.00 CNY")).toBeTruthy();
+  expect(screen.getAllByText("样本 3 行 / 1 单")).toHaveLength(2);
+  expect(screen.getAllByText("最近采购日 2026-10-18")).toHaveLength(2);
+  expect(screen.getAllByText("最旧采购日 2026-10-10")).toHaveLength(2);
+  expect(screen.getByText("其中 1 行按名义 13% 推算未税，不代表实际票面税率")).toBeTruthy();
+  expect(screen.getAllByText("样本 2 行 / 2 单")).toHaveLength(2);
+  expect(screen.queryByText(/采购价：.*暂无数据/)).toBeNull();
+  expect(screen.queryByText("最近销售日 2026-10-18")).toBeNull();
+}, 60_000);
+
+it.each([true, false])("采购窗口与名义样本独立于销售 calculation（带销售口径：%s）", async (withCalculation) => {
+  const result = purchaseAverageResult();
+  for (const row of result.prices) {
+    if (row.kind === "purchase") row.window = { start: "2026-10-06", end: "2026-10-19" };
+  }
+  if (!withCalculation) delete result.calculation;
+  vi.mocked(getPriceReference).mockResolvedValue(result);
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText("采购均价（近 14 天，时间衰减）含税");
+  expect(screen.getByText("采购均价（近 14 天，时间衰减）不含税")).toBeTruthy();
+  expect(screen.getAllByText("样本 3 行 / 1 单")).toHaveLength(2);
+  expect(screen.getByText("其中 1 行按名义 13% 推算未税，不代表实际票面税率")).toBeTruthy();
+  expect(screen.queryByText(/采购均价（近 30 天/)).toBeNull();
+  expect(screen.queryByText(/采购价：.*暂无数据/)).toBeNull();
+}, 60_000);
+
+it.each([
+  { restricted: false, withCalculation: true },
+  { restricted: false, withCalculation: false },
+  { restricted: true, withCalculation: true },
+  { restricted: true, withCalculation: false },
+])("无采购条目时不推断采购样本窗口（采购受限：$restricted，带销售口径：$withCalculation）", async ({ restricted, withCalculation }) => {
+  const result = salesAverageResult();
+  result.purchase_restricted = restricted;
+  if (!withCalculation) delete result.calculation;
+  vi.mocked(getPriceReference).mockResolvedValue(result);
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText("销售均价（含税）");
+  const emptyMessage = "采购价：暂无数据";
+  const purchaseMessage = screen.getByText(/^采购价：/);
+  expect(purchaseMessage.textContent).toBe(restricted ? "采购价：无权查看" : emptyMessage);
+  expect(purchaseMessage.textContent).not.toMatch(/近|天|样本/);
+  expect(screen.queryByText(/无合格采购样本/)).toBeNull();
+  expect(screen.queryByText(restricted ? emptyMessage : "采购价：无权查看")).toBeNull();
+}, 60_000);
+
 it("销售均价展示双税基、样本、窗口、时间衰减口径与最近最旧销售日", async () => {
   vi.mocked(getPriceReference).mockResolvedValue(salesAverageResult());
   render(view(<PriceReference pnId="pn" />));
@@ -340,13 +415,33 @@ it("销售均价展示双税基、样本、窗口、时间衰减口径与最近�
   expect(screen.queryByText(/推算未税/)).toBeNull();
 }, 60_000);
 
+it.each([
+  { kind: "purchase", includedLabel: "采购均价（近 30 天，时间衰减）含税", excludedLabel: "采购均价（近 30 天，时间衰减）不含税", rate: "13%" },
+  { kind: "sale", includedLabel: "销售均价（含税）", excludedLabel: "销售均价（不含税）", rate: "9%" },
+])("名义样本按行税基标明推算方向（$kind）", async ({ kind, includedLabel, excludedLabel, rate }) => {
+  const result = purchaseAverageResult();
+  result.calculation!.fallback_tax_rate = "0.09";
+  for (const row of result.prices) {
+    if (row.kind === kind) row.nominal_sample_count = 1;
+  }
+  vi.mocked(getPriceReference).mockResolvedValue(result);
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  const included = within(await screen.findByRole("row", { name: new RegExp(`^${includedLabel} `) }));
+  const excluded = within(screen.getByRole("row", { name: new RegExp(`^${excludedLabel} `) }));
+  expect(included.getByText(`其中 1 行按名义 ${rate} 推算含税，不代表实际票面税率`)).toBeTruthy();
+  expect(included.queryByText(/推算未税/)).toBeNull();
+  expect(excluded.getByText(`其中 1 行按名义 ${rate} 推算未税，不代表实际票面税率`)).toBeTruthy();
+  expect(excluded.queryByText(/推算含税/)).toBeNull();
+}, 60_000);
+
 it("未税名义样本明确标注按 13% 推算", async () => {
   const result = salesAverageResult();
   result.prices[1].nominal_sample_count = 1;
   vi.mocked(getPriceReference).mockResolvedValue(result);
   render(view(<PriceReference pnId="pn" />));
   fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
-  await screen.findByText("其中 1 行按 13% 推算未税");
+  await screen.findByText("其中 1 行按名义 13% 推算未税，不代表实际票面税率");
 }, 60_000);
 
 it("合法空销售样本保留口径并显示暂无数据，不伪造价格", async () => {
@@ -360,6 +455,8 @@ it("合法空销售样本保留口径并显示暂无数据，不伪造价格", a
   render(view(<PriceReference pnId="pn" />));
   fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
   await screen.findByText("售价：暂无数据");
+  expect(screen.getByText(/^采购价：/).textContent).toBe("采购价：暂无数据");
+  expect(screen.queryByText(/采购价：.*(?:近|天|样本)/)).toBeNull();
   expect(screen.getByText(/销售均价口径：近 30 天 · 半衰期 7 天/)).toBeTruthy();
   expect(screen.queryByRole("table")).toBeNull();
   expect(screen.queryByText("暂无历史价格")).toBeNull();
@@ -381,6 +478,21 @@ it("旧格式缺少销售均价字段时不推断税基、样本或口径", asyn
   expect(screen.queryByText(/样本 .* 行 \/ .* 单/)).toBeNull();
   expect(screen.queryByText(/最近销售日/)).toBeNull();
   expect(screen.queryByText(/推算未税/)).toBeNull();
+}, 60_000);
+
+it("逐笔行即使带销售口径和名义样本数，缺少税基仍不显示推算提示", async () => {
+  const result = purchaseAverageResult();
+  for (const row of result.prices) {
+    delete row.tax_basis;
+    row.nominal_sample_count = 1;
+  }
+  vi.mocked(getPriceReference).mockResolvedValue(result);
+  render(view(<PriceReference pnId="pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText(/销售均价口径：近 30 天/);
+  expect(screen.getAllByText("采购")).toHaveLength(2);
+  expect(screen.getAllByText("销售")).toHaveLength(2);
+  expect(screen.queryByText(/其中 .* 行按/)).toBeNull();
 }, 60_000);
 
 it("刷新时先清除旧销售均价口径与样本，避免与新响应混淆", async () => {
@@ -416,6 +528,25 @@ it("参考价按需只读加载，不可用时保留说明，退出后丢弃旧�
   unmount(); expect(signal?.aborted).toBe(true);
   await act(async () => pending.resolve({ pn: "PN-1", prices: [{ kind: "purchase", amount: "100.00", currency: "CNY", occurred_at: "2026-10-11T00:00:00Z", source: "历史记录" }], reference_only: true, purchase_restricted: false }));
   expect(screen.queryByText("100.00 CNY")).toBeNull();
+}, 60_000);
+
+it("参考价 409 显示多型号提示及处理方式，隐藏刷新，切换 PN 后恢复查询", async () => {
+  const message = "该 PN 在主数据库中对应多个型号，无法给出参考价";
+  vi.mocked(getPriceReference)
+    .mockRejectedValueOnce(new ApiError(409, message))
+    .mockResolvedValueOnce(purchaseAverageResult());
+  const { rerender } = render(view(<PriceReference pnId="ambiguous-pn" />));
+  fireEvent.click(screen.getByRole("button", { name: "查看参考价" }));
+  await screen.findByText(message);
+  expect(screen.queryByRole("button", { name: /刷\s*新/ })).toBeNull();
+  expect(screen.getByText("请在主数据库处理别名或合并后再查询。")).toBeTruthy();
+  expect(screen.queryByText(/暂无数据/)).toBeNull();
+  rerender(view(<PriceReference pnId="resolved-pn" />));
+  await screen.findByText("采购均价（近 30 天，时间衰减）含税");
+  expect(screen.queryByText(message)).toBeNull();
+  expect(screen.queryByText("请在主数据库处理别名或合并后再查询。")).toBeNull();
+  expect(screen.getByRole("button", { name: /刷\s*新/ })).toBeTruthy();
+  expect(getPriceReference).toHaveBeenLastCalledWith("resolved-pn", expect.any(AbortSignal));
 }, 60_000);
 
 it("采购价受限时明确显示无权查看，并保留历史售价", async () => {
@@ -456,6 +587,9 @@ it.each([
   await screen.findByText(missing);
   expect(screen.getByText("123.00 CNY")).toBeTruthy();
   expect(screen.getByText("历史价格记录")).toBeTruthy();
+  expect(screen.getByText(kind === "purchase" ? "采购" : "销售")).toBeTruthy();
+  expect(screen.queryByText(/均价（/)).toBeNull();
+  expect(screen.queryByText(/样本 .* 行 \/ .* 单/)).toBeNull();
   expect(screen.queryByText(present)).toBeNull();
   expect(screen.queryByText("采购价：无权查看")).toBeNull();
 }, 60_000);

@@ -1,12 +1,17 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { getPn } from "../api";
-import { PnUploadQueue, isUnfinished, type PnUploadItem, type QueueOptions } from "./PnUploadQueue";
+import { PnUploadQueue, isUnfinished, isUploading, type PnUploadItem, type QueueOptions } from "./PnUploadQueue";
 import { IndexedUploadPersistence } from "./uploadPersistence";
 import FloatingUploadPanel from "../components/FloatingUploadPanel";
 import { useCloudService } from "../components/CloudServiceProvider";
 
 interface UploadContextValue { queue: PnUploadQueue | null; items: PnUploadItem[]; storageNotice: string | null; restoring: boolean }
 const UploadContext = createContext<UploadContextValue | null>(null);
+/** 没有队列的独立页面仍可读待办；接收回执由队列继续核对。 */
+export function useUploadInProgress() {
+  const uploads = useContext(UploadContext);
+  return uploads?.items.some((item) => isUploading(item) || item.stage === "receiving") ?? false;
+}
 
 /** 队列回读只取图库元数据；失败由队列自身限次重试，不弹提示。 */
 const defaultFetchPnImages = async (pnId: string, signal: AbortSignal) => (await getPn(pnId, signal)).images || [];

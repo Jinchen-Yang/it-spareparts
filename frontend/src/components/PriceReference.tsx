@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, Table, Typography } from "antd";
 import {
+  ApiError,
   getPriceReference,
   type PriceReference as PriceResult,
   type ReferencePrice,
@@ -18,8 +19,24 @@ function percent(value: string): string {
   return `${(numeric * 100).toFixed(4).replace(/\.?0+$/, "")}%`;
 }
 
+function nominalSampleNote(
+  row: ReferencePrice,
+  calculation?: SalesAverageCalculation | null,
+): string | null {
+  if (!row.tax_basis || row.nominal_sample_count == null || row.nominal_sample_count <= 0) return null;
+  if (row.kind === "sale" && !calculation) return null;
+  const rate = row.kind === "sale" && calculation ? percent(calculation.fallback_tax_rate) : "13%";
+  const basis = row.tax_basis === "inc_tax" ? "含税" : "未税";
+  return `其中 ${row.nominal_sample_count} 行按名义 ${rate} 推算${basis}，不代表实际票面税率`;
+}
+
 function rowType(row: ReferencePrice): string {
-  if (row.kind === "purchase") return "采购";
+  if (row.kind === "purchase") {
+    if (!row.tax_basis || !row.window) return "采购";
+    const days = (Date.parse(row.window.end) - Date.parse(row.window.start)) / 86_400_000 + 1;
+    const basis = row.tax_basis === "inc_tax" ? "含税" : "不含税";
+    return `采购均价（近 ${days} 天，时间衰减）${basis}`;
+  }
   if (row.tax_basis === "inc_tax") return "销售均价（含税）";
   if (row.tax_basis === "ex_tax") return "销售均价（不含税）";
   return "销售";
@@ -62,7 +79,7 @@ function Secondary({ children }: { children: React.ReactNode }) {
 export default function PriceReference({ pnId }: { pnId: string }) {
   const [opened, setOpened] = useState(false);
   const [result, setResult] = useState<PriceResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; ambiguous: boolean } | null>(null);
   const [loading, setLoading] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -77,7 +94,10 @@ export default function PriceReference({ pnId }: { pnId: string }) {
       })
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
-          setError(reason instanceof Error ? reason.message : "参考价暂不可用");
+          setError({
+            message: reason instanceof Error ? reason.message : "参考价暂不可用",
+            ambiguous: reason instanceof ApiError && reason.status === 409,
+          });
         }
       })
       .finally(() => {
@@ -89,7 +109,7 @@ export default function PriceReference({ pnId }: { pnId: string }) {
     <Card
       title="历史参考价"
       className="form-alert"
-      extra={
+      extra={error?.ambiguous ? null : (
         <Button
           loading={loading}
           onClick={() => {
@@ -99,12 +119,19 @@ export default function PriceReference({ pnId }: { pnId: string }) {
         >
           {opened ? "刷新" : "查看参考价"}
         </Button>
-      }
+      )}
     >
       <Typography.Paragraph type="secondary">
         历史采购价和售价仅供参考，不是本商品的定价。
       </Typography.Paragraph>
-      {error && <Alert type="info" showIcon message={error} />}
+      {error && (
+        <Alert
+          type="info"
+          showIcon
+          message={error.message}
+          description={error.ambiguous ? "请在主数据库处理别名或合并后再查询。" : undefined}
+        />
+      )}
       {result?.calculation && (
         <Typography.Paragraph type="secondary">
           {calculationSummary(result.calculation)}
@@ -133,25 +160,22 @@ export default function PriceReference({ pnId }: { pnId: string }) {
             { title: "类型", dataIndex: "kind", render: (_, row) => rowType(row) },
             {
               title: "金额",
-              render: (_, row) => (
-                <div>
+              render: (_, row) => {
+                const nominalNote = nominalSampleNote(row, result.calculation);
+                return (
                   <div>
-                    {row.amount} {row.currency}
-                  </div>
-                  {row.sample_count != null && row.order_count != null && (
-                    <Secondary>
-                      样本 {row.sample_count} 行 / {row.order_count} 单
-                    </Secondary>
-                  )}
-                  {result?.calculation &&
-                    row.nominal_sample_count != null &&
-                    row.nominal_sample_count > 0 && (
+                    <div>
+                      {row.amount} {row.currency}
+                    </div>
+                    {row.sample_count != null && row.order_count != null && (
                       <Secondary>
-                        其中 {row.nominal_sample_count} 行按 {percent(result.calculation.fallback_tax_rate)} 推算未税
+                        样本 {row.sample_count} 行 / {row.order_count} 单
                       </Secondary>
                     )}
-                </div>
-              ),
+                    {nominalNote && <Secondary>{nominalNote}</Secondary>}
+                  </div>
+                );
+              },
             },
             {
               title: "时间（北京时间）",
@@ -160,14 +184,14 @@ export default function PriceReference({ pnId }: { pnId: string }) {
                 <div>
                   <div>
                     {row.tax_basis && row.latest_sale_date
-                      ? `最近销售日 ${row.latest_sale_date}`
+                      ? `最近${row.kind === "purchase" ? "采购" : "销售"}日 ${row.latest_sale_date}`
                       : new Date(value).toLocaleString("zh-CN", {
                           timeZone: "Asia/Shanghai",
                           hour12: false,
                         })}
                   </div>
                   {row.oldest_sale_date && (
-                    <Secondary>最旧销售日 {row.oldest_sale_date}</Secondary>
+                    <Secondary>最旧{row.kind === "purchase" ? "采购" : "销售"}日 {row.oldest_sale_date}</Secondary>
                   )}
                   {row.window && (
                     <Secondary>

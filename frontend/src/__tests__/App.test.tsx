@@ -38,6 +38,22 @@ afterEach(() => {
 });
 
 describe("登录与 PN 商品", () => {
+  it("电脑主导航收起次要入口，更多菜单保留普通员工的原有入口", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (input === "/api/auth/me") return session();
+      if (String(input).startsWith("/api/pn?")) return page();
+      throw new Error(`未登记请求：${input}`);
+    }));
+    renderApp();
+    const navigation = await screen.findByRole("navigation", { name: "主导航" });
+    expect(within(navigation).getAllByRole("link").map((entry) => entry.textContent)).toEqual(["商品", "拍照建档", "共享收件箱"]);
+    fireEvent.click(within(navigation).getByRole("button", { name: "更多" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("link").map((entry) => entry.textContent)).toEqual(["资料待办", "批量上传", "库存", "PN 合并"]);
+    expect(within(menu).queryByRole("link", { name: "账号管理" })).toBeNull();
+    expect(within(menu).queryByRole("link", { name: "Excel 协作表" })).toBeNull();
+  }, 30_000);
+
   it("登录后默认显示有库存视图，并携带 CSRF 新建 PN 后打开详情", async () => {
     const created = { ...product, id: "pn-new", pn_norm: "NEW-PN", pn_display: "new-pn", specs: {} };
     const fetchStub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -79,18 +95,48 @@ describe("登录与 PN 商品", () => {
       throw new Error(`未登记请求：${path}`);
     }));
     renderApp();
+    fireEvent.click(await screen.findByRole("button", { name: "更多" }));
     const entry = await screen.findByRole("link", { name: "Excel 协作表" });
     expect(entry.getAttribute("href")).toBe("/collaboration");
     let intercepted: boolean | undefined;
-    // React 的 click handler 已在 root 冒泡执行；document 仅阻止 jsdom 真跳转。
-    document.addEventListener("click", (event) => {
+    // 下拉菜单阻止事件继续冒泡到 document；在 portal root 的 React handler 后检查。
+    const portalRoot = entry.closest(".ant-dropdown")!.parentElement!;
+    portalRoot.addEventListener("click", (event) => {
       intercepted = event.defaultPrevented;
       event.preventDefault();
     }, { once: true });
     fireEvent.click(entry);
     expect(intercepted).toBe(false);
     expect(window.location.pathname).toBe("/pn");
-  });
+  }, 30_000);
+
+  it("手机底栏保留三个原名入口，管理员从更多抽屉访问次要入口和退出登录", async () => {
+    window.history.replaceState({}, "", "/m/pn?grade=bad");
+    vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query === "(max-width: 700px)", media: query, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (input === "/api/auth/me") return json({ user: { ...user, role: "admin" }, csrf_token: "offline-csrf" });
+      if (input === "/api/auth/logout") return new Response(null, { status: 204 });
+      if (String(input).startsWith("/api/pn?")) return page();
+      throw new Error(`未登记请求：${input}`);
+    }));
+    renderApp();
+    const navigation = await screen.findByRole("navigation", { name: "手机主导航" });
+    expect(within(navigation).getAllByRole("link").map((entry) => entry.textContent)).toEqual(["商品", "拍照建档", "共享收件箱"]);
+    expect(within(navigation).getByRole("link", { name: "商品" }).getAttribute("href")).toBe("/m/pn?grade=bad");
+    const header = screen.getByRole("banner");
+    expect(within(header).queryByRole("navigation")).toBeNull();
+    expect(within(header).queryByRole("button", { name: "退出登录" })).toBeNull();
+    expect(within(header).getByText("商品")).toBeTruthy();
+    fireEvent.click(within(navigation).getByRole("button", { name: "更多" }));
+    // AntD 在 test 环境将两个抽屉的标题 ID 都设为 test-id；按可见对话框核对标题。
+    const drawer = await screen.findByRole("dialog");
+    expect(within(drawer).getByText("更多")).toBeTruthy();
+    expect(within(drawer).getAllByRole("link").map((entry) => entry.textContent)).toEqual(["资料待办", "批量上传", "库存", "PN 合并", "Excel 协作表", "账号管理"]);
+    expect(within(drawer).getByText("员工甲")).toBeTruthy();
+    fireEvent.click(within(drawer).getByRole("button", { name: "退出登录" }));
+    await screen.findByRole("heading", { name: "登录备件图库" });
+    expect(screen.queryByRole("navigation", { name: "手机主导航" })).toBeNull();
+  }, 30_000);
 
   it("编辑简介、参数和好坏件描述，保留已有复杂参数的值与类型", async () => {
     window.history.replaceState({}, "", "/pn/pn-1");

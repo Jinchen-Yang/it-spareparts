@@ -13,6 +13,7 @@ export interface ReferencePrice {
   tax_basis?: "inc_tax" | "ex_tax" | null;
   sample_count?: number | null; order_count?: number | null;
   window?: ReferenceWindow | null;
+  // purchase 均价复用这两个字段表示最近/最旧采购日期。
   latest_sale_date?: string | null; oldest_sale_date?: string | null;
   nominal_sample_count?: number | null;
 }
@@ -69,7 +70,7 @@ export const getStockLedger = endpoint(
   (id: string, page = 1, signal?: AbortSignal) => request<PageResult<StockLedgerItem>>(`/api/sku/${encodeURIComponent(id)}/ledger?page=${page}&page_size=20`, { signal }),
 );
 export const getPriceReference = endpoint(
-  { method: "GET", path: "/api/pn/{id}/price-ref", summary: "只读查询有权查看的历史售价、销售均价与采购价", pages: ["PN 详情"], response: "PriceReference { pn, prices, reference_only, purchase_restricted, calculation? }", notes: "所有登录员工可查售价和销售均价；采购价仅管理员和被管理员授权的员工可查（账号管理里的“查看采购价”授权）。无权时整条过滤 purchase 记录且 purchase_restricted=true，即使上游无采购记录也明确受限；false 时无记录才表示暂无数据。销售均价由 it-spareparts 默认按最近 30 个日历日（含今天）、指数时间衰减半衰期 7 天计算，实际窗口与半衰期以 calculation 为准；同时返回含税/不含税两条及样本行数、订单数、统计窗口、最近/最旧销售日与名义样本数。calculation 回显实际窗口、衰减和筛选口径，旧上游未提供时为空。前端从响应字段展示，不写死 30 天或 7 天。参考价不等于定价；未配置、数据源故障或响应无效返回 503，与合法空样本（200、prices=[]、calculation 计数为 0）区分。不向 it-spareparts 写入数据。" },
+  { method: "GET", path: "/api/pn/{id}/price-ref", summary: "只读查询有权查看的历史售价、采购价及双税基均价", pages: ["PN 详情"], response: "PriceReference { pn, prices, reference_only, purchase_restricted, calculation? }", notes: "所有登录员工可查售价和销售均价；采购价仅管理员和被管理员授权的员工可查（账号管理里的“查看采购价”授权）。无权时按 users.can_view_purchase 整条过滤 purchase 记录且 purchase_restricted=true，管理员恒可见；false 且没有 purchase 条目时只显示“采购价：暂无数据”，不附窗口或天数；“暂无数据”表示本次响应没有采购价条目；在 itsp 已提供采购均价时通常意味着窗口内无合格采购样本，但商城无法区分上游未提供的情况，不表示历史从未采购。it-spareparts 从销售单、采购单分别计算销售均价、采购均价，共用最近 N 个日历日（默认含今天 30 天）、指数时间衰减半衰期（默认 7 天）与加权方法；采购来源为 itsp采购均价。每类均价返回含税/不含税两条及该类样本行数、订单数、窗口、最近/最旧日期、名义样本数；purchase 复用 latest_sale_date/oldest_sale_date 表示采购日期，nominal_sample_count = 该税基上的金额按名义 13% 推算得到的样本行数（含税行即推算含税、未税行即推算未税），不代表实际票面税率。purchase 带口径字段时独立校验两条税基不同且字段完整，不与 calculation 的销售样本校验；旧逐笔 purchase 仍兼容。顶层 calculation 仅描述销售样本，回显实际窗口、衰减和筛选口径，旧上游未提供时为空；前端从采购行 window 计算 N，不借销售样本计数或日期。参考价不等于定价；上游 409 对应商城 409，detail 为“该 PN 在主数据库中对应多个型号，无法给出参考价”，前端提示在主数据库处理别名或合并并隐藏刷新；未配置、其它数据源故障或响应无效仍返回 503，与合法空样本 200 区分。成功、PN 不存在、身份歧义及数据源故障响应继续 no-store, private，不向 it-spareparts 写入数据。需与 itsp 配套 PR 同步部署并由 itsp 先上线，否则授权用户仍会看到采购暂无数据。" },
   (id: string, signal?: AbortSignal) => request<PriceReference>(`/api/pn/${encodeURIComponent(id)}/price-ref`, { signal }),
 );
 export const exportInventory = endpoint(

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Button, Card, Checkbox, Empty, Form, Input, Modal, Pagination, Radio, Select, Space, Spin, Tag, Typography } from "antd";
-import { PlusOutlined, SearchOutlined } from "@ant-design/icons";
+import { Alert, Button, Card, Checkbox, Drawer, Empty, Form, Input, Modal, Pagination, Radio, Select, Space, Spin, Tag, Typography } from "antd";
+import { CloseOutlined, FilterOutlined, PlusOutlined, SearchOutlined } from "@ant-design/icons";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { createPn, getPn, listPn, type FillStatus, type PageResult, type Pn, type PnQuery } from "../api";
 import ProductSearch from "../components/ProductSearch";
@@ -12,8 +12,11 @@ import PnDropUpload, { type UploadActions } from "../components/PnDropUpload";
 import { UploadBoundary, useUploads } from "../uploads/GlobalUploadProvider";
 import { useQuery } from "@tanstack/react-query";
 import { mergeProductSnapshot, prefetchProduct, rememberProduct, usePageCache } from "../cache/PageCache";
+import BackgroundRefreshIndicator from "../components/BackgroundRefreshIndicator";
+import "./ProductListPage.css";
 
 type Filters = { q?: string; category?: string; fill_status?: FillStatus; missing_image?: boolean };
+type DrawerFilters = Filters & { stock: "in_stock" | "all" };
 
 export default function ProductListPage(props: { mobile?: boolean }) { return <UploadBoundary><ProductListContent {...props} /></UploadBoundary>; }
 
@@ -24,6 +27,8 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
   const stock = params.get("stock") === "all" ? "all" as const : "in_stock" as const;
   const productPath = mobile ? "/m/pn" : "/pn";
   const [form] = Form.useForm<Filters>();
+  const [filterForm] = Form.useForm<DrawerFilters>();
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [createForm] = Form.useForm<{ pn_display: string }>();
   const query = useMemo<PnQuery>(() => {
     const status = params.get("fill_status");
@@ -92,14 +97,35 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
   }, [form, query.q, query.category, query.fill_status, query.missing_image]);
 
 
-  function search(values: Filters) {
+  function search(values: Filters, selectedStock = stock) {
     const next = new URLSearchParams();
     if (mobile) next.set("grade", grade);
     if (values.q?.trim()) next.set("q", values.q.trim());
     if (values.category?.trim()) next.set("category", values.category.trim());
     if (values.fill_status) next.set("fill_status", values.fill_status);
     if (values.missing_image) next.set("missing_image", "true");
-    if (stock === "all") next.set("stock", "all");
+    if (selectedStock === "all") next.set("stock", "all");
+    setParams(next);
+  }
+
+  function resetFilters() {
+    form.resetFields();
+    if (mobile) filterForm.resetFields();
+    setParams(mobile ? { grade } : {});
+    setFiltersOpen(false);
+  }
+
+  const activeFilters = [
+    { key: "category", label: `品类：${query.category}`, active: !!query.category },
+    { key: "fill_status", label: `补全状态：${query.fill_status ? fillStatusLabels[query.fill_status] : ""}`, active: !!query.fill_status },
+    { key: "missing_image", label: "仅看缺图", active: !!query.missing_image },
+    { key: "stock", label: "库存：全部", active: stock === "all" },
+  ].filter((filter) => filter.active);
+
+  function removeFilter(key: string) {
+    const next = new URLSearchParams(params);
+    next.delete(key);
+    next.delete("page");
     setParams(next);
   }
 
@@ -120,7 +146,7 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
   }
 
   return (
-    <section aria-labelledby="product-list-heading" className={mobile ? "mobile-catalog" : undefined}>
+    <section aria-labelledby="product-list-heading" className={`product-catalog${mobile ? " mobile-catalog" : ""}`}>
       <div className="page-header">
         <div>
           <h1 id="product-list-heading">商品列表</h1>
@@ -128,26 +154,41 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
         </div>
         <Button type="primary" icon={<PlusOutlined aria-hidden="true" />} onClick={() => { setCreateError(null); setCreating(true); }}>新建 PN</Button>
       </div>
-      {mobile && <Radio.Group size="large" aria-label="商品好坏件视图" value={grade} onChange={(event) => { const next = new URLSearchParams(params); next.set("grade", event.target.value); setParams(next); }}><Radio.Button value="good">好件</Radio.Button><Radio.Button value="bad">坏件</Radio.Button></Radio.Group>}
-      <Card className="filter-card">
+      {mobile ? <div className="mobile-product-search">
+        <Form form={form} onFinish={(values) => search({ ...query, ...values })}>
+          <Form.Item name="q" noStyle><ProductSearch label="搜索商品" onSearch={(q) => search({ ...query, q })} onSelect={(pn) => navigate(`${productPath}/${pn.id}?grade=${grade}`)} /></Form.Item>
+        </Form>
+        <Button icon={<FilterOutlined aria-hidden="true" />} onClick={() => { filterForm.setFieldsValue({ category: query.category || "", fill_status: query.fill_status, missing_image: !!query.missing_image, stock }); setFiltersOpen(true); }} aria-label={`筛选（已选 ${activeFilters.length} 项）`} className="mobile-filter-button">筛选{activeFilters.length > 0 && <span className="mobile-filter-count">{activeFilters.length}</span>}</Button>
+      </div> : <Card className="filter-card">
         <Form form={form} layout="vertical" onFinish={search} className="product-filters">
           <Form.Item name="q" label="搜索商品"><ProductSearch onSearch={(q) => search({ ...form.getFieldsValue(), q })} onSelect={(pn) => navigate(`${productPath}/${pn.id}${mobile ? `?grade=${grade}` : ""}`)} /></Form.Item>
           <Form.Item name="category" label="品类"><Input allowClear placeholder="输入大类名称" /></Form.Item>
           <Form.Item name="fill_status" label="补全状态"><Select allowClear placeholder="全部状态" options={Object.entries(fillStatusLabels).map(([value, label]) => ({ value, label }))} /></Form.Item>
           <Form.Item name="missing_image" valuePropName="checked" className="filter-checkbox"><Checkbox>仅看缺图</Checkbox></Form.Item>
           <Form.Item label="库存范围" className="filter-stock-scope"><Radio.Group value={stock} onChange={(event) => { const next = new URLSearchParams(params); next.delete("page"); if (event.target.value === "all") next.set("stock", "all"); else next.delete("stock"); setParams(next); }}><Radio.Button value="in_stock">有库存</Radio.Button><Radio.Button value="all">全部</Radio.Button></Radio.Group></Form.Item>
-          <Form.Item className="filter-actions"><Space><Button htmlType="submit" type="primary" icon={<SearchOutlined aria-hidden="true" />}>查询</Button><Button onClick={() => { form.resetFields(); setParams(mobile ? { grade } : {}); }}>重置</Button></Space></Form.Item>
+          <Form.Item className="filter-actions"><Space><Button htmlType="submit" type="primary" icon={<SearchOutlined aria-hidden="true" />}>查询</Button><Button onClick={resetFilters}>重置</Button></Space></Form.Item>
         </Form>
-      </Card>
+      </Card>}
+      {mobile && <Drawer title="筛选商品" placement="bottom" height="auto" open={filtersOpen} onClose={() => setFiltersOpen(false)} forceRender rootClassName="mobile-product-filter-drawer" styles={{ body: { maxHeight: "min(65dvh, calc(100dvh - 160px))", overflowY: "auto" } }}
+        footer={<div className="mobile-product-filter-actions"><Button onClick={resetFilters}>重置</Button><Button type="primary" htmlType="submit" form="mobile-product-filters">应用筛选</Button></div>}>
+        <Form form={filterForm} name="mobile-product-filters" layout="vertical" onFinish={(values) => { search({ ...values, q: query.q }, values.stock); setFiltersOpen(false); }}>
+          <Form.Item name="category" label="品类"><Input allowClear placeholder="输入大类名称" /></Form.Item>
+          <Form.Item name="fill_status" label="补全状态"><Select allowClear placeholder="全部状态" options={Object.entries(fillStatusLabels).map(([value, label]) => ({ value, label }))} /></Form.Item>
+          <Form.Item name="missing_image" valuePropName="checked"><Checkbox>仅看缺图</Checkbox></Form.Item>
+          <Form.Item name="stock" label="库存范围"><Radio.Group><Radio.Button value="in_stock">有库存</Radio.Button><Radio.Button value="all">全部</Radio.Button></Radio.Group></Form.Item>
+        </Form>
+      </Drawer>}
+      {mobile && activeFilters.length > 0 && <div className="mobile-active-filters" role="group" aria-label="已选筛选条件">
+        {activeFilters.map(({ key, label }) => <Tag key={key} closable closeIcon={<button type="button" aria-label={`移除${label}`}><CloseOutlined aria-hidden="true" /></button>} onClose={(event) => { event.preventDefault(); removeFilter(key); }}><span>{label}</span></Tag>)}
+      </div>}
       <div className="pn-upload-guidance"><span>JPEG、PNG、WebP · 单张不超过 20 MB · 每次最多 10 张，可分次追加</span>{!mobile && <Link to="/upload">混合文件按名称归类</Link>}</div>
       {thumbnailWaiting && <Alert className="form-alert" type="info" showIcon message="图片已经归档，部分缩略图仍在处理中。" action={<Button size="small" onClick={() => setThumbnailAttempt((value) => value + 1)}>刷新缩略图状态</Button>} />}
-      {error && <RequestError message={error} retry={() => void listing.refetch()} />}
-      {!!data && listing.isFetching && <Typography.Text type="secondary" role="status">正在更新库存与商品资料…</Typography.Text>}
+      {error && <RequestError message={error} onRetry={() => void listing.refetch()} />}
       <div aria-busy={loading} className="product-results">
+        {(mobile || (!loading && data)) && <div className="list-summary"><Typography.Text type="secondary" className="list-summary-count">{!loading && data ? stock === "all" ? <>共 {data.total} 个 PN · 含零库存</> : <>共 {data.total} 个有库存 PN</> : null}</Typography.Text>{!loading && data && <BackgroundRefreshIndicator active={listing.isFetching} />}{mobile && <Radio.Group size="small" aria-label="商品好坏件视图" value={grade} onChange={(event) => { const next = new URLSearchParams(params); next.set("grade", event.target.value); setParams(next); }}><Radio.Button value="good">好件</Radio.Button><Radio.Button value="bad">坏件</Radio.Button></Radio.Group>}</div>}
         {loading && <div className="loading-panel" role="status"><Spin /><span>正在加载商品…</span></div>}
         {!loading && data && (
           <>
-            <div className="list-summary"><Typography.Text type="secondary">{stock === "all" ? <>共 {data.total} 个 PN · 含零库存</> : <>共 {data.total} 个有库存 PN</>}</Typography.Text></div>
             {data.items.length === 0 ? (
               <Card><Empty description={query.q || query.category || query.fill_status || query.missing_image
                 ? (stock === "in_stock" ? "没有符合筛选条件的商品；当前仅看有库存，可切换「全部」查找零库存商品" : "没有符合筛选条件的商品")
