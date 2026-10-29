@@ -38,13 +38,14 @@ def test_all_migrations_render_postgresql_sql_without_a_database():
         "integration_request_log",
         "pn_master_sync_state",
         "pn_master_merge_conflict",
+        "catalog_delivery_receipt",
     ):
         assert f"CREATE TABLE {table}" in sql
 
 
 def test_migration_chain_has_a_single_head():
     heads = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_heads()
-    assert heads == ["0026_pn_master_follow_merges"]
+    assert heads == ["0027_catalog_delivery_receipt"]
 
 
 @pytest.mark.postgres

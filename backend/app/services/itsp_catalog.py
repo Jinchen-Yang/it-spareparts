@@ -1,6 +1,8 @@
 """it-spareparts 的两个专用只读 POST 查询；无数据库连接、无任何上游写接口。"""
 
 import argparse
+import asyncio
+import json
 import re
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -9,16 +11,25 @@ import httpx
 from pydantic import AnyHttpUrl
 from sqlalchemy import ColumnElement, case, func, literal, or_, select
 
+from app.catalog_import_models import CatalogPartLink
 from app.config import Settings, get_settings, validate_price_reference_endpoint
 from app.db import Database
 from app.models import PN, now_utc
 from app.services.catalog import refresh_catalog
+from app.services.catalog_mirror import (
+    NAMESPACE,
+    lock_mirror,
+    older_than_mirror,
+    parse_source_version,
+    source_baseline,
+)
 from app.services.description_parser import parse_description
 from app.services.pn import normalize_pn
 
 _LIMIT = 4 * 1024 * 1024
 # 契约 §4：500 条全中文 4000 字描述约 6 MB，消费者响应上限不低于 8 MiB。
 _LIST_LIMIT = 8 * 1024 * 1024
+_BY_IDS_DEADLINE_SECONDS = 8.0
 
 
 class CatalogUnavailable(Exception):
@@ -71,6 +82,66 @@ class ItspCatalog:
             return data["items"]
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
             raise CatalogUnavailable("上游商品只读查询暂不可用") from None
+
+    async def _current_parts(self, part_ids: list[int]) -> list[dict]:
+        # httpx 的 read timeout 按单次读重置；外层总预算保证持续慢流也会取消。
+        # 独立于旧 resolve/snapshots，给投递方 15s 总预算留出本地事务时间。
+        async with asyncio.timeout(_BY_IDS_DEADLINE_SECONDS):
+            async with httpx.AsyncClient(
+                transport=self.transport, timeout=_BY_IDS_DEADLINE_SECONDS, follow_redirects=False
+            ) as client:
+                async with client.stream(
+                    "POST",
+                    f"{self.url}/by-ids",
+                    json={"partIds": part_ids},
+                    headers={
+                        "Authorization": f"Bearer {self.token}",
+                        "Accept-Encoding": "identity",
+                    },
+                ) as response:
+                    if (
+                        response.status_code != 200
+                        or response.headers.get("content-encoding", "identity") != "identity"
+                    ):
+                        raise ValueError
+                    chunks = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        chunks.extend(chunk)
+                        if len(chunks) > _LIMIT:
+                            raise ValueError
+            data = json.loads(chunks)
+            if (
+                type(data.get("schemaVersion")) is not int
+                or data.get("schemaVersion") != 1
+                or not isinstance(data.get("items"), list)
+                or len(data["items"]) > len(part_ids)
+                or not all(isinstance(item, dict) for item in data["items"])
+            ):
+                raise ValueError
+            return data["items"]
+
+    def parts_by_ids(self, part_ids: list[int]) -> list[dict]:
+        """按原身份读取当前 /list 同形快照；墓碑不得重定向为目标 part。"""
+        if (
+            not 1 <= len(part_ids) <= 100
+            or any(type(part) is not int or not 1 <= part <= 2**63 - 1 for part in part_ids)
+            or len(set(part_ids)) != len(part_ids)
+        ):
+            raise ValueError("每批需 1 至 100 个不同的正整数身份")
+        try:
+            # 调用点均为同步 worker/服务线程；总预算覆盖建连、等待与整段响应读取。
+            items = asyncio.run(self._current_parts(part_ids))
+        except (TimeoutError, httpx.HTTPError, ValueError, TypeError, AttributeError):
+            raise CatalogUnavailable("上游目录当前快照暂不可用") from None
+        identities = [item.get("partId") for item in items]
+        if (
+            any(type(part) is not int for part in identities)
+            or len(identities) != len(part_ids)
+            or set(identities) != set(part_ids)
+        ):
+            # 缺失身份不能视作成功，也不创建带猜测内容的空壳。
+            raise CatalogUnavailable("上游目录身份缺失或不匹配")
+        return items
 
     def list_parts(self, cursor: str | None, limit: int) -> dict:
         """POST /list 整目录列举（resale v1 契约）；只读，返回完整分页信封。"""
@@ -389,9 +460,7 @@ def _due_condition(hours: int, now) -> ColumnElement:
     逐行 _due 的语义一致。
     """
     snapshot = PN.itsp_snapshot
-    attempted = func.coalesce(
-        snapshot.op("->>")("attempted_at"), snapshot.op("->>")("checked_at")
-    )
+    attempted = func.coalesce(snapshot.op("->>")("attempted_at"), snapshot.op("->>")("checked_at"))
     parseable = attempted.op("~")(literal(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"))
     # 上轮失败的按 1 小时退避重试，其余按刷新周期到期。
     failed = func.coalesce(snapshot.op("->>")("error"), "") != ""
@@ -417,9 +486,23 @@ def sync_catalog(
         return {"status": "unconfigured", "checked": 0, "exact": 0}
     now = now_utc()
     with sessions() as session:
-        # 只取到期行的 (id, pn_display)，不再把全量快照载入 Python 过滤。
+        # 到期筛选仍在 SQL；最多 100 行额外记录源身份/版本，供锁后复核。
         query = (
-            select(PN.id, PN.pn_display)
+            select(
+                PN.id,
+                PN.pn_display,
+                PN.itsp_snapshot["status"].label("source_status"),
+                PN.itsp_snapshot["part_id"].label("source_part_id"),
+                PN.itsp_snapshot["upstream_updated_at"].label("source_version"),
+                PN.itsp_snapshot["pn_master_version"].label("master_version"),
+                CatalogPartLink.part_id.label("linked_part_id"),
+                CatalogPartLink.status.label("linked_status"),
+                CatalogPartLink.upstream_updated_at.label("linked_version"),
+            )
+            .outerjoin(
+                CatalogPartLink,
+                (CatalogPartLink.source_namespace == NAMESPACE) & (CatalogPartLink.pn_id == PN.id),
+            )
             .where(PN.catalog_active.is_(True), PN.merged_into_id.is_(None))
             .order_by(PN.created_at, PN.id)
         )
@@ -441,6 +524,7 @@ def sync_catalog(
     exact = 0
     for row in candidates:
         with sessions.begin() as session:
+            lock_mirror(session)
             pn = session.scalar(select(PN).where(PN.id == row.id).with_for_update())
             if (
                 pn is None
@@ -448,6 +532,52 @@ def sync_catalog(
                 or pn.merged_into_id is not None
                 or pn.pn_display != row.pn_display
             ):
+                continue
+            old = pn.itsp_snapshot or {}
+            incoming = snapshots.get(str(row.id), {})
+            link = session.scalar(
+                select(CatalogPartLink)
+                .where(
+                    CatalogPartLink.source_namespace == NAMESPACE,
+                    CatalogPartLink.pn_id == pn.id,
+                )
+                .with_for_update()
+            )
+            if not error and incoming.get("status") == "exact":
+                part_id = incoming.get("part_id")
+                if link is not None and (link.part_id != part_id or link.status != "active"):
+                    continue
+                if older_than_mirror(
+                    part_id,
+                    parse_source_version(incoming.get("upstream_updated_at")),
+                    link=link,
+                    snapshots=(old,),
+                ):
+                    continue
+            # 未找到/失败没有源版本；身份切换也不能比较两个不同 part 的时间。
+            # 必须先证明取数期间当前镜像未变，不能借本机时间覆盖新通知。
+            unversioned_or_changed_identity = (
+                error
+                or incoming.get("status") != "exact"
+                or incoming.get("part_id") != old.get("part_id")
+            )
+            snapshot_changed = source_baseline(old) != (
+                row.source_status,
+                row.source_part_id,
+                row.source_version,
+                row.master_version,
+            )
+            current_link = (
+                (link.part_id, link.status, link.upstream_updated_at)
+                if link
+                else (None, None, None)
+            )
+            link_changed = current_link != (
+                row.linked_part_id,
+                row.linked_status,
+                row.linked_version,
+            )
+            if unversioned_or_changed_identity and (snapshot_changed or link_changed):
                 continue
             # 较早发起的慢请求不能覆盖更新一轮同步已经提交的快照。
             previous_start = (pn.itsp_snapshot or {}).get("fetch_started_at")
@@ -477,8 +607,10 @@ def sync_catalog(
                         if settings.pn_master_write_through
                         else None
                     )
-                    if not isinstance(version, str) or not version:
-                        version = (pn.itsp_snapshot or {}).get("pn_master_version")
+                    if (not isinstance(version, str) or not version) and old.get(
+                        "part_id"
+                    ) == snapshot.get("part_id"):
+                        version = old.get("pn_master_version")
                     if isinstance(version, str) and version:
                         snapshot["pn_master_version"] = version
                 pn.itsp_snapshot = snapshot

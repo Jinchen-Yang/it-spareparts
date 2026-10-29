@@ -30,7 +30,7 @@ def create_product(
     users,
     *,
     part_id,
-    version="v1",
+    version="2026-10-23T00:00:00+00:00",
     link_status="active",
     brand="旧品牌",
     summary="",
@@ -64,7 +64,9 @@ def create_product(
                     pn_id=pn.id,
                     pn_std=pn_norm,
                     status=link_status,
-                    upstream_updated_at=now_utc(),
+                    upstream_updated_at=datetime.fromisoformat(version)
+                    if version
+                    else datetime(2026, 10, 23, tzinfo=UTC),
                     last_seen_at=now_utc(),
                 )
             )
@@ -152,9 +154,7 @@ def test_first_run_full_pagination_updates_only_linked_active_parts(
     postgres_settings, postgres_database, users
 ):
     pn1, _, revision1 = create_product(postgres_database, users, part_id=101)
-    pn2, _, _ = create_product(
-        postgres_database, users, part_id=102, link_status="merged"
-    )
+    pn2, _, _ = create_product(postgres_database, users, part_id=102, link_status="merged")
     provider = FakeProvider(
         [
             page(
@@ -192,7 +192,7 @@ def test_first_run_full_pagination_updates_only_linked_active_parts(
         assert pn.itsp_snapshot["sales_record_count"] == 7
         assert pn.catalog_revision > revision1
         merged_pn = session.get(PN, pn2)
-        assert merged_pn.itsp_snapshot["pn_master_version"] == "v1"
+        assert merged_pn.itsp_snapshot["pn_master_version"] == "2026-10-23T00:00:00+00:00"
     saved = state(postgres_database)
     assert saved.cursor == "cursor-2"
     assert saved.cursor_updated_at == datetime(2026, 10, 24, 8, 0, tzinfo=UTC)
@@ -203,24 +203,14 @@ def test_overlap_window_rereads_but_version_dedup_skips(
     postgres_settings, postgres_database, users
 ):
     pn_id, pn_std, revision = create_product(postgres_database, users, part_id=201)
-    page_data = page(
-        [change(201, "2026-10-24T08:00:00+00:00")], cursor="cursor-overlap"
-    )
-    first = FakeProvider(
-        [page_data], details={201: detail(201, "2026-10-24T08:00:00+00:00")}
-    )
-    result = run_sync(
-        postgres_database.sessions, settings_for(postgres_settings), provider=first
-    )
+    page_data = page([change(201, "2026-10-24T08:00:00+00:00")], cursor="cursor-overlap")
+    first = FakeProvider([page_data], details={201: detail(201, "2026-10-24T08:00:00+00:00")})
+    result = run_sync(postgres_database.sessions, settings_for(postgres_settings), provider=first)
     assert result["updated"] == 1
     assert first.change_calls == [(None, None)]
 
-    second = FakeProvider(
-        [page_data], details={201: detail(201, "2026-10-24T08:00:00+00:00")}
-    )
-    result = run_sync(
-        postgres_database.sessions, settings_for(postgres_settings), provider=second
-    )
+    second = FakeProvider([page_data], details={201: detail(201, "2026-10-24T08:00:00+00:00")})
+    result = run_sync(postgres_database.sessions, settings_for(postgres_settings), provider=second)
     assert result["status"] == "completed"
     assert result["updated"] == 0
     assert result["unchanged"] == 1
@@ -232,13 +222,13 @@ def test_overlap_window_rereads_but_version_dedup_skips(
         assert pn.itsp_snapshot["pn_master_version"] == "2026-10-24T08:00:00+00:00"
 
 
-def test_version_unchanged_is_skipped_before_batch_get(
-    postgres_settings, postgres_database, users
-):
-    pn_id, _, revision = create_product(postgres_database, users, part_id=301, version="v1")
+def test_version_unchanged_is_skipped_before_batch_get(postgres_settings, postgres_database, users):
+    pn_id, _, revision = create_product(
+        postgres_database, users, part_id=301, version="2026-10-23T00:00:00+00:00"
+    )
     provider = FakeProvider(
-        [page([change(301, "v1")])],
-        details={301: detail(301, "v1")},
+        [page([change(301, "2026-10-23T00:00:00+00:00")])],
+        details={301: detail(301, "2026-10-23T00:00:00+00:00")},
     )
     result = run_sync(
         postgres_database.sessions, settings_for(postgres_settings), provider=provider
@@ -248,7 +238,7 @@ def test_version_unchanged_is_skipped_before_batch_get(
     assert provider.batch_calls == []
     with postgres_database.sessions() as session:
         pn = session.get(PN, pn_id)
-        assert pn.itsp_snapshot["pn_master_version"] == "v1"
+        assert pn.itsp_snapshot["pn_master_version"] == "2026-10-23T00:00:00+00:00"
         assert pn.brand == "旧品牌"
         assert pn.catalog_revision == revision
 
@@ -256,7 +246,14 @@ def test_version_unchanged_is_skipped_before_batch_get(
 def test_missing_detail_and_merged_only_page(postgres_settings, postgres_database, users):
     create_product(postgres_database, users, part_id=401)
     provider = FakeProvider(
-        [page([change(401, "v2"), change(402, "v3", status="merged")])],
+        [
+            page(
+                [
+                    change(401, "2026-10-24T08:00:00+00:00"),
+                    change(402, "2026-10-24T09:00:00+00:00", status="merged"),
+                ]
+            )
+        ],
         details={},
     )
     result = run_sync(
@@ -268,9 +265,7 @@ def test_missing_detail_and_merged_only_page(postgres_settings, postgres_databas
     assert provider.batch_calls == [[401]]
 
 
-def test_failure_keeps_cursor_and_records_safe_error(
-    postgres_settings, postgres_database, users
-):
+def test_failure_keeps_cursor_and_records_safe_error(postgres_settings, postgres_database, users):
     provider = FakeProvider(
         [page([])],
         error=PnMasterUnavailable("主数据服务暂不可用"),
@@ -286,14 +281,10 @@ def test_failure_keeps_cursor_and_records_safe_error(
     assert saved.last_run_at is not None
 
 
-def test_advisory_lock_prevents_concurrent_run(
-    postgres_settings, postgres_database, users
-):
+def test_advisory_lock_prevents_concurrent_run(postgres_settings, postgres_database, users):
     provider = FakeProvider([page([])])
     with postgres_database.engine.connect() as connection:
-        connection.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"), {"key": SYNC_LOCK_KEY}
-        )
+        connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SYNC_LOCK_KEY})
         result = run_sync(
             postgres_database.sessions, settings_for(postgres_settings), provider=provider
         )
@@ -324,7 +315,7 @@ class SinceErrorProvider(FakeProvider):
 def test_since_failure_fails_run_and_does_not_advance_state(
     postgres_settings, postgres_database, users
 ):
-    create_product(postgres_database, users, part_id=501, version="v2")
+    create_product(postgres_database, users, part_id=501, version="2026-10-24T08:00:00+00:00")
     first = FakeProvider(
         [page([change(501, "2026-10-24T08:00:00+00:00")])],
         details={501: detail(501, "2026-10-24T08:00:00+00:00")},
@@ -346,14 +337,17 @@ def test_since_failure_fails_run_and_does_not_advance_state(
 
 
 class DailySnapshotProvider:
+    def __init__(self, part_id=601):
+        self.part_id = part_id
+
     def fetch(self, items):
         key, _ = next(iter(items.items()))
         return {
             key: {
                 "status": "exact",
-                "part_id": 601,
+                "part_id": self.part_id,
                 "pn": "SYNC",
-                "upstream_updated_at": "v-daily",
+                "upstream_updated_at": "2026-10-25T00:00:00+00:00",
                 "fields": {"brand": "每日品牌"},
             }
         }
@@ -376,7 +370,7 @@ def test_daily_snapshot_refresh_preserves_write_through_baseline(
     with postgres_database.sessions() as session:
         pn = session.get(PN, pn_id)
         assert pn.brand == "每日品牌"
-        assert pn.itsp_snapshot["pn_master_version"] == "v-daily"
+        assert pn.itsp_snapshot["pn_master_version"] == "2026-10-25T00:00:00+00:00"
 
 
 def test_daily_snapshot_switch_off_does_not_add_master_version(
@@ -390,21 +384,19 @@ def test_daily_snapshot_switch_off_does_not_add_master_version(
     sync_catalog(
         postgres_database.sessions,
         settings_for(postgres_settings),
-        provider=DailySnapshotProvider(),
+        provider=DailySnapshotProvider(part_id=602),
     )
     with postgres_database.sessions() as session:
         pn = session.get(PN, pn_id)
         assert "pn_master_version" not in pn.itsp_snapshot
 
 
-def test_sync_summary_prefers_nonempty_itsp_summary(
-    postgres_settings, postgres_database, users
-):
+def test_sync_summary_prefers_nonempty_itsp_summary(postgres_settings, postgres_database, users):
     pn_id, _, _ = create_product(postgres_database, users, part_id=701)
     provider = FakeProvider(
-        [page([change(701, "v2")])],
+        [page([change(701, "2026-10-24T08:00:00+00:00")])],
         details={
-            701: detail(701, "v2", summary="itsp 简介", description="旧描述")
+            701: detail(701, "2026-10-24T08:00:00+00:00", summary="itsp 简介", description="旧描述")
         },
     )
     run_sync(postgres_database.sessions, settings_for(postgres_settings), provider=provider)
@@ -417,14 +409,14 @@ def test_sync_summary_prefers_nonempty_itsp_summary(
         }
 
 
-def test_sync_summary_null_falls_back_to_description(
-    postgres_settings, postgres_database, users
-):
+def test_sync_summary_null_falls_back_to_description(postgres_settings, postgres_database, users):
     pn_id, _, _ = create_product(postgres_database, users, part_id=702)
     provider = FakeProvider(
-        [page([change(702, "v2")])],
+        [page([change(702, "2026-10-24T08:00:00+00:00")])],
         details={
-            702: detail(702, "v2", summary=None, description="来自 description")
+            702: detail(
+                702, "2026-10-24T08:00:00+00:00", summary=None, description="来自 description"
+            )
         },
     )
     run_sync(postgres_database.sessions, settings_for(postgres_settings), provider=provider)
@@ -436,12 +428,10 @@ def test_sync_summary_null_falls_back_to_description(
 def test_sync_summary_empty_does_not_clear_existing_display(
     postgres_settings, postgres_database, users
 ):
-    pn_id, _, _ = create_product(
-        postgres_database, users, part_id=703, summary="shop 已有简介"
-    )
+    pn_id, _, _ = create_product(postgres_database, users, part_id=703, summary="shop 已有简介")
     provider = FakeProvider(
-        [page([change(703, "v2")])],
-        details={703: detail(703, "v2", summary=None, description=None)},
+        [page([change(703, "2026-10-24T08:00:00+00:00")])],
+        details={703: detail(703, "2026-10-24T08:00:00+00:00", summary=None, description=None)},
     )
     run_sync(postgres_database.sessions, settings_for(postgres_settings), provider=provider)
     with postgres_database.sessions() as session:

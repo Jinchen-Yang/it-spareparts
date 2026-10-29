@@ -105,3 +105,19 @@ class CatalogImportRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CatalogDeliveryReceipt(Base):
+    """单身份通知回执；与目录应用同事务提交，UUID 重放不能改变目标身份。"""
+
+    __tablename__ = "catalog_delivery_receipt"
+    __table_args__ = (
+        CheckConstraint("part_id > 0", name="positive_part_id"),
+        CheckConstraint("status IN ('applied','unchanged','conflict')", name="status"),
+    )
+
+    delivery_id: Mapped[UUID] = mapped_column(primary_key=True)
+    part_id: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(16))
+    upstream_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
