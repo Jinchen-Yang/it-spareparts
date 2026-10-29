@@ -15,9 +15,9 @@ concurrency:
 jobs:
   backend-shard:
     name: 后端测试分片 ${{ matrix.shard }}/3
-    # 2026-10-29 自托管 runner 失联恢复：改用 GitHub 托管 runner，保留全部检查。
+    # 私有仓库托管执行受账单门禁限制；已修复 jinchen-dev 运行器的 Actions 直连路由。
     # 单进程跑全量约 70 分钟，按文件大小轮转分 3 片并行，每片独立测试库。
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, jinchen-dev]
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -70,7 +70,7 @@ jobs:
     name: 后端离线测试与数据库迁移
     needs: backend-shard
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, jinchen-dev]
     timeout-minutes: 5
     steps:
       - name: 汇总分片结果
@@ -78,7 +78,7 @@ jobs:
 
   frontend:
     name: 前端类型、构建与接口契约
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, jinchen-dev]
     timeout-minutes: 30
     defaults:
       run:
