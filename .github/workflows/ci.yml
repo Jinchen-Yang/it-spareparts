@@ -13,6 +13,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  ci-postgres-contract:
+    name: CI PostgreSQL 生命周期契约
+    runs-on: [self-hosted, linux, jinchen-dev]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: 验证持久回执、精确清理与数据库门禁
+        # 标准库隔离行为测试；不占用应用分片的 45 分钟预算，不操作 Docker。
+        env:
+          SHOP_CI_PG_DRILL: '0'
+        run: python3 .github/scripts/test_ci_postgres.py
+
   backend-shard:
     name: 后端测试分片 ${{ matrix.shard }}/3
     # 私有仓库托管执行受账单门禁限制；已修复 jinchen-dev 运行器的 Actions 直连路由。
@@ -50,6 +62,7 @@ jobs:
           DATABASE_URL: postgresql+psycopg://shop:shop@127.0.0.1:${{ steps.postgres.outputs.port }}/shop_test
           TEST_DATABASE_URL: postgresql+psycopg://shop:shop@127.0.0.1:${{ steps.postgres.outputs.port }}/shop_test
         run: |
+          python3 ../.github/scripts/ci_postgres.py verify-env
           files=$(find tests -name 'test_*.py' -printf '%s %p\n' | sort -k1,1nr -k2,2 \
             | awk -v n=3 -v k=${{ matrix.shard }} '(NR-1)%n==k {print $2}')
           uv run --offline pytest $files
@@ -61,13 +74,15 @@ jobs:
   # 分支保护要求的检查名保持不变：汇总三个分片的结果。
   backend:
     name: 后端离线测试与数据库迁移
-    needs: backend-shard
+    needs: [backend-shard, ci-postgres-contract]
     if: always()
     runs-on: [self-hosted, linux, jinchen-dev]
     timeout-minutes: 5
     steps:
       - name: 汇总分片结果
-        run: test "${{ needs.backend-shard.result }}" = success
+        run: |
+          test "${{ needs.backend-shard.result }}" = success
+          test "${{ needs.ci-postgres-contract.result }}" = success
 
   frontend:
     name: 前端类型、构建与接口契约

@@ -5,13 +5,15 @@
 """
 
 import time
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from test_nocodb_bridge import setup as projection_setup
 
-from app.catalog_import_models import CatalogPartLink
+from app.catalog_import_models import CatalogImportState, CatalogPartLink
 from app.catalog_task_models import CatalogTask
 from app.config import Settings
 from app.models import PN, SKU, AgentJob, StockTxn, now_utc
@@ -118,6 +120,7 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
     result = run_import(postgres_database.sessions, settings, provider=BigProvider(items))
     full_seconds = time.monotonic() - started
     assert result["status"] == "completed", result
+    assert result["pages"] == 151, result
     assert result["created_count"] == ACTIVE, result
     assert result["tombstone_count"] == TOMBSTONES, result
     assert result["deactivated_count"] == 0  # 无商城 PN 的墓碑只记映射
@@ -230,26 +233,79 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
     assert worked <= 1000
     assert stock_rows() == baseline["stock_rows"]  # 3 万壳没有挤进投影表
 
-    # 全量对账幂等：重置游标重跑前两页，不再新建；无变化行只推进 last_seen_at。
+    # 旧页重放拒绝回退：重置游标重跑前两页，不再新建；只推进 last_seen_at。
     # 此处刻意重送读取于增量前的旧页：parts 1/201 的 00:00 版本不能覆盖
     # 已应用的 01:00 资料；它们与其余 398 行都记 unchanged，不能倒写旧描述。
-    from datetime import timedelta
+    # 每日同步已保留目标资料；仍紧邻重扫捕获实际状态，逐项验证快照与展示不变。
+    watched_parts = (1, 201)
 
-    from sqlalchemy import text
-
-    from app.catalog_import_models import CatalogImportState
+    def mirror_state():
+        mirrors = {}
+        with postgres_database.sessions() as session:
+            for part_id in watched_parts:
+                link = session.get(CatalogPartLink, ("itsp", part_id))
+                assert link is not None
+                pn = session.get(PN, link.pn_id)
+                assert pn is not None
+                mirrors[part_id] = {
+                    "link": {
+                        "pn_id": link.pn_id,
+                        "pn_std": link.pn_std,
+                        "status": link.status,
+                        "merged_into_part_id": link.merged_into_part_id,
+                        "upstream_updated_at": link.upstream_updated_at,
+                    },
+                    "pn": deepcopy(
+                        {
+                            key: getattr(pn, key)
+                            for key in (
+                                "id",
+                                "pn_norm",
+                                "pn_display",
+                                "merged_into_id",
+                                "catalog_active",
+                                "source",
+                                "summary",
+                                "brand",
+                                "manufacturer",
+                                "category_major",
+                                "category_minor",
+                                "specs",
+                                "field_sources",
+                                "source_conflicts",
+                                "itsp_snapshot",
+                                "search_text",
+                                "catalog_revision",
+                                "updated_at",
+                            )
+                        }
+                    ),
+                    "last_seen_at": link.last_seen_at,
+                }
+        return mirrors
 
     with postgres_database.sessions.begin() as session:
         row = session.get(CatalogImportState, "itsp")
         row.full_pass_started_at = now_utc() - timedelta(hours=26)
         row.last_full_pass_completed_at = now_utc() - timedelta(hours=25)
+    before_rescan = mirror_state()
+    for mirror in before_rescan.values():
+        assert mirror["link"]["upstream_updated_at"] == datetime(2026, 10, 16, 1, tzinfo=UTC)
     started = time.monotonic()
     rescan = run_import(
         postgres_database.sessions, settings, provider=BigProvider(items), max_pages=2
     )
     rescan_seconds = time.monotonic() - started
+    assert rescan["status"] == "completed", rescan
     assert rescan["mode"] == "full" and rescan["created_count"] == 0
     assert rescan["updated_count"] == 0 and rescan["unchanged_count"] == 400, rescan
+    after_rescan = mirror_state()
+    for part_id in watched_parts:
+        before, after = before_rescan[part_id], after_rescan[part_id]
+        assert after["link"] == before["link"], part_id
+        assert after["link"]["upstream_updated_at"] == datetime(2026, 10, 16, 1, tzinfo=UTC)
+        assert after["pn"] == before["pn"], part_id
+        assert after["last_seen_at"] >= before["last_seen_at"], part_id
     assert counted(PN) == baseline["pn"] + ACTIVE
     assert counted(SKU) == baseline["sku"] + ACTIVE * 2
     assert counted(StockTxn) == baseline["txn"]
@@ -264,9 +320,48 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
             assert pn.itsp_snapshot["fields"]["summary"] == "改后的描述"
             assert pn.summary == "改后的描述"
     print(
-        f"[ scale ] 全量重扫前两页未新建，unchanged={rescan['unchanged_count']} "
+        f"[ scale ] 旧页重放前两页拒绝回退，unchanged={rescan['unchanged_count']} "
         f"{rescan_seconds:.2f}s（{400 / rescan_seconds:.0f} 行/秒）"
     )
+
+    # 合法新版本仍能更新：两页仅将 parts 1/201 推到固定 02:00，其余 398 行不变。
+    # 精确计数与实际内容/版本一起验证，防止把所有旧、新输入一律拒写也能通过。
+    newer_items = items.copy()
+    for part_id in watched_parts:
+        newer_items[part_id - 1] = {
+            **items[part_id - 1],
+            "description": f"02:00 新描述 {part_id}",
+            "updatedAt": "2026-10-16T02:00:00Z",
+        }
+    with postgres_database.sessions.begin() as session:
+        row = session.get(CatalogImportState, "itsp")
+        row.full_pass_started_at = now_utc() - timedelta(hours=26)
+        row.last_full_pass_completed_at = now_utc() - timedelta(hours=25)
+    newer = run_import(
+        postgres_database.sessions, settings, provider=BigProvider(newer_items), max_pages=2
+    )
+    assert newer["status"] == "completed" and newer["mode"] == "full", newer
+    assert newer["created_count"] == 0, newer
+    assert newer["updated_count"] == 2 and newer["unchanged_count"] == 398, newer
+    after_newer = mirror_state()
+    for part_id in watched_parts:
+        before, after = after_rescan[part_id], after_newer[part_id]
+        assert after["link"] == {
+            **before["link"],
+            "upstream_updated_at": datetime(2026, 10, 16, 2, tzinfo=UTC),
+        }, part_id
+        for key in ("id", "pn_norm", "pn_display", "merged_into_id", "catalog_active"):
+            assert after["pn"][key] == before["pn"][key], (part_id, key)
+        snapshot = after["pn"]["itsp_snapshot"]
+        description = newer_items[part_id - 1]["description"]
+        assert snapshot["status"] == "exact" and snapshot["part_id"] == part_id
+        assert snapshot["upstream_updated_at"] == "2026-10-16T02:00:00Z"
+        assert snapshot["fields"]["summary"] == description
+        assert after["pn"]["summary"] == description
+        assert after["pn"]["field_sources"]["summary"]["source"] == "itsp"
+        assert description in after["pn"]["search_text"]
+        assert after["pn"]["catalog_revision"] == before["pn"]["catalog_revision"] + 1
+    assert counted(PN) == baseline["pn"] + ACTIVE
 
     with postgres_database.engine.begin() as connection:
         connection.execute(text(f'DROP SCHEMA IF EXISTS "{projection_schema}" CASCADE'))
