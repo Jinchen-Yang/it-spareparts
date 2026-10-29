@@ -15,9 +15,9 @@ concurrency:
 jobs:
   backend-shard:
     name: 后端测试分片 ${{ matrix.shard }}/3
-    # 私有仓库：在 jinchen-dev 开发虚拟机的自托管 runner 上跑（GitHub 托管 runner 受账单限制）。
+    # 2026-10-29 自托管 runner 失联恢复：改用 GitHub 托管 runner，保留全部检查。
     # 单进程跑全量约 70 分钟，按文件大小轮转分 3 片并行，每片独立测试库。
-    runs-on: [self-hosted, linux, jinchen-dev]
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -51,8 +51,8 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.12.23'
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
+          # 避开本次故障中挂起的远端缓存恢复/保存；锁定依赖安装与离线测试保持不变。
+          enable-cache: false
       - name: 安装锁定依赖
         run: uv sync --locked --extra dev
       - name: 离线运行测试（仅允许访问本地测试数据库）
@@ -70,7 +70,7 @@ jobs:
     name: 后端离线测试与数据库迁移
     needs: backend-shard
     if: always()
-    runs-on: [self-hosted, linux, jinchen-dev]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: 汇总分片结果
@@ -78,7 +78,7 @@ jobs:
 
   frontend:
     name: 前端类型、构建与接口契约
-    runs-on: [self-hosted, linux, jinchen-dev]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
       run:
@@ -88,14 +88,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
       - name: 安装锁定依赖
         run: npm ci
       - name: 检查 TypeScript 类型
         run: npm run typecheck
       - name: 运行离线页面测试
-        # 虚拟机报 20 核但宿主只给约 12 核，默认并行数会把界面测试挤到超时。
+        # 沿用既有并行上限，避免恢复 CI 时改变测试执行参数。
         run: npm test -- --maxWorkers=4
       - name: 构建前端
         run: npm run build
