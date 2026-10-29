@@ -21,6 +21,7 @@ from app.db import Database
 from app.models import PN, now_utc
 from app.pn_master_models import PnMasterMergeConflict, PnMasterSyncState
 from app.services.catalog import refresh_catalog
+from app.services.catalog_mirror import lock_mirror, older_than_mirror, parse_source_version
 from app.services.itsp_pn_master import (
     PnMasterNotConfigured,
     PnMasterUnavailable,
@@ -88,9 +89,7 @@ def _first_page_params(state: _State, settings: Settings) -> tuple[str | None, s
     契约规定 after 是不透明游标，不能自行构造；按时间回读必须用 since。
     """
     if state.cursor_updated_at is not None and settings.pn_master_sync_overlap_seconds > 0:
-        start = state.cursor_updated_at - timedelta(
-            seconds=settings.pn_master_sync_overlap_seconds
-        )
+        start = state.cursor_updated_at - timedelta(seconds=settings.pn_master_sync_overlap_seconds)
         return None, start.isoformat()
     return state.cursor, None
 
@@ -164,6 +163,9 @@ def _linked_targets(sessions, part_ids: list[int]) -> dict[int, tuple]:
 
 def apply_detail(session, part_id: int, detail: dict, now) -> str:
     """锁内重新校验 link 与版本；返回 updated／unchanged／missing。"""
+    if detail.get("part_id") != part_id or detail.get("status") != "active":
+        return "missing"
+    lock_mirror(session)
     link = session.scalar(
         select(CatalogPartLink)
         .where(
@@ -173,14 +175,19 @@ def apply_detail(session, part_id: int, detail: dict, now) -> str:
             CatalogPartLink.pn_id.is_not(None),
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if link is None or link.pn_id is None:
         return "missing"
-    pn = session.get(PN, link.pn_id, with_for_update=True)
+    pn = session.get(PN, link.pn_id, with_for_update=True, populate_existing=True)
     if pn is None:
         return "missing"
     old = pn.itsp_snapshot or {}
-    if old.get("pn_master_version") == detail["version"]:
+    if older_than_mirror(
+        part_id, parse_source_version(detail["version"]), link=link, snapshots=(old,)
+    ):
+        return "unchanged"
+    if old.get("part_id") == part_id and old.get("pn_master_version") == detail["version"]:
         return "unchanged"
     mapped = map_detail(detail)
     snapshot = {**mapped}
@@ -412,9 +419,7 @@ def main():
     parser = argparse.ArgumentParser(description="从主数据库增量同步 PN 资料快照")
     parser.add_argument("--once", action="store_true", help="只处理一页")
     parser.add_argument("--max-pages", type=int)
-    parser.add_argument(
-        "--conflicts", action="store_true", help="只读列出未解决的跟随合并冲突"
-    )
+    parser.add_argument("--conflicts", action="store_true", help="只读列出未解决的跟随合并冲突")
     args = parser.parse_args()
     settings = get_settings()
     database = Database(settings)

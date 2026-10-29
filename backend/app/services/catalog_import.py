@@ -11,10 +11,10 @@ import logging
 import time
 import traceback
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from uuid import uuid4
 
-from sqlalchemy import delete, func, insert, or_, select, text, update
+from sqlalchemy import delete, func, insert, or_, select, update
 from sqlalchemy.sql.operators import ge, lt
 
 from app.catalog_import_models import (
@@ -28,6 +28,12 @@ from app.db import Database
 from app.models import PN, SKU, Image, ImportRow, StockTxn, User, now_utc
 from app.nocodb_bridge_models import NocoProjectionDirty
 from app.services.catalog import _project_catalog, refresh_catalog
+from app.services.catalog_mirror import (
+    MIRROR_LOCK_KEY,
+    lock_mirror,
+    older_than_mirror,
+    parse_source_version,
+)
 from app.services.itsp_catalog import CatalogUnavailable, ItspCatalog, snapshot_fields
 from app.services.pn import itsp_vcode_base, normalize_pn, provision_catalog_pn
 
@@ -36,7 +42,7 @@ logger = logging.getLogger(__name__)
 NAMESPACE = "itsp"
 ACTOR_USERNAME = "itsp-catalog"
 # 与 NocoDB PROJECTION_LOCK 等既有顾问锁错开的独立键（ASCII "CATIMPRT"）。
-IMPORT_LOCK_KEY = 0x434154494D505254
+IMPORT_LOCK_KEY = MIRROR_LOCK_KEY
 # 500 行/页时足以覆盖千万行目录；超出视为上游分页异常，拒绝无限遍历。
 SAFE_PAGE_LIMIT = 10_000
 
@@ -50,7 +56,7 @@ class _StaleCursor(Exception):
 
 
 def _advisory_lock(session):
-    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": IMPORT_LOCK_KEY})
+    lock_mirror(session)
 
 
 def _ensure_actor(session) -> User:
@@ -146,16 +152,7 @@ def resolve_merge_conflicts(session, part_id, now):
 
 
 def _parse_upstream_time(value):
-    """只接受带时区的 ISO 8601；其余按缺失处理，不猜时间。"""
-    if not isinstance(value, str):
-        return None
-    try:
-        stamp = datetime.fromisoformat(value)
-        if stamp.tzinfo is None:
-            raise ValueError
-        return stamp.astimezone(UTC)
-    except (ValueError, OverflowError):
-        return None
+    return parse_source_version(value)
 
 
 def _prefetch_page(session, items):
@@ -765,6 +762,23 @@ def _apply_merged(session, item, part_id, link, page, locked, actor, counts, now
         page.clean[part_id] = clean
 
 
+def _older_than_mirror(part_id, link, upstream_at, page, locked) -> bool:
+    """网络读发生在锁外；锁内拒绝旧页/旧通知覆盖已镜像的新版本。
+
+    /changes 可独立更新 PN 快照，故同时检查已锁 PN 的版本。缺少源时间的
+    行不能覆盖已知版本；新建行的旧兼容行为由既有应用逻辑负责。
+    """
+    pn_ids = set(page.snapshot.get(part_id, []))
+    if link is not None and link.pn_id is not None:
+        pn_ids.add(link.pn_id)
+    return older_than_mirror(
+        part_id,
+        upstream_at,
+        link=link,
+        snapshots=(locked[pn_id].itsp_snapshot for pn_id in pn_ids if pn_id in locked),
+    )
+
+
 def _apply_item(session, item, actor, counts, now, page, locked, immediate):
     part_id = item.get("partId")
     pn_std = item.get("pnStd")
@@ -794,6 +808,10 @@ def _apply_item(session, item, actor, counts, now, page, locked, immediate):
     link = page.links.get(part_id)
     upstream_at = _parse_upstream_time(item.get("updatedAt"))
     merged_into = item.get("mergedIntoId")
+    if _older_than_mirror(part_id, link, upstream_at, page, locked):
+        page.unchanged.append(part_id)
+        counts["unchanged"] += 1
+        return
     if (
         link is not None
         and upstream_at is not None
@@ -861,6 +879,9 @@ def _plan_bulk_page(items, page, locked, duplicate_parts):
         link = page.links.get(part_id)
         upstream_at = _parse_upstream_time(entry.get("updatedAt"))
         merged_into = entry.get("mergedIntoId")
+        if _older_than_mirror(part_id, link, upstream_at, page, locked):
+            unchanged.append(part_id)
+            continue
         if (
             link is not None
             and upstream_at is not None
@@ -973,6 +994,76 @@ def _apply_bulk_page(session, plan, page, actor, counts, now):
         session.execute(insert(CatalogPartLink), link_rows)
 
 
+def apply_catalog_items(session, items, now) -> Counter:
+    """在共享镜像锁内应用目标项，不读写任何批量水位。"""
+    _advisory_lock(session)
+    counts = Counter()
+    actor = _ensure_actor(session)
+    links, snapshot, norms, bindings, open_conflicts = _prefetch_page(session, items)
+    vcode_conflicts, risky_norms = _page_vcode_context(session, items)
+    page = _PageContext(
+        links, snapshot, norms, bindings, vcode_conflicts, risky_norms, open_conflicts
+    )
+    locked = _prelock_page_pns(session, links, snapshot, norms)
+    # keyset 分页按 partId 唯一；防御性兜底：重复 partId 的行沿用逐行清结，
+    # 与旧逐行 _resolve_conflicts 的行序语义一致。
+    part_counts = Counter(
+        entry.get("partId") for entry in items if type(entry.get("partId")) is int
+    )
+    duplicate_parts = {part for part, count in part_counts.items() if count > 1}
+    plan = _plan_bulk_page(items, page, locked, duplicate_parts)
+    if plan is not None:
+        _apply_bulk_page(session, plan, page, actor, counts, now)
+    else:
+        for item in sorted(
+            items,
+            key=lambda entry: entry.get("partId") if type(entry.get("partId")) is int else 0,
+        ):
+            part_id = item.get("partId")
+            _apply_item(
+                session,
+                item,
+                actor,
+                counts,
+                now,
+                page,
+                locked,
+                type(part_id) is int and part_id in duplicate_parts,
+            )
+    if page.unchanged:
+        # 未变化行只批量刷新 last_seen_at，一条 UPDATE 覆盖整页。
+        session.execute(
+            update(CatalogPartLink)
+            .where(
+                CatalogPartLink.source_namespace == NAMESPACE,
+                CatalogPartLink.part_id.in_(page.unchanged),
+            )
+            .values(last_seen_at=now)
+        )
+    clean_parts = [part for part, ok in page.clean.items() if ok]
+    if clean_parts:
+        # 页尾批量清结：等价逐行 _resolve_conflicts，一条 UPDATE 覆盖整页。
+        session.execute(
+            update(CatalogImportConflict)
+            .where(
+                CatalogImportConflict.source_namespace == NAMESPACE,
+                CatalogImportConflict.part_id.in_(clean_parts),
+                CatalogImportConflict.status == "open",
+            )
+            .values(status="resolved", last_seen_at=now)
+        )
+    if page.shell_ids:
+        # 纯目录壳不进 NocoDB 库存投影（桥接侧同口径门槛）：建号/改名/上下架
+        # 触发的 ('pn', 壳) dirty 事件在本页事务内删除，不积压投影队列。
+        session.execute(
+            delete(NocoProjectionDirty).where(
+                NocoProjectionDirty.kind == "pn",
+                NocoProjectionDirty.entity_id.in_(page.shell_ids),
+            )
+        )
+    return counts
+
+
 def _apply_page(sessions, envelope, cursor_sent, run_id, mode) -> tuple[Counter, bool]:
     """单页一个事务：顾问锁内复核水位，幂等应用并推进游标。"""
     items = envelope["items"]
@@ -993,69 +1084,7 @@ def _apply_page(sessions, envelope, cursor_sent, run_id, mode) -> tuple[Counter,
             # 契约 §2：keyset 非空页末行游标必大于请求游标；相等即上游
             # 重放/异常，继续消费只会无限重复同一页，整轮失败不推进水位。
             raise PageContractError("非空页 nextCursor 未前进，疑似上游重放")
-        actor = _ensure_actor(session)
-        links, snapshot, norms, bindings, open_conflicts = _prefetch_page(session, items)
-        vcode_conflicts, risky_norms = _page_vcode_context(session, items)
-        page = _PageContext(
-            links, snapshot, norms, bindings, vcode_conflicts, risky_norms, open_conflicts
-        )
-        locked = _prelock_page_pns(session, links, snapshot, norms)
-        # keyset 分页按 partId 唯一；防御性兜底：重复 partId 的行沿用逐行清结，
-        # 与旧逐行 _resolve_conflicts 的行序语义一致。
-        part_counts = Counter(
-            entry.get("partId") for entry in items if type(entry.get("partId")) is int
-        )
-        duplicate_parts = {part for part, count in part_counts.items() if count > 1}
-        plan = _plan_bulk_page(items, page, locked, duplicate_parts)
-        if plan is not None:
-            _apply_bulk_page(session, plan, page, actor, counts, now)
-        else:
-            for item in sorted(
-                items,
-                key=lambda entry: entry.get("partId") if type(entry.get("partId")) is int else 0,
-            ):
-                part_id = item.get("partId")
-                _apply_item(
-                    session,
-                    item,
-                    actor,
-                    counts,
-                    now,
-                    page,
-                    locked,
-                    type(part_id) is int and part_id in duplicate_parts,
-                )
-        if page.unchanged:
-            # 未变化行只批量刷新 last_seen_at，一条 UPDATE 覆盖整页。
-            session.execute(
-                update(CatalogPartLink)
-                .where(
-                    CatalogPartLink.source_namespace == NAMESPACE,
-                    CatalogPartLink.part_id.in_(page.unchanged),
-                )
-                .values(last_seen_at=now)
-            )
-        clean_parts = [part for part, ok in page.clean.items() if ok]
-        if clean_parts:
-            # 页尾批量清结：等价逐行 _resolve_conflicts，一条 UPDATE 覆盖整页。
-            session.execute(
-                update(CatalogImportConflict)
-                .where(
-                    CatalogImportConflict.source_namespace == NAMESPACE,
-                    CatalogImportConflict.part_id.in_(clean_parts),
-                    CatalogImportConflict.status == "open",
-                )
-                .values(status="resolved", last_seen_at=now)
-            )
-        if page.shell_ids:
-            # 纯目录壳不进 NocoDB 库存投影（桥接侧同口径门槛）：建号/改名/上下架
-            # 触发的 ('pn', 壳) dirty 事件在本页事务内删除，不积压投影队列。
-            session.execute(
-                delete(NocoProjectionDirty).where(
-                    NocoProjectionDirty.kind == "pn",
-                    NocoProjectionDirty.entity_id.in_(page.shell_ids),
-                )
-            )
+        counts = apply_catalog_items(session, items, now)
         if items:
             # 契约：非空页 nextCursor 恒非空；空页保留原水位。
             state.cursor = next_cursor

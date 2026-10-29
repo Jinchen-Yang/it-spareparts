@@ -1,5 +1,6 @@
 """跟随 itsp 合并与目录导入墓碑并存：冲突清结、写穿一致与幂等。"""
 
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -63,7 +64,8 @@ def add_link(
                 pn_std=pn_std,
                 status=status,
                 merged_into_part_id=merged_into,
-                upstream_updated_at=now_utc(),
+                # 源版本早于后续 10-24 墓碑；last_seen 才是本地收到时间。
+                upstream_updated_at=datetime(2026, 10, 23, tzinfo=UTC),
                 last_seen_at=now_utc(),
             )
         )
@@ -367,7 +369,7 @@ def test_catalog_import_tombstone_rebind_then_resolves_conflict(
                 pn_id=None,
                 pn_std="B-STD",
                 status="active",
-                upstream_updated_at=now_utc(),
+                upstream_updated_at=datetime(2026, 10, 23, tzinfo=UTC),
                 last_seen_at=now_utc(),
             )
         )

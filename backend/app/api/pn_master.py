@@ -118,11 +118,12 @@ def rename_master(
     except (PnMasterRejected, PnMasterUnavailable):
         # 改名已成功；读取失败不回滚 itsp，下一次同步会补齐完整快照。
         detail = None
-    link.pn_std = (detail or result).get("pn_std", new_pn_std)[:256]
     if detail is not None:
         outcome = apply_detail(database, link.part_id, detail, now_utc())
         if outcome == "missing":
             raise HTTPException(409, "主数据映射已变化，请刷新后重试")
+    # 无详情时只返回已成功的上游操作回执，不用部分响应改本地镜像。
+    # 否则详情读取失败期间的新通知可能被缓存的 link 名称覆盖；下一同步补齐。
     database.add(
         AuditLog(
             actor_id=auth.user.id,
@@ -133,7 +134,7 @@ def rename_master(
                 "actor": f"shop:{auth.user.username}",
                 "part_id": link.part_id,
                 "old_pn_std": old_pn_std,
-                "new_pn_std": link.pn_std,
+                "new_pn_std": result.get("pn_std", new_pn_std)[:256],
             },
         )
     )
@@ -142,7 +143,7 @@ def rename_master(
         return detail
     return {
         "part_id": link.part_id,
-        "pn_std": link.pn_std,
+        "pn_std": result.get("pn_std", new_pn_std)[:256],
         "version": result.get("version"),
         "stale_snapshot": True,
     }
@@ -236,9 +237,7 @@ def delete_master_alias(
     if alias is None or alias.get("part_id") != link.part_id:
         raise HTTPException(404, "别名不存在")
     try:
-        client.delete_alias(
-            alias_id, actor_user=auth.user.username, request_id=uuid4()
-        )
+        client.delete_alias(alias_id, actor_user=auth.user.username, request_id=uuid4())
     except PnMasterRejected as failure:
         raise HTTPException(409, str(failure) or "别名停用被拒绝") from None
     except PnMasterUnavailable as failure:
