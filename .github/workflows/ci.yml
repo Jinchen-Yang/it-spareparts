@@ -23,28 +23,18 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2]
-    services:
-      postgres:
-        image: postgres:15
-        env:
-          POSTGRES_USER: shop
-          POSTGRES_PASSWORD: shop
-          POSTGRES_DB: shop_test
-        # 宿主端口随机分配，避免同机多个 runner 并行时抢 5432。
-        ports:
-          - 5432
-        options: >-
-          --health-cmd "pg_isready -U shop -d shop_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     env:
       APP_ENV: test
+      CI_POSTGRES_SHARD: ${{ matrix.shard }}
     defaults:
       run:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+      - name: 启动本分片可信 PostgreSQL 15
+        id: postgres
+        working-directory: ${{ github.workspace }}
+        run: python3 .github/scripts/ci_postgres.py start
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -56,14 +46,17 @@ jobs:
       - name: 安装锁定依赖
         run: uv sync --locked --extra dev
       - name: 离线运行测试（仅允许访问本地测试数据库）
-        # job 上下文只能在步骤级 env 使用，所以库地址写在这里。
         env:
-          DATABASE_URL: postgresql+psycopg://shop:shop@localhost:${{ job.services.postgres.ports['5432'] }}/shop_test
-          TEST_DATABASE_URL: postgresql+psycopg://shop:shop@localhost:${{ job.services.postgres.ports['5432'] }}/shop_test
+          DATABASE_URL: postgresql+psycopg://shop:shop@127.0.0.1:${{ steps.postgres.outputs.port }}/shop_test
+          TEST_DATABASE_URL: postgresql+psycopg://shop:shop@127.0.0.1:${{ steps.postgres.outputs.port }}/shop_test
         run: |
           files=$(find tests -name 'test_*.py' -printf '%s %p\n' | sort -k1,1nr -k2,2 \
             | awk -v n=3 -v k=${{ matrix.shard }} '(NR-1)%n==k {print $2}')
           uv run --offline pytest $files
+      - name: 清理本分片 PostgreSQL
+        if: always() && steps.postgres.outcome != 'skipped'
+        working-directory: ${{ github.workspace }}
+        run: python3 .github/scripts/ci_postgres.py cleanup
 
   # 分支保护要求的检查名保持不变：汇总三个分片的结果。
   backend:
