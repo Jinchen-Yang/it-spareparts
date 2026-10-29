@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import func, select
 from test_nocodb_bridge import setup as projection_setup
 
+from app.catalog_import_models import CatalogPartLink
 from app.catalog_task_models import CatalogTask
 from app.config import Settings
 from app.models import PN, SKU, AgentJob, StockTxn, now_utc
@@ -154,6 +155,20 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
     assert incremental["mode"] == "incremental", incremental
     assert incremental["created_count"] == 0 and incremental["updated_count"] == len(changed)
     print(f"[ scale ] 增量 {len(changed)} 行 {time.monotonic() - started:.2f}s")
+    with postgres_database.sessions() as session:
+        updated_parts = {
+            part_id: (pn.id, pn.itsp_snapshot)
+            for part_id, pn in session.execute(
+                select(CatalogPartLink.part_id, PN)
+                .join(PN, PN.id == CatalogPartLink.pn_id)
+                .where(
+                    CatalogPartLink.source_namespace == "itsp",
+                    CatalogPartLink.part_id.in_([1, 201]),
+                )
+            )
+        }
+    assert set(updated_parts) == {1, 201}
+    updated_snapshots = {str(pn_id): snapshot for pn_id, snapshot in updated_parts.values()}
 
     # 员工分页列表与资料待办在有界页大小下保持可响应。
     client = login_client()
@@ -170,12 +185,17 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
     def fetch(batch):
         state["fetched"] += len(batch)
         stamp = now_utc().isoformat()
+        missing = {
+            "status": "not_found",
+            "fields": {},
+            "sales_record_count": None,
+            "sales_record_count_as_of": None,
+        }
+        # 本节只测有界候选；保留重扫断言目标的真实当前资料，避免随机
+        # 选中该 PN 时被此处的 not_found 合成响应提前替换快照。
         return {
             key: {
-                "status": "not_found",
-                "fields": {},
-                "sales_record_count": None,
-                "sales_record_count_as_of": None,
+                **updated_snapshots.get(key, missing),
                 "checked_at": stamp,
                 "attempted_at": stamp,
             }
@@ -211,8 +231,8 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
     assert stock_rows() == baseline["stock_rows"]  # 3 万壳没有挤进投影表
 
     # 全量对账幂等：重置游标重跑前两页，不再新建；无变化行只推进 last_seen_at。
-    # 前两页里 parts 1/201 在上一步增量中被改成更新的水位，这两行按更新处理，
-    # 其余 398 行走 unchanged 快路径（改动前每行都要重写快照并 refresh_catalog）。
+    # 此处刻意重送读取于增量前的旧页：parts 1/201 的 00:00 版本不能覆盖
+    # 已应用的 01:00 资料；它们与其余 398 行都记 unchanged，不能倒写旧描述。
     from datetime import timedelta
 
     from sqlalchemy import text
@@ -229,8 +249,20 @@ def test_import_30k_catalog_end_to_end(login_client, postgres_database, users):
     )
     rescan_seconds = time.monotonic() - started
     assert rescan["mode"] == "full" and rescan["created_count"] == 0
-    assert rescan["updated_count"] == 2 and rescan["unchanged_count"] == 398, rescan
+    assert rescan["updated_count"] == 0 and rescan["unchanged_count"] == 400, rescan
     assert counted(PN) == baseline["pn"] + ACTIVE
+    assert counted(SKU) == baseline["sku"] + ACTIVE * 2
+    assert counted(StockTxn) == baseline["txn"]
+    with postgres_database.sessions() as session:
+        for part_id, (pn_id, snapshot) in updated_parts.items():
+            link = session.get(CatalogPartLink, ("itsp", part_id))
+            pn = session.get(PN, pn_id)
+            assert link.pn_id == pn_id and pn.pn_display == f"SCALE-{part_id:05d}"
+            assert link.upstream_updated_at.isoformat() == "2026-10-16T01:00:00+00:00"
+            assert pn.itsp_snapshot["part_id"] == part_id
+            assert pn.itsp_snapshot["upstream_updated_at"] == snapshot["upstream_updated_at"]
+            assert pn.itsp_snapshot["fields"]["summary"] == "改后的描述"
+            assert pn.summary == "改后的描述"
     print(
         f"[ scale ] 全量重扫前两页未新建，unchanged={rescan['unchanged_count']} "
         f"{rescan_seconds:.2f}s（{400 / rescan_seconds:.0f} 行/秒）"
