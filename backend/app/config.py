@@ -84,6 +84,8 @@ class Settings(BaseSettings):
     # 即时单身份目录通知独立凭据；不接受图库服务密钥或员工登录态。
     catalog_sync_enabled: bool = False
     catalog_sync_token_sha256: SecretStr = SecretStr("")
+    # 维修循环投递凭据的 SHA-256。空则接口 404。默认不连接闲管家。
+    cycle_sell_token_sha256: SecretStr = SecretStr("")
     # D-36 目录导入：消费 resale v1 /list，默认关闭；契约见 docs/integrations/ 下文档。
     catalog_import_enabled: bool = False
     catalog_import_page_size: int = Field(default=200, ge=1, le=500)

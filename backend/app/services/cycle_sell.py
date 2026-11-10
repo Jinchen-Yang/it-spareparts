@@ -1,0 +1,221 @@
+"""维修循环投递入库。成功后货是可买的；闲管家只走 ListingPublisher。"""
+
+from dataclasses import dataclass
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.catalog_import_models import CatalogPartLink
+from app.cycle_sell_models import CycleSellDelivery, CycleSellListing, CycleSellSetting
+from app.inventory_models import StockTxn
+from app.models import PN, SKU, now_utc
+from app.services.inventory import _change
+from app.services.xianguanjia import HeldPublisher, ListingPublisher, ListingRequest
+
+SOURCE = "维修"
+REASON = "维修循环入库"
+
+
+@dataclass(frozen=True)
+class Receipt:
+    status: str
+    block_code: str | None = None
+
+
+def _setting(session: Session) -> CycleSellSetting:
+    row = session.get(CycleSellSetting, 1)
+    if row is None:
+        row = CycleSellSetting(id=1, operator_user_id=None)
+        session.add(row)
+        session.flush()
+    return row
+
+
+def set_operator(
+    sessions: sessionmaker, operator_user_id: UUID, publisher: ListingPublisher
+) -> UUID:
+    with sessions.begin() as session:
+        row = _setting(session)
+        row.operator_user_id = operator_user_id
+        waiting = session.scalars(
+            select(CycleSellDelivery)
+            .where(
+                CycleSellDelivery.stock_applied.is_(False),
+                CycleSellDelivery.block_code == "missing_operator",
+            )
+            .with_for_update()
+        ).all()
+        for delivery in waiting:
+            _apply(session, delivery, publisher)
+        return row.operator_user_id
+
+
+def get_operator(sessions: sessionmaker) -> UUID | None:
+    with sessions() as session:
+        row = session.get(CycleSellSetting, 1)
+        return None if row is None else row.operator_user_id
+
+
+def list_rows(sessions: sessionmaker) -> list[dict]:
+    with sessions() as session:
+        deliveries = session.scalars(
+            select(CycleSellDelivery).order_by(CycleSellDelivery.created_at.desc()).limit(50)
+        ).all()
+        result = []
+        for row in deliveries:
+            listing = session.scalar(
+                select(CycleSellListing).where(
+                    CycleSellListing.part_id == row.part_id,
+                    CycleSellListing.condition_bucket == row.condition_bucket,
+                )
+            )
+            pn = session.get(PN, listing.pn_id) if listing is not None else None
+            sku = session.get(SKU, listing.sku_id) if listing is not None else None
+            result.append(
+                {
+                    "delivery_id": str(row.delivery_id),
+                    "part_id": row.part_id,
+                    "condition_bucket": row.condition_bucket,
+                    "pn_display": None if pn is None else pn.pn_display,
+                    "qty_on_hand": None if sku is None else sku.qty_on_hand,
+                    "buyable": listing is not None
+                    and listing.status == "buyable"
+                    and row.stock_applied,
+                    "list_price_cents": None if listing is None else listing.list_price_cents,
+                    "publish_status": None if listing is None else listing.publish_status,
+                    "status": row.status,
+                    "block_code": row.block_code,
+                }
+            )
+        return result
+
+
+def set_price(
+    sessions: sessionmaker, part_id: int, condition_bucket: str, cents: int | None
+) -> bool:
+    with sessions.begin() as session:
+        listing = session.scalar(
+            select(CycleSellListing).where(
+                CycleSellListing.part_id == part_id,
+                CycleSellListing.condition_bucket == condition_bucket,
+            )
+        )
+        if listing is None:
+            return False
+        listing.list_price_cents = cents
+        listing.updated_at = now_utc()
+        return True
+
+
+def _stock(session: Session, sku: SKU, operator_id: UUID, delivery_id: UUID) -> None:
+    _change(sku, 1)
+    session.add(
+        StockTxn(
+            sku_id=sku.id,
+            kind="in",
+            qty=1,
+            balance_after=sku.qty_on_hand,
+            reason=REASON,
+            operator_id=operator_id,
+            external_reference=str(delivery_id),
+            origin={"source": SOURCE},
+        )
+    )
+
+
+def _apply(
+    session: Session,
+    delivery: CycleSellDelivery,
+    publisher: ListingPublisher,
+) -> Receipt:
+    link = session.get(CatalogPartLink, ("itsp", delivery.part_id))
+    if link is None or link.status != "active" or link.pn_id is None:
+        delivery.status = "conflict" if link is not None and link.status == "merged" else "blocked"
+        delivery.block_code = None if delivery.status == "conflict" else "missing_catalog_identity"
+        return Receipt(delivery.status, delivery.block_code)
+    pn = session.get(PN, link.pn_id)
+    if pn is None or not pn.catalog_active or pn.merged_into_id is not None:
+        delivery.status = "conflict"
+        delivery.block_code = None
+        return Receipt("conflict")
+    operator = _setting(session).operator_user_id
+    if operator is None:
+        delivery.status = "blocked"
+        delivery.block_code = "missing_operator"
+        return Receipt("blocked", "missing_operator")
+    sku = session.scalar(
+        select(SKU)
+        .where(SKU.pn_id == pn.id, SKU.grade == delivery.condition_bucket)
+        .with_for_update()
+    )
+    if sku is None:
+        delivery.status = "blocked"
+        delivery.block_code = "missing_catalog_identity"
+        return Receipt("blocked", "missing_catalog_identity")
+    _stock(session, sku, operator, delivery.delivery_id)
+    listing = session.scalar(
+        select(CycleSellListing).where(
+            CycleSellListing.part_id == delivery.part_id,
+            CycleSellListing.condition_bucket == delivery.condition_bucket,
+        )
+    )
+    if listing is None:
+        listing = CycleSellListing(
+            part_id=delivery.part_id,
+            condition_bucket=delivery.condition_bucket,
+            pn_id=pn.id,
+            sku_id=sku.id,
+        )
+        session.add(listing)
+    listing.status = "buyable"
+    listing.sku_id = sku.id
+    listing.updated_at = now_utc()
+    published = publisher.publish(
+        ListingRequest(
+            part_id=delivery.part_id,
+            condition_bucket=delivery.condition_bucket,
+            qty=1,
+            list_price_cents=listing.list_price_cents,
+            title=pn.pn_display,
+        )
+    )
+    listing.publish_status = published.status
+    delivery.stock_applied = True
+    delivery.status = "applied"
+    delivery.block_code = None
+    return Receipt("applied")
+
+
+def receive(
+    sessions: sessionmaker,
+    publisher: ListingPublisher,
+    *,
+    delivery_id: UUID,
+    unit_id: int,
+    part_id: int,
+    condition_bucket: str,
+) -> Receipt:
+    with sessions.begin() as session:
+        delivery = session.get(CycleSellDelivery, delivery_id, with_for_update=True)
+        if delivery is None:
+            delivery = CycleSellDelivery(
+                delivery_id=delivery_id,
+                unit_id=unit_id,
+                part_id=part_id,
+                condition_bucket=condition_bucket,
+                qty=1,
+                stock_applied=False,
+                status="blocked",
+            )
+            session.add(delivery)
+            session.flush()
+        elif (
+            delivery.unit_id != unit_id
+            or delivery.part_id != part_id
+            or delivery.condition_bucket != condition_bucket
+        ):
+            return Receipt("conflict")
+        elif delivery.stock_applied:
+            return Receipt("unchanged")
+        return _apply(session, delivery, publisher or HeldPublisher())

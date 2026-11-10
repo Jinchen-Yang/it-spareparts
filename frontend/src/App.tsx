@@ -21,6 +21,7 @@ const OriginalPhotosPage = lazy(() => import("./pages/OriginalPhotosPage"));
 const ImportPage = lazy(() => import("./pages/ImportPage"));
 const ImportArchivesPage = lazy(() => import("./pages/ImportArchivesPage"));
 const AliasMergePage = lazy(() => import("./pages/AliasMergePage"));
+const CycleSellPage = lazy(() => import("./pages/CycleSellPage"));
 
 function ProductRoute({ detail = false, mobile }: { detail?: boolean; mobile: boolean }) {
   const location = useLocation();
@@ -60,6 +61,7 @@ function AppContent() {
             <Route path="/import-archives" element={auth.user.role === "admin" ? <ImportArchivesPage /> : <Navigate to="/imports" replace />} />
             <Route path="/aliases" element={<AliasMergePage />} />
             <Route path="/accounts" element={auth.user.role === "admin" ? <AccountsPage currentUser={auth.user} onCurrentUserChanged={auth.updateCurrentUser} onCurrentUserPasswordReset={() => auth.expireSession("密码已更新，请重新登录。")} /> : <Navigate to="/pn" replace />} />
+            <Route path="/cycle-sell" element={auth.user.role === "admin" ? <CycleSellPage /> : <Navigate to="/pn" replace />} />
             <Route path="*" element={<Navigate to="/pn" replace />} />
           </Routes></Suspense></PageLoadBoundary>
         </div></GlobalUploadProvider></CloudServiceProvider></PageCacheProvider>}
