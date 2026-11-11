@@ -116,8 +116,8 @@ export const readCycleSell = {
     () => request<{ operator_user_id: string | null }>("/api/cycle-sell/settings"),
   ),
   deliveries: endpoint(
-    { method: "GET", path: "/api/cycle-sell/deliveries", summary: "查看维修送过来的可买货", pages: ["维修可买"], response: "{ items: CycleDelivery[] }" },
-    () => request<{ items: CycleDelivery[] }>("/api/cycle-sell/deliveries"),
+    { method: "GET", path: "/api/cycle-sell/deliveries", summary: "查看维修送过来的可买货", pages: ["维修可买"], response: "{ items: CycleDelivery[], total, page, page_size }", notes: "page 从 1 开始，page_size 默认 50、最大 100。按入库时间倒序，不截断更早的货。" },
+    (page = 1) => request<{ items: CycleDelivery[]; total: number; page: number; page_size: number }>(`/api/cycle-sell/deliveries?page=${page}&page_size=50`),
   ),
 };
 

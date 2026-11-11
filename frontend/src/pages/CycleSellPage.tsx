@@ -7,18 +7,22 @@ export default function CycleSellPage() {
   const [operatorId, setOperatorId] = useState<string | undefined>();
   const [users, setUsers] = useState<User[]>([]);
   const [rows, setRows] = useState<CycleDelivery[]>([]);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
-  async function load() {
+  async function load(nextPage = page) {
     const [setting, people, deliveries] = await Promise.all([
       readCycleSell.settings(),
       listUsers(1, 100),
-      readCycleSell.deliveries(),
+      readCycleSell.deliveries(nextPage),
     ]);
     setOperatorId(setting.operator_user_id ?? undefined);
     setUsers(people.items.filter((person) => person.active));
     setRows(deliveries.items);
+    setTotal(deliveries.total);
+    setPage(deliveries.page);
   }
 
   useEffect(() => {
@@ -70,7 +74,14 @@ export default function CycleSellPage() {
       <Table
         rowKey="delivery_id"
         dataSource={rows}
-        pagination={false}
+        pagination={{
+          current: page,
+          pageSize: 50,
+          total,
+          showSizeChanger: false,
+          hideOnSinglePage: true,
+          onChange: (next) => void load(next),
+        }}
         locale={{ emptyText: "还没有维修送过来的货" }}
         columns={[
           { title: "型号", dataIndex: "pn_display", render: (value: string | null) => value || "还没对上型号" },

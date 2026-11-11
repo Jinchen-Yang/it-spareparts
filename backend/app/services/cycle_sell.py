@@ -3,13 +3,16 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select
+from fastapi import HTTPException
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.catalog_import_models import CatalogPartLink
 from app.cycle_sell_models import CycleSellDelivery, CycleSellListing, CycleSellSetting
 from app.inventory_models import StockTxn
 from app.models import PN, SKU, now_utc
+from app.services.alias_guard import lock_writable_pns
 from app.services.inventory import _change
 from app.services.xianguanjia import HeldPublisher, ListingPublisher, ListingRequest
 
@@ -57,10 +60,16 @@ def get_operator(sessions: sessionmaker) -> UUID | None:
         return None if row is None else row.operator_user_id
 
 
-def list_rows(sessions: sessionmaker) -> list[dict]:
+def list_rows(sessions: sessionmaker, *, page: int = 1, page_size: int = 50) -> dict:
+    page = min(max(page, 1), 10_000)
+    page_size = min(max(page_size, 1), 100)
     with sessions() as session:
+        total = int(session.scalar(select(func.count()).select_from(CycleSellDelivery)) or 0)
         deliveries = session.scalars(
-            select(CycleSellDelivery).order_by(CycleSellDelivery.created_at.desc()).limit(50)
+            select(CycleSellDelivery)
+            .order_by(CycleSellDelivery.created_at.desc(), CycleSellDelivery.delivery_id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
         ).all()
         result = []
         for row in deliveries:
@@ -88,7 +97,7 @@ def list_rows(sessions: sessionmaker) -> list[dict]:
                     "block_code": row.block_code,
                 }
             )
-        return result
+        return {"items": result, "total": total, "page": page, "page_size": page_size}
 
 
 def set_price(
@@ -144,6 +153,21 @@ def _apply(
         delivery.status = "blocked"
         delivery.block_code = "missing_operator"
         return Receipt("blocked", "missing_operator")
+    # 先锁商品再锁 SKU，和合并发布的锁序一致。合并预留期间不入库，交给上游重试。
+    try:
+        pn = lock_writable_pns(session, [link.pn_id])[0]
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        if detail.get("merge_id"):
+            raise
+        delivery.status = "conflict"
+        delivery.block_code = None
+        return Receipt("conflict")
+    link = session.get(CatalogPartLink, ("itsp", delivery.part_id), populate_existing=True)
+    if link is None or link.status != "active" or link.pn_id != pn.id:
+        delivery.status = "conflict" if link is not None and link.status == "merged" else "blocked"
+        delivery.block_code = None if delivery.status == "conflict" else "missing_catalog_identity"
+        return Receipt(delivery.status, delivery.block_code)
     sku = session.scalar(
         select(SKU)
         .where(SKU.pn_id == pn.id, SKU.grade == delivery.condition_bucket)
@@ -197,9 +221,10 @@ def receive(
     condition_bucket: str,
 ) -> Receipt:
     with sessions.begin() as session:
-        delivery = session.get(CycleSellDelivery, delivery_id, with_for_update=True)
-        if delivery is None:
-            delivery = CycleSellDelivery(
+        # 不存在的行锁不住。冲突插入只留一行，另一笔再锁住这一行。
+        session.execute(
+            pg_insert(CycleSellDelivery)
+            .values(
                 delivery_id=delivery_id,
                 unit_id=unit_id,
                 part_id=part_id,
@@ -207,15 +232,19 @@ def receive(
                 qty=1,
                 stock_applied=False,
                 status="blocked",
+                created_at=now_utc(),
             )
-            session.add(delivery)
-            session.flush()
-        elif (
+            .on_conflict_do_nothing(index_elements=[CycleSellDelivery.delivery_id])
+        )
+        delivery = session.get(CycleSellDelivery, delivery_id, with_for_update=True)
+        if delivery is None:
+            raise HTTPException(500, "投递没有写入")
+        if (
             delivery.unit_id != unit_id
             or delivery.part_id != part_id
             or delivery.condition_bucket != condition_bucket
         ):
             return Receipt("conflict")
-        elif delivery.stock_applied:
+        if delivery.stock_applied:
             return Receipt("unchanged")
         return _apply(session, delivery, publisher or HeldPublisher())

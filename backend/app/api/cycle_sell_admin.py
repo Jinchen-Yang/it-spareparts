@@ -3,7 +3,7 @@
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth import AdminDep
@@ -54,9 +54,15 @@ def write_settings(payload: SettingInput, admin: AdminDep, request: Request, res
 
 
 @router.get("/deliveries")
-def read_deliveries(_admin: AdminDep, request: Request, response: Response):
+def read_deliveries(
+    _admin: AdminDep,
+    request: Request,
+    response: Response,
+    page: int = Query(default=1, ge=1, le=10_000),
+    page_size: int = Query(default=50, ge=1, le=100),
+):
     response.headers["Cache-Control"] = "no-store"
-    return {"items": list_rows(request.app.state.database.sessions)}
+    return list_rows(request.app.state.database.sessions, page=page, page_size=page_size)
 
 
 @router.put("/price")
