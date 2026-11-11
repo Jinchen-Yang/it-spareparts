@@ -86,6 +86,7 @@ export default function CycleSellPage() {
         columns={[
           { title: "型号", dataIndex: "pn_display", render: (value: string | null) => value || "还没对上型号" },
           { title: "好坏", dataIndex: "condition_bucket", render: (value: string) => value === "good" ? "好件" : "坏件" },
+          { title: "本笔", dataIndex: "qty" },
           { title: "在手", dataIndex: "qty_on_hand", render: (value: number | null) => value ?? "—" },
           { title: "状态", dataIndex: "buyable", render: (value: boolean) => value ? <Tag color="green">可买</Tag> : <Tag>还没入库</Tag> },
           {

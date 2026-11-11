@@ -1,4 +1,4 @@
-"""维修循环投递：一件货入库后直接可买。闲管家调用不在这些表里。"""
+"""维修循环投递：按件数入库后直接可买。闲管家调用不在这些表里。"""
 
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
@@ -35,7 +35,8 @@ class CycleSellDelivery(Base):
     __tablename__ = "cycle_sell_delivery"
     __table_args__ = (
         CheckConstraint("condition_bucket IN ('good','bad')", name="ck_cycle_sell_delivery_bucket"),
-        CheckConstraint("qty = 1", name="ck_cycle_sell_delivery_qty"),
+        CheckConstraint("qty BETWEEN 1 AND 1000", name="ck_cycle_sell_delivery_qty"),
+        CheckConstraint("schema_version IN (1, 2)", name="ck_cycle_sell_delivery_schema_version"),
         CheckConstraint(
             "status IN ('applied','blocked','conflict')", name="ck_cycle_sell_delivery_status"
         ),
@@ -45,7 +46,8 @@ class CycleSellDelivery(Base):
     unit_id: Mapped[int] = mapped_column(BigInteger)
     part_id: Mapped[int] = mapped_column(BigInteger)
     condition_bucket: Mapped[str] = mapped_column(String(8))
-    qty: Mapped[int] = mapped_column(Integer, default=1)
+    qty: Mapped[int] = mapped_column(Integer)
+    schema_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     stock_applied: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(16))
     block_code: Mapped[str | None] = mapped_column(String(64))

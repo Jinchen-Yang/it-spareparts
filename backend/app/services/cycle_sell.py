@@ -47,6 +47,7 @@ def set_operator(
                 CycleSellDelivery.stock_applied.is_(False),
                 CycleSellDelivery.block_code == "missing_operator",
             )
+            .order_by(CycleSellDelivery.delivery_id)
             .with_for_update()
         ).all()
         for delivery in waiting:
@@ -87,6 +88,7 @@ def list_rows(sessions: sessionmaker, *, page: int = 1, page_size: int = 50) -> 
                     "part_id": row.part_id,
                     "condition_bucket": row.condition_bucket,
                     "pn_display": None if pn is None else pn.pn_display,
+                    "qty": row.qty,
                     "qty_on_hand": None if sku is None else sku.qty_on_hand,
                     "buyable": listing is not None
                     and listing.status == "buyable"
@@ -117,17 +119,17 @@ def set_price(
         return True
 
 
-def _stock(session: Session, sku: SKU, operator_id: UUID, delivery_id: UUID) -> None:
-    _change(sku, 1)
+def _stock(session: Session, sku: SKU, operator_id: UUID, delivery: CycleSellDelivery) -> None:
+    _change(sku, delivery.qty)
     session.add(
         StockTxn(
             sku_id=sku.id,
             kind="in",
-            qty=1,
+            qty=delivery.qty,
             balance_after=sku.qty_on_hand,
             reason=REASON,
             operator_id=operator_id,
-            external_reference=str(delivery_id),
+            external_reference=str(delivery.delivery_id),
             origin={"source": SOURCE},
         )
     )
@@ -138,6 +140,11 @@ def _apply(
     delivery: CycleSellDelivery,
     publisher: ListingPublisher,
 ) -> Receipt:
+    # 废品在读目录和经办人之前拒绝。缺目录不能变成可重试的 blocked，保存经办人也不能把废品入账。
+    if delivery.schema_version == 2 and delivery.condition_bucket == "bad":
+        delivery.status = "conflict"
+        delivery.block_code = None
+        return Receipt("conflict")
     link = session.get(CatalogPartLink, ("itsp", delivery.part_id))
     if link is None or link.status != "active" or link.pn_id is None:
         delivery.status = "conflict" if link is not None and link.status == "merged" else "blocked"
@@ -177,7 +184,7 @@ def _apply(
         delivery.status = "blocked"
         delivery.block_code = "missing_catalog_identity"
         return Receipt("blocked", "missing_catalog_identity")
-    _stock(session, sku, operator, delivery.delivery_id)
+    _stock(session, sku, operator, delivery)
     listing = session.scalar(
         select(CycleSellListing).where(
             CycleSellListing.part_id == delivery.part_id,
@@ -199,7 +206,7 @@ def _apply(
         ListingRequest(
             part_id=delivery.part_id,
             condition_bucket=delivery.condition_bucket,
-            qty=1,
+            qty=delivery.qty,
             list_price_cents=listing.list_price_cents,
             title=pn.pn_display,
         )
@@ -219,9 +226,11 @@ def receive(
     unit_id: int,
     part_id: int,
     condition_bucket: str,
+    qty: int,
+    schema_version: int,
 ) -> Receipt:
     with sessions.begin() as session:
-        # 不存在的行锁不住。冲突插入只留一行，另一笔再锁住这一行。
+        # 不存在的行锁不住。冲突插入只留一行，另一笔再锁住这一行。第一次收下的身份获胜。
         session.execute(
             pg_insert(CycleSellDelivery)
             .values(
@@ -229,7 +238,8 @@ def receive(
                 unit_id=unit_id,
                 part_id=part_id,
                 condition_bucket=condition_bucket,
-                qty=1,
+                qty=qty,
+                schema_version=schema_version,
                 stock_applied=False,
                 status="blocked",
                 created_at=now_utc(),
@@ -240,9 +250,11 @@ def receive(
         if delivery is None:
             raise HTTPException(500, "投递没有写入")
         if (
-            delivery.unit_id != unit_id
+            delivery.schema_version != schema_version
+            or delivery.unit_id != unit_id
             or delivery.part_id != part_id
             or delivery.condition_bucket != condition_bucket
+            or delivery.qty != qty
         ):
             return Receipt("conflict")
         if delivery.stock_applied:

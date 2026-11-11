@@ -2,12 +2,14 @@
 
 from io import StringIO
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect, select, text
+from sqlalchemy.exc import IntegrityError
 
 from app.catalog_import_models import CatalogImportConflict, CatalogImportState, CatalogPartLink
 from app.models import PN, now_utc
@@ -44,11 +46,18 @@ def test_all_migrations_render_postgresql_sql_without_a_database():
         "cycle_sell_listing",
     ):
         assert f"CREATE TABLE {table}" in sql
+    assert "schema_version" in sql
+    assert "ck_cycle_sell_delivery_schema_version" in sql
+    assert "qty BETWEEN 1 AND 1000" in sql
 
 
 def test_migration_chain_has_a_single_head():
     heads = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_heads()
-    assert heads == ["0028_cycle_sell"]
+    assert heads == ["0029_cycle_sell_qty"]
+    revision = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_revision(
+        "0029_cycle_sell_qty"
+    )
+    assert revision is not None and revision.down_revision == "0028_cycle_sell"
 
 
 @pytest.mark.postgres
@@ -150,3 +159,91 @@ def test_pn_master_sync_state_round_trip(postgres_database):
             )
         }
         assert columns == {"id", "cursor", "cursor_updated_at", "last_run_at", "last_error"}
+
+
+@pytest.mark.postgres
+def test_cycle_sell_qty_upgrade_keeps_stock_and_downgrade_stops_above_one(
+    postgres_database, users
+):
+    """升级只加 schema_version，不改在手；已有 qty>1 时降级失败且不删流水。"""
+    from app.cycle_sell_models import CycleSellDelivery
+    from app.inventory_models import StockTxn
+    from app.models import SKU
+
+    config = Config(str(ALEMBIC_CONFIG))
+    with postgres_database.sessions.begin() as session:
+        pn = PN(
+            pn_norm="QTY-MIG",
+            pn_display="QTY-MIG",
+            created_by=users["admin"].id,
+            catalog_active=True,
+        )
+        sku = SKU(grade="good", qty_on_hand=7)
+        pn.skus = [sku]
+        session.add(pn)
+        session.flush()
+        session.add(
+            StockTxn(
+                sku_id=sku.id,
+                kind="in",
+                qty=7,
+                balance_after=7,
+                reason="迁移前入库",
+                operator_id=users["admin"].id,
+                external_reference="migration-before-0029",
+                origin={"source": "测试"},
+            )
+        )
+        session.add(
+            CycleSellDelivery(
+                delivery_id=uuid4(),
+                unit_id=1,
+                part_id=101,
+                condition_bucket="good",
+                qty=1,
+                schema_version=1,
+                stock_applied=False,
+                status="blocked",
+                created_at=now_utc(),
+            )
+        )
+
+    def column_names(connection):
+        return {
+            column["name"]
+            for column in inspect(connection).get_columns(
+                "cycle_sell_delivery", schema=postgres_database.test_schema
+            )
+        }
+
+    with postgres_database.engine.connect() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0028_cycle_sell")
+        connection.commit()
+        assert "schema_version" not in column_names(connection)
+        assert connection.scalar(text("SELECT qty FROM cycle_sell_delivery")) == 1
+        assert connection.scalar(text("SELECT qty_on_hand FROM sku")) == 7
+        assert connection.scalar(text("SELECT count(*) FROM stock_txn")) == 1
+    with postgres_database.engine.connect() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
+        connection.commit()
+        assert "schema_version" in column_names(connection)
+        assert connection.scalar(text("SELECT schema_version FROM cycle_sell_delivery")) == 1
+        assert connection.scalar(text("SELECT qty FROM cycle_sell_delivery")) == 1
+        assert connection.scalar(text("SELECT qty_on_hand FROM sku")) == 7
+        assert connection.scalar(text("SELECT count(*) FROM stock_txn")) == 1
+        connection.execute(text("UPDATE cycle_sell_delivery SET qty = 4"))
+        connection.commit()
+    with postgres_database.engine.connect() as connection:
+        config.attributes["connection"] = connection
+        with pytest.raises(IntegrityError):
+            command.downgrade(config, "0028_cycle_sell")
+        connection.rollback()
+        assert connection.scalar(text("SELECT qty FROM cycle_sell_delivery")) == 4
+        assert connection.scalar(text("SELECT schema_version FROM cycle_sell_delivery")) == 1
+        assert connection.scalar(text("SELECT qty_on_hand FROM sku")) == 7
+        assert connection.scalar(text("SELECT count(*) FROM stock_txn")) == 1
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
+            "0029_cycle_sell_qty"
+        )

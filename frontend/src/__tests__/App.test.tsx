@@ -87,6 +87,19 @@ describe("登录与 PN 商品", () => {
     expect(document.querySelector('input[type="password"]')).toBeNull();
   }, 60_000);
 
+  it("非管理员打开维修可买回到商品页", async () => {
+    window.history.replaceState({}, "", "/cycle-sell");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (input === "/api/auth/me") return session();
+      if (String(input).startsWith("/api/pn?")) return page();
+      throw new Error(`未登记请求：${input}`);
+    }));
+    renderApp();
+    await screen.findByRole("link", { name: "查看 PN-001" });
+    expect(screen.queryByText("维修送过来的货直接可买")).toBeNull();
+    expect(window.location.pathname).toBe("/pn");
+  }, 30_000);
+
   it("管理员协作表入口执行普通页面导航，不拦截为自建 React 页面", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input);

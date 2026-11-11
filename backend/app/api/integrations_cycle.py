@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.services.cycle_sell import receive
 
@@ -15,18 +15,25 @@ from app.services.cycle_sell import receive
 class SellIntentInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schemaVersion: Annotated[int, Field(strict=True, ge=1, le=1)]
+    schemaVersion: Annotated[int, Field(strict=True, ge=1, le=2)]
     deliveryId: UUID
     unitId: Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
     partId: Annotated[int, Field(strict=True, gt=0, le=2**31 - 1)]
     conditionBucket: Literal["good", "bad"]
-    qty: Annotated[int, Field(strict=True, ge=1, le=1)]
+    qty: Annotated[int, Field(strict=True, ge=1, le=1000)]
+
+    @model_validator(mode="after")
+    def v1_quantity_stays_one(self) -> "SellIntentInput":
+        # v2 的 bad 仍要通过校验，由入库返回 conflict。422 对 itsp 是终态，不能表示废品。
+        if self.schemaVersion == 1 and self.qty != 1:
+            raise ValueError("schemaVersion 1 的 qty 只能是 1")
+        return self
 
 
 class SellIntentOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schemaVersion: int = 1
+    schemaVersion: Literal[1, 2]
     deliveryId: str
     unitId: int
     partId: int
@@ -69,8 +76,11 @@ def sell_intent(payload: SellIntentInput, request: Request, response: Response):
         unit_id=payload.unitId,
         part_id=payload.partId,
         condition_bucket=payload.conditionBucket,
+        qty=payload.qty,
+        schema_version=payload.schemaVersion,
     )
     return SellIntentOutput(
+        schemaVersion=payload.schemaVersion,
         deliveryId=str(payload.deliveryId),
         unitId=payload.unitId,
         partId=payload.partId,
