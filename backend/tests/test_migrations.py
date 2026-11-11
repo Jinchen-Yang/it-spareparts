@@ -39,13 +39,16 @@ def test_all_migrations_render_postgresql_sql_without_a_database():
         "pn_master_sync_state",
         "pn_master_merge_conflict",
         "catalog_delivery_receipt",
+        "cycle_sell_setting",
+        "cycle_sell_delivery",
+        "cycle_sell_listing",
     ):
         assert f"CREATE TABLE {table}" in sql
 
 
 def test_migration_chain_has_a_single_head():
     heads = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_heads()
-    assert heads == ["0027_catalog_delivery_receipt"]
+    assert heads == ["0028_cycle_sell"]
 
 
 @pytest.mark.postgres
