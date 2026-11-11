@@ -96,3 +96,37 @@ export const resetUserPassword = endpoint(
   { method: "POST", path: "/api/users/{id}/reset-password", summary: "管理员重置账号密码", pages: ["账号管理"], request: "{ password }", response: "204，无响应体", notes: "重置后撤销该账号已有会话，需要重新登录。" },
   (id: string, password: string) => request<void>(`/api/users/${encodeURIComponent(id)}/reset-password`, { method: "POST", body: { password } }),
 );
+
+export interface CycleDelivery {
+  delivery_id: string;
+  part_id: number;
+  condition_bucket: "good" | "bad";
+  pn_display: string | null;
+  qty_on_hand: number | null;
+  buyable: boolean;
+  list_price_cents: number | null;
+  publish_status: string | null;
+  status: string;
+  block_code: string | null;
+}
+
+export const readCycleSell = {
+  settings: endpoint(
+    { method: "GET", path: "/api/cycle-sell/settings", summary: "查看维修入库经办人", pages: ["维修可买"], response: "{ operator_user_id }" },
+    () => request<{ operator_user_id: string | null }>("/api/cycle-sell/settings"),
+  ),
+  deliveries: endpoint(
+    { method: "GET", path: "/api/cycle-sell/deliveries", summary: "查看维修送过来的可买货", pages: ["维修可买"], response: "{ items: CycleDelivery[], total, page, page_size }", notes: "page 从 1 开始，page_size 默认 50、最大 100。按入库时间倒序，不截断更早的货。" },
+    (page = 1) => request<{ items: CycleDelivery[]; total: number; page: number; page_size: number }>(`/api/cycle-sell/deliveries?page=${page}&page_size=50`),
+  ),
+};
+
+export const saveCycleOperator = endpoint(
+  { method: "PUT", path: "/api/cycle-sell/settings", summary: "保存维修入库经办人", pages: ["维修可买"], request: "{ operator_user_id }", response: "{ operator_user_id }" },
+  (operatorUserId: string) => request<{ operator_user_id: string }>("/api/cycle-sell/settings", { method: "PUT", body: { operator_user_id: operatorUserId } }),
+);
+
+export const saveCyclePrice = endpoint(
+  { method: "PUT", path: "/api/cycle-sell/price", summary: "填写可买货的标价", pages: ["维修可买"], request: "{ part_id, condition_bucket, list_price_cents }", response: "{ ok: true }" },
+  (partId: number, bucket: "good" | "bad", cents: number | null) => request<{ ok: boolean }>("/api/cycle-sell/price", { method: "PUT", body: { part_id: partId, condition_bucket: bucket, list_price_cents: cents } }),
+);

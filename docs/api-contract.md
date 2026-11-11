@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 71 个接口，涉及 15 个页面。
+共 75 个接口，涉及 16 个页面。
 
 ## 按接口
 
@@ -79,6 +79,10 @@
 | POST | `/api/users` | 管理员创建账号 | { username, password, display_name, role, can_view_purchase? } | 201，User | 账号去首尾空白后长度 3–64；密码 8–128；显示名 1–100。can_view_purchase 默认 false，创建时授权会写审计。 | 账号管理 |
 | PATCH | `/api/users/{id}` | 修改账号显示名、角色、启停状态和采购价授权 | { display_name?, role?, active?, can_view_purchase? } | User | 仅管理员；后端保护最后一个有效管理员。can_view_purchase 授予/撤销写审计，对被授权账号的下一个请求立即生效；停用账号同时撤销授权（审计 reason=deactivated），停用状态不可授予，重新启用不自动恢复。前端仅发送被实际改动过的字段（含采购价开关），避免并发编辑时覆盖他人改动；无改动时不发请求；停用请求不携带授权 true，显式撤销的 false 仍发送。 | 账号管理 |
 | POST | `/api/users/{id}/reset-password` | 管理员重置账号密码 | { password } | 204，无响应体 | 重置后撤销该账号已有会话，需要重新登录。 | 账号管理 |
+| GET | `/api/cycle-sell/settings` | 查看维修入库经办人 | — | { operator_user_id } | — | 维修可买 |
+| GET | `/api/cycle-sell/deliveries` | 查看维修送过来的可买货 | — | { items: CycleDelivery[], total, page, page_size } | page 从 1 开始，page_size 默认 50、最大 100。按入库时间倒序，不截断更早的货。 | 维修可买 |
+| PUT | `/api/cycle-sell/settings` | 保存维修入库经办人 | { operator_user_id } | { operator_user_id } | — | 维修可买 |
+| PUT | `/api/cycle-sell/price` | 填写可买货的标价 | { part_id, condition_bucket, list_price_cents } | { ok: true } | — | 维修可买 |
 
 ## 按页面
 
@@ -248,6 +252,13 @@
 ### 混合批量上传
 
 - `GET /api/pn/suggest` — 实时联想商品
+
+### 维修可买
+
+- `GET /api/cycle-sell/settings` — 查看维修入库经办人
+- `GET /api/cycle-sell/deliveries` — 查看维修送过来的可买货
+- `PUT /api/cycle-sell/settings` — 保存维修入库经办人
+- `PUT /api/cycle-sell/price` — 填写可买货的标价
 
 ## 响应类型
 

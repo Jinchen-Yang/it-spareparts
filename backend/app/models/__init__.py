@@ -377,6 +377,7 @@ from app.catalog_task_models import (  # noqa: E402, F401
     CatalogTask,
 )
 from app.cloud_service_models import CloudServiceState  # noqa: E402, F401
+from app.cycle_sell_models import CycleSellDelivery, CycleSellListing, CycleSellSetting  # noqa: E402, F401
 from app.collaboration_models import (  # noqa: E402, F401
     WorkbookCellOverride,
     WorkbookCollaboration,

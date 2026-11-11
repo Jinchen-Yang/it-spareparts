@@ -14,6 +14,7 @@ const secondaryEntries = [
 const adminEntries = [
   { to: "/collaboration", label: "Excel 协作表", external: true },
   { to: "/accounts", label: "账号管理" },
+  { to: "/cycle-sell", label: "维修可买" },
 ];
 
 export default function AppNavigation({ user, onSignOut, mobile }: { user: User | null; onSignOut: () => Promise<void>; mobile: boolean }) {

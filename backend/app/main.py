@@ -14,6 +14,8 @@ from app.api.auth import router as auth_router
 from app.api.bundles import router as bundles_router
 from app.api.catalog_tasks import router as catalog_tasks_router
 from app.api.collaboration import router as collaboration_router
+from app.api.cycle_sell_admin import router as cycle_sell_admin_router
+from app.api.integrations_cycle import router as integrations_cycle_router
 from app.api.health import router as health_router
 from app.api.images import router as images_router
 from app.api.inbox import router as inbox_router
@@ -41,6 +43,7 @@ from app.services.storage import (
     StorageError,
     create_storage,
 )
+from app.services.xianguanjia import HeldPublisher
 from app.services.vision import (
     VisionAdapter,
     VisionAuthenticationFailed,
@@ -92,6 +95,7 @@ def create_app(
         redoc_url=None,
         openapi_url="/api/openapi.json" if settings.app_env != "production" else None,
     )
+    application.state.listing_publisher = HeldPublisher()
     application.state.import_adapter = (
         import_adapter if import_adapter is not None else ProjectLedgerImportAdapter()
     )
@@ -168,6 +172,8 @@ def create_app(
     application.include_router(inventory_router, prefix="/api")
     application.include_router(integrations_gallery_router, prefix="/api")
     application.include_router(integrations_catalog_router, prefix="/api")
+    application.include_router(integrations_cycle_router, prefix="/api")
+    application.include_router(cycle_sell_admin_router, prefix="/api")
     application.include_router(collaboration_router, prefix="/api")
     application.include_router(nocodb_access_router, prefix="/api")
     application.include_router(aliases_router, prefix="/api")
