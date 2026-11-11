@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from alembic import command
+from pydantic import SecretStr
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
@@ -28,7 +29,8 @@ def postgres_settings():
     parsed = make_url(url)
     if parsed.host not in {"localhost", "127.0.0.1", "::1"}:
         pytest.fail("TEST_DATABASE_URL 只允许本机测试数据库")
-    return Settings(database_url=url, app_env="test")
+    # 凭据只在对应用例里打开。环境里残留的维修入库口令不能把默认用例变成 401。
+    return Settings(database_url=url, app_env="test", cycle_sell_token_sha256=SecretStr(""))
 
 
 @pytest.fixture
