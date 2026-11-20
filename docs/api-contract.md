@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 75 个接口，涉及 16 个页面。
+共 81 个接口，涉及 17 个页面。
 
 ## 按接口
 
@@ -54,6 +54,12 @@
 | GET | `/api/import-archives` | 管理员查询原始工作簿档案 | query: page, page_size | PageResult&lt;ImportArchive&gt; | 含业务校验失败但工作簿可读取的档案；只在管理员页面展示。 | 原始导入档案 |
 | GET | `/api/import-archives/{id}/raw-rows` | 管理员逐行查看原始工作簿 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 保留表头、无表头列、原始类型、格式、公式及缓存值。 | 原始导入档案 |
 | GET | `/api/imports/{id}/raw-rows` | 管理员查看批次原始单元格 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 原始业务字段不进入商品搜索或 AI 上下文。 | 库存导入、原始导入档案 |
+| GET | `/api/cycle-sell/store-listings` | 管理员查看配置店铺的真实在售商品 | query: page, page_size | { items: XgjStoreListing[], total, shop } | — | 库存上架 |
+| GET | `/api/cycle-sell/inventory` | 管理员查看闲鱼上架库存与任务状态 | query: q, page, page_size | { items: XgjInventoryItem[]（含 publish_mode、listing_revision）, total, enabled } | — | 库存上架 |
+| GET | `/api/cycle-sell/categories` | 管理员查看闲鱼可选类目 | — | { items: { id, name }[] } | — | 库存上架 |
+| POST | `/api/cycle-sell/inventory/{sku_id}/publish` | 提交闲鱼上架或更新任务 | { quantity, price（分）, category_id, mode, expected_revision } | 202 { job_id, status } | — | 库存上架 |
+| POST | `/api/cycle-sell/inventory/{sku_id}/delist` | 提交闲鱼下架任务 | { expected_revision } | 202 { job_id, status } | — | 库存上架 |
+| GET | `/api/cycle-sell/inventory/images/{image_id}` | 管理员通过短时签名查看库存图库图片 | — | 302 跳转至 OSS | — | 库存上架 |
 | POST | `/api/alias-merges/preview` | 预览两个 PN 合并后的数量及图片处理 | { source_pn_id, target_pn_id } | MergePreview { source, target, quantities, images, version_token } | 主 PN 的商品资料保留；预览不变更库存。前台不展示 SN。 | PN 别名合并 |
 | POST | `/api/alias-merges` | 确认预览并创建 PN 别名合并任务 | { source_pn_id, target_pn_id, version_token, idempotency_key } | 202，AliasMerge | 同一次确认重试沿用 UUID；409 时重新预览并确认。云端完成图片复制后一次性发布数量与图库。 | PN 别名合并 |
 | GET | `/api/alias-merges` | 读取 PN 合并任务记录 | query: page=1, page_size=20 | PageResult&lt;AliasMerge&gt; | — | PN 别名合并 |
@@ -230,6 +236,15 @@
 - `GET /api/import-archives` — 管理员查询原始工作簿档案
 - `GET /api/import-archives/{id}/raw-rows` — 管理员逐行查看原始工作簿
 - `GET /api/imports/{id}/raw-rows` — 管理员查看批次原始单元格
+
+### 库存上架
+
+- `GET /api/cycle-sell/store-listings` — 管理员查看配置店铺的真实在售商品
+- `GET /api/cycle-sell/inventory` — 管理员查看闲鱼上架库存与任务状态
+- `GET /api/cycle-sell/categories` — 管理员查看闲鱼可选类目
+- `POST /api/cycle-sell/inventory/{sku_id}/publish` — 提交闲鱼上架或更新任务
+- `POST /api/cycle-sell/inventory/{sku_id}/delist` — 提交闲鱼下架任务
+- `GET /api/cycle-sell/inventory/images/{image_id}` — 管理员通过短时签名查看库存图库图片
 
 ### 登录
 

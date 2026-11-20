@@ -1,0 +1,232 @@
+from uuid import UUID
+
+from sqlalchemy import select
+
+from app.config import Settings
+from app.cycle_sell_models import CycleSellListing
+from app.models import PN, SKU, Image, User
+from app.xianguanjia_models import XgjPublishJob, XianguanjiaCategory
+
+INVENTORY_PATH = "/api/cycle-sell/inventory"
+CREATE = {
+    "quantity": 2,
+    "price": 1200,
+    "category_id": "memory",
+    "mode": "create",
+    "expected_revision": None,
+}
+
+
+def _seed_inventory(postgres_database, users):
+    with postgres_database.sessions.begin() as session:
+        pn = PN(
+            pn_norm="TEST-PN",
+            pn_display="TEST-PN",
+            summary="内存描述",
+            created_by=users["admin"].id,
+        )
+        session.add(pn)
+        session.flush()
+        sku = SKU(pn_id=pn.id, grade="good", qty_on_hand=4)
+        session.add_all(
+            [
+                sku,
+                Image(
+                    pn_id=pn.id,
+                    file_no=1,
+                    filename="test.jpg",
+                    oss_key="test.jpg",
+                    width=800,
+                    height=800,
+                    bytes=100,
+                    content_type="image/jpeg",
+                    sha256="a" * 64,
+                    source="upload",
+                ),
+                XianguanjiaCategory(category_id=0, channel_cat_id="memory", name="电脑内存"),
+            ]
+        )
+        session.flush()
+        return sku.id
+
+
+def _login_other_admin(login_client, postgres_database, users):
+    with postgres_database.sessions.begin() as session:
+        session.add(
+            User(
+                username="other_admin",
+                display_name="另一位管理员",
+                role="admin",
+                password_hash=users["admin"].password_hash,
+            )
+        )
+    return login_client("other_admin")
+
+
+def _complete_job(postgres_database, response):
+    assert response.status_code == 202, response.text
+    with postgres_database.sessions.begin() as session:
+        job = session.get(XgjPublishJob, UUID(response.json()["job_id"]))
+        job.status = "done"
+        listing = session.get(CycleSellListing, job.listing_id)
+        if job.action == "delist":
+            listing.publish_status = "offline"
+        else:
+            listing.publish_status = "published"
+            listing.external_listing_id = "100"
+            listing.list_price_cents = job.request["list_price_cents"]
+            listing.publish_detail = {**listing.publish_detail, "request": job.request}
+
+
+def test_admin_queues_listing_for_local_inventory(
+    login_client, postgres_database, users, monkeypatch
+):
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: False))
+    sku_id = _seed_inventory(postgres_database, users)
+    admin = login_client()
+    path = INVENTORY_PATH
+    staff = login_client("staff")
+    assert staff.get(path).status_code == 403
+    assert staff.get("/api/cycle-sell/store-listings").status_code == 403
+    inventory = admin.get(path, params={"q": "TEST-PN"})
+    assert inventory.status_code == 200
+    (row,) = inventory.json()["items"]
+    assert (row["stock"], row["description"], row["state"]) == (4, "内存描述", "unlisted")
+    assert row["images"]
+    publish = f"{path}/{sku_id}/publish"
+    assert (row["publish_mode"], row["listing_revision"]) == ("create", None)
+    assert (
+        admin.post(
+            publish,
+            json={key: value for key, value in CREATE.items() if key != "expected_revision"},
+        ).status_code
+        == 422
+    )
+    assert inventory.json()["enabled"] is False
+    assert admin.post(publish, json=CREATE).status_code == 503
+    assert admin.get(path).json()["items"][0]["state"] == "unlisted"
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    assert admin.post(publish, json={**CREATE, "quantity": 5}).status_code == 409
+    created = admin.post(publish, json=CREATE)
+    assert created.status_code == 202
+    assert admin.post(publish, json=CREATE).status_code == 409
+    (row,) = admin.get(path).json()["items"]
+    assert (row["state"], row["stock"], row["quantity"], row["price"]) == ("queued", 4, 2, 1200)
+
+    _complete_job(postgres_database, created)
+    with postgres_database.sessions.begin() as session:
+        session.get(SKU, sku_id).qty_on_hand = 1
+
+    (row,) = admin.get(path).json()["items"]
+    assert row["publish_mode"] == "update"
+    price_only = {
+        **CREATE,
+        "price": 1300,
+        "mode": "update",
+        "expected_revision": row["listing_revision"],
+    }
+    stale = admin.post(publish, json={**price_only, "expected_revision": "stale"})
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == "挂牌状态已更新，请刷新后重新确认"
+    accepted = admin.post(publish, json=price_only)
+    assert accepted.status_code == 202, accepted.text
+
+
+def test_stale_admin_cannot_turn_update_into_relist_or_delist_new_listing(
+    login_client, postgres_database, users, monkeypatch
+):
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    sku_id = _seed_inventory(postgres_database, users)
+    admin_a = login_client()
+    admin_b = _login_other_admin(login_client, postgres_database, users)
+    publish = f"{INVENTORY_PATH}/{sku_id}/publish"
+    delist = f"{INVENTORY_PATH}/{sku_id}/delist"
+    _complete_job(postgres_database, admin_a.post(publish, json=CREATE))
+
+    (row,) = admin_a.get(INVENTORY_PATH).json()["items"]
+    assert row["publish_mode"] == "update"
+    initial_revision = row["listing_revision"]
+    old_update = {**CREATE, "mode": "update", "expected_revision": initial_revision}
+    assert admin_b.post(delist, json={}).status_code == 422
+    _complete_job(
+        postgres_database, admin_b.post(delist, json={"expected_revision": initial_revision})
+    )
+
+    (row,) = admin_b.get(INVENTORY_PATH).json()["items"]
+    assert (row["state"], row["publish_mode"]) == ("offline", "relist")
+    assert row["listing_revision"] != initial_revision
+    assert admin_a.post(publish, json=old_update).status_code == 409
+    assert (
+        admin_a.post(
+            publish, json={**old_update, "expected_revision": row["listing_revision"]}
+        ).status_code
+        == 409
+    )
+    with postgres_database.sessions() as session:
+        assert len(session.scalars(select(XgjPublishJob)).all()) == 2
+
+    relist = admin_a.post(
+        publish,
+        json={**CREATE, "mode": "relist", "expected_revision": row["listing_revision"]},
+    )
+    _complete_job(postgres_database, relist)
+    (row,) = admin_b.get(INVENTORY_PATH).json()["items"]
+    assert row["state"] == "published"
+    assert row["listing_revision"] != initial_revision
+    assert admin_b.post(delist, json={"expected_revision": initial_revision}).status_code == 409
+    with postgres_database.sessions() as session:
+        jobs = session.scalars(select(XgjPublishJob).order_by(XgjPublishJob.created_at)).all()
+        assert [(job.action, job.request.get("mode")) for job in jobs] == [
+            ("publish", "create"),
+            ("delist", None),
+            ("publish", "relist"),
+        ]
+
+
+def test_stale_admin_cannot_overwrite_another_admins_confirmed_price(
+    login_client, postgres_database, users, monkeypatch
+):
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    sku_id = _seed_inventory(postgres_database, users)
+    admin_a = login_client()
+    admin_b = _login_other_admin(login_client, postgres_database, users)
+    publish = f"{INVENTORY_PATH}/{sku_id}/publish"
+    _complete_job(postgres_database, admin_a.post(publish, json=CREATE))
+
+    (original_a,) = admin_a.get(INVENTORY_PATH).json()["items"]
+    (original_b,) = admin_b.get(INVENTORY_PATH).json()["items"]
+    revision_a = original_a["listing_revision"]
+    assert original_b["listing_revision"] == revision_a
+    assert original_a["publish_mode"] == original_b["publish_mode"] == "update"
+    update = {**CREATE, "mode": "update", "expected_revision": revision_a}
+
+    winner = admin_b.post(publish, json={**update, "price": 1300})
+    _complete_job(postgres_database, winner)
+    stale = admin_a.post(publish, json={**update, "price": 1400})
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == "挂牌状态已更新，请刷新后重新确认"
+
+    (refreshed,) = admin_a.get(INVENTORY_PATH).json()["items"]
+    assert (refreshed["state"], refreshed["publish_mode"], refreshed["price"]) == (
+        "published",
+        "update",
+        1300,
+    )
+    revision_b = refreshed["listing_revision"]
+    assert revision_b != revision_a
+    with postgres_database.sessions() as session:
+        listing = session.scalar(select(CycleSellListing))
+        assert listing.list_price_cents == 1300
+        assert len(session.scalars(select(XgjPublishJob.id)).all()) == 2
+
+    reconfirmed = admin_a.post(
+        publish, json={**update, "price": 1400, "expected_revision": revision_b}
+    )
+    assert reconfirmed.status_code == 202, reconfirmed.text
+    with postgres_database.sessions() as session:
+        job = session.get(XgjPublishJob, UUID(reconfirmed.json()["job_id"]))
+        assert (job.status, job.request["mode"], job.request["list_price_cents"]) == (
+            "queued",
+            "update",
+            1400,
+        )

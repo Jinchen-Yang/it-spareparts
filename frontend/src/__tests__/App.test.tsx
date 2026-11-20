@@ -96,7 +96,7 @@ describe("登录与 PN 商品", () => {
     }));
     renderApp();
     await screen.findByRole("link", { name: "查看 PN-001" });
-    expect(screen.queryByText("维修送过来的货直接可买")).toBeNull();
+    expect(screen.queryByText(/维修送过来的货按维修来源入库/)).toBeNull();
     expect(window.location.pathname).toBe("/pn");
   }, 30_000);
 
@@ -144,7 +144,7 @@ describe("登录与 PN 商品", () => {
     // AntD 在 test 环境将两个抽屉的标题 ID 都设为 test-id；按可见对话框核对标题。
     const drawer = await screen.findByRole("dialog");
     expect(within(drawer).getByText("更多")).toBeTruthy();
-    expect(within(drawer).getAllByRole("link").map((entry) => entry.textContent)).toEqual(["资料待办", "批量上传", "库存", "PN 合并", "Excel 协作表", "账号管理", "维修可买"]);
+    expect(within(drawer).getAllByRole("link").map((entry) => entry.textContent)).toEqual(["资料待办", "批量上传", "库存", "PN 合并", "Excel 协作表", "账号管理", "维修可买", "库存上架"]);
     expect(within(drawer).getByText("员工甲")).toBeTruthy();
     fireEvent.click(within(drawer).getByRole("button", { name: "退出登录" }));
     await screen.findByRole("heading", { name: "登录备件图库" });

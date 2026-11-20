@@ -11,10 +11,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.catalog_import_models import CatalogPartLink
 from app.cycle_sell_models import CycleSellDelivery, CycleSellListing, CycleSellSetting
 from app.inventory_models import StockTxn
-from app.models import PN, SKU, now_utc
+from app.models import PN, SKU, Image, now_utc
 from app.services.alias_guard import lock_writable_pns
 from app.services.inventory import _change
 from app.services.xianguanjia import HeldPublisher, ListingPublisher, ListingRequest
+from app.xianguanjia_models import PnListingCategory, XianguanjiaCategory
 
 SOURCE = "维修"
 REASON = "维修循环入库"
@@ -202,16 +203,54 @@ def _apply(
     listing.status = "buyable"
     listing.sku_id = sku.id
     listing.updated_at = now_utc()
-    published = publisher.publish(
-        ListingRequest(
-            part_id=delivery.part_id,
-            condition_bucket=delivery.condition_bucket,
-            qty=delivery.qty,
-            list_price_cents=listing.list_price_cents,
-            title=pn.pn_display,
+    if listing.external_listing_id:
+        # 入库只增库存。已有外部挂牌保留原状态、商品 ID 和快照。
+        delivery.stock_applied = True
+        delivery.status = "applied"
+        delivery.block_code = None
+        return Receipt("applied")
+    # 组装发布请求：图库按前台顺序取 gallery 图，类目取 PN 映射（若有）。
+    # authorize_id 留空：一个 PN 挂哪个号的政策未定（业务方拍板前不预设方向）。
+    image_keys = session.scalars(
+        select(Image.oss_key)
+        .where(Image.pn_id == pn.id, Image.status == "gallery")
+        .order_by(Image.sort_order, Image.created_at, Image.id)
+    ).all()
+    category_id = None
+    channel_cat_id = None
+    mapping = session.get(PnListingCategory, pn.id)
+    if mapping is not None and mapping.channel_cat_id:
+        category = session.get(
+            XianguanjiaCategory, (mapping.category_id, mapping.channel_cat_id)
         )
+        if category is not None:
+            category_id = category.category_id
+            channel_cat_id = category.channel_cat_id
+    request = ListingRequest(
+        part_id=delivery.part_id,
+        condition_bucket=delivery.condition_bucket,
+        qty=delivery.qty,
+        list_price_cents=listing.list_price_cents,
+        title=pn.pn_display,
+        pn_id=pn.id,
+        description=sku.description or "",
+        image_keys=tuple(image_keys),
+        category_id=category_id,
+        channel_cat_id=channel_cat_id,
+        authorize_id=None,
     )
+    published = publisher.publish(request, session=session)
     listing.publish_status = published.status
+    listing.external_listing_id = published.external_listing_id
+    listing.publish_detail = {
+        "route": type(publisher).__name__,
+        "request": request.as_json(),
+        "result": {
+            "status": published.status,
+            "external_listing_id": published.external_listing_id,
+        },
+        "at": now_utc().isoformat(),
+    }
     delivery.stock_applied = True
     delivery.status = "applied"
     delivery.block_code = None

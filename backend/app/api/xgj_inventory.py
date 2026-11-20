@@ -1,0 +1,444 @@
+"""Administrator inventory and official storefront publication commands."""
+
+from hashlib import sha256
+from typing import Literal
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import and_, exists, func, or_, select, true
+
+from app.auth import AdminDep, SessionDep
+from app.cycle_sell_models import CycleSellListing
+from app.models import PN, SKU, Image, now_utc
+from app.services.alias_guard import lock_writable_pns
+from app.services.gallery import StorageDep
+from app.xgj.open_api import OpenApiError
+from app.xianguanjia_models import PnListingCategory, XgjPublishJob, XianguanjiaCategory
+
+router = APIRouter(prefix="/cycle-sell", tags=["库存上架"])
+OPEN_ROUTE = "xgj_open_api"
+OPEN_CATEGORY_ID = 0
+
+
+class PublishInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    quantity: int = Field(ge=1, le=399960)
+    price: int = Field(gt=0, le=100_000_000)
+    category_id: str = Field(min_length=1, max_length=64)
+    mode: Literal["create", "update", "relist"]
+    expected_revision: str | None = Field(min_length=1, max_length=64)
+
+
+class DelistInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    expected_revision: str = Field(min_length=1, max_length=64)
+
+
+def _publish_mode(listing: CycleSellListing | None) -> Literal["create", "update", "relist"]:
+    if listing is None or not listing.external_listing_id:
+        return "create"
+    return "update" if listing.publish_status == "published" else "relist"
+
+
+def _listing_revision(listing: CycleSellListing | None, job: XgjPublishJob | None) -> str | None:
+    if listing is None:
+        return None
+    snapshot = (
+        str(listing.id),
+        listing.publish_status,
+        listing.external_listing_id or "",
+        listing.updated_at.isoformat(),
+        str(job.id) if job is not None else "",
+        job.status if job is not None else "",
+    )
+    return sha256("|".join(snapshot).encode()).hexdigest()
+
+
+def _check_revision(listing, job, expected_revision):
+    if _listing_revision(listing, job) != expected_revision:
+        raise HTTPException(409, "挂牌状态已更新，请刷新后重新确认")
+
+
+def _legacy_remote(sku_id):
+    return exists().where(
+        CycleSellListing.sku_id == sku_id,
+        CycleSellListing.part_id.is_not(None),
+        or_(
+            CycleSellListing.external_listing_id.is_not(None),
+            exists().where(
+                XgjPublishJob.listing_id == CycleSellListing.id,
+                or_(
+                    XgjPublishJob.result["external_listing_id"].astext.is_not(None),
+                    XgjPublishJob.status == "running",
+                    XgjPublishJob.attempts > 0,
+                ),
+            ),
+        ),
+    )
+
+
+def _latest_job(listing_id):
+    return (
+        select(XgjPublishJob)
+        .where(XgjPublishJob.listing_id == listing_id)
+        .order_by(XgjPublishJob.created_at.desc(), XgjPublishJob.id.desc())
+        .limit(1)
+    )
+
+
+def _description(pn, sku):
+    return sku.description.strip() or pn.summary.strip()
+
+
+def _gallery_images():
+    return (
+        select(Image)
+        .where(
+            Image.status == "gallery",
+            Image.deleted_at.is_(None),
+            Image.has_foreign_watermark.is_(False),
+        )
+        .order_by(Image.sort_order, Image.created_at, Image.id)
+    )
+
+
+@router.get("/store-listings")
+def store_listings(
+    admin: AdminDep,
+    request: Request,
+    response: Response,
+    page: int = Query(default=1, ge=1, le=10_000),
+    page_size: int = Query(default=24, ge=1, le=50),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return request.app.state.xgj_store_listings.page(page, page_size)
+    except OpenApiError as exc:
+        raise HTTPException(503, str(exc)) from None
+
+
+@router.get("/inventory")
+def inventory(
+    admin: AdminDep,
+    session: SessionDep,
+    request: Request,
+    response: Response,
+    q: str = Query(default="", max_length=256),
+    page: int = Query(default=1, ge=1, le=10_000),
+    page_size: int = Query(default=24, ge=1, le=50),
+):
+    response.headers["Cache-Control"] = "no-store"
+    legacy = _legacy_remote(SKU.id).correlate(SKU, PN)
+    rows_query = (
+        select(SKU, PN, CycleSellListing, legacy.label("legacy"))
+        .join(PN, PN.id == SKU.pn_id)
+        .outerjoin(
+            CycleSellListing,
+            and_(CycleSellListing.sku_id == SKU.id, CycleSellListing.part_id.is_(None)),
+        )
+        .where(
+            or_(
+                and_(PN.catalog_active.is_(True), PN.merged_into_id.is_(None), SKU.qty_on_hand > 0),
+                CycleSellListing.id.is_not(None),
+                legacy,
+            )
+        )
+    )
+    if term := q.strip():
+        rows_query = rows_query.where(
+            or_(
+                PN.pn_display.icontains(term, autoescape=True),
+                PN.search_text.icontains(term, autoescape=True),
+                SKU.description.icontains(term, autoescape=True),
+            )
+        )
+    total = session.scalar(select(func.count()).select_from(rows_query.subquery()))
+    rows = session.execute(
+        rows_query.order_by(PN.pn_norm, SKU.grade.desc(), SKU.id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    pn_ids = {pn.id for _, pn, _, _ in rows}
+    listing_ids = {listing.id for _, _, listing, _ in rows if listing is not None}
+    recent_jobs = (
+        select(
+            XgjPublishJob.id,
+            func.row_number()
+            .over(
+                partition_by=XgjPublishJob.listing_id,
+                order_by=(XgjPublishJob.created_at.desc(), XgjPublishJob.id.desc()),
+            )
+            .label("rank"),
+        )
+        .where(XgjPublishJob.listing_id.in_(listing_ids))
+        .subquery()
+    )
+    latest_jobs = {
+        job.listing_id: job
+        for job in session.scalars(
+            select(XgjPublishJob)
+            .join(recent_jobs, recent_jobs.c.id == XgjPublishJob.id)
+            .where(recent_jobs.c.rank == 1)
+        )
+    }
+    categories = XianguanjiaCategory
+    mappings = {
+        row.pn_id: row.channel_cat_id
+        for row in session.scalars(
+            select(PnListingCategory)
+            .join(categories, categories.channel_cat_id == PnListingCategory.channel_cat_id)
+            .where(PnListingCategory.pn_id.in_(pn_ids), categories.category_id == OPEN_CATEGORY_ID)
+        )
+    }
+    images_by_sku = {}
+    preview_images = (
+        _gallery_images()
+        .with_only_columns(Image.id, Image.sort_order, Image.created_at)
+        .where(Image.pn_id == SKU.pn_id, or_(SKU.grade == "bad", Image.is_defect.is_(False)))
+        .correlate(SKU)
+        .limit(9)
+        .lateral("preview_images")
+    )
+    for sku, image_id in session.execute(
+        select(SKU.id, preview_images.c.id)
+        .select_from(SKU)
+        .join(preview_images, true())
+        .where(SKU.id.in_([sku.id for sku, _, _, _ in rows]))
+        .order_by(preview_images.c.sort_order, preview_images.c.created_at, preview_images.c.id)
+    ):
+        images_by_sku.setdefault(sku, []).append(
+            {"id": image_id, "url": f"/api/cycle-sell/inventory/images/{image_id}"}
+        )
+    items = []
+    for sku, pn, listing, is_legacy in rows:
+        job = latest_jobs.get(listing.id) if listing is not None else None
+        item = _inventory_item(sku, pn, listing, job, is_legacy, mappings.get(pn.id))
+        item["images"] = images_by_sku.get(sku.id, [])
+        items.append(item)
+    return {
+        "items": items,
+        "total": total,
+        "enabled": request.app.state.settings.xgj_open_api_ready,
+    }
+
+
+def _inventory_item(sku, pn, listing, job, is_legacy, mapped_category):
+    status = "unlisted"
+    error = None
+    snapshot = {}
+    if listing is not None:
+        snapshot = listing.publish_detail.get("request", {})
+        status = {"published": "published", "offline": "offline"}.get(
+            listing.publish_status, "unlisted"
+        )
+        if job is not None and job.status != "done":
+            if job.result.get("needs_review"):
+                status = "needs_review"
+            elif job.status != "failed" or status != "published":
+                status = job.status
+            error = job.error
+            if job.action == "publish" and status != "published":
+                snapshot = job.request
+    if is_legacy:
+        if status not in ("published", "queued", "running", "needs_review"):
+            status = "legacy"
+        error = error or "存在旧版挂牌或发布记录，请先核对旧店铺挂牌"
+    return {
+        "sku_id": sku.id,
+        "pn_id": pn.id,
+        "pn": pn.pn_display,
+        "quality": sku.grade,
+        "description": _description(pn, sku),
+        "stock": sku.qty_on_hand,
+        "category_id": snapshot.get("channel_cat_id") or mapped_category,
+        "listing_id": listing.id if listing else None,
+        "publish_mode": _publish_mode(listing),
+        "listing_revision": _listing_revision(listing, job),
+        "category_locked": bool(listing and listing.external_listing_id),
+        "legacy_conflict": is_legacy,
+        "state": status,
+        "error": error,
+        "quantity": snapshot.get("qty"),
+        "price": snapshot.get("list_price_cents"),
+    }
+
+
+@router.get("/inventory/images/{image_id}")
+def inventory_image(image_id: UUID, admin: AdminDep, session: SessionDep, storage: StorageDep):
+    image = session.get(Image, image_id)
+    if image is None or image.status != "gallery" or image.deleted_at is not None:
+        raise HTTPException(404, "图库图片不存在")
+    key = (
+        image.thumb_key if image.thumbnail_status == "ready" and image.thumb_key else image.oss_key
+    )
+    return RedirectResponse(
+        storage.signed_get(key),
+        status_code=302,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
+@router.get("/categories")
+def categories(admin: AdminDep, session: SessionDep, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    rows = session.scalars(
+        select(XianguanjiaCategory)
+        .where(XianguanjiaCategory.category_id == OPEN_CATEGORY_ID)
+        .order_by(XianguanjiaCategory.name, XianguanjiaCategory.channel_cat_id)
+    )
+    return {"items": [{"id": row.channel_cat_id, "name": row.name} for row in rows]}
+
+
+def _locked_listing(session, sku_id, *, publishing):
+    sku = session.get(SKU, sku_id)
+    if sku is None:
+        raise HTTPException(404, "库存商品不存在")
+    if publishing:
+        pn = lock_writable_pns(session, [sku.pn_id])[0]
+    else:
+        pn = session.get(PN, sku.pn_id, with_for_update=True)
+    sku = session.scalar(
+        select(SKU)
+        .where(SKU.id == sku_id, SKU.pn_id == pn.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if sku is None:
+        raise HTTPException(409, "库存归属已更新，请刷新页面")
+    listing = session.scalar(
+        select(CycleSellListing)
+        .where(CycleSellListing.sku_id == sku_id, CycleSellListing.part_id.is_(None))
+        .with_for_update()
+    )
+    job = session.scalar(_latest_job(listing.id)) if listing is not None else None
+    if job is not None and (job.status in ("queued", "running") or job.result.get("needs_review")):
+        raise HTTPException(409, "该商品有待处理的任务或待核实的远端结果")
+    return sku, pn, listing, job
+
+
+def _shop(request, listing=None):
+    settings = request.app.state.settings
+    if not settings.xgj_open_api_ready:
+        raise HTTPException(503, "闲管家开放平台尚未启用或配置不完整")
+    shop = settings.xgj_open_api_shop
+    if listing is not None and listing.publish_detail.get("shop") != shop:
+        raise HTTPException(409, "挂牌所属闲鱼账号与当前配置不一致")
+    return shop
+
+
+@router.post("/inventory/{sku_id}/publish", status_code=202)
+def publish_inventory(
+    sku_id: UUID, payload: PublishInput, admin: AdminDep, request: Request, response: Response
+):
+    response.headers["Cache-Control"] = "no-store"
+    with request.app.state.database.sessions.begin() as session:
+        sku, pn, listing, job = _locked_listing(session, sku_id, publishing=True)
+        _check_revision(listing, job, payload.expected_revision)
+        mode = payload.mode
+        if _publish_mode(listing) != mode:
+            raise HTTPException(409, "挂牌操作已变化，请刷新后重新确认")
+        shop = _shop(request, listing)
+        if session.scalar(select(_legacy_remote(sku.id))):
+            raise HTTPException(409, "请先核对旧版闲管家挂牌，避免重复上架")
+        if session.get(XianguanjiaCategory, (OPEN_CATEGORY_ID, payload.category_id)) is None:
+            raise HTTPException(422, "请选择有效的闲鱼类目")
+        image_query = _gallery_images().where(Image.pn_id == pn.id)
+        if sku.grade == "good":
+            image_query = image_query.where(Image.is_defect.is_(False))
+        image_keys = [image.oss_key for image in session.scalars(image_query.limit(9))]
+        external_id = listing.external_listing_id if listing else None
+        changing_quantity = True
+        if external_id:
+            saved = listing.publish_detail.get("request", {})
+            if saved.get("channel_cat_id") != payload.category_id:
+                raise HTTPException(409, "已建挂牌只支持改价和数量，请保留原类目")
+            changing_quantity = mode != "update" or saved.get("qty") != payload.quantity
+        elif not image_keys:
+            raise HTTPException(422, "请先为这个商品归档至少一张可发布的图片")
+        if changing_quantity and payload.quantity > sku.qty_on_hand:
+            raise HTTPException(409, "上架数量超过当前在手库存")
+        if listing is None:
+            listing = CycleSellListing(
+                part_id=None,
+                condition_bucket=sku.grade,
+                pn_id=pn.id,
+                sku_id=sku.id,
+                publish_detail={"route": OPEN_ROUTE, "shop": shop},
+            )
+            session.add(listing)
+            session.flush()
+        if not external_id:
+            mapping = session.get(PnListingCategory, pn.id)
+            if mapping is None:
+                mapping = PnListingCategory(pn_id=pn.id)
+                session.add(mapping)
+            if mapping.category_id in (None, OPEN_CATEGORY_ID):
+                mapping.category_id = OPEN_CATEGORY_ID
+                mapping.channel_cat_id = payload.category_id
+                mapping.source = "manual"
+                mapping.created_by = admin.user.id
+        quality = "好件" if sku.grade == "good" else "坏件"
+        snapshot = {
+            "route": OPEN_ROUTE,
+            "mode": mode,
+            "shop": shop,
+            "product_id": external_id,
+            "outer_id": str(sku.id),
+            "pn_id": str(pn.id),
+            "part_id": None,
+            "condition_bucket": sku.grade,
+            "title": f"{quality} {pn.pn_display}",
+            "description": f"{quality} · {pn.pn_display}\n{_description(pn, sku)}",
+            "image_keys": image_keys,
+            "channel_cat_id": payload.category_id,
+            "qty": payload.quantity,
+            "list_price_cents": payload.price,
+        }
+        return _enqueue(session, listing, "publish", snapshot, admin.user.id)
+
+
+@router.post("/inventory/{sku_id}/delist", status_code=202)
+def delist_inventory(
+    sku_id: UUID, payload: DelistInput, admin: AdminDep, request: Request, response: Response
+):
+    response.headers["Cache-Control"] = "no-store"
+    with request.app.state.database.sessions.begin() as session:
+        sku, _, listing, job = _locked_listing(session, sku_id, publishing=False)
+        _check_revision(listing, job, payload.expected_revision)
+        shop = _shop(request, listing)
+        if (
+            listing is None
+            or listing.publish_status != "published"
+            or not listing.external_listing_id
+        ):
+            raise HTTPException(409, "只有通过开放平台在售的挂牌可以下架")
+        snapshot = {
+            "route": OPEN_ROUTE,
+            "shop": shop,
+            "outer_id": str(sku.id),
+            "product_id": listing.external_listing_id,
+        }
+        return _enqueue(session, listing, "delist", snapshot, admin.user.id)
+
+
+def _enqueue(session, listing, action, snapshot, admin_id):
+    job = XgjPublishJob(
+        listing_id=listing.id,
+        part_id=None,
+        condition_bucket=listing.condition_bucket,
+        action=action,
+        request=snapshot,
+        publish_way=1 if action == "publish" else 3,
+        confirmed_by=admin_id,
+        confirmed_at=now_utc(),
+    )
+    session.add(job)
+    session.flush()
+    return {"job_id": job.id, "status": job.status}
