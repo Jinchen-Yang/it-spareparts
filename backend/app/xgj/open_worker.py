@@ -1,0 +1,544 @@
+"""开放平台 worker 与类目同步入口。"""
+
+import argparse
+import logging
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+from urllib.parse import quote
+from uuid import UUID
+
+import httpx
+from sqlalchemy import and_, or_, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import sessionmaker
+
+from app.config import Settings, get_settings
+from app.cycle_sell_models import CycleSellListing
+from app.db import Database
+from app.models import PN, SKU, now_utc
+from app.xgj.open_api import OpenApi, OpenApiError, OpenApiRejected
+from app.xianguanjia_models import XgjPublishJob, XianguanjiaCategory
+
+ROUTE = "xgj_open_api"
+BUSINESS_FIELDS = {"item_biz_type": 2, "sp_biz_type": 9}
+POLL_SECONDS = 10
+MAX_POLLS = 18
+LEASE_SECONDS = 120
+logger = logging.getLogger(__name__)
+
+
+class JobError(RuntimeError):
+    """发布前置条件未满足。"""
+
+
+class LeaseLost(RuntimeError):
+    """领取已失效，新的 worker 持有该任务。"""
+
+
+@dataclass(frozen=True)
+class Job:
+    id: UUID
+    listing_id: UUID
+    action: str
+    request: dict
+    result: dict
+    lease_until: datetime
+
+
+def sync_categories(sessions: sessionmaker, api: OpenApi) -> int:
+    result = api.post("product/category/list", BUSINESS_FIELDS)
+    rows = result.get("list") if isinstance(result, dict) else result
+    if not isinstance(rows, list) or not rows:
+        raise OpenApiError("开放平台未返回有效的类目列表")
+    categories = {}
+    for row in rows:
+        leaf = row.get("channel_cat_id") if isinstance(row, dict) else None
+        name = row.get("channel_cat_name") if isinstance(row, dict) else None
+        if (
+            not isinstance(leaf, str)
+            or not 0 < len(leaf) <= 64
+            or not isinstance(name, str)
+            or not 0 < len(name) <= 200
+        ):
+            raise OpenApiError("开放平台类目结构有误")
+        categories[leaf] = {
+            "category_id": 0,
+            "channel_cat_id": leaf,
+            "name": name,
+            "raw": row,
+            "synced_at": now_utc(),
+        }
+    statement = insert(XianguanjiaCategory)
+    upsert = statement.on_conflict_do_update(
+        index_elements=["category_id", "channel_cat_id"],
+        set_={
+            "name": statement.excluded.name,
+            "raw": statement.excluded.raw,
+            "synced_at": statement.excluded.synced_at,
+        },
+    )
+    with sessions.begin() as session:
+        session.execute(upsert, list(categories.values()))
+    return len(categories)
+
+
+def claim(sessions: sessionmaker) -> Job | None:
+    with sessions.begin() as session:
+        now = now_utc()
+        row = session.scalar(
+            select(XgjPublishJob)
+            .where(
+                XgjPublishJob.request["route"].astext == ROUTE,
+                XgjPublishJob.available_at <= now,
+                or_(
+                    XgjPublishJob.status == "queued",
+                    and_(
+                        XgjPublishJob.status == "running",
+                        XgjPublishJob.locked_until <= now,
+                    ),
+                ),
+            )
+            .order_by(XgjPublishJob.available_at, XgjPublishJob.created_at, XgjPublishJob.id)
+            .with_for_update(skip_locked=True)
+            .limit(1)
+        )
+        if row is None:
+            return None
+        if row.status == "queued":
+            row.attempts += 1
+        row.status = "running"
+        row.locked_until = now + timedelta(seconds=LEASE_SECONDS)
+        return Job(
+            row.id,
+            row.listing_id,
+            row.action,
+            dict(row.request),
+            dict(row.result),
+            row.locked_until,
+        )
+
+
+def owned_row(session, job: Job) -> XgjPublishJob:
+    row = session.get(XgjPublishJob, job.id, with_for_update=True)
+    if (
+        row is None
+        or row.status != "running"
+        or row.locked_until != job.lease_until
+        or row.locked_until <= now_utc()
+    ):
+        raise LeaseLost
+    return row
+
+
+def record_step(sessions: sessionmaker, job: Job, result: dict, *, wait: bool = False) -> None:
+    with sessions.begin() as session:
+        row = owned_row(session, job)
+        row.result = result
+        if wait:
+            row.available_at = now_utc() + timedelta(seconds=POLL_SECONDS)
+            row.locked_until = row.available_at
+
+
+def record_draft(sessions: sessionmaker, job: Job, product_id: int) -> None:
+    with sessions.begin() as session:
+        row = owned_row(session, job)
+        row.result = {"phase": "ready_to_publish", "external_listing_id": str(product_id)}
+        listing = session.get(CycleSellListing, job.listing_id, with_for_update=True)
+        listing.external_listing_id = str(product_id)
+        listing.publish_status = "draft"
+        listing.publish_detail = {
+            **listing.publish_detail,
+            "route": ROUTE,
+            "request": job.request,
+        }
+        listing.updated_at = now_utc()
+
+
+def finish(
+    sessions: sessionmaker,
+    job: Job,
+    *,
+    error: str | None = None,
+    needs_review: bool | None = None,
+    product_id: int | None = None,
+    item_id: str | None = None,
+    confirmed_quantity: int | None = None,
+) -> None:
+    with sessions.begin() as session:
+        row = owned_row(session, job)
+        row.status = "failed" if error else "done"
+        row.error = error
+        row.locked_until = None
+        row.finished_at = now_utc()
+        if needs_review is None:
+            needs_review = row.result.get("phase", "").startswith("wait_")
+        row.result = {**row.result, "needs_review": needs_review}
+        if error:
+            return
+        listing = session.get(CycleSellListing, job.listing_id, with_for_update=True)
+        if job.action == "delist" and item_id is None:
+            item_id = listing.publish_detail.get("result", {}).get("item_id")
+        row.result = {"external_listing_id": str(product_id), "item_id": item_id}
+        listing.publish_status = "offline" if job.action == "delist" else "published"
+        listing.external_listing_id = str(product_id)
+        detail = {**listing.publish_detail, "route": ROUTE, "result": row.result}
+        if job.action == "publish":
+            detail["request"] = {
+                **detail["request"],
+                "qty": job.request["qty"] if confirmed_quantity is None else confirmed_quantity,
+                "list_price_cents": job.request["list_price_cents"],
+            }
+            listing.list_price_cents = job.request["list_price_cents"]
+        listing.publish_detail = detail
+        listing.updated_at = now_utc()
+
+
+def stock_fields(request: dict) -> dict:
+    quantity = request.get("qty")
+    price = request.get("list_price_cents")
+    if type(quantity) is not int or not 1 <= quantity <= 399960:
+        raise JobError("挂出数量必须在 1 至 399960 之间")
+    if type(price) is not int or price < 1:
+        raise JobError("标价必须大于零")
+    return {"stock": quantity, "price": price}
+
+
+def check_stock(sessions: sessionmaker, job: Job, quantity: int | None = None) -> None:
+    if quantity is None:
+        quantity = stock_fields(job.request)["stock"]
+    with sessions() as session:
+        row = session.execute(
+            select(SKU.qty_on_hand, PN.catalog_active, PN.merged_into_id)
+            .select_from(CycleSellListing)
+            .join(SKU, SKU.id == CycleSellListing.sku_id)
+            .join(PN, PN.id == SKU.pn_id)
+            .where(CycleSellListing.id == job.listing_id)
+        ).one_or_none()
+    if row is None or not row.catalog_active or row.merged_into_id is not None:
+        raise JobError("商品已停用或合并")
+    if row.qty_on_hand < quantity:
+        raise JobError("当前商城库存不足，请重新填写挂出数量")
+
+
+def create_payload(request: dict, settings: Settings) -> dict:
+    images = [
+        f"{settings.xgj_open_api_image_base}/{quote(key, safe='/')}"
+        for key in request.get("image_keys", [])[:9]
+    ]
+    leaf = request.get("channel_cat_id")
+    title = (request.get("title") or "").strip()
+    description = (request.get("description") or "").strip()
+    if not images or not leaf or not title:
+        raise JobError("上架需要类目、标题及图库图片")
+    content = f"{title}\n{description}".strip()
+    if len(content) < 5:
+        raise JobError("商品描述至少需要 5 个字符")
+    return {
+        **BUSINESS_FIELDS,
+        **stock_fields(request),
+        "channel_cat_id": leaf,
+        "outer_id": request["outer_id"],
+        "express_fee": settings.xgj_open_api_express_fee_cents,
+        "publish_shop": [
+            {
+                "images": images,
+                "user_name": settings.xgj_open_api_shop,
+                "province": settings.xgj_open_api_province,
+                "city": settings.xgj_open_api_city,
+                "district": settings.xgj_open_api_district,
+                "title": title,
+                "content": content[:5000],
+            }
+        ],
+    }
+
+
+def read_detail(api: OpenApi, job: Job, product_id: int) -> tuple[dict, dict]:
+    details = api.post("product/detail", {"product_id": product_id})
+    if not isinstance(details, dict):
+        raise OpenApiError("开放平台未返回商品详情")
+    if str(details.get("product_id")) != str(product_id):
+        raise OpenApiError("开放平台商品详情与请求不一致")
+    shops = details.get("publish_shop")
+    if details.get("outer_id") != job.request.get("outer_id") or not isinstance(shops, list):
+        raise JobError("远端商品编码无法关联到本地 SKU")
+    owned_shops = [shop for shop in shops if isinstance(shop, dict)]
+    if len(owned_shops) != 1 or owned_shops[0].get("user_name") != job.request["shop"]:
+        raise JobError("远端商品未关联到当前店铺或涉及多个店铺")
+    return details, owned_shops[0]
+
+
+def fields_match(details: dict, fields: dict) -> bool:
+    return all(str(details.get(key)) == str(value) for key, value in fields.items())
+
+
+def stock_matches(details: dict, job: Job) -> bool:
+    return fields_match(details, stock_fields(job.request))
+
+
+def provider_quantity(details: dict) -> int | None:
+    quantity = details.get("stock")
+    return quantity if type(quantity) is int and quantity >= 0 else None
+
+
+def listing_is_live(details: dict, shop: dict | None) -> bool:
+    return (
+        details.get("product_status") == 22
+        and (shop or {}).get("status") == 1
+        and shop_item_id(shop) is not None
+    )
+
+
+def update_fields(sessions: sessionmaker, job: Job, details: dict) -> dict:
+    desired = stock_fields(job.request)
+    with sessions() as session:
+        listing = session.get(CycleSellListing, job.listing_id)
+        previous = listing.publish_detail.get("request", {}) if listing else {}
+    prior_quantity = previous.get("qty")
+    remote_quantity = provider_quantity(details)
+    if type(prior_quantity) is not int or remote_quantity is None:
+        raise JobError("无法核实已挂牌数量，请核对闲管家后台")
+    if desired["stock"] == prior_quantity:
+        # 仅改价时不把本地快照里的旧数量写回，保留闲鱼已售后的余量。
+        check_stock(sessions, job, remote_quantity)
+        return {"price": desired["price"]}
+    if remote_quantity != prior_quantity:
+        raise JobError("闲鱼剩余数量已变化，请先核对闲管家后台")
+    if desired["price"] == previous.get("list_price_cents") and not fields_match(
+        details, {"price": desired["price"]}
+    ):
+        raise JobError("闲鱼当前售价已变化，请先核对闲管家后台")
+    check_stock(sessions, job)
+    return desired
+
+
+def begin_remote_write(
+    sessions: sessionmaker,
+    api: OpenApi,
+    job: Job,
+    phase: str,
+    endpoint: str,
+    product_id: int,
+    extra: dict[str, Any],
+) -> None:
+    result = {"phase": phase, "external_listing_id": str(product_id), "polls": 0}
+    if phase == "wait_update":
+        result["expected"] = extra
+    record_step(sessions, job, result)
+    try:
+        api.post(endpoint, {"product_id": product_id, **extra})
+    except OpenApiRejected as exc:
+        finish(sessions, job, error=str(exc), needs_review=False)
+        return
+    except OpenApiError:
+        # 远端可能已接受写入。接下来只读回查。
+        pass
+    record_step(sessions, job, result, wait=True)
+
+
+def publish(sessions: sessionmaker, api: OpenApi, job: Job, product_id: int) -> None:
+    details, _ = read_detail(api, job, product_id)
+    if details.get("product_status") not in {21, 31}:
+        raise JobError("远端商品当前不可重新上架，请核对闲管家后台")
+    if not stock_matches(details, job):
+        raise JobError("远端库存或标价与待上架设置不一致")
+    check_stock(sessions, job)
+    begin_remote_write(
+        sessions,
+        api,
+        job,
+        "wait_publish",
+        "product/publish",
+        product_id,
+        {"user_name": [job.request["shop"]]},
+    )
+
+
+def reconcile(sessions: sessionmaker, api: OpenApi, job: Job, phase: str) -> None:
+    product_id = int(job.result["external_listing_id"])
+    details = shop = None
+    try:
+        details, shop = read_detail(api, job, product_id)
+    except OpenApiError:
+        pass
+    if details is not None:
+        status = details.get("product_status")
+        if phase == "wait_relist_edit" and status in {21, 31} and stock_matches(details, job):
+            # 库存写入已验证，才允许发起一次上架。崩溃恢复也经过此前置点。
+            record_step(
+                sessions, job, {"phase": "ready_to_publish", "external_listing_id": str(product_id)}
+            )
+            publish(sessions, api, job, product_id)
+            return
+        if phase == "wait_delist" and status == 31:
+            finish(sessions, job, product_id=product_id, item_id=shop_item_id(shop))
+            return
+        if phase in {"wait_publish", "wait_update"} and listing_is_live(details, shop):
+            expected = job.result.get("expected", stock_fields(job.request))
+            quantity = provider_quantity(details)
+            if quantity is not None and fields_match(details, expected):
+                finish(
+                    sessions,
+                    job,
+                    product_id=product_id,
+                    item_id=shop_item_id(shop),
+                    confirmed_quantity=quantity,
+                )
+                return
+    polls = job.result.get("polls", 0) + 1
+    if polls >= MAX_POLLS:
+        finish(sessions, job, error="开放平台结果仍未确认，请核对闲管家后台", needs_review=True)
+        return
+    record_step(sessions, job, {**job.result, "polls": polls}, wait=True)
+
+
+def shop_item_id(shop: dict | None) -> str | None:
+    item_id = (shop or {}).get("item_id")
+    return str(item_id) if item_id and str(item_id) != "0" else None
+
+
+def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job) -> None:
+    phase = job.result.get("phase")
+    if job.request.get("shop") != settings.xgj_open_api_shop:
+        raise JobError("任务关联的店铺与当前开放平台配置不一致")
+    if phase == "creating":
+        finish(sessions, job, error="创建结果未知，请按商家编码核对闲管家后台", needs_review=True)
+        return
+    if phase == "ready_to_publish":
+        publish(sessions, api, job, int(job.result["external_listing_id"]))
+        return
+    if phase in {"wait_delist", "wait_publish", "wait_update", "wait_relist_edit"}:
+        reconcile(sessions, api, job, phase)
+        return
+
+    mode = job.request.get("mode")
+    if job.action == "publish" and mode == "create":
+        check_stock(sessions, job)
+        payload = create_payload(job.request, settings)
+        record_step(sessions, job, {"phase": "creating"})
+        try:
+            result = api.post("product/create", payload)
+        except OpenApiRejected as exc:
+            finish(sessions, job, error=str(exc))
+            return
+        except OpenApiError:
+            result = None
+        identifier = result.get("product_id") if isinstance(result, dict) else None
+        if identifier is None or not str(identifier).isdigit() or int(identifier) <= 0:
+            finish(
+                sessions, job, error="创建结果未知，请按商家编码核对闲管家后台", needs_review=True
+            )
+            return
+        product_id = int(identifier)
+        record_draft(sessions, job, product_id)
+        publish(sessions, api, job, product_id)
+        return
+
+    identifier = str(job.request.get("product_id") or "")
+    if not identifier.isdigit() or int(identifier) <= 0:
+        raise JobError("任务缺少有效闲管家商品 ID")
+    product_id = int(identifier)
+    details, shop = read_detail(api, job, product_id)
+    status = details.get("product_status")
+    if job.action == "delist":
+        if status == 31:
+            finish(sessions, job, product_id=product_id, item_id=shop_item_id(shop))
+        elif status == 22:
+            begin_remote_write(
+                sessions, api, job, "wait_delist", "product/downShelf", product_id, {}
+            )
+        else:
+            raise JobError("远端商品当前不在售，请核对闲管家后台")
+        return
+
+    if mode == "update" and listing_is_live(details, shop):
+        fields = update_fields(sessions, job, details)
+        if fields_match(details, fields):
+            finish(
+                sessions,
+                job,
+                product_id=product_id,
+                item_id=shop_item_id(shop),
+                confirmed_quantity=provider_quantity(details),
+            )
+        else:
+            endpoint = "product/edit/stock" if "stock" in fields else "product/edit"
+            begin_remote_write(sessions, api, job, "wait_update", endpoint, product_id, fields)
+        return
+    if mode != "relist" or status not in {21, 31}:
+        raise JobError("远端商品状态已变化，请核对闲管家后台")
+    check_stock(sessions, job)
+    if stock_matches(details, job):
+        publish(sessions, api, job, product_id)
+        return
+    begin_remote_write(
+        sessions,
+        api,
+        job,
+        "wait_relist_edit",
+        "product/edit/stock",
+        product_id,
+        stock_fields(job.request),
+    )
+
+
+def process_one(sessions: sessionmaker, api: OpenApi, settings: Settings) -> UUID | None:
+    job = claim(sessions)
+    if job is None:
+        return None
+    try:
+        try:
+            dispatch(sessions, api, settings, job)
+        except (JobError, OpenApiError) as exc:
+            finish(sessions, job, error=str(exc))
+    except LeaseLost:
+        logger.info("任务 %s 的领取已失效", job.id)
+    return job.id
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="闲管家开放平台 worker")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--once", action="store_true", help="最多推进一笔任务后退出")
+    options.add_argument("--sync-categories", action="store_true", help="同步闲鱼二手商品类目")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    settings = get_settings()
+    if args.sync_categories:
+        if not (
+            settings.xgj_open_api_read_enabled
+            and settings.xgj_open_api_app_key.get_secret_value().strip()
+            and settings.xgj_open_api_app_secret.get_secret_value().strip()
+        ):
+            logger.error("闲管家开放平台只读尚未启用或缺少凭据")
+            return 2
+    elif not settings.xgj_open_api_ready:
+        logger.error("闲管家开放平台写入尚未启用，或缺少凭据、店铺、地区、图片地址、运费配置")
+        return 2
+    database = Database(settings)
+    try:
+        with httpx.Client(
+            timeout=settings.xgj_open_api_timeout_seconds, follow_redirects=False
+        ) as client:
+            api = OpenApi(client, settings)
+            if args.sync_categories:
+                logger.info("同步闲鱼类目 %d 条", sync_categories(database.sessions, api))
+                return 0
+            while True:
+                job_id = process_one(database.sessions, api, settings)
+                if args.once:
+                    return 0
+                if job_id is None:
+                    time.sleep(settings.xgj_worker_poll_seconds)
+    except OpenApiError as exc:
+        logger.error("%s", exc)
+        return 1
+    finally:
+        database.dispose()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

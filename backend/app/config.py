@@ -86,6 +86,20 @@ class Settings(BaseSettings):
     catalog_sync_token_sha256: SecretStr = SecretStr("")
     # 维修循环投递凭据的 SHA-256。空则接口 404。默认不连接闲管家。
     cycle_sell_token_sha256: SecretStr = SecretStr("")
+    # 闲管家后台轮询间隔和各自独立的只读、写入开关。
+    xgj_worker_poll_seconds: float = Field(default=5, ge=1, le=300)
+    xgj_open_api_read_enabled: bool = False
+    xgj_open_api_enabled: bool = False
+    xgj_open_api_app_key: SecretStr = SecretStr("")
+    xgj_open_api_app_secret: SecretStr = SecretStr("")
+    xgj_open_api_shop: str = ""
+    xgj_open_api_shop_name: str = ""
+    xgj_open_api_province: int = Field(default=0, ge=0, le=999999)
+    xgj_open_api_city: int = Field(default=0, ge=0, le=999999)
+    xgj_open_api_district: int = Field(default=0, ge=0, le=999999)
+    xgj_open_api_image_base: str = ""
+    xgj_open_api_express_fee_cents: int = Field(default=-1, ge=-1)
+    xgj_open_api_timeout_seconds: float = Field(default=10, ge=1, le=30)
     # D-36 目录导入：消费 resale v1 /list，默认关闭；契约见 docs/integrations/ 下文档。
     catalog_import_enabled: bool = False
     catalog_import_page_size: int = Field(default=200, ge=1, le=500)
@@ -106,6 +120,39 @@ class Settings(BaseSettings):
     nocodb_bridge_poll_seconds: float = Field(default=2, ge=0.2, le=60)
 
     ai_confidence_threshold: float = Field(default=0.7, ge=0.7, le=1)
+
+    @property
+    def xgj_open_api_ready(self) -> bool:
+        return self.xgj_open_api_enabled and all(
+            (
+                self.xgj_open_api_app_key.get_secret_value().strip(),
+                self.xgj_open_api_app_secret.get_secret_value().strip(),
+                self.xgj_open_api_shop.strip(),
+                self.xgj_open_api_province,
+                self.xgj_open_api_city,
+                self.xgj_open_api_district,
+                self.xgj_open_api_image_base,
+                self.xgj_open_api_express_fee_cents >= 0,
+            )
+        )
+
+    @field_validator("xgj_open_api_image_base")
+    @classmethod
+    def validate_xgj_image_base(cls, value: str) -> str:
+        if not value.strip():
+            return ""
+        url = AnyHttpUrl(value)
+        if (
+            url.scheme != "https"
+            or url.username is not None
+            or url.password is not None
+            or url.query is not None
+            or url.fragment is not None
+        ):
+            raise ValueError(
+                "XGJ_OPEN_API_IMAGE_BASE 须使用不含凭据、查询串或片段的公网 HTTPS 地址"
+            )
+        return str(url).rstrip("/")
 
     @field_validator("nocodb_bridge_actor_id", "nocodb_shop_origin", mode="before")
     @classmethod

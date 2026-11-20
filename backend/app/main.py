@@ -15,11 +15,11 @@ from app.api.bundles import router as bundles_router
 from app.api.catalog_tasks import router as catalog_tasks_router
 from app.api.collaboration import router as collaboration_router
 from app.api.cycle_sell_admin import router as cycle_sell_admin_router
-from app.api.integrations_cycle import router as integrations_cycle_router
 from app.api.health import router as health_router
 from app.api.images import router as images_router
 from app.api.inbox import router as inbox_router
 from app.api.integrations_catalog import router as integrations_catalog_router
+from app.api.integrations_cycle import router as integrations_cycle_router
 from app.api.integrations_gallery import router as integrations_gallery_router
 from app.api.inventory import router as inventory_router
 from app.api.nocodb_access import router as nocodb_access_router
@@ -29,6 +29,7 @@ from app.api.recognize import router as recognize_router
 from app.api.system import router as system_router
 from app.api.uploads import router as uploads_router
 from app.api.users import router as users_router
+from app.api.xgj_inventory import router as xgj_inventory_router
 from app.config import Settings, get_settings
 from app.db import Database
 from app.services.cloud_images import CloudImages, create_cloud_images
@@ -43,7 +44,6 @@ from app.services.storage import (
     StorageError,
     create_storage,
 )
-from app.services.xianguanjia import HeldPublisher
 from app.services.vision import (
     VisionAdapter,
     VisionAuthenticationFailed,
@@ -55,6 +55,8 @@ from app.services.vision import (
     VisionTimeout,
     create_vision,
 )
+from app.services.xianguanjia import HeldPublisher
+from app.xgj.store import StoreListings
 
 
 def create_app(
@@ -71,6 +73,7 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         logging.basicConfig(level=settings.log_level)
         application.state.settings = settings
+        application.state.xgj_store_listings = StoreListings(settings)
         application.state.database = database or Database(settings)
         application.state.storage = storage if storage is not None else create_storage(settings)
         application.state.cloud_images = (
@@ -174,6 +177,7 @@ def create_app(
     application.include_router(integrations_catalog_router, prefix="/api")
     application.include_router(integrations_cycle_router, prefix="/api")
     application.include_router(cycle_sell_admin_router, prefix="/api")
+    application.include_router(xgj_inventory_router, prefix="/api")
     application.include_router(collaboration_router, prefix="/api")
     application.include_router(nocodb_access_router, prefix="/api")
     application.include_router(aliases_router, prefix="/api")

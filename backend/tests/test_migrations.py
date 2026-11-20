@@ -44,20 +44,28 @@ def test_all_migrations_render_postgresql_sql_without_a_database():
         "cycle_sell_setting",
         "cycle_sell_delivery",
         "cycle_sell_listing",
+        "xianguanjia_authorization",
+        "xianguanjia_category",
+        "pn_listing_category",
+        "xgj_publish_job",
     ):
         assert f"CREATE TABLE {table}" in sql
     assert "schema_version" in sql
     assert "ck_cycle_sell_delivery_schema_version" in sql
     assert "qty BETWEEN 1 AND 1000" in sql
+    assert "ck_cycle_sell_listing_reserved" in sql
+    assert "ck_xgj_authorization_status" in sql
+    assert "ck_pn_listing_category_source" in sql
+    assert "ck_xgj_publish_job_confirm_required" in sql
 
 
 def test_migration_chain_has_a_single_head():
     heads = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_heads()
-    assert heads == ["0029_cycle_sell_qty"]
+    assert heads == ["0034_xgj_open_inventory"]
     revision = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_revision(
-        "0029_cycle_sell_qty"
+        "0031_xgj_publish_job"
     )
-    assert revision is not None and revision.down_revision == "0028_cycle_sell"
+    assert revision is not None and revision.down_revision == "0030_xgj_listing_groundwork"
 
 
 @pytest.mark.postgres
@@ -162,9 +170,7 @@ def test_pn_master_sync_state_round_trip(postgres_database):
 
 
 @pytest.mark.postgres
-def test_cycle_sell_qty_upgrade_keeps_stock_and_downgrade_stops_above_one(
-    postgres_database, users
-):
+def test_cycle_sell_qty_upgrade_keeps_stock_and_downgrade_stops_above_one(postgres_database, users):
     """升级只加 schema_version，不改在手；已有 qty>1 时降级失败且不删流水。"""
     from app.cycle_sell_models import CycleSellDelivery
     from app.inventory_models import StockTxn
@@ -245,5 +251,40 @@ def test_cycle_sell_qty_upgrade_keeps_stock_and_downgrade_stops_above_one(
         assert connection.scalar(text("SELECT qty_on_hand FROM sku")) == 7
         assert connection.scalar(text("SELECT count(*) FROM stock_txn")) == 1
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-            "0029_cycle_sell_qty"
+            "0034_xgj_open_inventory"
         )
+
+
+@pytest.mark.postgres
+def test_open_api_upgrade_preserves_existing_category_mapping(postgres_database, users):
+    with postgres_database.sessions.begin() as session:
+        pn = PN(pn_norm="MIGRATION-XGJ", pn_display="MIGRATION-XGJ", created_by=users["admin"].id)
+        session.add(pn)
+        session.flush()
+        pn_id = pn.id
+
+    config = Config(str(ALEMBIC_CONFIG))
+    with postgres_database.engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0032_xgj_publish_action")
+        connection.execute(
+            text("""
+            INSERT INTO xianguanjia_category (category_id, channel_cat_id, name, raw, synced_at)
+            VALUES (50025387, 'existing-leaf', '旧类目', '{}', now())
+        """)
+        )
+        connection.execute(
+            text("""
+            INSERT INTO pn_listing_category (pn_id, category_id, created_at, updated_at)
+            VALUES (:pn_id, 50025387, now(), now())
+        """),
+            {"pn_id": pn_id},
+        )
+        command.upgrade(config, "head")
+        row = connection.execute(
+            text("""
+            SELECT category_id, channel_cat_id FROM pn_listing_category WHERE pn_id = :pn_id
+        """),
+            {"pn_id": pn_id},
+        ).one()
+        assert tuple(row) == (50025387, "existing-leaf")

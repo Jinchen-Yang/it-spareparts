@@ -389,3 +389,9 @@ from app.inventory_models import ImportBatch, ImportRow, StockTxn  # noqa: E402,
 from app.manual_research_models import ManualResearchRequest  # noqa: E402, F401
 from app.nocodb_bridge_models import NocoRowState, NocoSheet  # noqa: E402, F401
 from app.pn_master_models import PnMasterSyncState  # noqa: E402, F401
+from app.xianguanjia_models import (  # noqa: E402, F401
+    PnListingCategory,
+    XgjPublishJob,
+    XianguanjiaAuthorization,
+    XianguanjiaCategory,
+)
