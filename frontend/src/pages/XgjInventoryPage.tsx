@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Card, Empty, Image, Input, InputNumber, Pagination, Popconfirm, Select, Spin, Tabs, Tag, Typography } from "antd";
+import { Alert, Button, Card, Empty, Image, Input, InputNumber, Modal, Pagination, Select, Spin, Tabs, Tag, Typography } from "antd";
 import { Link, useSearchParams } from "react-router-dom";
-import { delistXgjInventory, listXgjCategories, listXgjInventory, listXgjStoreListings, publishXgjInventory, type XgjInventoryItem, type XgjListingInput } from "../api/xgj-listings";
+import { delistXgjInventory, listXgjCategories, listXgjInventory, listXgjStoreListings, publishXgjInventory, type XgjDelistInput, type XgjInventoryItem, type XgjListingInput } from "../api/xgj-listings";
 import { usePageCache } from "../cache/PageCache";
 import "./XgjInventoryPage.css";
 
@@ -23,6 +23,17 @@ const status: Record<XgjInventoryItem["state"], { label: string; color?: string 
 
 interface CategoryOption { label: string; value: string }
 
+type ListingConfirmation = {
+  skuId: string;
+  pn: string;
+  title: string;
+  label: string;
+  description?: string;
+} & (
+  | { action: "publish"; input: XgjListingInput }
+  | { action: "delist"; input: XgjDelistInput }
+);
+
 function ListingRow({ item, enabled, categories, refresh }: {
   item: XgjInventoryItem;
   enabled: boolean;
@@ -31,6 +42,7 @@ function ListingRow({ item, enabled, categories, refresh }: {
 }) {
   const [draft, setDraft] = useState<Partial<{ quantity: number | null; price: number | null; category_id: string }>>({});
   const [busy, setBusy] = useState(false);
+  const [confirmation, setConfirmation] = useState<ListingConfirmation>();
   const [feedback, setFeedback] = useState<{ type: "error" | "success"; text: string }>();
   const mutation = useRef<AbortController | null>(null);
   useEffect(() => () => mutation.current?.abort(), []);
@@ -40,30 +52,59 @@ function ListingRow({ item, enabled, categories, refresh }: {
   const category = (item.category_locked ? item.category_id : draft.category_id ?? item.category_id) ?? undefined;
   const cents = price == null ? 0 : Math.round(price * 100);
   const maxQuantity = Math.min(item.stock, MAX_QUANTITY);
-  const modifying = item.state === "published";
+  const modifying = item.publish_mode === "update";
   const priceOnly = modifying && quantity === item.quantity && cents !== item.price;
   const validQuantity = quantity != null && Number.isSafeInteger(quantity) && quantity >= 1 && (quantity <= maxQuantity || priceOnly);
   const validPrice = Number.isSafeInteger(cents) && cents >= 1 && cents <= MAX_PRICE_CENTS;
   const validCategory = item.category_locked ? Boolean(category) : categories.some(({ value }) => value === category);
   const locked = ["queued", "running", "legacy", "needs_review"].includes(item.state);
-  const publishLabel = modifying ? "更新挂牌" : "上架";
+  const publishLabel = modifying ? "更新挂牌" : item.publish_mode === "relist" ? "重新上架" : "上架";
   const canPublish = enabled && !busy && !locked && !item.legacy_conflict && validQuantity && validPrice && validCategory && (item.category_locked || item.images.length > 0);
   const currentStatus = status[item.state];
 
-  async function submit(input?: XgjListingInput) {
-    if (mutation.current) return;
+  function confirmPublish() {
+    if (!canPublish || quantity == null || !category) return;
+    setConfirmation({
+      action: "publish",
+      skuId: item.sku_id,
+      pn: item.pn,
+      title: modifying ? "确认更新闲鱼挂牌？" : `确认将该商品${publishLabel}到闲鱼？`,
+      label: `确认${publishLabel}`,
+      description: priceOnly ? `新单价 ¥ ${(cents / 100).toFixed(2)} / 件` : `${quantity} 件 · ¥ ${(cents / 100).toFixed(2)} / 件`,
+      input: {
+        quantity,
+        price: cents,
+        category_id: category,
+        mode: item.publish_mode,
+        expected_revision: item.listing_revision,
+      },
+    });
+  }
+
+  function confirmDelist() {
+    if (!item.listing_revision) return;
+    setConfirmation({
+      action: "delist",
+      skuId: item.sku_id,
+      pn: item.pn,
+      title: "确认从闲鱼下架？",
+      label: "确认下架",
+      input: { expected_revision: item.listing_revision },
+    });
+  }
+
+  async function submit(operation: ListingConfirmation) {
+    if (!enabled || mutation.current) return;
     const controller = new AbortController();
     mutation.current = controller;
+    setConfirmation(undefined);
     setBusy(true);
     setFeedback(undefined);
     try {
-      if (input) {
-        const request = modifying
-          ? { ...input, expected_quantity: item.quantity, expected_price: item.price }
-          : input;
-        await publishXgjInventory(item.sku_id, request, controller.signal);
+      if (operation.action === "publish") {
+        await publishXgjInventory(operation.skuId, operation.input, controller.signal);
       } else {
-        await delistXgjInventory(item.sku_id, controller.signal);
+        await delistXgjInventory(operation.skuId, operation.input, controller.signal);
       }
       if (controller.signal.aborted) return;
       setFeedback({ type: "success", text: "任务已提交" });
@@ -118,21 +159,21 @@ function ListingRow({ item, enabled, categories, refresh }: {
       <div className="xgj-listing-actions">
         <Tag color={currentStatus.color}>{currentStatus.label}</Tag>
         {!locked && <div className="xgj-listing-buttons">
-          <Popconfirm title={modifying ? "确认更新闲鱼挂牌？" : "确认将该商品上架到闲鱼？"}
-            description={priceOnly ? `新单价 ¥ ${(cents / 100).toFixed(2)} / 件` : `${quantity ?? 0} 件 · ¥ ${(cents / 100).toFixed(2)} / 件`}
-            okText={`确认${publishLabel}`} cancelText="取消" disabled={!canPublish}
-            onConfirm={() => quantity != null && category && canPublish ? submit({ quantity, price: cents, category_id: category }) : undefined}>
-            <Button type="primary" disabled={!canPublish}>{publishLabel}</Button>
-          </Popconfirm>
-          {modifying && <Popconfirm title="确认从闲鱼下架？" okText="确认下架" cancelText="取消" disabled={!enabled || busy}
-            onConfirm={() => submit()}>
-            <Button danger disabled={!enabled || busy}>下架</Button>
-          </Popconfirm>}
+          <Button type="primary" disabled={!canPublish} onClick={confirmPublish}>{publishLabel}</Button>
+          {item.state === "published" && <Button danger disabled={!enabled || busy || !item.listing_revision} onClick={confirmDelist}>
+            下架
+          </Button>}
         </div>}
         {item.error && <Typography.Text type="danger">{item.error}</Typography.Text>}
         {feedback && <Typography.Text role={feedback.type === "error" ? "alert" : "status"}
           type={feedback.type === "error" ? "danger" : "secondary"}>{feedback.text}</Typography.Text>}
       </div>
+      {confirmation && <Modal open title={confirmation.title} okText={confirmation.label} cancelText="取消"
+        onCancel={() => setConfirmation(undefined)} onOk={() => submit(confirmation)}
+        okButtonProps={{ disabled: !enabled || busy, danger: confirmation.action === "delist" }}>
+        <Typography.Paragraph strong>{confirmation.pn}</Typography.Paragraph>
+        {confirmation.description && <Typography.Text>{confirmation.description}</Typography.Text>}
+      </Modal>}
     </article>
   );
 }

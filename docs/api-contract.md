@@ -55,10 +55,10 @@
 | GET | `/api/import-archives/{id}/raw-rows` | 管理员逐行查看原始工作簿 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 保留表头、无表头列、原始类型、格式、公式及缓存值。 | 原始导入档案 |
 | GET | `/api/imports/{id}/raw-rows` | 管理员查看批次原始单元格 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 原始业务字段不进入商品搜索或 AI 上下文。 | 库存导入、原始导入档案 |
 | GET | `/api/cycle-sell/store-listings` | 管理员查看配置店铺的真实在售商品 | query: page, page_size | { items: XgjStoreListing[], total, shop } | — | 库存上架 |
-| GET | `/api/cycle-sell/inventory` | 管理员查看闲鱼上架库存与任务状态 | query: q, page, page_size | { items: XgjInventoryItem[], total, enabled } | — | 库存上架 |
+| GET | `/api/cycle-sell/inventory` | 管理员查看闲鱼上架库存与任务状态 | query: q, page, page_size | { items: XgjInventoryItem[]（含 publish_mode、listing_revision）, total, enabled } | — | 库存上架 |
 | GET | `/api/cycle-sell/categories` | 管理员查看闲鱼可选类目 | — | { items: { id, name }[] } | — | 库存上架 |
-| POST | `/api/cycle-sell/inventory/{sku_id}/publish` | 提交闲鱼上架或更新任务 | { quantity, price（分）, category_id, expected_quantity?, expected_price? } | 202 { job_id, status } | — | 库存上架 |
-| POST | `/api/cycle-sell/inventory/{sku_id}/delist` | 提交闲鱼下架任务 | — | 202 { job_id, status } | — | 库存上架 |
+| POST | `/api/cycle-sell/inventory/{sku_id}/publish` | 提交闲鱼上架或更新任务 | { quantity, price（分）, category_id, mode, expected_revision } | 202 { job_id, status } | — | 库存上架 |
+| POST | `/api/cycle-sell/inventory/{sku_id}/delist` | 提交闲鱼下架任务 | { expected_revision } | 202 { job_id, status } | — | 库存上架 |
 | GET | `/api/cycle-sell/inventory/images/{image_id}` | 管理员通过短时签名查看库存图库图片 | — | 302 跳转至 OSS | — | 库存上架 |
 | POST | `/api/alias-merges/preview` | 预览两个 PN 合并后的数量及图片处理 | { source_pn_id, target_pn_id } | MergePreview { source, target, quantities, images, version_token } | 主 PN 的商品资料保留；预览不变更库存。前台不展示 SN。 | PN 别名合并 |
 | POST | `/api/alias-merges` | 确认预览并创建 PN 别名合并任务 | { source_pn_id, target_pn_id, version_token, idempotency_key } | 202，AliasMerge | 同一次确认重试沿用 UUID；409 时重新预览并确认。云端完成图片复制后一次性发布数量与图库。 | PN 别名合并 |

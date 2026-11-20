@@ -1,5 +1,7 @@
 """Administrator inventory and official storefront publication commands."""
 
+from hashlib import sha256
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -26,8 +28,39 @@ class PublishInput(BaseModel):
     quantity: int = Field(ge=1, le=399960)
     price: int = Field(gt=0, le=100_000_000)
     category_id: str = Field(min_length=1, max_length=64)
-    expected_quantity: int | None = Field(default=None, ge=0, le=399960)
-    expected_price: int | None = Field(default=None, gt=0, le=100_000_000)
+    mode: Literal["create", "update", "relist"]
+    expected_revision: str | None = Field(min_length=1, max_length=64)
+
+
+class DelistInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    expected_revision: str = Field(min_length=1, max_length=64)
+
+
+def _publish_mode(listing: CycleSellListing | None) -> Literal["create", "update", "relist"]:
+    if listing is None or not listing.external_listing_id:
+        return "create"
+    return "update" if listing.publish_status == "published" else "relist"
+
+
+def _listing_revision(listing: CycleSellListing | None, job: XgjPublishJob | None) -> str | None:
+    if listing is None:
+        return None
+    snapshot = (
+        str(listing.id),
+        listing.publish_status,
+        listing.external_listing_id or "",
+        listing.updated_at.isoformat(),
+        str(job.id) if job is not None else "",
+        job.status if job is not None else "",
+    )
+    return sha256("|".join(snapshot).encode()).hexdigest()
+
+
+def _check_revision(listing, job, expected_revision):
+    if _listing_revision(listing, job) != expected_revision:
+        raise HTTPException(409, "挂牌状态已更新，请刷新后重新确认")
 
 
 def _legacy_remote(sku_id):
@@ -223,6 +256,8 @@ def _inventory_item(sku, pn, listing, job, is_legacy, mapped_category):
         "stock": sku.qty_on_hand,
         "category_id": snapshot.get("channel_cat_id") or mapped_category,
         "listing_id": listing.id if listing else None,
+        "publish_mode": _publish_mode(listing),
+        "listing_revision": _listing_revision(listing, job),
         "category_locked": bool(listing and listing.external_listing_id),
         "legacy_conflict": is_legacy,
         "state": status,
@@ -282,13 +317,10 @@ def _locked_listing(session, sku_id, *, publishing):
         .where(CycleSellListing.sku_id == sku_id, CycleSellListing.part_id.is_(None))
         .with_for_update()
     )
-    if listing is not None:
-        job = session.scalar(_latest_job(listing.id))
-        if job is not None and (
-            job.status in ("queued", "running") or job.result.get("needs_review")
-        ):
-            raise HTTPException(409, "该商品有待处理的任务或待核实的远端结果")
-    return sku, pn, listing
+    job = session.scalar(_latest_job(listing.id)) if listing is not None else None
+    if job is not None and (job.status in ("queued", "running") or job.result.get("needs_review")):
+        raise HTTPException(409, "该商品有待处理的任务或待核实的远端结果")
+    return sku, pn, listing, job
 
 
 def _shop(request, listing=None):
@@ -307,7 +339,11 @@ def publish_inventory(
 ):
     response.headers["Cache-Control"] = "no-store"
     with request.app.state.database.sessions.begin() as session:
-        sku, pn, listing = _locked_listing(session, sku_id, publishing=True)
+        sku, pn, listing, job = _locked_listing(session, sku_id, publishing=True)
+        _check_revision(listing, job, payload.expected_revision)
+        mode = payload.mode
+        if _publish_mode(listing) != mode:
+            raise HTTPException(409, "挂牌操作已变化，请刷新后重新确认")
         shop = _shop(request, listing)
         if session.scalar(select(_legacy_remote(sku.id))):
             raise HTTPException(409, "请先核对旧版闲管家挂牌，避免重复上架")
@@ -318,17 +354,11 @@ def publish_inventory(
             image_query = image_query.where(Image.is_defect.is_(False))
         image_keys = [image.oss_key for image in session.scalars(image_query.limit(9))]
         external_id = listing.external_listing_id if listing else None
-        mode = "create"
         changing_quantity = True
         if external_id:
             saved = listing.publish_detail.get("request", {})
             if saved.get("channel_cat_id") != payload.category_id:
                 raise HTTPException(409, "已建挂牌只支持改价和数量，请保留原类目")
-            mode = "update" if listing.publish_status == "published" else "relist"
-            if mode == "update" and (payload.expected_quantity, payload.expected_price) != (
-                saved.get("qty"), saved.get("list_price_cents")
-            ):
-                raise HTTPException(409, "挂牌价量已更新，请刷新后确认")
             changing_quantity = mode != "update" or saved.get("qty") != payload.quantity
         elif not image_keys:
             raise HTTPException(422, "请先为这个商品归档至少一张可发布的图片")
@@ -375,10 +405,13 @@ def publish_inventory(
 
 
 @router.post("/inventory/{sku_id}/delist", status_code=202)
-def delist_inventory(sku_id: UUID, admin: AdminDep, request: Request, response: Response):
+def delist_inventory(
+    sku_id: UUID, payload: DelistInput, admin: AdminDep, request: Request, response: Response
+):
     response.headers["Cache-Control"] = "no-store"
     with request.app.state.database.sessions.begin() as session:
-        sku, _, listing = _locked_listing(session, sku_id, publishing=False)
+        sku, _, listing, job = _locked_listing(session, sku_id, publishing=False)
+        _check_revision(listing, job, payload.expected_revision)
         shop = _shop(request, listing)
         if (
             listing is None
