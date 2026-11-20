@@ -187,3 +187,44 @@ it("确认更新期间后台变为已下架时，保留原确认文案和请求�
     quantity: 3, price: 2865, category_id: "680108", mode: "update", expected_revision: "revision-a",
   } }]);
 }, 30_000);
+
+it("编辑期间挂牌版本变化后保留草稿，载入最新值后才可提交", async () => {
+  const published: XgjInventoryItem = {
+    ...item, state: "published", category_locked: true, listing_id: "listing-a",
+    listing_revision: "revision-a", publish_mode: "update", quantity: 3,
+  };
+  const { writes, setSnapshot } = openInventory(published);
+  expect(await screen.findByText("在售")).toBeTruthy();
+  const price = screen.getByRole("spinbutton", { name: "单价（元）" }) as HTMLInputElement;
+  const quantity = screen.getByRole("spinbutton", { name: "上架数量" }) as HTMLInputElement;
+  const update = screen.getByRole("button", { name: "更新挂牌" }) as HTMLButtonElement;
+  fireEvent.change(price, { target: { value: "28.65" } });
+  expect(update.disabled).toBe(false);
+
+  setSnapshot({ ...published, listing_revision: "revision-b", price: 2449, quantity: 2 });
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+  });
+  expect(await screen.findByText("挂牌已变化。载入最新值后可重新编辑，当前草稿会被替换。")).toBeTruthy();
+  expect(price.value).toBe("28.65");
+  expect(quantity.value).toBe("3");
+  expect(update.disabled).toBe(true);
+  fireEvent.click(update);
+  expect(screen.queryByRole("button", { name: "确认更新挂牌" })).toBeNull();
+  expect(writes).toEqual([]);
+
+  fireEvent.click(screen.getByRole("button", { name: "载入最新值" }));
+  expect(price.value).toBe("24.49");
+  expect(quantity.value).toBe("2");
+  expect(price.disabled).toBe(false);
+
+  fireEvent.change(price, { target: { value: "27.35" } });
+  fireEvent.click(update);
+  expect(await screen.findByText("新单价 ¥ 27.35 / 件")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "确认更新挂牌" }));
+  expect(await screen.findByText("等待执行")).toBeTruthy();
+  expect(writes).toEqual([{ path: "/api/cycle-sell/inventory/sku-a/publish", body: {
+    quantity: 2, price: 2735, category_id: "680108", mode: "update", expected_revision: "revision-b",
+  } }]);
+}, 30_000);

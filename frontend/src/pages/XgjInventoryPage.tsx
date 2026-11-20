@@ -23,6 +23,19 @@ const status: Record<XgjInventoryItem["state"], { label: string; color?: string 
 
 interface CategoryOption { label: string; value: string }
 
+type ListingValues = {
+  quantity: number | null;
+  price: number | null;
+  categoryId: string | null;
+};
+
+type ListingDraft = ListingValues & {
+  baseRevision: XgjInventoryItem["listing_revision"];
+  baseMode: XgjInventoryItem["publish_mode"];
+  baseQuantity: number | null;
+  basePrice: number | null;
+};
+
 type ListingConfirmation = {
   skuId: string;
   pn: string;
@@ -40,27 +53,47 @@ function ListingRow({ item, enabled, categories, refresh }: {
   categories: CategoryOption[];
   refresh: () => Promise<void>;
 }) {
-  const [draft, setDraft] = useState<Partial<{ quantity: number | null; price: number | null; category_id: string }>>({});
+  const [draft, setDraft] = useState<ListingDraft>();
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<ListingConfirmation>();
   const [feedback, setFeedback] = useState<{ type: "error" | "success"; text: string }>();
   const mutation = useRef<AbortController | null>(null);
   useEffect(() => () => mutation.current?.abort(), []);
 
-  const quantity = draft.quantity === undefined ? item.quantity ?? Math.min(1, item.stock) : draft.quantity;
-  const price = draft.price === undefined ? (item.price == null ? null : item.price / 100) : draft.price;
-  const category = (item.category_locked ? item.category_id : draft.category_id ?? item.category_id) ?? undefined;
+  const quantity = draft ? draft.quantity : item.quantity ?? Math.min(1, item.stock);
+  const price = draft ? draft.price : item.price == null ? null : item.price / 100;
+  const category = draft ? draft.categoryId : item.category_id;
+  const mode = draft ? draft.baseMode : item.publish_mode;
+  const draftConflict = draft !== undefined && draft.baseRevision !== item.listing_revision;
   const cents = price == null ? 0 : Math.round(price * 100);
   const maxQuantity = Math.min(item.stock, MAX_QUANTITY);
-  const modifying = item.publish_mode === "update";
-  const priceOnly = modifying && quantity === item.quantity && cents !== item.price;
+  const modifying = mode === "update";
+  const priceOnly = modifying &&
+    quantity === (draft ? draft.baseQuantity : item.quantity) &&
+    cents !== (draft ? draft.basePrice : item.price);
   const validQuantity = quantity != null && Number.isSafeInteger(quantity) && quantity >= 1 && (quantity <= maxQuantity || priceOnly);
   const validPrice = Number.isSafeInteger(cents) && cents >= 1 && cents <= MAX_PRICE_CENTS;
   const validCategory = item.category_locked ? Boolean(category) : categories.some(({ value }) => value === category);
   const locked = ["queued", "running", "legacy", "needs_review"].includes(item.state);
-  const publishLabel = modifying ? "更新挂牌" : item.publish_mode === "relist" ? "重新上架" : "上架";
-  const canPublish = enabled && !busy && !locked && !item.legacy_conflict && validQuantity && validPrice && validCategory && (item.category_locked || item.images.length > 0);
+  const publishLabel = modifying ? "更新挂牌" : mode === "relist" ? "重新上架" : "上架";
+  const canPublish = enabled && !busy && !locked && !draftConflict && !item.legacy_conflict && validQuantity && validPrice && validCategory && (item.category_locked || item.images.length > 0);
   const currentStatus = status[item.state];
+
+  function editDraft(change: Partial<ListingValues>) {
+    if (draftConflict) return;
+    setDraft((current) => ({
+      ...(current ?? {
+        baseRevision: item.listing_revision,
+        baseMode: item.publish_mode,
+        baseQuantity: item.quantity,
+        basePrice: item.price,
+        quantity,
+        price,
+        categoryId: category,
+      }),
+      ...change,
+    }));
+  }
 
   function confirmPublish() {
     if (!canPublish || quantity == null || !category) return;
@@ -75,14 +108,14 @@ function ListingRow({ item, enabled, categories, refresh }: {
         quantity,
         price: cents,
         category_id: category,
-        mode: item.publish_mode,
-        expected_revision: item.listing_revision,
+        mode,
+        expected_revision: draft ? draft.baseRevision : item.listing_revision,
       },
     });
   }
 
   function confirmDelist() {
-    if (!item.listing_revision) return;
+    if (draftConflict || !item.listing_revision) return;
     setConfirmation({
       action: "delist",
       skuId: item.sku_id,
@@ -109,7 +142,7 @@ function ListingRow({ item, enabled, categories, refresh }: {
       if (controller.signal.aborted) return;
       setFeedback({ type: "success", text: "任务已提交" });
       await refresh();
-      if (!controller.signal.aborted) setDraft({});
+      if (!controller.signal.aborted) setDraft(undefined);
     } catch (error) {
       if (controller.signal.aborted) return;
       setFeedback({ type: "error", text: error instanceof Error ? error.message : "操作未完成，请刷新后重试" });
@@ -143,27 +176,34 @@ function ListingRow({ item, enabled, categories, refresh }: {
         <label className="xgj-listing-quantity">
           <span>上架数量 <Typography.Text type="secondary">在手 {item.stock} 件</Typography.Text></span>
           <InputNumber aria-label="上架数量" min={1} max={Math.max(1, maxQuantity)} precision={0} value={quantity}
-            disabled={locked || busy || item.stock === 0} onChange={(value) => setDraft((current) => ({ ...current, quantity: value }))} />
+            disabled={locked || busy || draftConflict || item.stock === 0} onChange={(value) => editDraft({ quantity: value })} />
         </label>
         <label className="xgj-listing-price">
           <span>单价（元）</span>
           <InputNumber aria-label="单价（元）" min={0.01} max={MAX_PRICE_CENTS / 100} precision={2} value={price} placeholder="填写单价"
-            disabled={locked || busy} onChange={(value) => setDraft((current) => ({ ...current, price: value }))} />
+            disabled={locked || busy || draftConflict} onChange={(value) => editDraft({ price: value })} />
         </label>
         <div className="xgj-listing-category">
           <div>闲鱼类目</div>
-          <Select aria-label="闲鱼类目" showSearch optionFilterProp="label" options={categories} value={category}
-            placeholder="选择类目" disabled={locked || busy || item.category_locked} onChange={(value) => setDraft((current) => ({ ...current, category_id: value }))} />
+          <Select aria-label="闲鱼类目" showSearch optionFilterProp="label" options={categories} value={category ?? undefined}
+            placeholder="选择类目" disabled={locked || busy || draftConflict || item.category_locked} onChange={(value) => editDraft({ categoryId: value })} />
         </div>
       </div>
       <div className="xgj-listing-actions">
         <Tag color={currentStatus.color}>{currentStatus.label}</Tag>
         {!locked && <div className="xgj-listing-buttons">
           <Button type="primary" disabled={!canPublish} onClick={confirmPublish}>{publishLabel}</Button>
-          {item.state === "published" && <Button danger disabled={!enabled || busy || !item.listing_revision} onClick={confirmDelist}>
+          {item.state === "published" && <Button danger disabled={!enabled || busy || draftConflict || !item.listing_revision} onClick={confirmDelist}>
             下架
           </Button>}
         </div>}
+        {draftConflict && <>
+          <Typography.Text role="alert" type="warning">挂牌已变化。载入最新值后可重新编辑，当前草稿会被替换。</Typography.Text>
+          <Button disabled={busy} onClick={() => {
+            setDraft(undefined);
+            setFeedback(undefined);
+          }}>载入最新值</Button>
+        </>}
         {item.error && <Typography.Text type="danger">{item.error}</Typography.Text>}
         {feedback && <Typography.Text role={feedback.type === "error" ? "alert" : "status"}
           type={feedback.type === "error" ? "danger" : "secondary"}>{feedback.text}</Typography.Text>}

@@ -50,6 +50,19 @@ def _seed_inventory(postgres_database, users):
         return sku.id
 
 
+def _login_other_admin(login_client, postgres_database, users):
+    with postgres_database.sessions.begin() as session:
+        session.add(
+            User(
+                username="other_admin",
+                display_name="另一位管理员",
+                role="admin",
+                password_hash=users["admin"].password_hash,
+            )
+        )
+    return login_client("other_admin")
+
+
 def _complete_job(postgres_database, response):
     assert response.status_code == 202, response.text
     with postgres_database.sessions.begin() as session:
@@ -61,6 +74,7 @@ def _complete_job(postgres_database, response):
         else:
             listing.publish_status = "published"
             listing.external_listing_id = "100"
+            listing.list_price_cents = job.request["list_price_cents"]
             listing.publish_detail = {**listing.publish_detail, "request": job.request}
 
 
@@ -123,18 +137,8 @@ def test_stale_admin_cannot_turn_update_into_relist_or_delist_new_listing(
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
     sku_id = _seed_inventory(postgres_database, users)
-    with postgres_database.sessions.begin() as session:
-        session.add(
-            User(
-                username="other_admin",
-                display_name="另一位管理员",
-                role="admin",
-                password_hash=users["admin"].password_hash,
-            )
-        )
-
     admin_a = login_client()
-    admin_b = login_client("other_admin")
+    admin_b = _login_other_admin(login_client, postgres_database, users)
     publish = f"{INVENTORY_PATH}/{sku_id}/publish"
     delist = f"{INVENTORY_PATH}/{sku_id}/delist"
     _complete_job(postgres_database, admin_a.post(publish, json=CREATE))
@@ -177,3 +181,52 @@ def test_stale_admin_cannot_turn_update_into_relist_or_delist_new_listing(
             ("delist", None),
             ("publish", "relist"),
         ]
+
+
+def test_stale_admin_cannot_overwrite_another_admins_confirmed_price(
+    login_client, postgres_database, users, monkeypatch
+):
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    sku_id = _seed_inventory(postgres_database, users)
+    admin_a = login_client()
+    admin_b = _login_other_admin(login_client, postgres_database, users)
+    publish = f"{INVENTORY_PATH}/{sku_id}/publish"
+    _complete_job(postgres_database, admin_a.post(publish, json=CREATE))
+
+    (original_a,) = admin_a.get(INVENTORY_PATH).json()["items"]
+    (original_b,) = admin_b.get(INVENTORY_PATH).json()["items"]
+    revision_a = original_a["listing_revision"]
+    assert original_b["listing_revision"] == revision_a
+    assert original_a["publish_mode"] == original_b["publish_mode"] == "update"
+    update = {**CREATE, "mode": "update", "expected_revision": revision_a}
+
+    winner = admin_b.post(publish, json={**update, "price": 1300})
+    _complete_job(postgres_database, winner)
+    stale = admin_a.post(publish, json={**update, "price": 1400})
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == "挂牌状态已更新，请刷新后重新确认"
+
+    (refreshed,) = admin_a.get(INVENTORY_PATH).json()["items"]
+    assert (refreshed["state"], refreshed["publish_mode"], refreshed["price"]) == (
+        "published",
+        "update",
+        1300,
+    )
+    revision_b = refreshed["listing_revision"]
+    assert revision_b != revision_a
+    with postgres_database.sessions() as session:
+        listing = session.scalar(select(CycleSellListing))
+        assert listing.list_price_cents == 1300
+        assert len(session.scalars(select(XgjPublishJob.id)).all()) == 2
+
+    reconfirmed = admin_a.post(
+        publish, json={**update, "price": 1400, "expected_revision": revision_b}
+    )
+    assert reconfirmed.status_code == 202, reconfirmed.text
+    with postgres_database.sessions() as session:
+        job = session.get(XgjPublishJob, UUID(reconfirmed.json()["job_id"]))
+        assert (job.status, job.request["mode"], job.request["list_price_cents"]) == (
+            "queued",
+            "update",
+            1400,
+        )
