@@ -8,6 +8,18 @@
   max-width: 420px;
 }
 
+.xgj-bulk-toolbar,
+.xgj-listing-identity {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.xgj-bulk-toolbar {
+  margin: 0 0 16px;
+}
+
 .xgj-listing-empty {
   display: grid;
   place-items: center;
@@ -33,7 +45,6 @@
 
 .xgj-listing-pn {
   display: inline-block;
-  margin-right: 8px;
   font-weight: 600;
 }
 
@@ -72,8 +83,29 @@
   margin-top: 4px;
 }
 
-.xgj-listing-category {
+.xgj-listing-category,
+.xgj-listing-description {
   grid-column: 1 / -1;
+}
+
+.xgj-listing-description textarea {
+  margin-top: 4px;
+}
+
+.xgj-listing-operation-list {
+  max-height: 40vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding-inline-start: 20px;
+}
+
+.xgj-listing-operation-list .ant-typography {
+  margin-bottom: 4px;
+}
+
+.xgj-listing-description-preview {
+  white-space: pre-wrap;
 }
 
 .xgj-listing-actions {
@@ -97,8 +129,17 @@
     gap: 12px;
   }
 
-  .xgj-listing-buttons .ant-btn {
+  .xgj-listing-buttons .ant-btn,
+  .xgj-bulk-toolbar .ant-btn,
+  .xgj-bulk-toolbar .ant-checkbox-wrapper,
+  .xgj-listing-identity .ant-checkbox-wrapper {
     min-height: 40px;
+    align-items: center;
+  }
+
+  .xgj-listing-identity .ant-checkbox-wrapper {
+    min-width: 40px;
+    justify-content: center;
   }
 }
 

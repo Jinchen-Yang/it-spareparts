@@ -1,5 +1,7 @@
 # spareparts-shop：IT 备件二手商品图库与库存系统
 
+**2026-11-20 商城库存上架本地候选。** 管理员在「库存上架 → 商城库存」勾选本页商品，可批量提交上架或下架，也可编辑每个挂牌的商品简介。见[挂牌契约](docs/integrations/xgj-open-platform-listing.md)。
+
 **坏件循环按件数接收（2026-11-12，商城接收端已实现，未部署）**：修好的数量加在商城好件库存上，仍走 #89 的卖出意向入口；v2 的 `qty` 为 1–1000，同一 `deliveryId` 不重复加。废品不入可售库存，本期作废不自动减库存。迁移 `0029_cycle_sell_qty`。凭据默认空，空则 404，闲管家只记录。见 [契约](docs/integrations/cycle-sell-intent-v2.md) 与 [实现计划](docs/plans/2026-11-12-坏件循环商城侧实现计划.md)。
 
 **单 PN 目录通知候选（2026-10-29，未部署）**：新增独立服务鉴权的即时目录接收入口，拉取当前身份快照，复用现有人工保护与导入锁，持久回执保证重放；不改变批量水位、库存或 AI 队列。默认关闭，迁移 `0027_catalog_delivery_receipt`，见[配对契约与启用/回退](docs/integrations/catalog-single-part-delivery-v1.md)。
