@@ -69,6 +69,15 @@ services:
       backend: {condition: service_healthy}
     restart: unless-stopped
 
+  xgj:
+    <<: *runtime
+    container_name: it-shop-next-xgj
+    profiles: [xgj]
+    command: [python, -m, app.xgj.open_worker]
+    depends_on:
+      backend: {condition: service_healthy}
+    restart: unless-stopped
+
   agent:
     <<: *runtime
     container_name: it-shop-next-agent
