@@ -1,7 +1,17 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, Form, InputNumber, Select, Table, Tag, Typography } from "antd";
+import { Link } from "react-router-dom";
 import { ApiError, listUsers, readCycleSell, saveCycleOperator, saveCyclePrice } from "../api";
 import type { CycleDelivery, User } from "../api";
+
+const PUBLISH_STATUS_TEXT: Record<string, { text: string; color?: string }> = {
+  held: { text: "已交给上架模块，未发帖" },
+  pending: { text: "历史发布任务已排队", color: "blue" },
+  draft: { text: "已发到闲鱼草稿箱", color: "green" },
+  published: { text: "已发到闲鱼", color: "green" },
+  offline: { text: "已从闲鱼下架", color: "orange" },
+  failed: { text: "历史发布任务失败", color: "red" },
+};
 
 export default function CycleSellPage() {
   const [operatorId, setOperatorId] = useState<string | undefined>();
@@ -53,8 +63,8 @@ export default function CycleSellPage() {
   }
 
   return (
-    <Card title="维修可买">
-      <Typography.Paragraph>维修送过来的货直接可买。账记成入库，来源写明维修。经办人在这里选，不写死某个人。闲管家上架模块先接着，不向外发帖。</Typography.Paragraph>
+    <Card title="维修可买" extra={<Link to="/xgj-inventory">库存上架</Link>}>
+      <Typography.Paragraph>维修送过来的货按维修来源入库。在这里选择入库经办人、查看投递记录与标价。</Typography.Paragraph>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
       {saved && <Alert type="success" showIcon message="经办人已保存" style={{ marginBottom: 16 }} />}
       <Form layout="inline" style={{ marginBottom: 16 }}>
@@ -103,7 +113,15 @@ export default function CycleSellPage() {
               />
             ),
           },
-          { title: "闲管家", dataIndex: "publish_status", render: (value: string | null) => value === "held" ? "已交给上架模块，未发帖" : "还没交给上架模块" },
+          {
+            title: "闲管家",
+            dataIndex: "publish_status",
+            render: (value: string | null) => {
+              if (value == null) return "还没交给上架模块";
+              const known = PUBLISH_STATUS_TEXT[value];
+              return known ? <Tag color={known.color}>{known.text}</Tag> : value;
+            },
+          },
         ]}
       />
     </Card>

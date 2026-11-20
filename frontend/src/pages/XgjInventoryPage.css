@@ -1,0 +1,142 @@
+.xgj-listing-toolbar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.xgj-listing-toolbar .ant-input-search {
+  max-width: 420px;
+}
+
+.xgj-listing-empty {
+  display: grid;
+  place-items: center;
+  min-height: 120px;
+}
+
+.xgj-inventory .ant-alert {
+  margin-bottom: 12px;
+}
+
+.xgj-listing {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(265px, 360px) minmax(136px, 168px);
+  gap: 16px;
+  align-items: start;
+  padding: 16px 0;
+  border-bottom: 1px solid #e8e8e8;
+}
+
+.xgj-listing:first-child {
+  border-top: 1px solid #e8e8e8;
+}
+
+.xgj-listing-pn {
+  display: inline-block;
+  margin-right: 8px;
+  font-weight: 600;
+}
+
+.xgj-listing-product,
+.xgj-listing-actions {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.xgj-listing-product .ant-typography {
+  margin: 4px 0;
+}
+
+.xgj-listing-photos,
+.xgj-listing-buttons {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.xgj-listing-photos img {
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.xgj-listing-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.xgj-listing-fields .ant-input-number,
+.xgj-listing-fields .ant-select {
+  width: 100%;
+  margin-top: 4px;
+}
+
+.xgj-listing-category {
+  grid-column: 1 / -1;
+}
+
+.xgj-listing-actions {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xgj-inventory .ant-pagination {
+  margin-top: 16px;
+}
+
+@media (--shop-mobile) {
+  .xgj-inventory .ant-card-body {
+    padding: 12px;
+  }
+
+  .xgj-listing {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .xgj-listing-buttons .ant-btn {
+    min-height: 40px;
+  }
+}
+
+.xgj-store-toolbar {
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.xgj-store-item {
+  display: flex;
+  gap: 12px;
+  align-items: start;
+  padding: 12px 0;
+  border-bottom: 1px solid #e8e8e8;
+}
+
+.xgj-store-item .ant-image {
+  flex: 0 0 auto;
+}
+
+.xgj-store-item img {
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.xgj-store-item-text,
+.xgj-store-item-details {
+  display: grid;
+  gap: 4px;
+}
+
+.xgj-store-item-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.xgj-store-item-details {
+  text-align: right;
+}
