@@ -199,6 +199,56 @@ def test_ambiguous_create_is_never_replayed(postgres_database, users):
         assert "模拟答复丢失" not in job.error
 
 
+def test_uncertain_create_remains_blocked_after_shop_switch(postgres_database, users):
+    sessions = postgres_database.sessions
+    listing_id, job_id, _ = seed_listing(sessions, users)
+    shopping_a = provider_settings()
+    shopping_b = shopping_a.model_copy(update={"xgj_open_api_shop": "another-shop"})
+    attempted = []
+
+    def handler(request):
+        attempted.append(request.url.path)
+        # The provider may have accepted the create, but the worker exits before a reply.
+        raise SystemExit("worker stopped")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(SystemExit, match="worker stopped"):
+            process_one(sessions, OpenApi(client, shopping_a), shopping_a)
+        with sessions() as session:
+            job = session.get(XgjPublishJob, job_id)
+            assert job.status == "running"
+            assert job.result["phase"] == "creating"
+            assert session.get(CycleSellListing, listing_id).external_listing_id is None
+
+        make_job_due(sessions, job_id)
+        assert process_one(sessions, OpenApi(client, shopping_b), shopping_b) == job_id
+        with sessions() as session:
+            job = session.get(XgjPublishJob, job_id)
+            assert job.status == "failed"
+            assert job.result["phase"] == "creating"
+            assert job.result["needs_review"] is True
+        assert process_one(sessions, OpenApi(client, shopping_a), shopping_a) is None
+
+    assert attempted == ["/api/open/product/create"]
+
+
+def test_explicit_create_rejection_does_not_require_manual_review(postgres_database, users):
+    sessions = postgres_database.sessions
+    _, job_id, _ = seed_listing(sessions, users)
+    settings = provider_settings()
+
+    def handler(request):
+        assert request.url.path == "/api/open/product/create"
+        return httpx.Response(200, json={"code": 300, "msg": "fixture rejection"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert process_one(sessions, OpenApi(client, settings), settings) == job_id
+    with sessions() as session:
+        job = session.get(XgjPublishJob, job_id)
+        assert job.status == "failed"
+        assert job.result["needs_review"] is False
+
+
 def test_category_sync_keeps_leaf_ids_and_updates_labels(postgres_database):
     sessions = postgres_database.sessions
     name = "服务器"

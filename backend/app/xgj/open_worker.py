@@ -173,7 +173,8 @@ def finish(
         row.locked_until = None
         row.finished_at = now_utc()
         if needs_review is None:
-            needs_review = row.result.get("phase", "").startswith("wait_")
+            phase = row.result.get("phase", "")
+            needs_review = phase == "creating" or phase.startswith("wait_")
         row.result = {**row.result, "needs_review": needs_review}
         if error:
             return
@@ -401,11 +402,11 @@ def shop_item_id(shop: dict | None) -> str | None:
 
 def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job) -> None:
     phase = job.result.get("phase")
-    if job.request.get("shop") != settings.xgj_open_api_shop:
-        raise JobError("任务关联的店铺与当前开放平台配置不一致")
     if phase == "creating":
         finish(sessions, job, error="创建结果未知，请按商家编码核对闲管家后台", needs_review=True)
         return
+    if job.request.get("shop") != settings.xgj_open_api_shop:
+        raise JobError("任务关联的店铺与当前开放平台配置不一致")
     if phase == "ready_to_publish":
         publish(sessions, api, job, int(job.result["external_listing_id"]))
         return
@@ -421,7 +422,7 @@ def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job)
         try:
             result = api.post("product/create", payload)
         except OpenApiRejected as exc:
-            finish(sessions, job, error=str(exc))
+            finish(sessions, job, error=str(exc), needs_review=False)
             return
         except OpenApiError:
             result = None
