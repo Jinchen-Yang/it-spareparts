@@ -18,7 +18,9 @@ from app.config import Settings, get_settings
 from app.cycle_sell_models import CycleSellListing
 from app.db import Database
 from app.models import PN, SKU, now_utc
+from app.xgj.listing_description import stored_listing_description, validate_listing_description
 from app.xgj.open_api import OpenApi, OpenApiError, OpenApiRejected
+from app.xgj.store import _image_url
 from app.xianguanjia_models import XgjPublishJob, XianguanjiaCategory
 
 ROUTE = "xgj_open_api"
@@ -182,6 +184,14 @@ def finish(
         if job.action == "delist" and item_id is None:
             item_id = listing.publish_detail.get("result", {}).get("item_id")
         row.result = {"external_listing_id": str(product_id), "item_id": item_id}
+        if job.request.get("mode") == "description":
+            detail = listing.publish_detail
+            listing.publish_detail = {
+                **detail,
+                "request": {**detail["request"], "content": job.request["content"]},
+            }
+            listing.updated_at = now_utc()
+            return
         listing.publish_status = "offline" if job.action == "delist" else "published"
         listing.external_listing_id = str(product_id)
         detail = {**listing.publish_detail, "route": ROUTE, "result": row.result}
@@ -230,11 +240,15 @@ def create_payload(request: dict, settings: Settings) -> dict:
     ]
     leaf = request.get("channel_cat_id")
     title = (request.get("title") or "").strip()
-    description = (request.get("description") or "").strip()
     if not images or not leaf or not title:
         raise JobError("上架需要类目、标题及图库图片")
-    content = f"{title}\n{description}".strip()
-    if len(content) < 5:
+    content = stored_listing_description(request) or title
+    if "content" in request:
+        try:
+            content = validate_listing_description(content)
+        except ValueError as exc:
+            raise JobError(str(exc)) from None
+    elif len(content) < 5:
         raise JobError("商品描述至少需要 5 个字符")
     return {
         **BUSINESS_FIELDS,
@@ -250,7 +264,7 @@ def create_payload(request: dict, settings: Settings) -> dict:
                 "city": settings.xgj_open_api_city,
                 "district": settings.xgj_open_api_district,
                 "title": title,
-                "content": content[:5000],
+                "content": content,
             }
         ],
     }
@@ -290,6 +304,59 @@ def listing_is_live(details: dict, shop: dict | None) -> bool:
         and (shop or {}).get("status") == 1
         and shop_item_id(shop) is not None
     )
+
+
+def description_state_matches(details: dict, shop: dict, job: Job) -> bool:
+    if len(details["publish_shop"]) != 1:
+        return False
+    status = job.request.get("listing_status")
+    if status == "published":
+        return listing_is_live(details, shop)
+    expected = {"draft": 21, "offline": 31}.get(status)
+    return expected is not None and details.get("product_status") == expected
+
+
+def created_content(job: Job) -> str | None:
+    return job.request.get("content") if job.request.get("mode") == "create" else None
+
+
+def description_shop_fields(shop: dict, content: str) -> dict:
+    """Build an edit from the matched shop's current writable fields."""
+    images = shop.get("images")
+    urls = list(map(_image_url, images)) if isinstance(images, list) else []
+    title = shop.get("title")
+    locations = {key: shop.get(key) for key in ("province", "city", "district")}
+    if (
+        not 1 <= len(urls) <= 30
+        or None in urls
+        or len(set(urls)) != len(urls)
+        or not isinstance(title, str)
+        or not title.strip()
+        or any(type(value) is not int or value <= 0 for value in locations.values())
+    ):
+        raise JobError("无法确认挂牌原图、标题或完整发货地，请先核对闲管家后台")
+    fields = {
+        "user_name": shop["user_name"],
+        "images": urls,
+        "title": title,
+        **locations,
+        "content": content,
+    }
+    white_image = shop.get("white_images")
+    if white_image is not None and white_image != "":
+        url = _image_url(white_image)
+        if url is None:
+            raise JobError("无法确认挂牌白底图，请先核对闲管家后台")
+        fields["white_images"] = url
+    for key, value_type in (
+        ("service_support", str), ("express_way", int), ("is_self_pickup", bool),
+    ):
+        value = shop.get(key)
+        if value is not None:
+            if type(value) is not value_type:
+                raise JobError("无法确认挂牌服务或物流设置，请先核对闲管家后台")
+            fields[key] = value
+    return fields
 
 
 def update_fields(sessions: sessionmaker, job: Job, details: dict) -> dict:
@@ -339,8 +406,56 @@ def begin_remote_write(
     record_step(sessions, job, result, wait=True)
 
 
+def wait_for_created_content(sessions: sessionmaker, job: Job, product_id: int) -> None:
+    polls = job.result.get("content_polls", 0) + 1
+    if polls >= MAX_POLLS:
+        finish(
+            sessions, job,
+            error="无法确认新建挂牌的商品简介，请核对闲管家后台",
+            needs_review=True,
+        )
+        return
+    record_step(
+        sessions, job,
+        {
+            "phase": "ready_to_publish",
+            "external_listing_id": str(product_id),
+            "content_polls": polls,
+        },
+        wait=True,
+    )
+
+
 def publish(sessions: sessionmaker, api: OpenApi, job: Job, product_id: int) -> None:
-    details, _ = read_detail(api, job, product_id)
+    expected_content = created_content(job)
+    require_content = expected_content is not None and job.request.get("require_content_readback")
+    try:
+        details, shop = read_detail(api, job, product_id)
+    except OpenApiError:
+        if not require_content:
+            raise
+        wait_for_created_content(sessions, job, product_id)
+        return
+    except JobError as exc:
+        if not require_content:
+            raise
+        finish(sessions, job, error=str(exc), needs_review=True)
+        return
+    reported_content = shop.get("content")
+    if (
+        expected_content is not None
+        and isinstance(reported_content, str)
+        and reported_content != expected_content
+    ):
+        finish(
+            sessions, job,
+            error="远端商品简介与待上架设置不一致，请核对闲管家后台",
+            needs_review=True,
+        )
+        return
+    if require_content and not isinstance(reported_content, str):
+        wait_for_created_content(sessions, job, product_id)
+        return
     if details.get("product_status") not in {21, 31}:
         raise JobError("远端商品当前不可重新上架，请核对闲管家后台")
     if not stock_matches(details, job):
@@ -376,10 +491,31 @@ def reconcile(sessions: sessionmaker, api: OpenApi, job: Job, phase: str) -> Non
         if phase == "wait_delist" and status == 31:
             finish(sessions, job, product_id=product_id, item_id=shop_item_id(shop))
             return
+        if (
+            phase == "wait_description"
+            and description_state_matches(details, shop, job)
+            and shop.get("content") == job.request["content"]
+        ):
+            finish(sessions, job, product_id=product_id, item_id=shop_item_id(shop))
+            return
         if phase in {"wait_publish", "wait_update"} and listing_is_live(details, shop):
             expected = job.result.get("expected", stock_fields(job.request))
             quantity = provider_quantity(details)
-            if quantity is not None and fields_match(details, expected):
+            expected_content = created_content(job)
+            reported_content = shop.get("content")
+            content_matches = (
+                expected_content is None
+                or reported_content == expected_content
+                or (
+                    not isinstance(reported_content, str)
+                    and not job.request.get("require_content_readback")
+                )
+            )
+            if (
+                quantity is not None
+                and fields_match(details, expected)
+                and content_matches
+            ):
                 finish(
                     sessions,
                     job,
@@ -410,7 +546,9 @@ def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job)
     if phase == "ready_to_publish":
         publish(sessions, api, job, int(job.result["external_listing_id"]))
         return
-    if phase in {"wait_delist", "wait_publish", "wait_update", "wait_relist_edit"}:
+    if phase in {
+        "wait_delist", "wait_publish", "wait_update", "wait_relist_edit", "wait_description",
+    }:
         reconcile(sessions, api, job, phase)
         return
 
@@ -452,6 +590,27 @@ def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job)
             )
         else:
             raise JobError("远端商品当前不在售，请核对闲管家后台")
+        return
+
+    if mode == "description":
+        if not description_state_matches(details, shop, job):
+            raise JobError("远端商品状态或店铺已变化，请核对闲管家后台")
+        content = job.request["content"]
+        previous = shop.get("content")
+        if previous == content:
+            finish(sessions, job, product_id=product_id, item_id=shop_item_id(shop))
+            return
+        if previous != job.request["previous_content"]:
+            raise JobError("闲管家商品简介已变化或无法确认，请先核对闲管家后台")
+        begin_remote_write(
+            sessions,
+            api,
+            job,
+            "wait_description",
+            "product/edit",
+            product_id,
+            {"publish_shop": [description_shop_fields(shop, content)]},
+        )
         return
 
     if mode == "update" and listing_is_live(details, shop):

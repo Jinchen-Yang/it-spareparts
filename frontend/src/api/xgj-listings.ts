@@ -9,6 +9,7 @@ export interface XgjInventoryItem {
   pn: string;
   quality: "good" | "bad";
   description: string | null;
+  listing_description: string;
   stock: number;
   images: { id: string; url: string }[];
   category_id: string | null;
@@ -46,14 +47,19 @@ export interface XgjListingInput {
   category_id: string;
   mode: XgjPublishMode;
   expected_revision: string | null;
+  description?: string;
 }
 
 export interface XgjDelistInput {
   expected_revision: string;
 }
 
+export interface XgjDescriptionInput extends XgjDelistInput {
+  description: string;
+}
+
 export const listXgjInventory = endpoint(
-  { method: "GET", path: "/api/cycle-sell/inventory", summary: "管理员查看闲鱼上架库存与任务状态", pages: ["库存上架"], request: "query: q, page, page_size", response: "{ items: XgjInventoryItem[]（含 publish_mode、listing_revision）, total, enabled }" },
+  { method: "GET", path: "/api/cycle-sell/inventory", summary: "管理员查看闲鱼上架库存与任务状态", pages: ["库存上架"], request: "query: q, page, page_size", response: "{ items: XgjInventoryItem[]（含 publish_mode、listing_revision、listing_description）, total, enabled }" },
   (q: string, page: number, pageSize: number, signal?: AbortSignal) => {
     const params = new URLSearchParams({ q, page: String(page), page_size: String(pageSize) });
     return request<{ items: XgjInventoryItem[]; total: number; enabled: boolean }>(`/api/cycle-sell/inventory?${params}`, { signal });
@@ -66,13 +72,18 @@ export const listXgjCategories = endpoint(
 );
 
 export const publishXgjInventory = endpoint(
-  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/publish", summary: "提交闲鱼上架或更新任务", pages: ["库存上架"], request: "{ quantity, price（分）, category_id, mode, expected_revision }", response: "202 { job_id, status }" },
+  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/publish", summary: "提交闲鱼上架或更新任务", pages: ["库存上架"], request: "{ quantity, price（分）, category_id, mode, expected_revision, description?（仅首次创建时） }", response: "202 { job_id, status }" },
   (skuId: string, body: XgjListingInput, signal?: AbortSignal) => request<{ job_id: string; status: "queued" }>(`/api/cycle-sell/inventory/${encodeURIComponent(skuId)}/publish`, { method: "POST", body, signal }),
 );
 
 export const delistXgjInventory = endpoint(
   { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/delist", summary: "提交闲鱼下架任务", pages: ["库存上架"], request: "{ expected_revision }", response: "202 { job_id, status }" },
   (skuId: string, body: XgjDelistInput, signal?: AbortSignal) => request<{ job_id: string; status: "queued" }>(`/api/cycle-sell/inventory/${encodeURIComponent(skuId)}/delist`, { method: "POST", body, signal }),
+);
+
+export const updateXgjDescription = endpoint(
+  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/description", summary: "提交已有闲鱼挂牌的商品简介编辑任务", pages: ["库存上架"], request: "{ description, expected_revision }", response: "202 { job_id, status }" },
+  (skuId: string, body: XgjDescriptionInput, signal?: AbortSignal) => request<{ job_id: string; status: "queued" }>(`/api/cycle-sell/inventory/${encodeURIComponent(skuId)}/description`, { method: "POST", body, signal }),
 );
 
 // 浏览器通过同源会话请求缩略图入口，再直读短时签名的 OSS 图片。

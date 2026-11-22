@@ -11,7 +11,14 @@ from app.config import Settings
 from app.cycle_sell_models import CycleSellListing
 from app.models import PN, SKU, now_utc
 from app.xgj.open_api import OpenApi
-from app.xgj.open_worker import LeaseLost, claim, process_one, record_step, sync_categories
+from app.xgj.open_worker import (
+    MAX_POLLS,
+    LeaseLost,
+    claim,
+    process_one,
+    record_step,
+    sync_categories,
+)
 from app.xianguanjia_models import XgjPublishJob, XianguanjiaCategory
 
 
@@ -98,9 +105,23 @@ def test_open_api_signs_exact_wire_body():
         assert api.post("product/create", {"title": "测试商品"}) == {"product_id": 100}
 
 
-def test_publish_checkpoints_and_confirms_remote_state(postgres_database, users):
+@pytest.mark.parametrize(
+    ("complete_copy", "require_readback"),
+    [(None, False), ("仅使用这句新简介\n保留换行", True), ("默认商品简介", False)],
+)
+def test_publish_checkpoints_and_confirms_remote_state(
+    postgres_database, users, complete_copy, require_readback
+):
     sessions = postgres_database.sessions
     listing_id, job_id, outer_id = seed_listing(sessions, users)
+    expected_content = complete_copy or "TEST-123 好件\n测试商品说明"
+    if complete_copy:
+        with sessions.begin() as session:
+            job = session.get(XgjPublishJob, job_id)
+            job.request = {
+                **job.request, "content": complete_copy,
+                "require_content_readback": require_readback,
+            }
     settings = provider_settings()
     calls = []
     remote_status = 21
@@ -116,7 +137,7 @@ def test_publish_checkpoints_and_confirms_remote_state(postgres_database, users)
             assert payload["outer_id"] == outer_id
             shop = payload["publish_shop"][0]
             assert shop["images"][0].endswith("/gallery/%E4%B8%BB%E5%9B%BE%201.png")
-            assert shop["content"].endswith("测试商品说明")
+            assert shop["content"] == expected_content
             return envelope({"product_id": 42, "product_status": 21})
         if route.endswith("/publish"):
             assert payload == {"product_id": 42, "user_name": ["test-shop"]}
@@ -133,7 +154,12 @@ def test_publish_checkpoints_and_confirms_remote_state(postgres_database, users)
                 "stock": 3,
                 "publish_status": 3,
                 "publish_shop": [
-                    {"user_name": "test-shop", "item_id": "99", "status": shop_status}
+                    {
+                        "user_name": "test-shop",
+                        "item_id": "99",
+                        "status": shop_status,
+                        **({"content": expected_content} if require_readback else {}),
+                    }
                 ],
             }
         )
@@ -281,6 +307,57 @@ def test_expired_worker_cannot_advance_job(postgres_database, users):
         assert session.get(XgjPublishJob, job_id).result == {"phase": "creating"}
 
 
+@pytest.mark.parametrize("readback", ["missing", "changed", "unavailable"])
+def test_new_product_with_unverified_copy_is_held_for_review(postgres_database, users, readback):
+    sessions = postgres_database.sessions
+    listing_id, job_id, outer_id = seed_listing(sessions, users)
+    with sessions.begin() as session:
+        job = session.get(XgjPublishJob, job_id)
+        job.request = {
+            **job.request, "content": "需要发布的简介", "require_content_readback": True,
+        }
+    calls = []
+
+    def provider(request):
+        endpoint = request.url.path.rsplit("/", 1)[1]
+        calls.append(endpoint)
+        if endpoint == "create":
+            return envelope({"product_id": 42, "product_status": 21})
+        assert endpoint == "detail"
+        if readback == "unavailable":
+            raise httpx.ReadTimeout("simulated detail timeout")
+        shop = {"user_name": "test-shop", "status": 2}
+        if readback == "changed":
+            shop["content"] = "其他简介"
+        return envelope({
+            "product_id": 42,
+            "product_status": 21,
+            "outer_id": outer_id,
+            "price": 550,
+            "stock": 3,
+            "publish_shop": [shop],
+        })
+
+    settings = provider_settings()
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        api = OpenApi(client, settings)
+        assert process_one(sessions, api, settings) == job_id
+        if readback != "changed":
+            for _ in range(MAX_POLLS - 1):
+                with sessions() as session:
+                    assert session.get(XgjPublishJob, job_id).status == "running"
+                make_job_due(sessions, job_id)
+                assert process_one(sessions, api, settings) == job_id
+    with sessions() as session:
+        job = session.get(XgjPublishJob, job_id)
+        listing = session.get(CycleSellListing, listing_id)
+        assert job.status == "failed"
+        assert job.result["needs_review"] is True
+        assert listing.external_listing_id == "42"
+        assert listing.publish_status == "draft"
+    assert calls == ["create"] + ["detail"] * (1 if readback == "changed" else MAX_POLLS)
+
+
 @pytest.mark.parametrize(
     ("action", "mode", "operation", "target_status", "requested_qty", "remote_qty"),
     [
@@ -368,3 +445,153 @@ def test_existing_listing_waits_for_provider_readback(
             assert listing.publish_detail["request"]["qty"] == confirmed_qty
         assert session.get(SKU, listing.sku_id).qty_on_hand == 5
     assert calls == ["/api/open/product/detail", operation, "/api/open/product/detail"]
+
+
+@pytest.mark.parametrize(
+    ("status", "remote_status", "problem"),
+    [
+        ("published", 22, None),
+        ("offline", 31, None),
+        ("draft", 21, None),
+        ("published", 22, "ambiguous_response"),
+        ("published", 22, "changed_content"),
+        ("published", 22, "missing_content"),
+        ("published", 22, "relative_image"),
+        ("published", 22, "missing_location"),
+        ("published", 22, "other_shop"),
+        ("published", 22, "already_updated"),
+    ],
+)
+def test_edit_description_only_rewrites_confirmed_content(
+    postgres_database, users, status, remote_status, problem
+):
+    sessions = postgres_database.sessions
+    listing_id, job_id, outer_id = seed_listing(sessions, users)
+    original = "TEST-123 好件\n测试商品说明"
+    revised = "新简介\n支持原样换行"
+    with sessions.begin() as session:
+        job = session.get(XgjPublishJob, job_id)
+        listing = session.get(CycleSellListing, listing_id)
+        listing.external_listing_id = "42"
+        listing.publish_status = status
+        listing.list_price_cents = 550
+        listing.publish_detail = {
+            "route": "xgj_open_api",
+            "shop": "test-shop",
+            "request": job.request,
+            "result": {"item_id": "99"},
+        }
+        job.request = {
+            "route": "xgj_open_api",
+            "mode": "description",
+            "shop": "test-shop",
+            "outer_id": outer_id,
+            "product_id": "42",
+            "listing_status": status,
+            "previous_content": original,
+            "content": revised,
+        }
+
+    calls = []
+    readback = False
+    shop_fields = {
+        "user_name": "test-shop",
+        "images": ["https://img.alicdn.com/existing.jpg", "http://img.alicdn.com/second.jpg"],
+        "title": "保留的店铺标题",
+        "province": 110000,
+        "city": 110100,
+        "district": 110105,
+        "service_support": "SDR",
+        "white_images": "https://img.alicdn.com/existing-white.jpg",
+        "express_way": 3,
+        "is_self_pickup": False,
+    }
+
+    def provider(request):
+        endpoint = request.url.path.rsplit("/", 1)[1]
+        calls.append(endpoint)
+        if endpoint == "edit":
+            assert json.loads(request.content) == {
+                "product_id": 42,
+                "publish_shop": [
+                    {
+                        **shop_fields,
+                        "images": [
+                            "https://img.alicdn.com/existing.jpg",
+                            "https://img.alicdn.com/second.jpg",
+                        ],
+                        "content": revised,
+                    }
+                ],
+            }
+            if problem == "ambiguous_response":
+                raise httpx.ReadTimeout("simulated uncertain response")
+            return envelope({"product_status": 80})
+        assert endpoint == "detail"
+        shop = {
+            **shop_fields,
+            "content": revised if readback else original,
+            "status": 1 if remote_status == 22 else 0,
+            "item_id": "99",
+        }
+        if problem == "changed_content":
+            shop["content"] = "已被其他渠道修改"
+        if problem == "missing_content":
+            del shop["content"]
+        if problem == "relative_image":
+            shop["images"] = ["product/existing.jpg"]
+        if problem == "missing_location":
+            del shop["district"]
+        if problem == "already_updated":
+            shop["content"] = revised
+            shop["images"] = ["product/existing.jpg"]
+        shops = [shop, {"user_name": "other-shop"}] if problem == "other_shop" else [shop]
+        return envelope({
+            "product_id": 42,
+            "product_status": remote_status,
+            "outer_id": outer_id,
+            "price": 550,
+            "stock": 1,
+            "publish_shop": shops,
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        settings = provider_settings()
+        api = OpenApi(client, settings)
+        assert process_one(sessions, api, settings) == job_id
+        with sessions() as session:
+            listing = session.get(CycleSellListing, listing_id)
+            job = session.get(XgjPublishJob, job_id)
+            if problem == "already_updated":
+                assert job.status == "done"
+                assert listing.publish_detail["request"]["content"] == revised
+                assert calls == ["detail"]
+                return
+            assert "content" not in listing.publish_detail["request"]
+            if problem in {
+                "changed_content", "missing_content", "relative_image", "missing_location",
+                "other_shop",
+            }:
+                assert job.status == "failed"
+                assert calls == ["detail"]
+                return
+            assert job.status == "running"
+        make_job_due(sessions, job_id)
+        assert process_one(sessions, api, settings) == job_id
+        with sessions() as session:
+            assert session.get(XgjPublishJob, job_id).status == "running"
+        readback = True
+        make_job_due(sessions, job_id)
+        assert process_one(sessions, api, settings) == job_id
+
+    assert calls == ["detail", "edit", "detail", "detail"]
+    with sessions() as session:
+        listing = session.get(CycleSellListing, listing_id)
+        assert session.get(XgjPublishJob, job_id).status == "done"
+        assert listing.publish_status == status
+        assert listing.list_price_cents == 550
+        assert listing.publish_detail["request"]["content"] == revised
+        assert listing.publish_detail["request"]["qty"] == 3
+        assert listing.publish_detail["request"]["channel_cat_id"] == "test-leaf"
+        assert listing.publish_detail["result"] == {"item_id": "99"}
+        assert session.get(SKU, listing.sku_id).qty_on_hand == 5

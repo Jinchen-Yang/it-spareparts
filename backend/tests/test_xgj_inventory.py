@@ -1,10 +1,15 @@
+import json
 from uuid import UUID
 
+import httpx
+import pytest
 from sqlalchemy import select
 
 from app.config import Settings
 from app.cycle_sell_models import CycleSellListing
 from app.models import PN, SKU, Image, User
+from app.xgj.open_api import OpenApi
+from app.xgj.open_worker import process_one
 from app.xianguanjia_models import XgjPublishJob, XianguanjiaCategory
 
 INVENTORY_PATH = "/api/cycle-sell/inventory"
@@ -130,6 +135,116 @@ def test_admin_queues_listing_for_local_inventory(
     assert stale.json()["detail"] == "挂牌状态已更新，请刷新后重新确认"
     accepted = admin.post(publish, json=price_only)
     assert accepted.status_code == 202, accepted.text
+
+
+def test_listing_description_uses_catalog_default_and_publishes_an_edited_copy(
+    login_client, postgres_database, users, monkeypatch
+):
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    sku_id = _seed_inventory(postgres_database, users)
+    admin = login_client()
+    row = admin.get(INVENTORY_PATH).json()["items"][0]
+    assert row["description"] == "内存描述"
+    assert row["listing_description"] == "好件 · TEST-PN\n内存描述"
+
+    path = f"{INVENTORY_PATH}/{sku_id}/publish"
+    for invalid in (
+        " ", "太短", "长" * 2501, "有空字符\x00", "嵌入\x85控制字符", "\x1c空白控制",
+        "孤立回车\r控制字符",
+    ):
+        assert admin.post(path, json={**CREATE, "description": invalid}).status_code == 422
+    surrogate = json.dumps({**CREATE, "description": "无效字符\ud800"})
+    assert admin.post(
+        path, content=surrogate, headers={"Content-Type": "application/json"}
+    ).status_code == 422
+    edited = "企业备件\n功能正常"
+    queued = admin.post(path, json={**CREATE, "description": edited.replace("\n", "\r\n")})
+    assert queued.status_code == 202
+    with postgres_database.sessions() as session:
+        job = session.get(XgjPublishJob, UUID(queued.json()["job_id"]))
+        assert job.request["require_content_readback"] is True
+    row = admin.get(INVENTORY_PATH).json()["items"][0]
+    assert row["listing_description"] == edited
+    assert row["description"] == "内存描述"
+
+
+@pytest.mark.parametrize("manual", [None, "人工确认的简介\n保留手填换行"])
+def test_retry_failed_creation_keeps_manual_description_and_refreshes_default(
+    login_client, postgres_database, postgres_settings, users, monkeypatch, manual
+):
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "synthetic-shop")
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_image_base", "https://gallery.example.com/assets")
+    sku_id = _seed_inventory(postgres_database, users)
+    admin = login_client()
+    path = f"{INVENTORY_PATH}/{sku_id}/publish"
+    provider_copy = []
+
+    def reject_create(request):
+        assert request.url.path == "/api/open/product/create"
+        provider_copy.append(json.loads(request.content)["publish_shop"][0]["content"])
+        return httpx.Response(200, json={"code": 40001, "data": None})
+
+    first_payload = CREATE if manual is None else {**CREATE, "description": manual}
+    with httpx.Client(transport=httpx.MockTransport(reject_create), trust_env=False) as provider:
+        api = OpenApi(provider, postgres_settings)
+        first = admin.post(path, json=first_payload)
+        assert first.status_code == 202
+        assert process_one(postgres_database.sessions, api, postgres_settings) == UUID(first.json()["job_id"])
+
+        with postgres_database.sessions.begin() as session:
+            sku = session.get(SKU, sku_id)
+            session.get(PN, sku.pn_id).summary = "更新后的档案描述"
+
+        (row,) = admin.get(INVENTORY_PATH).json()["items"]
+        assert row["state"] == "failed"
+        assert row["listing_description"] == (manual or "好件 · TEST-PN\n更新后的档案描述")
+        retry = admin.post(path, json={**CREATE, "expected_revision": row["listing_revision"]})
+        assert retry.status_code == 202
+        retry_id = UUID(retry.json()["job_id"])
+        with postgres_database.sessions() as session:
+            snapshot = session.get(XgjPublishJob, retry_id).request
+        assert ("require_content_readback" in snapshot) == (manual is not None)
+        assert process_one(postgres_database.sessions, api, postgres_settings) == retry_id
+
+    assert provider_copy == [
+        manual or "好件 · TEST-PN\n内存描述",
+        manual or "好件 · TEST-PN\n更新后的档案描述",
+    ]
+
+
+def test_admin_description_edit_uses_current_listing_version_and_unchanged_price_and_stock(
+    login_client, postgres_database, users, monkeypatch
+):
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    sku_id = _seed_inventory(postgres_database, users)
+    admin = login_client()
+    request_path = f"{INVENTORY_PATH}/{sku_id}"
+    old = "已公布的商品简介"
+    revised = "修改后的商品简介"
+    created = admin.post(f"{request_path}/publish", json={**CREATE, "description": old})
+    _complete_job(postgres_database, created)
+    row = admin.get(INVENTORY_PATH).json()["items"][0]
+    revision = row["listing_revision"]
+    assert row["listing_description"] == old
+    endpoint = f"{request_path}/description"
+    payload = {"description": revised, "expected_revision": revision}
+    assert login_client("staff").post(endpoint, json=payload).status_code == 403
+    assert admin.post(endpoint, json={**payload, "expected_revision": "stale"}).status_code == 409
+    assert admin.post(endpoint, json={**payload, "price": 1}).status_code == 422
+    update = {**CREATE, "mode": "update", "expected_revision": revision}
+    assert admin.post(
+        f"{request_path}/publish", json={**update, "description": revised}
+    ).status_code == 422
+    assert admin.post(endpoint, json=payload).status_code == 202
+    assert admin.post(endpoint, json=payload).status_code == 409
+    assert admin.post(
+        f"{request_path}/delist", json={"expected_revision": revision}
+    ).status_code == 409
+    row = admin.get(INVENTORY_PATH).json()["items"][0]
+    assert (row["state"], row["listing_description"]) == ("queued", old)
+    assert (row["price"], row["quantity"], row["stock"]) == (1200, 2, 4)
+    assert row["category_id"] == "memory"
 
 
 def test_stale_admin_cannot_turn_update_into_relist_or_delist_new_listing(
