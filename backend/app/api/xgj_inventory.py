@@ -116,6 +116,21 @@ def _default_listing_description(pn, sku):
     return default_listing_description(quality, pn.pn_display, _description(pn, sku))
 
 
+def _failed_create_description(job: XgjPublishJob | None, shop: str) -> str | None:
+    if not shop or job is None or job.status != "failed" or job.action != "publish":
+        return None
+    snapshot = job.request
+    # 失败时继承用户确认过的简介。自动简介继续从当前商品资料生成。
+    if (
+        snapshot.get("route") == OPEN_ROUTE
+        and snapshot.get("mode") == "create"
+        and snapshot.get("shop") == shop
+        and snapshot.get("require_content_readback") is True
+    ):
+        return stored_listing_description(snapshot)
+    return None
+
+
 def _gallery_images():
     return (
         select(Image)
@@ -273,19 +288,23 @@ def _inventory_item(sku, pn, listing, job, is_legacy, mapped_category):
         if status not in ("published", "queued", "running", "needs_review"):
             status = "legacy"
         error = error or "存在旧版挂牌或发布记录，请先核对旧店铺挂牌"
+    mode = _publish_mode(listing)
+    listing_description = (
+        _failed_create_description(job, listing.publish_detail.get("shop", ""))
+        if listing is not None and mode == "create" and status == "failed"
+        else stored_listing_description(snapshot)
+    )
     return {
         "sku_id": sku.id,
         "pn_id": pn.id,
         "pn": pn.pn_display,
         "quality": sku.grade,
         "description": _description(pn, sku),
-        "listing_description": (
-            stored_listing_description(snapshot) or _default_listing_description(pn, sku)
-        ),
+        "listing_description": listing_description or _default_listing_description(pn, sku),
         "stock": sku.qty_on_hand,
         "category_id": snapshot.get("channel_cat_id") or mapped_category,
         "listing_id": listing.id if listing else None,
-        "publish_mode": _publish_mode(listing),
+        "publish_mode": mode,
         "listing_revision": _listing_revision(listing, job),
         "category_locked": bool(listing and listing.external_listing_id),
         "legacy_conflict": is_legacy,
@@ -414,7 +433,10 @@ def publish_inventory(
                 mapping.source = "manual"
                 mapping.created_by = admin.user.id
         quality = "好件" if sku.grade == "good" else "坏件"
-        content = payload.description or _default_listing_description(pn, sku)
+        manual_description = payload.description
+        if mode == "create" and manual_description is None:
+            manual_description = _failed_create_description(job, shop)
+        content = manual_description or _default_listing_description(pn, sku)
         if external_id:
             content = stored_listing_description(saved) or content
         snapshot = {
@@ -433,7 +455,7 @@ def publish_inventory(
             "qty": payload.quantity,
             "list_price_cents": payload.price,
         }
-        if payload.description is not None:
+        if manual_description is not None:
             snapshot["require_content_readback"] = True
         return _enqueue(session, listing, "publish", snapshot, admin.user.id)
 

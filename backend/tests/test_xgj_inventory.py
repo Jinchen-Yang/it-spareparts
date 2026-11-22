@@ -1,11 +1,15 @@
 import json
 from uuid import UUID
 
+import httpx
+import pytest
 from sqlalchemy import select
 
 from app.config import Settings
 from app.cycle_sell_models import CycleSellListing
 from app.models import PN, SKU, Image, User
+from app.xgj.open_api import OpenApi
+from app.xgj.open_worker import process_one
 from app.xianguanjia_models import XgjPublishJob, XianguanjiaCategory
 
 INVENTORY_PATH = "/api/cycle-sell/inventory"
@@ -162,6 +166,51 @@ def test_listing_description_uses_catalog_default_and_publishes_an_edited_copy(
     row = admin.get(INVENTORY_PATH).json()["items"][0]
     assert row["listing_description"] == edited
     assert row["description"] == "内存描述"
+
+
+@pytest.mark.parametrize("manual", [None, "人工确认的简介\n保留手填换行"])
+def test_retry_failed_creation_keeps_manual_description_and_refreshes_default(
+    login_client, postgres_database, postgres_settings, users, monkeypatch, manual
+):
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "synthetic-shop")
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_image_base", "https://gallery.example.com/assets")
+    sku_id = _seed_inventory(postgres_database, users)
+    admin = login_client()
+    path = f"{INVENTORY_PATH}/{sku_id}/publish"
+    provider_copy = []
+
+    def reject_create(request):
+        assert request.url.path == "/api/open/product/create"
+        provider_copy.append(json.loads(request.content)["publish_shop"][0]["content"])
+        return httpx.Response(200, json={"code": 40001, "data": None})
+
+    first_payload = CREATE if manual is None else {**CREATE, "description": manual}
+    with httpx.Client(transport=httpx.MockTransport(reject_create), trust_env=False) as provider:
+        api = OpenApi(provider, postgres_settings)
+        first = admin.post(path, json=first_payload)
+        assert first.status_code == 202
+        assert process_one(postgres_database.sessions, api, postgres_settings) == UUID(first.json()["job_id"])
+
+        with postgres_database.sessions.begin() as session:
+            sku = session.get(SKU, sku_id)
+            session.get(PN, sku.pn_id).summary = "更新后的档案描述"
+
+        (row,) = admin.get(INVENTORY_PATH).json()["items"]
+        assert row["state"] == "failed"
+        assert row["listing_description"] == (manual or "好件 · TEST-PN\n更新后的档案描述")
+        retry = admin.post(path, json={**CREATE, "expected_revision": row["listing_revision"]})
+        assert retry.status_code == 202
+        retry_id = UUID(retry.json()["job_id"])
+        with postgres_database.sessions() as session:
+            snapshot = session.get(XgjPublishJob, retry_id).request
+        assert ("require_content_readback" in snapshot) == (manual is not None)
+        assert process_one(postgres_database.sessions, api, postgres_settings) == retry_id
+
+    assert provider_copy == [
+        manual or "好件 · TEST-PN\n内存描述",
+        manual or "好件 · TEST-PN\n更新后的档案描述",
+    ]
 
 
 def test_admin_description_edit_uses_current_listing_version_and_unchanged_price_and_stock(
