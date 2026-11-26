@@ -1,13 +1,16 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { applyImport, createModel, previewImport, resolvePending } from "./domain.ts";
+import { previewImport } from "./domain";
+import { exactPartsByPn, type Commit, type Examples, type FindCandidates } from "./operations";
+import { errorText, useCandidateLookup, useSubmission } from "./editorRequests";
 import type { Catalog, ImportChoices, ImportRow, Part, Pending } from "./types.ts";
-import "./editors.css";
 
 export interface EditorProps {
   state: Catalog;
   onClose: () => void;
-  onCommit: (operation: (latest: Catalog) => Catalog) => void;
+  commit: Commit;
+  findCandidates?: FindCandidates;
+  examples?: Examples;
   onSaved: (message: string, modelId?: string) => void;
 }
 
@@ -27,7 +30,8 @@ export function Dialog({ title, subtitle, wide, className = "", children, onClos
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    const trigger = document.activeElement;
+    const tree = dialog.getRootNode();
+    const trigger = tree instanceof ShadowRoot ? tree.activeElement : document.activeElement;
     dialog.showModal();
     const focusTarget = dialog.querySelector<HTMLElement>("[data-dialog-focus]");
     focusTarget?.focus({ preventScroll: true });
@@ -54,39 +58,31 @@ export function Dialog({ title, subtitle, wide, className = "", children, onClos
   );
 }
 
-function message(error: unknown) {
-  return error instanceof Error ? error.message : "保存未完成，请保留当前内容并重试。";
-}
-
-export function ModelEditor({ onClose, onCommit, onSaved }: EditorProps) {
+export function ModelEditor({ state, onClose, commit, onSaved }: EditorProps) {
   const [brand, setBrand] = useState("");
   const [name, setName] = useState("");
   const [aliases, setAliases] = useState("");
-  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(state.revision);
+  const saving = useSubmission();
   function submit(event: FormEvent) {
     event.preventDefault();
-    try {
-      let id = "";
-      const input = { brand: brand.trim(), name: name.trim(), aliases: aliases.split(/[、，,；;\n]+/u).map((alias) => alias.trim()).filter(Boolean) };
-      onCommit((latest) => {
-        const result = createModel(latest, input);
-        id = result.modelId;
-        return result.state;
-      });
-      onSaved(`已新建机型 ${input.name}`, id);
-    } catch (cause) { setError(message(cause)); }
+    if (state.revision !== revision) return;
+    const input = { brand: brand.trim(), name: name.trim(), aliases: aliases.split(/[、，,；;\n]+/u).map(alias => alias.trim()).filter(Boolean) };
+    void saving.submit(() => commit({ action: "create", ...input }, revision),
+      receipt => onSaved("已新建机型 " + input.name, receipt.modelId));
   }
   return (
-    <Dialog title="新建机型" onClose={onClose}>
+    <Dialog title="新建机型" onClose={() => { if (!saving.busy) onClose(); }}>
       <form onSubmit={submit} className="ppe-form">
         <div className="ppe-body ppe-fields">
           <label>品牌<input data-dialog-focus required value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="例如 华三" /></label>
           <label>正式型号<input required value={name} onChange={(e) => setName(e.target.value)} placeholder="例如 H3C UniServer R6900 G3" /></label>
           <label>搜索别名 <small>选填</small><textarea value={aliases} rows={2} onChange={(e) => setAliases(e.target.value)} placeholder="例如 华三 6900G3，R6900 G3" />
             <span className="ppe-help">多个名称可用逗号或换行分隔。</span></label>
-          {error && <p role="alert" className="ppe-error">{error}</p>}
+          {revision !== state.revision && <p className="ppe-error">目录资料已有更新。 <button type="button" className="ppe-text-action" onClick={() => setRevision(state.revision)}>核对最新目录后继续</button></p>}
+          {saving.error && <p role="alert" className="ppe-error">{saving.error}</p>}
         </div>
-        <footer className="ppe-footer"><button type="button" className="btn subtle" onClick={onClose}>取消</button><button className="btn primary" type="submit">创建机型</button></footer>
+        <footer className="ppe-footer"><button type="button" className="btn subtle" disabled={saving.busy} onClick={onClose}>取消</button><button className="btn primary" disabled={saving.busy || revision !== state.revision} type="submit">{saving.busy ? "正在保存…" : "创建机型"}</button></footer>
       </form>
     </Dialog>
   );
@@ -104,25 +100,6 @@ function matchParts(parts: Part[], query: string) {
   });
 }
 
-function exampleInput() {
-  return [
-    "PN\t部位\t适用配置\t来源",
-    "DEMO-SAS-12G\t存储控制器\t12G SAS\t演示备件表 V1",
-    "DEMO-P1600-A\t电源仓\t1600W\t演示备件表 V1",
-    "DEMO-DUAL\t扩展槽\t\t演示备件表 V1",
-    "DEMO-NEW-01\t前部组件\t\t演示盘点记录",
-  ].join("\n");
-}
-
-function reviewSheetExample() {
-  return [
-    "备件 PN\t商城描述（首行）\t核对结果\t适用配置或位置\t核对依据与版本",
-    "DEMO-SAS-12G\tSAS 外置扩展卡\t确认纳入\t外接磁盘柜\t演示备件表 V2",
-    "DEMO-FAN-C\t低功耗风扇模块\t待核对\t标准散热配置\t演示备件表 V2",
-    "DEMO-CABLE-01\t存储背板信号线\t排除\t前部组件\t演示备件表 V2",
-  ].join("\n");
-}
-
 const impact: Record<ImportRow["status"], string> = {
   match: "可加入", duplicate: "重复", ambiguous: "多档匹配", unknown: "未找到档案",
   pending: "已在待核", invalid: "格式有误", ignored: "已跳过",
@@ -133,20 +110,26 @@ function canPick(row: ImportRow) {
   return approved && ["match", "unknown", "ambiguous", "ignored"].includes(row.status);
 }
 
-export function ImportEditor({ state, modelId, onClose, onCommit, onSaved }: EditorProps & { modelId: string }) {
+export function ImportEditor({ state, modelId, onClose, commit, findCandidates, examples, onSaved }: EditorProps & { modelId: string }) {
   const [tab, setTab] = useState<"paste" | "search">("paste");
   const [query, setQuery] = useState("");
   const [input, setInput] = useState("");
   const [revision, setRevision] = useState<number | null>(null);
   const [choices, setChoices] = useState<ImportChoices>({});
-  const [error, setError] = useState("");
-  const model = state.models.find((item) => item.id === modelId);
-  const parts = useMemo(() => new Map(state.parts.map((part) => [part.id, part])), [state.parts]);
-  const options = useMemo(() => matchParts(state.parts, query), [state.parts, query]);
+  const saving = useSubmission();
+  const { error, setError } = saving;
+  const [previewing, setPreviewing] = useState(false);
+  const [batch, setBatch] = useState<{ parts: Part[]; matches: Map<string, Part[]> } | null>(null);
+  const lookup = useCandidateLookup(findCandidates, query, tab === "search" && revision === null);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  const model = state.models.find(item => item.id === modelId);
+  const parts = useMemo(() => new Map([...state.parts, ...(batch?.parts ?? [])].map(part => [part.id, part])), [state.parts, batch]);
+  const options = useMemo(() => findCandidates ? lookup.parts : matchParts(state.parts, query), [findCandidates, lookup.parts, state.parts, query]);
   const memberIds = new Set(state.members.filter((row) => row.modelId === modelId).map((row) => row.partId));
   const selectedPns = new Set(input.split(/\r?\n/u).map((line) => normalize(line.split("\t")[0])));
-  const original = useMemo(() => revision === null ? [] : previewImport(state, modelId, input), [revision, state, modelId, input]);
-  const rows = useMemo(() => revision === null ? [] : previewImport(state, modelId, input, choices), [revision, state, modelId, input, choices]);
+  const original = useMemo(() => revision === null ? [] : previewImport(state, modelId, input, {}, batch?.matches), [revision, state, modelId, input, batch]);
+  const rows = useMemo(() => revision === null ? [] : previewImport(state, modelId, input, choices, batch?.matches), [revision, state, modelId, input, choices, batch]);
   const reviewDraft = useMemo(() => tab === "search" && /核对结果|核对结论/u.test(input) && model
     ? previewImport(state, modelId, input).some((row) => row.reviewDecision !== undefined) : false, [tab, input, model, state, modelId]);
   const originalByLine = new Map(original.map((row) => [row.line, row]));
@@ -161,30 +144,43 @@ export function ImportEditor({ state, modelId, onClose, onCommit, onSaved }: Edi
   useEffect(() => { if (revision !== null) previewHeading.current?.focus(); }, [revision]);
 
   function reviseText(value: string) {
+    active.current?.abort(); setPreviewing(false);
     setInput(value); setChoices({}); setError("");
   }
-  function preview() {
+  async function preview() {
+    active.current?.abort();
+    const request = new AbortController();
+    active.current = request;
+    setPreviewing(true); setError("");
     try {
       if (!model) throw new Error("当前机型已不存在，请重新选择机型。");
-      const parsed = previewImport(state, modelId, input, choices);
+      // 这里只解析表格列、原号和核对结论。正式入池候选由随后的主库精确查询决定。
+      const parsed = previewImport({ ...state, parts: [] }, modelId, input);
       if (!parsed.length) throw new Error("请先选择备件，或输入至少一个 PN。");
-      setError(""); setRevision(state.revision);
-    } catch (cause) { setError(message(cause)); }
+      if (findCandidates) {
+        if (parsed.length > 1000) throw new Error("每批最多 1000 行，请将清单分批预览。");
+        const pns = [...new Set(parsed.filter(row => !["ignored", "invalid"].includes(row.status)).map(row => row.rawPn))];
+        const result = pns.length ? await findCandidates({ pns }, request.signal) : { parts: [], matches: {} };
+        if (request.signal.aborted) return;
+        setBatch({ parts: result.parts, matches: exactPartsByPn(pns, result) });
+      }
+      setRevision(state.revision);
+    } catch (cause) {
+      if (!request.signal.aborted) setError(errorText(cause));
+    } finally {
+      if (!request.signal.aborted) setPreviewing(false);
+    }
   }
   function pick(line: number, value: { partId?: string; ignore?: boolean }) {
     setError(""); setChoices((current) => ({ ...current, [line]: { ...current[line], ...value } }));
   }
   function save() {
-    try {
-      let receipt = "";
-      onCommit((latest) => {
-        if (latest.revision !== revision) throw new Error("目录资料刚刚有更新，请重新预览本批清单。");
-        const result = applyImport(latest, modelId, input, choices);
-        receipt = `已加入 ${result.added} 条，保存待核 ${result.pending} 条，跳过 ${result.skipped} 条。`;
-        return result.state;
-      });
-      onSaved(receipt);
-    } catch (cause) { setError(message(cause)); }
+    if (revision === null || stale) return;
+    void saving.submit(() => commit({ action: "import", modelId, text: input, choices, rows }, revision), result => {
+      if (result.added === undefined || result.pending === undefined || result.skipped === undefined) {
+        onSaved("清单已提交。请刷新清单核对处理结果。");
+      } else onSaved(`已加入 ${result.added} 条，保存待核 ${result.pending} 条，跳过 ${result.skipped} 条。`);
+    });
   }
   function previous() {
     setRevision(null); setError("");
@@ -192,7 +188,7 @@ export function ImportEditor({ state, modelId, onClose, onCommit, onSaved }: Edi
   }
 
   return (
-    <Dialog title={revision === null ? "添加备件 PN" : "核对入池清单"} subtitle={model?.name} wide onClose={onClose}>
+    <Dialog title={revision === null ? "添加备件 PN" : "核对入池清单"} subtitle={model?.name} wide onClose={() => { if (!saving.busy) onClose(); }}>
       <div className="ppe-body">
         {revision === null ? <>
           <div className="ppe-segment" role="group" aria-label="添加方式">
@@ -203,9 +199,9 @@ export function ImportEditor({ state, modelId, onClose, onCommit, onSaved }: Edi
             <label>PN 清单<textarea ref={pasteBox} data-dialog-focus rows={7} value={input} spellCheck={false} onChange={(e) => reviseText(e.target.value)}
               placeholder={"每行一个 PN，或直接粘贴 Excel 四列\nPN　部位　适用配置　来源"} /></label>
             <p className="ppe-input-tip">可直接粘贴 Excel 单元格。带「核对结果」列时，仅「确认纳入」的行参与匹配。</p>
-            {!input.trim() && <div className="ppe-input-examples">
-              <button className="ppe-text-action" type="button" onClick={() => { reviseText(exampleInput()); pasteBox.current?.focus(); }}>填入示例</button>
-              <button className="ppe-text-action" type="button" onClick={() => { reviseText(reviewSheetExample()); pasteBox.current?.focus(); }}>填入核对表示例</button>
+            {examples && !input.trim() && <div className="ppe-input-examples">
+              <button className="ppe-text-action" type="button" onClick={() => { reviseText(examples.paste); pasteBox.current?.focus(); }}>填入示例</button>
+              <button className="ppe-text-action" type="button" onClick={() => { reviseText(examples.sheet); pasteBox.current?.focus(); }}>填入核对表示例</button>
             </div>}
           </div> : <div className="ppe-fields">
             {reviewDraft && <p className="ppe-sheet-hint">当前清单带有核对结论。请先预览这张表，手选的备件可以另开一批。</p>}
@@ -219,7 +215,9 @@ export function ImportEditor({ state, modelId, onClose, onCommit, onSaved }: Edi
                     onClick={() => reviseText(input ? `${input}${input.endsWith("\n") ? "" : "\n"}${part.pn}` : part.pn)}>{member ? "已在池中" : chosen ? "已选" : "选择"}</button>
                 </li>;
               })}
-              {!options.length && <li className="ppe-noresult">没有匹配档案，可将原始编号粘贴到清单，保存为待核。</li>}
+              {lookup.busy && <li className="ppe-noresult" role="status">正在查询备件档案…</li>}
+              {lookup.error && <li className="ppe-noresult" role="alert">{lookup.error} <button type="button" className="ppe-text-action" onClick={lookup.retry}>重试查询</button></li>}
+              {!options.length && !lookup.busy && !lookup.error && <li className="ppe-noresult">{findCandidates && !query.trim() ? "输入 PN、别名或部件名称查找档案。" : "没有匹配档案，可将原始编号粘贴到清单，保存为待核。"}</li>}
             </ul>
             {!!input.trim() && <button className="ppe-text-action" type="button" onClick={() => setTab("paste")}>查看已选清单</button>}
           </div>}
@@ -265,12 +263,12 @@ export function ImportEditor({ state, modelId, onClose, onCommit, onSaved }: Edi
       <footer className="ppe-footer">
         {revision === null ? <>
           <button type="button" className="btn subtle" onClick={onClose}>取消</button>
-          <button type="button" className="btn primary" disabled={!input.trim()} onClick={preview}>预览清单</button>
+          <button type="button" className="btn primary" disabled={!input.trim() || previewing} onClick={preview}>{previewing ? "正在匹配…" : "预览清单"}</button>
         </> : <>
-          <button type="button" className="btn subtle" onClick={previous}>返回编辑</button>
-          {stale ? <button type="button" className="btn primary" onClick={preview}>重新预览</button> :
-            <button type="button" className="btn primary" disabled={added + pending === 0} onClick={save}>
-              {pending && !added ? "保存待核" : pending ? "确认保存清单" : "确认加入"}
+          <button type="button" className="btn subtle" disabled={saving.busy || previewing} onClick={previous}>返回编辑</button>
+          {stale ? <button type="button" className="btn primary" disabled={previewing} onClick={preview}>{previewing ? "正在匹配…" : "重新预览"}</button> :
+            <button type="button" className="btn primary" disabled={added + pending === 0 || saving.busy} onClick={save}>
+              {saving.busy ? "正在保存…" : pending && !added ? "保存待核" : pending ? "确认保存清单" : "确认加入"}
             </button>}
         </>}
       </footer>
@@ -278,27 +276,36 @@ export function ImportEditor({ state, modelId, onClose, onCommit, onSaved }: Edi
   );
 }
 
-export function PendingEditor({ state, row, onClose, onCommit, onSaved }: EditorProps & { row: Pending }) {
+export function PendingEditor({ state, row, onClose, commit, findCandidates, onSaved }: EditorProps & { row: Pending }) {
   const [partId, setPartId] = useState("");
   const [source, setSource] = useState(row.source);
   const [query, setQuery] = useState("");
-  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(state.revision);
+  const saving = useSubmission();
+  const ambiguous = row.reason === "ambiguous";
+  // 主库当前候选为空时，可以按核对依据检索其他档案。离线原型使用演示记录的候选。
+  const exact = useCandidateLookup(findCandidates, "", true, row.rawPn);
+  const historic = useMemo(() => state.parts.filter(part => row.candidateIds.includes(part.id)), [state.parts, row.candidateIds]);
+  const restricted = findCandidates ? (exact.parts.length ? exact.parts : undefined) : ambiguous ? historic : undefined;
+  const allowSearch = Boolean(findCandidates && !exact.busy && !exact.error && !restricted);
+  const search = useCandidateLookup(findCandidates, query, allowSearch);
+  const busy = exact.busy || search.busy;
+  const lookupError = exact.error || search.error;
   const options = useMemo(() => {
-    const eligible = row.reason === "ambiguous" ? state.parts.filter((part) => row.candidateIds.includes(part.id)) : state.parts;
-    return matchParts(eligible, query);
-  }, [state.parts, row, query]);
+    if (busy || lookupError) return [];
+    if (restricted) return matchParts(restricted, query);
+    return findCandidates ? search.parts : matchParts(state.parts, query);
+  }, [restricted, busy, lookupError, findCandidates, search.parts, state.parts, query]);
   const listId = useId();
   function confirm(event: FormEvent) {
     event.preventDefault();
-    try {
-      if (!partId || !source.trim()) throw new Error("请选定归属 PN，并填写可以回查的来源。");
-      onCommit((latest) => resolvePending(latest, row.id, partId, source.trim()));
-      onSaved(`已确认 ${row.rawPn} 的机型归属。`);
-    } catch (cause) { setError(message(cause)); }
+    if (!options.some(part => part.id === partId) || !source.trim() || revision !== state.revision) return;
+    void saving.submit(() => commit({ action: "resolve", pendingId: row.id, partId, source: source.trim() }, revision),
+      () => onSaved(`已确认 ${row.rawPn} 的机型归属。`));
   }
   const model = state.models.find((item) => item.id === row.modelId);
   return (
-    <Dialog title="核对备件归属" subtitle={model?.name} onClose={onClose}>
+    <Dialog title="核对备件归属" subtitle={model?.name} onClose={() => { if (!saving.busy) onClose(); }}>
       <form onSubmit={confirm} className="ppe-form">
         <div className="ppe-body ppe-fields">
           <dl className="ppe-pending-meta"><div><dt>原始编号</dt><dd className="ppe-pn">{row.rawPn}</dd></div>
@@ -310,13 +317,16 @@ export function PendingEditor({ state, row, onClose, onCommit, onSaved }: Editor
             <option value="">请选择档案</option>
             {options.map((part) => <option key={part.id} value={part.id}>{part.pn} · {part.name}</option>)}
           </select>
-            {!options.length && <span className="ppe-help">没有匹配档案，可以保留原始待核行。</span>}
+            {busy && <span className="ppe-help" role="status">正在查询备件档案…</span>}
+            {lookupError && <span className="ppe-error" role="alert">{lookupError} <button type="button" className="ppe-text-action" onClick={exact.error ? exact.retry : search.retry}>重试查询</button></span>}
+            {!options.length && !busy && !lookupError && <span className="ppe-help">{allowSearch && !query.trim() ? "请输入编号或部件名称查找对应的档案。" : "没有匹配档案，可以保留原始待核行。"}</span>}
           </label>
           <label>核对依据<input required value={source} onChange={(e) => setSource(e.target.value)} placeholder="填写备件表的版本、页码或拆机记录" /></label>
-          {error && <p role="alert" className="ppe-error">{error}</p>}
+          {revision !== state.revision && <p className="ppe-error">目录资料已有更新。 <button type="button" className="ppe-text-action" onClick={() => { setPartId(""); setRevision(state.revision); }}>核对最新候选后继续</button></p>}
+          {saving.error && <p role="alert" className="ppe-error">{saving.error}</p>}
         </div>
-        <footer className="ppe-footer"><button type="button" className="btn subtle" onClick={onClose}>保留待核</button>
-          <button type="submit" disabled={!partId || !source.trim()} className="btn primary">确认归属</button></footer>
+        <footer className="ppe-footer"><button type="button" className="btn subtle" disabled={saving.busy} onClick={onClose}>保留待核</button>
+          <button type="submit" disabled={!options.some(part => part.id === partId) || !source.trim() || saving.busy || revision !== state.revision} className="btn primary">{saving.busy ? "正在保存…" : "确认归属"}</button></footer>
       </form>
     </Dialog>
   );

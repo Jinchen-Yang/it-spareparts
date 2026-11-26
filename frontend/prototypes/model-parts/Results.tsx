@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { ApartmentOutlined, InboxOutlined, RightOutlined } from "@ant-design/icons";
 import { Dialog } from "./Editors";
-import { removeMember } from "./domain.ts";
+import { validMembershipVersion, type Commit } from "./operations";
+import { useSubmission } from "./editorRequests";
 import type { Catalog, Machine, Part, Pending, SearchResult } from "./types.ts";
 
 export function shortModel(model: Machine) {
@@ -41,26 +42,26 @@ export function EmptyResults({ title, children }: { title: string; children?: Re
   return <div className="empty-results"><InboxOutlined aria-hidden="true" /><strong>{title}</strong>{children}</div>;
 }
 
-export function PendingList({ rows, catalog, onReview }: { rows: Pending[]; catalog: Catalog; onReview: (row: Pending) => void }) {
+export function PendingList({ rows, catalog, onReview }: { rows: Pending[]; catalog: Catalog; onReview?: (row: Pending) => void }) {
   return <div className="pending-list">{rows.map(row =>
     <div className="pending-item" key={row.id}>
       <div><code>{row.rawPn}</code><div className="list-secondary">
         {catalog.models.find(m => m.id === row.modelId)?.name} · {row.position || "位置待补"}</div>
         {row.source && <div className="list-secondary">来源 {row.source}</div>}</div>
-      <span className="pending-status">{row.reason === "ambiguous" ? "匹配到多个 PN" : "未匹配到档案"}</span>
-      <button className="btn" onClick={() => onReview(row)}>核对归属</button>
+      <span className="pending-status">{row.candidateIds.length ? row.candidateIds.length + " 个匹配档案" : "未匹配到档案"}</span>
+      {onReview && <button className="btn" onClick={() => onReview(row)}>核对归属</button>}
     </div>
   )}</div>;
 }
 
-export function PartDetail({ part, catalog, result, onClose, onModel, onCommit, onMessage }: {
+export function PartDetail({ part, catalog, result, onClose, onModel, commit, requireMembershipVersion, onMessage }: {
   part: Part; catalog: Catalog; result?: SearchResult; onClose: () => void; onModel: (id: string) => void;
-  onCommit: (op: (latest: Catalog) => Catalog) => void; onMessage: (msg: string) => void;
+  commit?: Commit; requireMembershipVersion: boolean; onMessage: (msg: string) => void;
 }) {
-  const [removing, setRemoving] = useState("");
-  const [error, setError] = useState("");
+  const [removing, setRemoving] = useState<{ model: string; revision: number; membershipVersion?: string } | null>(null);
+  const saving = useSubmission();
   const members = catalog.members.filter(m => m.partId === part.id);
-  return <Dialog title="备件档案" onClose={onClose} wide>
+  return <Dialog title="备件档案" onClose={() => { if (!saving.busy) onClose(); }} wide>
     <div className="detail-body">
       <div className="detail-heading"><span className="type-label">{part.category}</span><h3>{part.name}</h3><code>{part.pn}</code></div>
       <div className="detail-stock"><div><span>好件在手</span><strong>{number(part.good)}</strong></div>
@@ -72,26 +73,31 @@ export function PartDetail({ part, catalog, result, onClose, onModel, onCommit, 
       {members.map(member => {
         const model = catalog.models.find(m => m.id === member.modelId);
         if (!model) return null;
+        const missingVersion = requireMembershipVersion && !validMembershipVersion(member.membershipVersion);
+        const changed = removing !== null && (removing.revision !== catalog.revision || removing.membershipVersion !== member.membershipVersion);
         return <section className="relation-card" key={model.id}>
           <div className="relation-head"><button className="text-button" onClick={() => onModel(model.id)}>{model.name} <RightOutlined aria-hidden="true" /></button>
-            <button className="bare small" onClick={() => { setRemoving(model.id); setError(""); }}>移出此机型</button></div>
+            {commit && <button className="bare small" disabled={saving.busy || missingVersion} onClick={() => {
+              setRemoving({ model: model.id, revision: catalog.revision, membershipVersion: member.membershipVersion }); saving.setError("");
+            }}>移出此机型</button>}</div>
+          {commit && missingVersion && <p className="list-secondary">缺少归属版本，请刷新清单后再移出。</p>}
           <dl className="relation-fields"><dt>部位</dt><dd>{member.position || "待补充"}</dd>
             <dt>适用配置</dt><dd>{member.condition || "待补充"}</dd>
             {Boolean(member.rawPns?.length) && <><dt>录入原号</dt><dd>{member.rawPns?.join("、")}</dd></>}
             <dt>归属依据</dt><dd>{member.source || "待补充来源"}</dd></dl>
-          {removing === model.id && <div className="remove-check"><span>确认移出 {shortModel(model)}？</span>
-            <button className="btn" onClick={() => setRemoving("")}>取消</button>
-            <button className="btn danger" onClick={() => {
-              try {
-                onCommit(state => removeMember(state, model.id, part.id));
+          {commit && removing?.model === model.id && <div className="remove-check"><span>确认移出 {shortModel(model)}？</span>
+            <button className="btn" disabled={saving.busy} onClick={() => setRemoving(null)}>取消</button>
+            <button className="btn danger" disabled={saving.busy || missingVersion || changed} onClick={() => {
+              void saving.submit(() => commit({ action: "remove", modelId: model.id, partId: part.id, expectedMembershipVersion: removing.membershipVersion }, removing.revision), () => {
                 onMessage("已从 " + shortModel(model) + " 移出 " + part.pn);
-                setRemoving("");
-              } catch (e) { setError(e instanceof Error ? e.message : "请重新核对当前归属。"); }
-            }}>确认移出</button></div>}
+                setRemoving(null);
+              });
+            }}>{saving.busy ? "正在保存…" : "确认移出"}</button>
+            {changed && <span>归属已更新，请重新选择要移出的归属。</span>}</div>}
         </section>;
       })}
       {members.length === 0 && <p className="list-secondary">此 PN 目前没有已确认的机型归属。</p>}
-      {error && <p role="alert" className="error-text">{error}</p>}
+      {saving.error && <p role="alert" className="error-text">{saving.error}</p>}
     </div>
   </Dialog>;
 }

@@ -167,6 +167,10 @@ export function searchCatalog(state: Catalog, filters: SearchFilters): SearchRes
   const alternatives = query.includes("|") ? query.split("|").map((item) => item.trim()).filter(Boolean) : [query];
   const groups: QueryGroup[] = [];
   for (const alternative of alternatives) {
+    if (!alternative) {
+      groups.push({ literal: "", constraints: [], terms: [] });
+      continue;
+    }
     const { constraints, remaining } = extractModels(alternative, state);
     const terms = queryTerms(remaining, state);
     groups.push({ literal: alternative, constraints, terms });

@@ -19,6 +19,7 @@ export interface Part {
 export interface Member {
   modelId: string;
   partId: string;
+  membershipVersion?: string; // 主库提供当前归属的版本，用于核对移出时涉及的原始关系。
   rawPns?: string[]; // 与此机型归属一起核定的录入原号，保留原文；早期示例记录可以没有此字段。
   position: string;
   condition: string;

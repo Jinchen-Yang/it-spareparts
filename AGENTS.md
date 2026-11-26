@@ -20,7 +20,7 @@
 
 ## 核心口径（2026-10-10～12 业务方确认）
 
-- **机型备件池（2026-11-26，交互原型）**。已确认按整机型号建池、经预览逐个或批量加 PN。机型与备件多对多，支持按机型、料号、规格和库存融合查询。互通 PN 池另管料号替代关系。正式系统分工与验收见[模块设计](docs/proposal/机型备件池原型设计.md)。
+- **机型备件池（2026-11-26，双端候选）**。itsp 和 Shop 的 `/model-parts` 使用同一页面组件。机型与备件多对多，归属和待核原号由 itsp 维护，好坏库存按主库 part_id 由 Shop 读取。Shop 员工可从「更多」进入，维护入口带当前条件跳往 itsp 按实名权限办理。互通 PN 池另管料号替代关系。[双端契约与验收](docs/integrations/model-parts-v1.md)
 
 - **坏件循环按件数上电商（2026-11-12，商城接收端已实现，未部署）**：修好数量只加商城库存，itsp 只记「出口 = 电商」和件数。仍用 #89 的 `POST /api/integrations/cycle/sell-intents`：v1 继续 `qty=1`，v2 为 1–1000，幂等键仍是 `deliveryId`。废品回 `conflict`，不入可售库存；本期作废不自动减库存。迁移 `0029_cycle_sell_qty`。`CYCLE_SELL_TOKEN_SHA256` 默认空，空则 404。不调用 itsp，闲管家仍只记录。见 [契约 v2](docs/integrations/cycle-sell-intent-v2.md) 与 [实现计划](docs/plans/2026-11-12-坏件循环商城侧实现计划.md)。
 

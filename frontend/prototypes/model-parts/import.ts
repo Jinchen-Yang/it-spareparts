@@ -1,4 +1,4 @@
-import type { Catalog, ImportChoices, ImportRow, Member, Pending } from "./types.ts";
+import type { Catalog, ImportChoices, ImportRow, Member, Part, Pending } from "./types.ts";
 import { key } from "./search.ts";
 
 type ParsedLine = { line: number; cells: string[]; error?: string };
@@ -60,7 +60,7 @@ function ensureModel(state: Catalog, modelId: string) {
   if (!state.models.some((model) => model.id === modelId)) throw new Error("请先选择一个机型");
 }
 
-export function previewImport(state: Catalog, modelId: string, text: string, choices: ImportChoices = {}): ImportRow[] {
+export function previewImport(state: Catalog, modelId: string, text: string, choices: ImportChoices = {}, exactMatches?: ReadonlyMap<string, Part[]>): ImportRow[] {
   ensureModel(state, modelId);
   const lines = readClipboard(text);
   const header = columnLayout(lines[0]);
@@ -94,8 +94,12 @@ export function previewImport(state: Catalog, modelId: string, text: string, cho
     if (error || !rawPn || (!header && cells.slice(4).some(Boolean))) {
       return { ...base, status: "invalid", note: error || (!rawPn ? "缺少 PN" : "无表头时请按 PN、部位、适用配置、来源四列粘贴") };
     }
-    const exact = state.parts.filter((part) => key(part.pn) === input);
-    const candidates = exact.length ? exact : state.parts.filter((part) => part.aliases.some((alias) => key(alias) === input));
+    let candidates = exactMatches?.get(input);
+    if (!exactMatches) {
+      const exact = state.parts.filter((part) => key(part.pn) === input);
+      candidates = exact.length ? exact : state.parts.filter((part) => part.aliases.some((alias) => key(alias) === input));
+    }
+    if (!candidates) throw new Error("主库缺少该 PN 的匹配结果，请重新预览。");
     const candidateIds = candidates.map((part) => part.id);
     const choice = choices[line]?.partId;
     if (choice && !candidateIds.includes(choice)) {
@@ -108,6 +112,7 @@ export function previewImport(state: Catalog, modelId: string, text: string, cho
     }
     const partId = choice ?? (candidates.length === 1 ? candidates[0].id : undefined);
     const row = { ...base, partId, candidateIds };
+    if (waiting.has(input)) return { ...row, status: "pending", note: "已在本机型待核清单" };
     // 同一个歧义别名的两行可以由人分别指向两个料号。已消歧的行按档案身份去重。
     if (partId ? batchParts.has(partId) : batchRaw.has(input)) {
       return { ...row, status: "duplicate", note: "与本批前一行重复" };
@@ -115,13 +120,13 @@ export function previewImport(state: Catalog, modelId: string, text: string, cho
     batchRaw.add(input);
     if (partId) batchParts.add(partId);
     if (partId && members.has(partId)) return { ...row, status: "duplicate", note: "已在本机型池中" };
-    if (waiting.has(input)) return { ...row, status: "pending", note: "已在本机型待核清单" };
     if (!partId) {
       return candidates.length
         ? { ...row, status: "ambiguous", note: "别名对应多个档案" }
         : { ...row, status: "unknown", note: "档案中未找到此 PN" };
     }
-    const note = exact.length ? "标准 PN 精确匹配" : (choice ? "已选择别名对应的档案" : "按已登记别名匹配");
+    const isStandard = candidates.some(part => part.id === partId && key(part.pn) === input);
+    const note = isStandard ? "标准 PN 精确匹配" : (choice ? "已选择对应的档案" : "按原号匹配档案");
     return { ...row, status: "match", note };
   });
 }

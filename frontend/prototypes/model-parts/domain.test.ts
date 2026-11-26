@@ -240,3 +240,17 @@ test("已核定的歧义原号默认显示已存在，显式选择另一个合�
   assert.deepEqual(second.state.members.at(-1)?.rawPns, ["DEMO-DUAL"]);
   assert.equal(previewImport(second.state, g3, "DEMO-DUAL")[0].status, "duplicate");
 });
+
+test("清单里原有待核行不会占用另一行明确标准 PN 的入池名额，顺序无关", () => {
+  const created = createModel(seedCatalog(), { brand: "新品牌", name: "机型一", aliases: [] });
+  const waiting = applyImport(created.state, created.modelId, "现场原号").state;
+  const part = waiting.parts.find(item => item.id === power)!;
+  part.aliases.push("现场原号");
+  for (const lines of [["现场原号", part.pn], [part.pn, "现场原号"]]) {
+    const text = lines.join("\n");
+    const rows = previewImport(waiting, created.modelId, text);
+    assert.equal(rows.find(row => row.rawPn === part.pn)?.status, "match");
+    assert.equal(rows.find(row => row.rawPn === "现场原号")?.status, "pending");
+    assert.equal(applyImport(waiting, created.modelId, text).added, 1);
+  }
+});

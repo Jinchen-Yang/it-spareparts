@@ -67,6 +67,11 @@ class Settings(BaseSettings):
 
     itsp_catalog_url: AnyHttpUrl | None = None
     itsp_catalog_token: SecretStr = SecretStr("")
+    # 双向只读服务分别配置。前端跳转地址独立于服务容器地址。
+    model_parts_itsp_catalog_url: AnyHttpUrl | None = None
+    model_parts_itsp_catalog_token: SecretStr = SecretStr("")
+    model_parts_stock_token_sha256: SecretStr = SecretStr("")
+    model_parts_itsp_web_origin: AnyHttpUrl | None = None
     itsp_catalog_refresh_hours: int = Field(default=24, ge=1, le=168)
     # 主数据接口根地址可显式配置（演练库是 http://127.0.0.1）；未配置时沿用
     # ITSP_CATALOG_URL 同源推导，生产无需新增配置。
@@ -172,7 +177,10 @@ class Settings(BaseSettings):
             raise ValueError("NOCODB_SHOP_ORIGIN 仅填写同源网站 origin，不含路径或凭据")
         return value
 
-    @field_validator("price_reference_url", "itsp_catalog_url", "itsp_base_url", mode="before")
+    @field_validator(
+        "price_reference_url", "itsp_catalog_url", "itsp_base_url",
+        "model_parts_itsp_catalog_url", "model_parts_itsp_web_origin", mode="before",
+    )
     @classmethod
     def empty_price_url(cls, value):
         return None if isinstance(value, str) and not value.strip() else value
@@ -181,6 +189,24 @@ class Settings(BaseSettings):
     @classmethod
     def validate_price_url(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
         return validate_price_reference_endpoint(value) if value is not None else None
+
+    @field_validator("model_parts_itsp_catalog_url", "model_parts_itsp_web_origin")
+    @classmethod
+    def validate_model_parts_url(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
+        if value and (
+            (value.scheme != "https" and value.host not in {"127.0.0.1", "localhost", "[::1]"})
+            or value.username is not None or value.password is not None
+            or value.query is not None or value.fragment is not None
+        ):
+            raise ValueError("机型备件池地址需要 HTTPS 或本机 HTTP，不能携带凭据或查询串")
+        return value
+
+    @field_validator("model_parts_itsp_web_origin")
+    @classmethod
+    def validate_model_parts_origin(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
+        if value and value.path not in (None, "/"):
+            raise ValueError("主库网页地址只填写 origin")
+        return value
 
     @field_validator("database_url")
     @classmethod
