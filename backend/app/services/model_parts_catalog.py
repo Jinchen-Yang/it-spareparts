@@ -13,6 +13,7 @@ from app.models.master_data import ProductSpec
 from app.models.model_parts import (
     MachineModel,
     MachineModelCommand,
+    MachineModelEvidence,
     MachineModelMember,
     MachineModelName,
     MachineModelPending,
@@ -189,14 +190,58 @@ def membership_version(model_id: int, canonical_id: int, originals) -> str:
     return hashlib.sha256(material.encode("ascii")).hexdigest()
 
 
-def member_view(member, canonical_id: int) -> dict:
+def evidence_view(row, status: str) -> dict:
     return {
-        "modelId": str(member.model_id),
-        "partId": str(canonical_id),
-        "position": member.position,
-        "condition": member.condition,
-        "source": member.source,
-        "rawPns": list(member.raw_pns),
+        "rawPns": list(row.raw_pns),
+        "position": row.position,
+        "condition": row.condition,
+        "source": row.source,
+        "status": status,
+    }
+
+
+def member_groups(db: Session, model_id: int | None = None) -> dict:
+    """按当前规范身份分组，保留所有原始归属及稳定的次序。"""
+    query = select(MachineModelMember)
+    if model_id is not None:
+        query = query.where(MachineModelMember.model_id == model_id)
+    rows = list(db.scalars(query.order_by(MachineModelMember.model_id, MachineModelMember.part_id)))
+    targets = canonical_ids(db, {r.part_id for r in rows})
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[(row.model_id, targets[row.part_id])].append(row)
+    return grouped
+
+
+def stored_evidence(db: Session, model_id: int | None = None) -> dict:
+    query = select(MachineModelEvidence)
+    if model_id is not None:
+        query = query.where(MachineModelEvidence.model_id == model_id)
+    result = defaultdict(list)
+    for row in db.scalars(query.order_by(MachineModelEvidence.id)):
+        result[(row.model_id, row.part_id)].append(evidence_view(row, row.status))
+    return result
+
+
+def origin_evidence(member, stored: dict) -> list[dict]:
+    # 兼容仍只有旧归属行的数据库。拼接过的历史字段只保留原文，留待人工重核。
+    return stored.get((member.model_id, member.part_id)) or [evidence_view(member, "needs_review")]
+
+
+def legacy_detail(details: list[dict]) -> dict:
+    for detail in details:
+        if detail["status"] == "confirmed":
+            return {k: detail[k] for k in ("position", "condition", "source", "rawPns")}
+    return {"position": "", "condition": "", "source": "", "rawPns": []}
+
+
+def member_projection(model_id: int, part_id: int, origins: list, stored: dict, version: int) -> dict:
+    details = [detail for row in origins for detail in origin_evidence(row, stored)]
+    return {
+        "modelId": str(model_id),
+        "partId": str(part_id),
+        "membershipVersion": membership_version(model_id, part_id, (row.part_id for row in origins)),
+        **({"evidence": details} if version == 2 else legacy_detail(details)),
     }
 
 
@@ -217,7 +262,7 @@ def joined(*values: str) -> str:
     return " / ".join(dict.fromkeys(value for value in values if value))
 
 
-def catalog(db: Session) -> dict:
+def catalog(db: Session, version: int = 1) -> dict:
     models = {
         m.id: {"id": str(m.id), "brand": m.brand, "name": m.name, "aliases": []}
         for m in db.scalars(select(MachineModel).order_by(MachineModel.id))
@@ -226,40 +271,23 @@ def catalog(db: Session) -> dict:
         select(MachineModelName).where(MachineModelName.is_primary.is_(False)).order_by(MachineModelName.id)
     ):
         models[row.model_id]["aliases"].append(row.name)
-    links = list(
-        db.scalars(
-            select(MachineModelMember).order_by(MachineModelMember.model_id, MachineModelMember.part_id)
-        )
-    )
+    grouped = member_groups(db)
+    stored = stored_evidence(db)
     pending = list(db.scalars(select(MachineModelPending).order_by(MachineModelPending.id)))
-    current = canonical_ids(db, {row.part_id for row in links})
     current_choices = lookup(db, [row.raw_pn for row in pending])
     pending_rows = []
-    visible_ids = {current[row.part_id] for row in links}
+    visible_ids = {pid for _, pid in grouped}
     for row in pending:
         choices = current_choices[key(row.raw_pn)]
         visible_ids.update(choices)
         pending_rows.append(pending_view(row, choices, current=True))
-    # 主库合并时，两个原始身份在清单里折叠成一个成员，各自的源证据仍可查。
-    grouped = {}
-    originals = defaultdict(list)
-    for row in links:
-        target = current[row.part_id]
-        item = member_view(row, target)
-        pair = (row.model_id, target)
-        originals[pair].append(row.part_id)
-        if pair in grouped:
-            item["rawPns"] = list(dict.fromkeys([*grouped[pair]["rawPns"], *item["rawPns"]]))
-            for field in ("position", "condition", "source"):
-                item[field] = joined(grouped[pair][field], item[field])
-        grouped[pair] = item
-    for (mid, pid), item in grouped.items():
-        item["membershipVersion"] = membership_version(mid, pid, originals[(mid, pid)])
     return {
-        "version": 1,
+        "version": version,
         "revision": revision(db),
         "models": list(models.values()),
         "parts": part_views(db, visible_ids),
-        "members": list(grouped.values()),
+        "members": [
+            member_projection(mid, pid, origins, stored, version) for (mid, pid), origins in grouped.items()
+        ],
         "pending": pending_rows,
     }

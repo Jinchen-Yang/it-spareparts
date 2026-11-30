@@ -91,10 +91,30 @@ class ImportRow(Payload):
     candidateIds: list[Id] = Field(max_length=1000)
 
 
+class SkippedRow(Payload):
+    line: int = Field(strict=True, gt=0, le=2**31 - 1)
+    ignore: Literal[True]
+
+    @model_validator(mode="before")
+    @classmethod
+    def discard_unusable_skipped_values(cls, value):
+        # 完整、合法的旧载荷优先按 ImportRow 落审计并沿用其请求指纹。
+        if (
+            isinstance(value, dict)
+            and value.get("ignore") is True
+            and value.keys() <= ImportRow.model_fields.keys()
+        ):
+            return {k: value[k] for k in ("line", "ignore") if k in value}
+        return value
+
+
+CommandRow = Annotated[ImportRow | SkippedRow, Field(union_mode="left_to_right")]
+
+
 class Import(Command):
     action: Literal["import"]
     modelId: Id
-    rows: list[ImportRow] = Field(min_length=1, max_length=1000)
+    rows: list[CommandRow] = Field(min_length=1, max_length=1000)
 
     @model_validator(mode="after")
     def distinct_lines(self):
@@ -108,6 +128,8 @@ class Resolve(Command):
     pendingId: Id
     partId: Id
     source: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2048)]
+    # 旧成功命令先按原指纹重放。新操作在写事务内要求明确的候选快照（可为空）。
+    expectedCandidateIds: list[Id] | None = Field(default=None, max_length=1000)
 
 
 class Remove(Command):

@@ -4,7 +4,7 @@ import hashlib
 import hmac
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -18,7 +18,7 @@ from app.services import model_parts_catalog, model_parts_commands
 from app.services.model_parts_stock import enrich_model_parts_stock
 
 router = APIRouter(prefix="/model-parts", tags=["model-parts"])
-integration = APIRouter(prefix="/integrations/model-parts/v1", tags=["model-parts-readonly"])
+integration = APIRouter(prefix="/integrations/model-parts", tags=["model-parts-readonly"])
 Db = Annotated[Session, Depends(get_db)]
 Identity = Annotated[dict, Depends(current_identity)]
 
@@ -85,19 +85,30 @@ def begin_read(db: Session):
     db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
 
 
-@integration.get("/catalog", dependencies=[Depends(catalog_reader)])
-def export_catalog(response: Response, db: Db) -> dict:
+def _export_catalog(response: Response, db: Session, version: int) -> dict:
     response.headers["Cache-Control"] = "no-store"
     begin_read(db)
-    return model_parts_catalog.catalog(db)
+    return model_parts_catalog.catalog(db, version)
+
+
+@integration.get("/v1/catalog", dependencies=[Depends(catalog_reader)])
+def export_catalog(response: Response, db: Db) -> dict:
+    return _export_catalog(response, db, 1)
+
+
+@integration.get("/v2/catalog", dependencies=[Depends(catalog_reader)])
+def export_catalog_v2(response: Response, db: Db) -> dict:
+    return _export_catalog(response, db, 2)
 
 
 @router.get("/catalog")
-def native_catalog(response: Response, identity: Reader, db: Db) -> dict:
+def native_catalog(
+    response: Response, identity: Reader, db: Db, v: Annotated[int, Query(ge=1, le=2)] = 1
+) -> dict:
     response.headers["Cache-Control"] = "no-store"
     begin_read(db)
     can_maintain = editor_name(db, identity) is not None
-    catalog = model_parts_catalog.catalog(db)
+    catalog = model_parts_catalog.catalog(db, v)
     db.rollback()
     enriched, stock_status, stock_as_of = enrich_model_parts_stock(catalog)
     return {

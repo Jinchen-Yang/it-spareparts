@@ -1,8 +1,9 @@
 """双端页面的数据契约：仅在本仓 PostgreSQL 隔离测试库运行。"""
 
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
-from uuid import uuid4
+import json
+from concurrent.futures import ThreadPoolExecutor
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -117,7 +118,7 @@ def test_native_and_service_permissions(setup):
 
 
 def test_catalog_memberships_and_provenance(setup):
-    client, h, (a, b) = setup
+    client, h, (a, _) = setup
     create = command("create", 0, brand="新华三", name="R6900 G3", aliases=["6900G3"])
     first = submit(client, h, create)
     assert submit(client, h, create) == first
@@ -144,18 +145,35 @@ def test_catalog_memberships_and_provenance(setup):
             row(5, "现场样号", []),
         ],
     )
-    assert submit(client, h, op) == {"revision": 2, "added": 1, "pending": 1, "skipped": 2}
+    assert submit(client, h, op) == {
+        "revision": 2,
+        "added": 1,
+        "evidenceAdded": 1,
+        "pending": 1,
+        "skipped": 1,
+    }
     native = client.get(URL + "/catalog", headers=h).json()
     assert native["stockStatus"] == "unavailable"
     doc = native["catalog"]
     assert doc["revision"] == 2 and [p["id"] for p in doc["parts"]] == [a]
     assert doc["members"][0]["rawPns"] == ["LAB-16"] and doc["parts"][0]["good"] is None
     pending = doc["pending"][0]["id"]
-    submit(client, h, command("resolve", 2, pendingId=pending, partId=a, source="售后手册第7页"))
-    updated = client.get(EXPORT, headers={"Authorization": "Bearer " + TOKEN}).json()
-    assert updated["pending"] == [] and updated["members"][0]["rawPns"] == ["LAB-16", "现场样号"]
-    assert "售后手册" in updated["members"][0]["source"]
-    assert submit(client, h, command("import", 3, modelId=mid, rows=[row(2, "现场样号", [])]))["skipped"] == 1
+    result = submit(
+        client,
+        h,
+        command("resolve", 2, pendingId=pending, partId=a, expectedCandidateIds=[], source="售后手册第7页"),
+    )
+    assert result == {"revision": 3, "added": 0, "evidenceAdded": 1}
+    updated = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]
+    details = updated["members"][0]["evidence"]
+    assert updated["pending"] == [] and [d["rawPns"] for d in details] == [
+        ["LAB-16"],
+        ["TEST-P16"],
+        ["现场样号"],
+    ]
+    assert details[2]["source"] == "合成料表 V1 / 售后手册第7页"
+    same_detail = row(2, "现场样号", [], source=details[2]["source"])
+    assert submit(client, h, command("import", 3, modelId=mid, rows=[same_detail]))["skipped"] == 1
     second = submit(client, h, command("create", 3, brand="新华三", name="R6900 G5", aliases=[]))["modelId"]
     submit(client, h, command("import", 4, modelId=second, rows=[row(1, "TEST-P16", [a], partId=a)]))
     to_remove = next(
@@ -171,7 +189,7 @@ def test_catalog_memberships_and_provenance(setup):
 
 
 def test_stale_preview_does_not_write_partial_import(setup):
-    client, h, (a, b) = setup
+    client, h, (a, _) = setup
     mid = submit(client, h, command("create", 0, brand="新品牌", name="X", aliases=[]))["modelId"]
     mismatch = command(
         "import", 1, modelId=mid, rows=[row(1, "TEST-P16", [a], partId=a), row(2, "TEST-FAN", [])]
@@ -239,8 +257,13 @@ def test_ambiguous_fullwidth_aliases_require_choice_and_partial_decisions_are_sk
     assert (result["added"], result["pending"], result["skipped"]) == (0, 1, 2)
     pending = client.get(URL + "/catalog", headers=h).json()["catalog"]["pending"][0]
     assert pending["reason"] == "ambiguous" and sorted(pending["candidateIds"]) == ids
-    submit(client, h, command("resolve", 2, pendingId=pending["id"], partId=a, source="合成核查"))
-    same = submit(client, h, command("import", 3, modelId=mid, rows=[row(1, "LAB-DUAL", ids)]))
+    submit(
+        client,
+        h,
+        command("resolve", 2, pendingId=pending["id"], partId=a, expectedCandidateIds=ids, source="合成核查"),
+    )
+    same_detail = row(1, "LAB-DUAL", ids, source="合成料表 V1 / 合成核查")
+    same = submit(client, h, command("import", 3, modelId=mid, rows=[same_detail]))
     assert same == {"revision": 3, "added": 0, "pending": 0, "skipped": 1}
     other = submit(client, h, command("import", 3, modelId=mid, rows=[row(1, "LAB-DUAL", ids, partId=b)]))
     assert other["added"] == 1
@@ -258,10 +281,10 @@ def test_catalog_follows_rename_merge_and_unmerge_without_losing_evidence(setup,
     first.status = "merged"
     first.merged_into_id = second.id
     db.commit()
-    resp = client.get(URL + "/catalog", headers=h).json()["catalog"]
+    resp = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]
     assert len(resp["members"]) == len(resp["parts"]) == 1
     assert resp["members"][0]["partId"] == b
-    assert set(resp["members"][0]["rawPns"]) == {"LAB-16", "TEST-FAN"}
+    assert [d["rawPns"] for d in resp["members"][0]["evidence"]] == [["LAB-16"], ["TEST-FAN"]]
     first.status = "active"
     first.merged_into_id = None
     second.pn_std = "TEST-FAN-RENAMED"
@@ -296,6 +319,7 @@ def test_reused_request_id_distinguishes_missing_review_column_from_empty_result
 
 def test_existing_integration_keys_cannot_be_assigned_to_model_parts():
     from pydantic import ValidationError
+
     from app.config import Settings
 
     digest = hashlib.sha256(TOKEN.encode()).hexdigest()
@@ -319,9 +343,15 @@ def test_pending_returns_current_candidates_and_rechecks_before_confirming(setup
     doc = client.get(URL + "/catalog", headers=h).json()["catalog"]
     pending = doc["pending"][0]
     assert pending["candidateIds"] == [a] and [p["id"] for p in doc["parts"]] == [a]
-    stale = command("resolve", 2, pendingId=pending["id"], partId=b, source="合成证据")
+    stale = command(
+        "resolve", 2, pendingId=pending["id"], partId=b, expectedCandidateIds=[a], source="合成证据"
+    )
     assert client.post(URL + "/commands", headers=h, json=stale).status_code == 409
-    submit(client, h, command("resolve", 2, pendingId=pending["id"], partId=a, source="合成证据"))
+    submit(
+        client,
+        h,
+        command("resolve", 2, pendingId=pending["id"], partId=a, expectedCandidateIds=[a], source="合成证据"),
+    )
 
 
 def test_confirmation_during_master_merge_stays_with_selected_identity_on_undo(setup, db):
@@ -333,7 +363,16 @@ def test_confirmation_during_master_merge_stays_with_selected_identity_on_undo(s
     db.commit()
     doc = client.get(URL + "/catalog", headers=h).json()["catalog"]
     submit(
-        client, h, command("resolve", 2, pendingId=doc["pending"][0]["id"], partId=b, source="指定规范 PN")
+        client,
+        h,
+        command(
+            "resolve",
+            2,
+            pendingId=doc["pending"][0]["id"],
+            partId=b,
+            expectedCandidateIds=[],
+            source="指定规范 PN",
+        ),
     )
     first.status, first.merged_into_id = "active", None
     db.commit()
@@ -395,7 +434,13 @@ def test_revoked_ambiguous_alias_choices_do_not_confine_pending_forever(setup, d
     p = view["pending"][0]
     assert p["reason"] == "unknown" and p["candidateIds"] == [] and view["parts"] == []
     other = db.scalar(select(DimPart.id).where(DimPart.pn_std == "OTHER-SYNTH"))
-    submit(client, h, command("resolve", 2, pendingId=p["id"], partId=str(other), source="独立核实"))
+    submit(
+        client,
+        h,
+        command(
+            "resolve", 2, pendingId=p["id"], partId=str(other), expectedCandidateIds=[], source="独立核实"
+        ),
+    )
 
 
 def test_an_existing_pending_row_does_not_consume_valid_standard_pn_later_in_batch(setup, db):
@@ -411,3 +456,366 @@ def test_an_existing_pending_row_does_not_consume_valid_standard_pn_later_in_bat
         command("import", 2, modelId=mid, rows=[row(1, "WAS-UNKNOWN", [a]), row(2, "TEST-P16", [a])]),
     )
     assert result == {"added": 1, "pending": 0, "skipped": 1, "revision": 3}
+
+
+@pytest.mark.parametrize("choose_first", [False, True], ids=["pending-first", "choice-first"])
+def test_new_pending_does_not_discard_explicit_choices_for_the_same_raw_in_this_batch(
+    setup, db, choose_first
+):
+    client, h, (a, b) = setup
+    mid = submit(client, h, command("create", 0, brand="H3C", name="6900 G3"))["modelId"]
+    for raw, pid in [("DUAL", a), ("ＤＵＡＬ", b)]:
+        part = db.get(DimPart, int(pid))
+        db.add(PartAlias(part_id=part.id, pn_raw=raw, pn_std=part.pn_std, status="active"))
+    db.commit()
+    waiting = row(2, "DUAL", [a, b], source="现场抄录")
+    chosen = row(1, "DUAL", [a, b], partId=a, source="手册 A")
+    rows = [chosen, waiting] if choose_first else [waiting, chosen]
+    rows += [{**waiting, "line": 3}, row(4, "DUAL", [a, b], partId=b)]
+    assert submit(client, h, command("import", 1, modelId=mid, rows=rows)) == {
+        "revision": 2,
+        "added": 2,
+        "pending": 1,
+        "skipped": 1,
+    }
+    view = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]
+    assert {m["partId"] for m in view["members"]} == {a, b}
+    [pending] = view["pending"]
+    assert pending["source"] == "现场抄录"
+    later = row(1, "DUAL", [a, b], partId=b, source="待核建立后的新选择")
+    assert submit(client, h, command("import", 2, modelId=mid, rows=[later])) == {
+        "revision": 2,
+        "added": 0,
+        "pending": 0,
+        "skipped": 1,
+    }
+    assert client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]["pending"] == [pending]
+
+
+@pytest.mark.parametrize(
+    "field,value", [("position", "后仓"), ("condition", "双路"), ("source", "原表 / 照片")]
+)
+def test_manual_field_number_with_new_evidence_returns_to_review(setup, field, value):
+    client, h, (a, _) = setup
+    mid = submit(client, h, command("create", 0, brand="测试", name="T"))["modelId"]
+    first = row(1, "现场号", [], position="前仓", condition="单路", source="原表 / 照片")
+    submit(client, h, command("import", 1, modelId=mid, rows=[first]))
+    [pending] = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]["pending"]
+    submit(
+        client,
+        h,
+        command("resolve", 2, pendingId=pending["id"], partId=a, expectedCandidateIds=[], source="手册"),
+    )
+    full = {**first, "source": "原表 / 照片 / 手册"}
+    repeat = [{**first, "position": "", "condition": "", "source": ""}, {**full, "line": 2}]
+    assert submit(client, h, command("import", 3, modelId=mid, rows=repeat)) == {
+        "revision": 3,
+        "added": 0,
+        "pending": 0,
+        "skipped": 2,
+    }
+
+    revised = {**full, field: value}
+    assert submit(client, h, command("import", 3, modelId=mid, rows=[revised])) == {
+        "revision": 4,
+        "added": 0,
+        "pending": 1,
+        "skipped": 0,
+    }
+    view = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]
+    [again] = view["pending"]
+    assert again["candidateIds"] == [] and again["id"] != pending["id"]
+    assert [d["source"] for d in view["members"][0]["evidence"]] == [full["source"]]
+    assert submit(
+        client,
+        h,
+        command(
+            "resolve", 4, pendingId=again["id"], partId=a, expectedCandidateIds=[], source=revised["source"]
+        ),
+    ) == {"revision": 5, "added": 0, "evidenceAdded": 1}
+    after = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]
+    assert not after["pending"]
+    assert after["members"][0]["evidence"] == [
+        {
+            "rawPns": ["现场号"],
+            "status": "confirmed",
+            **{k: r[k] for k in ("position", "condition", "source")},
+        }
+        for r in [full, revised]
+    ]
+
+
+@pytest.mark.parametrize("existing_target_member", [False, True])
+def test_resolving_same_evidence_as_merged_origin_keeps_selected_identity_on_undo(
+    setup, db, existing_target_member
+):
+    client, h, (a, b) = setup
+    mid = submit(client, h, command("create", 0, brand="测试", name="T"))["modelId"]
+    for raw, pid in [("DUAL", a), ("ＤＵＡＬ", b)]:
+        part = db.get(DimPart, int(pid))
+        db.add(PartAlias(part_id=part.id, pn_raw=raw, pn_std=part.pn_std, status="active"))
+    db.commit()
+    waiting = row(1, "DUAL", [a, b])
+    rows = [waiting, {**waiting, "line": 2, "partId": a}]
+    if existing_target_member:
+        rows.append(row(3, "TEST-FAN", [b], source="独立依据"))
+    submit(client, h, command("import", 1, modelId=mid, rows=rows))
+    original = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]
+    [pending] = original["pending"]
+    evidence = {m["partId"]: m["evidence"] for m in original["members"]}
+    first = db.get(DimPart, int(a))
+    first.status, first.merged_into_id = "merged", int(b)
+    db.commit()
+    merged = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]
+    assert [(p["id"], p["candidateIds"]) for p in merged["pending"]] == [(pending["id"], [b])]
+    resolve = command(
+        "resolve", 2, pendingId=pending["id"], partId=b, expectedCandidateIds=[b], source=waiting["source"]
+    )
+    receipt = submit(client, h, resolve)
+    assert submit(client, h, resolve) == receipt
+    first.status, first.merged_into_id = "active", None
+    db.commit()
+    after = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]
+    assert {m["partId"]: m["evidence"] for m in after["members"]} == {
+        a: evidence[a],
+        b: [*evidence.get(b, []), *evidence[a]],
+    }
+    assert not after["pending"] and receipt == {"revision": 3, "added": 0, "evidenceAdded": 1}
+
+
+def test_v2_keeps_each_application_and_deduplicates_repeat_imports(setup, db):
+    from app.models.model_parts import MachineModelCommand
+
+    client, h, (a, b) = setup
+    mid = submit(client, h, command("create", 0, brand="H3C", name="6900 G3"))["modelId"]
+    first = row(1, "TEST-P16", [a], position="前仓", condition="交流", source="表 A / 表 B")
+    second = row(2, "TEST-P16", [a], position="后仓", condition="直流", source="现场核对")
+    third = {**second, "line": 4, "source": "厂商手册"}
+    other = row(5, "TEST-FAN", [b], position="机框顶部", condition="标准机箱", source="维修记录")
+    op = command("import", 1, modelId=mid, rows=[first, second, {**second, "line": 3}, third, other])
+    expected = {"added": 2, "evidenceAdded": 2, "pending": 0, "skipped": 1, "revision": 2}
+    assert submit(client, h, op) == expected
+    assert submit(client, h, op) == expected
+    repeat_rows = [
+        {**first, "rawPn": "ＴＥＳＴ－Ｐ１６"},
+        row(9, "TEST-P16", [a], position="", condition="", source=""),
+    ]
+    assert submit(client, h, command("import", 2, modelId=mid, rows=repeat_rows)) == {
+        "added": 0,
+        "pending": 0,
+        "skipped": 2,
+        "revision": 2,
+    }
+    service = {"Authorization": "Bearer " + TOKEN}
+    url = "/api/integrations/model-parts/v2/catalog"
+    assert client.get(url, headers=h).status_code == 401
+    native = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]
+    shared = client.get(url, headers=service)
+    assert shared.status_code == 200 and shared.headers["cache-control"] == "no-store"
+    assert native == shared.json() and native["version"] == 2
+
+    def detail(line):
+        return {k: line[k] for k in ("position", "condition", "source")} | {
+            "status": "confirmed",
+            "rawPns": [line["rawPn"]],
+        }
+
+    by_part = {m["partId"]: m for m in native["members"]}
+    assert by_part[a]["evidence"] == [detail(first), detail(second), detail(third)]
+    assert set(by_part[a]) == {"modelId", "partId", "membershipVersion", "evidence"}
+    left = db.get(DimPart, int(a))
+    left.status, left.merged_into_id = "merged", int(b)
+    db.commit()
+    merged = client.get(url, headers=service).json()["members"]
+    assert [m["partId"] for m in merged] == [b]
+    assert merged[0]["evidence"] == [detail(first), detail(second), detail(third), detail(other)]
+    legacy = client.get(EXPORT, headers=service).json()["members"][0]
+    assert set(legacy) == {
+        "modelId",
+        "partId",
+        "membershipVersion",
+        "rawPns",
+        "position",
+        "condition",
+        "source",
+    }
+    assert {k: legacy[k] for k in ("rawPns", "position", "condition", "source")} in [
+        {k: e[k] for k in ("rawPns", "position", "condition", "source")} for e in merged[0]["evidence"]
+    ]
+    left.status, left.merged_into_id = "active", None
+    db.commit()
+    after = client.get(url, headers=service).json()["members"]
+    assert {m["partId"]: m["evidence"] for m in after} == {a: by_part[a]["evidence"], b: [detail(other)]}
+    submit(
+        client,
+        h,
+        command(
+            "remove", 2, modelId=mid, partId=a, expectedMembershipVersion=by_part[a]["membershipVersion"]
+        ),
+    )
+    audit = db.scalar(select(MachineModelCommand).where(MachineModelCommand.action == "remove"))
+    assert audit.before["members"][0]["evidence"] == by_part[a]["evidence"]
+
+
+def test_resolve_rejects_lost_candidates_and_can_reopen_as_manual_choice(setup, db):
+    client, h, (a, _) = setup
+    mid = submit(client, h, command("create", 0, brand="H3C", name="6900 G3"))["modelId"]
+    submit(client, h, command("import", 1, modelId=mid, rows=[row(1, "现场号", [])]))
+    alias = PartAlias(pn_raw="现场号", pn_std="TEST-P16", part_id=int(a), status="active")
+    db.add(alias)
+    db.commit()
+    pending = client.get(URL + "/catalog", headers=h).json()["catalog"]["pending"][0]
+    assert pending["candidateIds"] == [a]
+    op = command("resolve", 2, pendingId=pending["id"], partId=a, source="手册")
+    alias.status = "rejected"
+    db.commit()
+    stale = client.post(URL + "/commands", headers=h, json={**op, "expectedCandidateIds": [a]})
+    assert stale.status_code == 409
+    missing = client.post(URL + "/commands", headers=h, json=op)
+    assert missing.status_code == 409
+    refresh = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]
+    assert refresh["revision"] == 2 and not refresh["members"] and refresh["pending"][0]["candidateIds"] == []
+    reviewed = {**op, "expectedCandidateIds": []}
+    receipt = submit(client, h, reviewed)
+    assert receipt["revision"] == 3 and submit(client, h, reviewed) == receipt
+    assert client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]["members"][0]["evidence"] == [
+        {
+            "rawPns": ["现场号"],
+            "condition": "1600W配置",
+            "position": "电源仓",
+            "source": "合成料表 V1 / 手册",
+            "status": "confirmed",
+        }
+    ]
+
+
+def test_import_safely_skips_oversized_and_compact_rows_and_preserves_legacy_receipts(setup, db):
+    from app.models.model_parts import MachineModelCommand
+
+    client, h, (a, _) = setup
+    mid = submit(client, h, command("create", 0, brand="H3C", name="6900 G3"))["modelId"]
+    ignored = row(2, "TEST-P16", [], ignore=True, reviewDecision=None)
+    oversized = row(3, "不入库", [], ignore=True, condition="长" * 513, source="表" * 2049)
+    op = command(
+        "import",
+        1,
+        modelId=mid,
+        rows=[row(1, "TEST-P16", [a]), ignored, oversized, {"line": 4, "ignore": True}],
+    )
+    assert submit(client, h, op) == {"added": 1, "pending": 0, "skipped": 3, "revision": 2}
+    assert submit(client, h, op)["revision"] == 2
+    receipt = db.scalar(select(MachineModelCommand).where(MachineModelCommand.action == "import"))
+    assert receipt.command["rows"][1] == ignored
+    assert receipt.command["rows"][2:] == [{"line": 3, "ignore": True}, {"line": 4, "ignore": True}]
+    changed = dict(ignored)
+    del changed["reviewDecision"]
+    assert (
+        client.post(
+            URL + "/commands", headers=h, json={**op, "rows": [op["rows"][0], changed, *op["rows"][2:]]}
+        ).status_code
+        == 409
+    )
+    invalid = command("import", 2, modelId=mid, rows=[{**oversized, "ignore": False}])
+    assert client.post(URL + "/commands", headers=h, json=invalid).status_code == 422
+
+
+def test_pre_upgrade_resolve_receipt_can_be_replayed_without_a_candidate_baseline(setup, db):
+    from app.models.model_parts import MachineModelCommand
+
+    client, h, (a, _) = setup
+    mid = submit(client, h, command("create", 0, brand="H3C", name="6900 G3"))["modelId"]
+    submit(client, h, command("import", 1, modelId=mid, rows=[row(1, "现场号", [])]))
+    pending = client.get(URL + "/catalog", headers=h).json()["catalog"]["pending"][0]
+    old = command("resolve", 2, pendingId=pending["id"], partId=a, source="手册")
+    submit(client, h, {**old, "expectedCandidateIds": []})
+    audit = db.get(MachineModelCommand, UUID(old["requestId"]))
+    audit.command, audit.result = old, {"revision": 3}
+    audit.fingerprint = hashlib.sha256(
+        json.dumps(old, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+    db.commit()
+    assert submit(client, h, old) == {"revision": 3}
+    assert client.post(URL + "/commands", headers=h, json={**old, "source": "不同依据"}).status_code == 409
+
+
+def test_unverified_legacy_member_is_preserved_separately_when_evidence_is_added(setup, db):
+    from app.models.model_parts import MachineModelMember
+
+    client, h, (a, _) = setup
+    mid = submit(client, h, command("create", 0, brand="H3C", name="6900 G3"))["modelId"]
+    db.add(
+        MachineModelMember(
+            model_id=int(mid),
+            part_id=int(a),
+            raw_pns=["原号 A", "原号 B"],
+            position="前仓 / 后仓",
+            condition="配置 1 / 配置 2",
+            source="维修手册 / 表格",
+        )
+    )
+    db.commit()
+    unknown = {
+        "rawPns": ["原号 A", "原号 B"],
+        "position": "前仓 / 后仓",
+        "condition": "配置 1 / 配置 2",
+        "source": "维修手册 / 表格",
+        "status": "needs_review",
+    }
+    assert client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]["members"][0]["evidence"] == [
+        unknown
+    ]
+    legacy = client.get(URL + "/catalog", headers=h).json()["catalog"]["members"][0]
+    assert legacy["rawPns"] == [] and not any(legacy[k] for k in ("position", "condition", "source"))
+    revised = row(3, "原号 B", [], position="后仓", condition="配置 2", source="表格")
+    op = command(
+        "import",
+        1,
+        modelId=mid,
+        rows=[
+            row(1, "TEST-P16", [a], source="独立核实"),
+            row(2, "原号 B", [], position="", condition="", source=""),
+            revised,
+        ],
+    )
+    assert submit(client, h, op) == {
+        "revision": 2,
+        "added": 0,
+        "evidenceAdded": 1,
+        "pending": 1,
+        "skipped": 1,
+    }
+    view = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]
+    [pending] = view["pending"]
+    assert pending["rawPn"] == "原号 B" and pending["candidateIds"] == []
+    details = view["members"][0]["evidence"]
+    assert details == [
+        unknown,
+        {
+            "rawPns": ["TEST-P16"],
+            "position": "电源仓",
+            "condition": "1600W配置",
+            "source": "独立核实",
+            "status": "confirmed",
+        },
+    ]
+    legacy = client.get(URL + "/catalog", headers=h).json()["catalog"]["members"][0]
+    assert {k: legacy[k] for k in ("rawPns", "position", "condition", "source")} == {
+        k: details[1][k] for k in ("rawPns", "position", "condition", "source")
+    }
+    submit(
+        client,
+        h,
+        command("resolve", 2, pendingId=pending["id"], partId=a, expectedCandidateIds=[], source="表格"),
+    )
+    reviewed = client.get(URL + "/catalog?v=2", headers=h).json()["catalog"]
+    assert not reviewed["pending"]
+    assert reviewed["members"][0]["evidence"] == [
+        *details,
+        {
+            "rawPns": ["原号 B"],
+            "position": "后仓",
+            "condition": "配置 2",
+            "source": "表格",
+            "status": "confirmed",
+        },
+    ]

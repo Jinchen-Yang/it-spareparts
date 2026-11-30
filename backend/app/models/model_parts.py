@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text, UniqueConstraint, func
+from sqlalchemy import CheckConstraint, ForeignKey, ForeignKeyConstraint, Index, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -40,6 +40,30 @@ class MachineModelMember(Base):
     source: Mapped[str] = mapped_column(Text)
     raw_pns: Mapped[list] = mapped_column(JSONB)
     __table_args__ = (Index("ix_machine_model_member_part", "part_id"),)
+
+
+class MachineModelEvidence(Base):
+    """一次采纳的原号、部位、配置和依据，跟随原始归属保留。"""
+
+    __tablename__ = "machine_model_evidence"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    model_id: Mapped[int]
+    part_id: Mapped[int]
+    raw_pns: Mapped[list[str]] = mapped_column(JSONB)
+    position: Mapped[str] = mapped_column(Text)
+    condition: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), server_default="confirmed")
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ("model_id", "part_id"),
+            ("machine_model_member.model_id", "machine_model_member.part_id"),
+            name="fk_machine_model_evidence_member", ondelete="CASCADE",
+        ),
+        Index("ix_machine_model_evidence_member", "model_id", "part_id"),
+        CheckConstraint("status IN ('confirmed', 'needs_review')", name="ck_machine_model_evidence_status"),
+        CheckConstraint("jsonb_typeof(raw_pns) = 'array'", name="ck_machine_model_evidence_raw_pns"),
+    )
 
 
 class MachineModelPending(Base):

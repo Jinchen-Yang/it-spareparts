@@ -25,7 +25,7 @@ function forSession(token: string | null): PoolHost {
     }
   }
   return {
-    read: signal => request("catalog", { signal }),
+    read: signal => request("catalog", { params: { v: 2 }, signal }),
     candidates: (input, signal) => request("candidates", { method: "POST", data: input, signal }),
     command: input => request("commands", { method: "POST", data: input }),
   };
