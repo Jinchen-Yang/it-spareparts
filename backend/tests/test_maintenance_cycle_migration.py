@@ -14,7 +14,7 @@ from sqlalchemy.exc import DatabaseError, IntegrityError
 from app import permissions
 from app.db import engine
 
-REVISION = "ab73d15c804e"  # D-0066 CKD 单头出库仓库
+REVISION = "e27a94d6b318"  # D-0076 机型备件适用明细
 CYCLE_REVISION = "86f7486b9ed5"
 BASELINE = "98afc0d2157b"
 CYCLE_PAGE_KEYS = (
