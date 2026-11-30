@@ -141,6 +141,7 @@ code, .qty { font-family: var(--font-mono); font-variant-numeric: tabular-nums; 
 .relation-head, .remove-check, .store-warning, .toast { display: flex; align-items: center; gap: 10px; }
 .relation-head { justify-content: space-between; }.relation-head .text-button { text-align: left; font-size: 14px; }
 .relation-fields { margin: 9px 0 0; }
+.relation-evidence + .relation-evidence { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
 .remove-check { flex-wrap: wrap; margin-top: 9px; color: var(--c-danger, #b42318); font-size: 12px; }
 .error-text { color: var(--c-danger, #b42318); }
 .help-body h3 { font-size: 15px; margin: 13px 0 3px; }.help-body h3:first-child { margin-top: 0; }

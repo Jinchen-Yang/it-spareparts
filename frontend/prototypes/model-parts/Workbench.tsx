@@ -5,7 +5,8 @@ import {
 } from "@ant-design/icons";
 import type { ReactNode } from "react";
 import type { Commit, Examples, FindCandidates } from "./operations";
-import { Dialog, ImportEditor, ModelEditor, PendingEditor } from "./Editors";
+import { Dialog, ModelEditor, PendingEditor } from "./Editors";
+import { ImportEditor } from "./ImportEditor";
 import { searchCatalog } from "./domain.ts";
 import { EmptyResults, PartDetail, PendingList, ResultTable, shortModel } from "./Results";
 import type { Catalog, Machine, SearchFilters } from "./types.ts";

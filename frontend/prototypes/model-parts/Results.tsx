@@ -22,6 +22,7 @@ export function ResultTable({ rows, catalog, modelId, queried, open }: {
       <th>{modelId ? "安装位置" : "匹配机型"}</th><th aria-label="查看档案" /></tr></thead>
     <tbody>{rows.map(({ part, members, reasons }) => {
       const modelNames = members.map(m => models.get(m.modelId)).filter((m): m is Machine => Boolean(m)).map(shortModel);
+      const positions = [...new Set(members.flatMap(m => m.evidence.map(e => e.position)).filter(Boolean))];
       return <tr key={part.id}>
         <td className="identity-cell"><button className="part-link" onClick={() => open(part)}>
           <strong>{part.name}</strong><code>{part.pn}</code></button>
@@ -31,7 +32,7 @@ export function ResultTable({ rows, catalog, modelId, queried, open }: {
         <td className="num"><span className="mobile-label">好件 </span><span className={part.good ? "qty good" : "qty"}>{number(part.good)}</span></td>
         <td className="num"><span className="mobile-label">坏件 </span><span className={part.bad ? "qty bad" : "qty"}>{number(part.bad)}</span></td>
         <td className="scope-cell"><span className="mobile-label">{modelId ? "位置 " : "机型 "}</span>
-          {modelId ? members[0]?.position || "待补位置" : modelNames.join("、")}</td>
+          {modelId ? positions.join("、") || "待补位置" : modelNames.join("、")}</td>
         <td className="open-cell"><button className="icon-button" aria-label={"查看 " + part.pn + " 详情"} onClick={() => open(part)}><RightOutlined aria-hidden="true" /></button></td>
       </tr>;
     })}</tbody>
@@ -81,10 +82,13 @@ export function PartDetail({ part, catalog, result, onClose, onModel, commit, re
               setRemoving({ model: model.id, revision: catalog.revision, membershipVersion: member.membershipVersion }); saving.setError("");
             }}>移出此机型</button>}</div>
           {commit && missingVersion && <p className="list-secondary">缺少归属版本，请刷新清单后再移出。</p>}
-          <dl className="relation-fields"><dt>部位</dt><dd>{member.position || "待补充"}</dd>
-            <dt>适用配置</dt><dd>{member.condition || "待补充"}</dd>
-            {Boolean(member.rawPns?.length) && <><dt>录入原号</dt><dd>{member.rawPns?.join("、")}</dd></>}
-            <dt>归属依据</dt><dd>{member.source || "待补充来源"}</dd></dl>
+          {member.evidence.map((detail, index) => <div className="relation-evidence" key={index}>
+            {detail.status === "needs_review" && <strong className="pending-status">历史资料待核</strong>}
+            <dl className="relation-fields"><dt>部位</dt><dd>{detail.position || "待补充"}</dd>
+              <dt>适用配置</dt><dd>{detail.condition || "待补充"}</dd>
+              {detail.rawPns.length > 0 && <><dt>录入原号</dt><dd>{detail.rawPns.join("、")}</dd></>}
+              <dt>归属依据</dt><dd>{detail.source || "待补充来源"}</dd></dl>
+          </div>)}
           {commit && removing?.model === model.id && <div className="remove-check"><span>确认移出 {shortModel(model)}？</span>
             <button className="btn" disabled={saving.busy} onClick={() => setRemoving(null)}>取消</button>
             <button className="btn danger" disabled={saving.busy || missingVersion || changed} onClick={() => {

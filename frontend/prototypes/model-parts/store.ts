@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { seedCatalog } from "./sample.ts";
-import type { Catalog } from "./types.ts";
+import type { Catalog, Evidence, Member } from "./types.ts";
 
 const key = "shop:prototype:model-parts:v1";
 
+type LegacyMember = Pick<Member, "modelId" | "partId"> & Omit<Evidence, "rawPns" | "status"> & { rawPns?: string[] };
+
 function decode(raw: string): Catalog {
   const data = JSON.parse(raw);
-  if (data?.version !== 1 || !Number.isInteger(data.revision)
+  if (![1, 2].includes(data?.version) || !Number.isInteger(data.revision)
     || !Array.isArray(data.models) || !Array.isArray(data.parts)
     || !Array.isArray(data.members) || !Array.isArray(data.pending)) {
     throw new Error("原型数据版本无法读取");
@@ -16,11 +18,23 @@ function decode(raw: string): Catalog {
   const valid = data.models.every((m: Catalog["models"][number]) => m && strings([m.id, m.name, m.brand]) && strings(m.aliases))
     && data.parts.every((p: Catalog["parts"][number]) => p && strings([p.id, p.pn, p.name, p.category])
       && strings(p.aliases) && strings(p.specs) && qty(p.good) && qty(p.bad))
-    && data.members.every((m: Catalog["members"][number]) => m && strings([m.modelId, m.partId, m.source, m.position, m.condition])
-      && (m.rawPns === undefined || strings(m.rawPns)))
     && data.pending.every((p: Catalog["pending"][number]) => p && strings([p.id, p.modelId, p.rawPn, p.source, p.position, p.condition])
       && ["unknown", "ambiguous"].includes(p.reason) && strings(p.candidateIds));
   if (!valid) throw new Error("原型档案结构无法读取");
+  if (data.version === 1) {
+    const members = data.members.map((m: LegacyMember): Member => {
+      if (!m || !strings([m.modelId, m.partId, m.position, m.condition, m.source]) || !(m.rawPns === undefined || strings(m.rawPns))) {
+        throw new Error("旧版机型资料无法读取");
+      }
+      // 旧版可能把多次核定的来源、部位和配置拼入一行，原浏览器数据无法还原对应关系。
+      return { modelId: m.modelId, partId: m.partId, evidence: [{ rawPns: m.rawPns ?? [],
+        position: m.position, condition: m.condition, source: m.source, status: "needs_review" }] };
+    });
+    return { ...data, version: 2, members };
+  }
+  if (!data.members.every((m: Member) => m && strings([m.modelId, m.partId]) && Array.isArray(m.evidence)
+    && m.evidence.every(e => e && strings(e.rawPns) && strings([e.position, e.condition, e.source])
+      && ["confirmed", "needs_review"].includes(e.status)))) throw new Error("机型适用明细无法读取");
   return data;
 }
 

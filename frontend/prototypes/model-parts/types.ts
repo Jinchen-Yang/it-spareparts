@@ -16,14 +16,19 @@ export interface Part {
   bad: number | null;
 }
 
-export interface Member {
-  modelId: string;
-  partId: string;
-  membershipVersion?: string; // 主库提供当前归属的版本，用于核对移出时涉及的原始关系。
-  rawPns?: string[]; // 与此机型归属一起核定的录入原号，保留原文；早期示例记录可以没有此字段。
+export interface Evidence {
+  rawPns: string[];
   position: string;
   condition: string;
   source: string;
+  status: "confirmed" | "needs_review";
+}
+
+export interface Member {
+  modelId: string;
+  partId: string;
+  membershipVersion?: string;
+  evidence: Evidence[]; // 部位、配置、来源和原号属于同一份适用记录。
 }
 
 export interface Pending {
@@ -38,7 +43,7 @@ export interface Pending {
 }
 
 export interface Catalog {
-  version: 1;
+  version: 2;
   revision: number;
   models: Machine[];
   parts: Part[];
@@ -67,7 +72,7 @@ export interface ImportRow {
   position: string;
   condition: string;
   source: string;
-  status: "match" | "duplicate" | "ambiguous" | "unknown" | "pending" | "invalid" | "ignored";
+  status: "match" | "evidence" | "duplicate" | "ambiguous" | "unknown" | "pending" | "invalid" | "ignored";
   partId?: string;
   candidateIds: string[];
   note: string;

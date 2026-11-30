@@ -4,13 +4,14 @@ import { key } from "./search";
 export type PoolAction =
   | { action: "create"; brand: string; name: string; aliases: string[] }
   | { action: "import"; modelId: string; text: string; choices: ImportChoices; rows: ImportRow[] }
-  | { action: "resolve"; pendingId: string; partId: string; source: string }
+  | { action: "resolve"; pendingId: string; partId: string; source: string; expectedCandidateIds: string[] }
   | { action: "remove"; modelId: string; partId: string; expectedMembershipVersion?: string };
 
 export interface Receipt {
   revision: number;
   modelId?: string;
   added?: number;
+  evidenceAdded?: number;
   pending?: number;
   skipped?: number;
 }
@@ -54,12 +55,12 @@ export function commandBody(action: PoolAction): Record<string, unknown> {
   if (action.action !== "import") return { ...action };
   return {
     action: "import", modelId: action.modelId,
-    rows: action.rows.map(row => ({
-      line: row.line, rawPn: row.rawPn, position: row.position, condition: row.condition, source: row.source,
-      reviewDecision: row.reviewDecision,
-      ignore: ["ignored", "invalid", "duplicate", "pending"].includes(row.status),
-      partId: action.choices[row.line]?.partId ?? (row.status === "match" ? row.partId : undefined),
-      candidateIds: row.candidateIds,
-    })),
+    rows: action.rows.map(row => {
+      if (["ignored", "invalid", "duplicate", "pending"].includes(row.status)) return { line: row.line, ignore: true };
+      return {
+        line: row.line, rawPn: row.rawPn, position: row.position, condition: row.condition, source: row.source,
+        reviewDecision: row.reviewDecision, partId: row.partId, candidateIds: row.candidateIds,
+      };
+    }),
   };
 }

@@ -101,7 +101,7 @@
 .ppe-line-number { color: #5b685f; font-size: 11px; }
 .ppe-row-check .ppe-pn { color: #243027; font-size: 13px; }
 .ppe-status { flex: none; font-size: 12px; line-height: 1.55; font-weight: 600; color: #59665e; }
-.ppe-status.ppe-match { color: #176441; }
+.ppe-status.ppe-match, .ppe-status.ppe-evidence { color: #176441; }
 .ppe-status:is(.ppe-unknown,.ppe-ambiguous,.ppe-invalid) { color: #895617; }
 .ppe-row-detail { display: grid; margin: 4px 0 0 25px; gap: 2px; }
 .ppe-row-detail:empty { display: none; }

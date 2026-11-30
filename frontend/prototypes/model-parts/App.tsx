@@ -51,12 +51,12 @@ export default function App() {
         }
         case "import": {
           const result = applyImport(state, action.modelId, action.text, action.choices);
-          Object.assign(receipt, { added: result.added, pending: result.pending, skipped: result.skipped });
+          Object.assign(receipt, { added: result.added, evidenceAdded: result.evidenceAdded, pending: result.pending, skipped: result.skipped });
           next = result.state;
           break;
         }
         case "resolve":
-          next = resolvePending(state, action.pendingId, action.partId, action.source);
+          next = resolvePending(state, action.pendingId, action.partId, action.source, action.expectedCandidateIds);
           break;
         case "remove":
           next = removeMember(state, action.modelId, action.partId);

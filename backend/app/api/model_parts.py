@@ -4,7 +4,7 @@ import hmac
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.auth import AuthDep, SessionDep
@@ -13,6 +13,7 @@ from app.services.model_parts import (
     DTO,
     CatalogUnavailable,
     MasterCatalog,
+    MasterCatalogV2,
     StockItem,
     StockQuery,
     dedicated_credentials,
@@ -27,7 +28,7 @@ MAX_BODY = 64 * 1024
 
 
 class CatalogView(DTO):
-    catalog: MasterCatalog
+    catalog: MasterCatalog | MasterCatalogV2
     canMaintain: Literal[False]
     maintenanceUrl: str | None
     stockStatus: Literal["live", "unavailable"]
@@ -105,13 +106,19 @@ def integration_stock(
 
 
 @router.get("/model-parts/catalog", response_model=CatalogView)
-def catalog(request: Request, response: Response, auth: AuthDep, database: SessionDep):
+def catalog(
+    request: Request,
+    response: Response,
+    auth: AuthDep,
+    database: SessionDep,
+    v: Annotated[int, Query(ge=1, le=2)] = 1,
+):
     settings = request.app.state.settings
     response.headers.update(NO_STORE)
     # require_auth 已校验当前账号，先释放只读事务的连接，再等待对端。
     database.close()
     try:
-        result = fetch_master_catalog(settings)
+        result = fetch_master_catalog(settings, version=v)
     except CatalogUnavailable as exc:
         raise HTTPException(503, str(exc), headers=NO_STORE) from None
     ids = [part.id for part in result.parts]

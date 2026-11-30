@@ -7,6 +7,12 @@ export function errorText(error: unknown) {
   return error instanceof Error ? error.message : "请求未完成，请稍后重试。";
 }
 
+export function statusCode(error: unknown): number | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const source = error as { status?: number; response?: { status?: number } };
+  return source.status ?? source.response?.status;
+}
+
 /** 确认期间禁用重复点击，关闭后不再用旧编辑器的回执切换页面。 */
 export function useSubmission() {
   const mounted = useRef(false);
@@ -17,20 +23,31 @@ export function useSubmission() {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  async function submit<T>(write: () => Promise<T>, saved: (receipt: T) => void) {
+  async function submit<T>(write: () => Promise<T>, saved: (receipt: T) => void, failed?: (cause: unknown) => void) {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError("");
     try {
       const result = await write();
       if (mounted.current) saved(result);
     } catch (cause) {
-      if (mounted.current) setError(errorText(cause));
+      if (mounted.current) {
+        setError(errorText(cause));
+        failed?.(cause);
+      }
     } finally {
       lock.current = false;
       if (mounted.current) setBusy(false);
     }
   }
   return { busy, error, setError, submit };
+}
+
+export function matchParts(parts: Part[], query: string) {
+  const terms = normalizePn(query).split(/\s+/u).filter(Boolean);
+  return parts.filter((part) => {
+    const text = normalizePn([part.pn, ...part.aliases, part.name, part.category, ...part.specs].join(" "));
+    return terms.every((term) => text.includes(term));
+  });
 }
 
 /** 仅在编辑器可见、并有有效筛选时进行目录联想；取消过期输入及已关闭弹窗。 */

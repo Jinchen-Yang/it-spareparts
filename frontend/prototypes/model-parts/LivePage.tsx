@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { errorText } from "./editorRequests";
+import { errorText, statusCode } from "./editorRequests";
 import { commandBody, validMembershipVersion, type Commit, type FindCandidates, type Receipt } from "./operations";
 import type { Catalog } from "./types";
 import Workbench from "./Workbench";
@@ -17,12 +17,6 @@ export type PoolHost = {
   candidates: FindCandidates;
   command(input: Record<string, unknown>): Promise<Receipt>;
 };
-
-function statusCode(error: unknown): number | undefined {
-  if (!error || typeof error !== "object") return undefined;
-  const source = error as { status?: number; response?: { status?: number } };
-  return source.status ?? source.response?.status;
-}
 
 function requestId(): string {
   // getRandomValues 同样支持通过本地 HTTP 地址访问的验收副本。
@@ -63,6 +57,7 @@ export default function LivePage({ host }: { host: PoolHost }) {
     try {
       const snapshot = await host.read(request.signal);
       if (request.signal.aborted) return;
+      if (snapshot.catalog?.version !== 2) throw new Error("机型目录版本与页面不兼容，请在服务更新后刷新清单。");
       if (snapshot.catalog.revision < acknowledgedRevision.current) throw new Error("最新保存的版本尚未读回，请再刷新清单。");
       setReceived({ host, view: snapshot }); setError("");
     } catch (cause) {

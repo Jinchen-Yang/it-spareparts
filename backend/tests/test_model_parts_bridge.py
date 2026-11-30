@@ -67,6 +67,121 @@ def configure(app):
     return settings
 
 
+def evidence_catalog():
+    result = raw_catalog()
+    result["version"] = 2
+    evidence = [
+        {
+            "rawPns": ["LAB-10"],
+            "position": "前槽",
+            "condition": "单路",
+            "source": "手册 A",
+            "status": "confirmed",
+        },
+        {
+            "rawPns": ["LAB-X"],
+            "position": "后槽",
+            "condition": "双路",
+            "source": "手册 B",
+            "status": "confirmed",
+        },
+        {
+            "rawPns": ["LAB-10"],
+            "position": "旧表甲 / 乙",
+            "condition": "",
+            "source": "旧表",
+            "status": "needs_review",
+        },
+    ]
+    first = result["members"][0]
+    result["members"] = [
+        {
+            "modelId": first["modelId"],
+            "partId": first["partId"],
+            "membershipVersion": first["membershipVersion"],
+            "evidence": evidence,
+        }
+    ]
+    return result
+
+
+def test_native_v2_catalog_preserves_groups_and_reads_one_stock(
+    login_client,
+    test_app,
+    postgres_database,
+    users,
+    monkeypatch,
+):
+    import app.api.model_parts as api
+    from app.services.model_parts import fetch_master_catalog
+
+    staff = login_client("staff")
+    configure(test_app)
+    insert_parts(postgres_database, users["staff"])
+    routes = []
+
+    def master(request):
+        routes.append(request.url.path)
+        assert request.headers["Authorization"] == "Bearer " + CATALOG_TOKEN
+        return httpx.Response(
+            200, json=evidence_catalog() if "/v2/" in request.url.path else raw_catalog()
+        )
+
+    monkeypatch.setattr(
+        api,
+        "fetch_master_catalog",
+        lambda settings, **kw: fetch_master_catalog(
+            settings,
+            transport=httpx.MockTransport(master),
+            **kw,
+        ),
+    )
+    view = staff.get(CATALOG_PATH, params={"v": 2})
+    assert view.status_code == 200, view.text
+    catalog = view.json()["catalog"]
+    assert catalog["version"] == 2
+    assert catalog["members"] == evidence_catalog()["members"]
+    assert [(p["good"], p["bad"]) for p in catalog["parts"] if p["id"] == "10"] == [(4, 1)]
+    assert staff.get(CATALOG_PATH).json()["catalog"]["version"] == 1
+    assert routes == [
+        "/api/integrations/model-parts/v2/catalog",
+        "/api/integrations/model-parts/v1/catalog",
+    ]
+    assert staff.get(CATALOG_PATH, params={"v": 3}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "bad", ["flat", "empty", "unknown_status", "private_field", "repeated_member"]
+)
+def test_v2_rejects_mismatched_or_invalid_evidence(bad):
+    from app.config import Settings
+    from app.services.model_parts import CatalogUnavailable, fetch_master_catalog
+
+    payload = evidence_catalog()
+    member = payload["members"][0]
+    if bad == "flat":
+        payload = raw_catalog()
+    elif bad == "empty":
+        member["evidence"] = []
+    elif bad == "unknown_status":
+        member["evidence"][0]["status"] = "unverified"
+    elif bad == "private_field":
+        member["evidence"][0]["internalActor"] = "synthetic"
+    else:
+        payload["members"].append(member)
+    settings = Settings(
+        model_parts_itsp_catalog_url="https://gateway.example.test/site/model-parts/v2/catalog",
+        model_parts_itsp_catalog_token=CATALOG_TOKEN,
+    )
+
+    def master(request):
+        assert request.url.path == "/site/model-parts/v2/catalog"
+        return httpx.Response(200, json=payload)
+
+    with pytest.raises(CatalogUnavailable):
+        fetch_master_catalog(settings, version=2, transport=httpx.MockTransport(master))
+
+
 def insert_parts(database, user):
     with database.sessions.begin() as session:
         for part_id, grades, active, status in (
@@ -173,7 +288,9 @@ def test_staff_catalog_uses_master_members_and_shop_quantities(
     from app.services.model_parts import MasterCatalog
 
     monkeypatch.setattr(
-        api, "fetch_master_catalog", lambda _settings: MasterCatalog.model_validate(raw_catalog())
+        api,
+        "fetch_master_catalog",
+        lambda _settings, *, version: MasterCatalog.model_validate(raw_catalog()),
     )
     response = staff.get(CATALOG_PATH)
     assert response.status_code == 200, response.text

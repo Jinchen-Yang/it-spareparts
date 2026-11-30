@@ -16,7 +16,7 @@ function member(
   modelId: string, partId: string, position: string, condition: string,
   source = "演示备件表 V1",
 ): Member {
-  return { modelId, partId, position, condition, source };
+  return { modelId, partId, evidence: [{ rawPns: [partId], position, condition, source, status: "confirmed" }] };
 }
 
 /** 全部料号、归属和数量均为原型样例，仅使用真实的机型名称说明查找方式。 */
@@ -25,7 +25,7 @@ export function seedCatalog(): Catalog {
   const g5 = "r6900-g5";
   const r49 = "r4900-g3";
   return {
-    version: 1,
+    version: 2,
     revision: 0,
     models: [
       { id: g3, brand: "新华三", name: "H3C UniServer R6900 G3", aliases: ["华三6900G3", "R6900G3", "6900G3"] },

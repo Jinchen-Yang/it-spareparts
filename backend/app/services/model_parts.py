@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import re
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
@@ -56,14 +57,29 @@ class Part(DTO):
     bad: Quantity | None
 
 
-class Member(DTO):
+class MemberKey(DTO):
     modelId: Identity
     partId: PartId
     membershipVersion: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$", max_length=64)]
+
+
+class Member(MemberKey):
     position: str
     condition: str
     source: str
     rawPns: list[str] = Field(default_factory=list)
+
+
+class Evidence(DTO):
+    rawPns: list[str]
+    position: str
+    condition: str
+    source: str
+    status: Literal["confirmed", "needs_review"]
+
+
+class EvidenceMember(MemberKey):
+    evidence: Annotated[list[Evidence], Field(min_length=1)]
 
 
 class Pending(DTO):
@@ -77,12 +93,11 @@ class Pending(DTO):
     candidateIds: list[PartId]
 
 
-class MasterCatalog(DTO):
-    version: Annotated[int, Field(ge=1, le=1)]
+class Catalog[Membership: MemberKey](DTO):
     revision: Annotated[int, Field(ge=0)]
     models: list[Machine]
     parts: list[Part]
-    members: list[Member]
+    members: list[Membership]
     pending: list[Pending]
 
     @model_validator(mode="after")
@@ -102,6 +117,14 @@ class MasterCatalog(DTO):
         ):
             raise ValueError("待核机型或档案无效")
         return self
+
+
+class MasterCatalog(Catalog[Member]):
+    version: Annotated[int, Field(ge=1, le=1)]
+
+
+class MasterCatalogV2(Catalog[EvidenceMember]):
+    version: Annotated[int, Field(ge=2, le=2)]
 
 
 class StockQuery(DTO):
@@ -189,15 +212,21 @@ async def _raw_catalog(url: str, token: str, transport) -> bytes:
         return bytes(body)
 
 
-def fetch_master_catalog(settings: Settings, *, transport=None) -> MasterCatalog:
+def fetch_master_catalog(
+    settings: Settings,
+    *,
+    version: int = 1,
+    transport=None,
+) -> MasterCatalog | MasterCatalogV2:
     token, _ = dedicated_credentials(settings)
     if not settings.model_parts_itsp_catalog_url or not token:
         raise CatalogUnavailable("主库机型目录未配置")
+    url = urlsplit(str(settings.model_parts_itsp_catalog_url))
+    path = re.sub(r"/v[12]/catalog$", f"/v{version}/catalog", url.path)
     try:
-        raw = asyncio.run(
-            _raw_catalog(str(settings.model_parts_itsp_catalog_url), token, transport)
-        )
-        return MasterCatalog.model_validate_json(raw)
+        raw = asyncio.run(_raw_catalog(url._replace(path=path).geturl(), token, transport))
+        schema = MasterCatalogV2 if version == 2 else MasterCatalog
+        return schema.model_validate_json(raw)
     except (TimeoutError, httpx.HTTPError, ValueError):
         raise CatalogUnavailable("主库机型目录暂不可用") from None
 
