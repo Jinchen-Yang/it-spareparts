@@ -633,6 +633,15 @@ Q "select count(*) from pg_indexes where schemaname='public' and indexname='ix_p
 
 5. 全量 `completed` 且水位非空后，将 `CATALOG_IMPORT_ENABLED=true` 写入 env 并重启 worker，进入增量＋24h 全量对账。关闭时改回 `false` 并重启 worker；已写入的映射与商品保留。
 
+
+### 0035 增量同步与全量对账
+
+升级前暂停当前定时目录 worker，并从生产备份演练 0035 升级及上一版本的读取兼容性。迁移将原有 `cursor` 原样复制给 `incremental_cursor`。若旧全量尚在进行，两个任务都从最后提交的游标接续，增量首次会追赶此前积压。全量对账继续用 `cursor`，并用 `full_generation` 识别已结束的旧批次。回退旧 worker 时保留新版表结构，可从原全量位置续跑。
+
+新版 worker 每轮先跑增量，到期或尚未完成时再推进全量。`CATALOG_IMPORT_INCREMENTAL_PAGES_PER_TICK` 控制增量页数，`CATALOG_IMPORT_PAGES_PER_TICK` 控制全量页数，默认分别为 2。`CATALOG_IMPORT_LANE_SECONDS` 是每路每轮的时间预算，默认 10 秒。
+
+定向排查时，给 `app.services.catalog_import` 加 `--mode incremental` 或 `--mode full`。`--mode auto` 沿用单路命令的自动选择。部署后查 `catalog_import_run` 的两类记录，并核对 `catalog_import_state` 的 `incremental_cursor`、`cursor` 与实际全量完成时点。单次限页任务结束只表示该轮结束。
+
 ## 旧数据迁移
 
 [迁移工具说明](migrate_legacy/README.md)列出仅允许读取的旧表、文件根目录和幂等规则。优先在隔离机器恢复旧库备份，文件卷只读挂载；执行端一次性把照片传到 OSS，不让新应用服务器承接图片处理流量。
