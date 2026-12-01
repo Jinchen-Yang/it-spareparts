@@ -17,7 +17,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import and_, case, delete, func, or_, select, true, tuple_
+from sqlalchemy import and_, case, delete, func, or_, select, true, tuple_, update, values
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -46,7 +46,7 @@ from app.models.sales import (
     FSalesReconciliationSnapshot,
 )
 from app.models.system import SysAuditLog
-from app.services import maintenance_cost_invalidation
+from app.services import catalog_delivery, maintenance_cost_invalidation
 from app.services import maintenance_project_operations as _project_ops
 from app.services.sales_reconciliation import (
     SOURCE_IMPORT,
@@ -267,54 +267,80 @@ def _upsert_parts(session: Session, part_attrs: dict[str, dict], is_sales: bool)
     if not part_attrs:
         return {}
 
+    out: dict[str, int] = {}
+    for chunk in _chunks(list(part_attrs.values())):
+        # RETURNING 只含本事务实际插入的身份；并发建档由 pn_std 唯一约束裁定。
+        inserted = dict(session.execute(
+            pg_insert(DimPart).values(chunk)
+            .on_conflict_do_nothing(index_elements=[DimPart.pn_std])
+            .returning(DimPart.pn_std, DimPart.id)
+        ).all())
+        out.update(inserted)
+        if inserted:
+            catalog_delivery.enqueue_many(session, inserted.values())
+
+        existing = [row for row in chunk if row["pn_std"] not in inserted]
+        if existing:
+            out.update(_enrich_existing_parts(session, existing, is_sales))
+    return out
+
+
+def _enrich_existing_parts(session: Session, rows: list[dict], is_sales: bool) -> dict[str, int]:
+    """更新已有型号，返回原身份给调用方处理合并重定向。"""
+    fields = tuple(rows[0])
+    incoming = values(*(DimPart.__table__.c[f] for f in fields), name="incoming").data([
+        tuple(row[f] for f in fields) for row in rows
+    ])
+
     def _respect_lock(field: str, normal):
         """采购人工维护过(locked_fields 含该字段)→ 一律保留人工值；否则走原优先级。
         "和氚云无 API、把服务器 PN 做成自治主数据"的地基：重导永不覆盖采购改过的字段。"""
         return case((DimPart.locked_fields.contains([field]), getattr(DimPart, field)),
                     else_=normal)
 
-    for chunk in _chunks(list(part_attrs.values())):
-        stmt = pg_insert(DimPart).values(chunk)
-        # fill-if-empty：保留已有值，空则用新值（locked 字段则完全保留人工值）
-        set_ = {
-            "description": _respect_lock(
-                "description", func.coalesce(DimPart.description, stmt.excluded.description)),
-            "brand": _respect_lock(
-                "brand", func.coalesce(DimPart.brand, stmt.excluded.brand)),
-            "machine_or_part": _respect_lock(
-                "machine_or_part",
-                func.coalesce(DimPart.machine_or_part, stmt.excluded.machine_or_part)),
-            "unit": _respect_lock("unit", func.coalesce(DimPart.unit, stmt.excluded.unit)),
-            "pn_raw_sample": func.coalesce(DimPart.pn_raw_sample, stmt.excluded.pn_raw_sample),
-            "needs_review": or_(DimPart.needs_review, stmt.excluded.needs_review),
-        }
-        if is_sales:
-            # 销售可改写品类：新值非空优先（但采购锁定的品类不被覆盖）
-            set_["category_major"] = _respect_lock(
-                "category_major",
-                func.coalesce(stmt.excluded.category_major, DimPart.category_major))
-            set_["category_minor"] = _respect_lock(
-                "category_minor",
-                func.coalesce(stmt.excluded.category_minor, DimPart.category_minor))
-        # Core upsert 不触发 ORM onupdate，须显式推进 updated_at（D-36 v1 /list 游标）；
-        # 只在业务列真有变化时推进，重导同一文件不制造“伪变更”。墓碑冲突被下方 WHERE 跳过。
-        business = sorted(set_)
-        set_["updated_at"] = case(
-            (tuple_(*(set_[k] for k in business)).is_distinct_from(
-                tuple_(*(getattr(DimPart, k) for k in business))), func.now()),
-            else_=DimPart.updated_at,
-        )
-        session.execute(stmt.on_conflict_do_update(
-            index_elements=[DimPart.pn_std], set_=set_,
-            where=(DimPart.status != "merged"),
-        ))
-    out: dict[str, int] = {}
-    for chunk in _chunks(list(part_attrs.keys())):
-        for pn, pid in session.execute(
-            select(DimPart.pn_std, DimPart.id).where(DimPart.pn_std.in_(chunk))
-        ).all():
-            out[pn] = pid
-    return out
+    # fill-if-empty：保留已有值，空则用新值（locked 字段则完全保留人工值）
+    set_ = {
+        "description": _respect_lock(
+            "description", func.coalesce(DimPart.description, incoming.c.description)),
+        "brand": _respect_lock(
+            "brand", func.coalesce(DimPart.brand, incoming.c.brand)),
+        "machine_or_part": _respect_lock(
+            "machine_or_part",
+            func.coalesce(DimPart.machine_or_part, incoming.c.machine_or_part)),
+        "unit": _respect_lock("unit", func.coalesce(DimPart.unit, incoming.c.unit)),
+        "pn_raw_sample": func.coalesce(DimPart.pn_raw_sample, incoming.c.pn_raw_sample),
+        "needs_review": or_(DimPart.needs_review, incoming.c.needs_review),
+    }
+    if is_sales:
+        # 销售可改写品类：新值非空优先（但采购锁定的品类不被覆盖）
+        set_["category_major"] = _respect_lock(
+            "category_major",
+            func.coalesce(incoming.c.category_major, DimPart.category_major))
+        set_["category_minor"] = _respect_lock(
+            "category_minor",
+            func.coalesce(incoming.c.category_minor, DimPart.category_minor))
+    # 显式按业务变化推进 updated_at（D-36 v1 /list 游标）；
+    # 只在业务列真有变化时推进，重导同一文件不制造“伪变更”。墓碑冲突被下方 WHERE 跳过。
+    business = sorted(set_)
+    set_["updated_at"] = case(
+        (tuple_(*(set_[k] for k in business)).is_distinct_from(
+            tuple_(*(getattr(DimPart, k) for k in business))), func.now()),
+        else_=DimPart.updated_at,
+    )
+    updated = dict(session.execute(update(DimPart.__table__).where(
+        DimPart.pn_std == incoming.c.pn_std, DimPart.status != "merged"
+    ).values(set_).returning(DimPart.pn_std, DimPart.id)).all())
+
+    skipped = [row["pn_std"] for row in rows if row["pn_std"] not in updated]
+    if skipped:
+        # 墓碑保留原 id。若发生并发改名，回滚后须从别名解析重新开始。
+        tombstones = dict(session.execute(select(DimPart.pn_std, DimPart.id).where(
+            DimPart.pn_std.in_(skipped), DimPart.status == "merged"
+        ).with_for_update(key_share=True)).all())
+        if len(tombstones) != len(skipped):
+            raise ImportConcurrencyConflict("导入期间商品身份已变更，请重试")
+        updated.update(tombstones)
+    return updated
 
 
 def _resolve_line_parts(session: Session, rows: list[dict],
