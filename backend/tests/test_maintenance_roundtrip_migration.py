@@ -160,6 +160,12 @@ def _cleanup_downgrade_guard_case(
             text("DELETE FROM part_alias WHERE id = :alias_id"),
             {"alias_id": artifacts["alias_id"]},
         )
+        # The fixture imports this PN and owns its single catalog delivery.
+        delivery = connection.execute(
+            text("DELETE FROM catalog_delivery WHERE part_id = :part_id"),
+            {"part_id": artifacts["part_id"]},
+        )
+        assert delivery.rowcount == 1
         connection.execute(
             text("DELETE FROM dim_part WHERE id = :part_id"),
             {"part_id": artifacts["part_id"]},
