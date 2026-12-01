@@ -108,6 +108,8 @@ class Settings(BaseSettings):
     )
     catalog_import_interval_seconds: int = Field(default=300, ge=30, le=86400)
     catalog_import_pages_per_tick: int = Field(default=2, ge=1, le=50)
+    catalog_import_incremental_pages_per_tick: int = Field(default=2, ge=1, le=50)
+    catalog_import_lane_seconds: float = Field(default=10, ge=1, le=60)
     catalog_import_full_rescan_hours: int = Field(default=24, ge=1, le=24 * 30)
     ai_paused: bool = False
     # 每个研究任务的模型请求串行执行；同库只允许一个 research worker。

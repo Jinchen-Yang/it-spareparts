@@ -55,9 +55,9 @@ def run_once(
     ):
         _last_catalog_import = time.monotonic()
         try:
-            from app.services.catalog_import import run_import
+            from app.services.catalog_import import run_scheduled_import
 
-            run_import(sessions, settings, max_pages=settings.catalog_import_pages_per_tick)
+            run_scheduled_import(sessions, settings)
         except Exception as error:
             # 页级失败已写入 catalog_import_run；这里只兜底数据库级异常类别。
             logger.warning("目录导入暂缓，异常类别=%s", type(error).__name__)
