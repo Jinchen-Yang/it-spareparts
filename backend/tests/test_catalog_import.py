@@ -880,7 +880,8 @@ def test_worker_tick_gates_on_flag_and_interval(postgres_database, monkeypatch):
 
     calls = []
     monkeypatch.setattr(
-        catalog_import, "run_import", lambda *args, **kwargs: calls.append(kwargs) or {"pages": 0}
+        catalog_import, "run_scheduled_import",
+        lambda _sessions, settings: calls.append(settings) or {},
     )
     enabled = import_settings(catalog_import_enabled=True)
     disabled = import_settings(catalog_import_enabled=False)
@@ -892,7 +893,7 @@ def test_worker_tick_gates_on_flag_and_interval(postgres_database, monkeypatch):
 
     due()
     run_once(postgres_database.sessions, None, PausedCloud(), settings=enabled)
-    assert len(calls) == 1 and calls[0]["max_pages"] == enabled.catalog_import_pages_per_tick
+    assert calls == [enabled]
     # 间隔内不重复拉取。
     run_once(postgres_database.sessions, None, PausedCloud(), settings=enabled)
     assert len(calls) == 1

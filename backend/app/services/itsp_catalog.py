@@ -30,6 +30,7 @@ _LIMIT = 4 * 1024 * 1024
 # 契约 §4：500 条全中文 4000 字描述约 6 MB，消费者响应上限不低于 8 MiB。
 _LIST_LIMIT = 8 * 1024 * 1024
 _BY_IDS_DEADLINE_SECONDS = 8.0
+_LIST_DEADLINE_SECONDS = 8.0
 
 
 class CatalogUnavailable(Exception):
@@ -143,18 +144,25 @@ class ItspCatalog:
             raise CatalogUnavailable("上游目录身份缺失或不匹配")
         return items
 
-    def list_parts(self, cursor: str | None, limit: int) -> dict:
+    def list_parts(self, cursor: str | None, limit: int, *, timeout_seconds=None) -> dict:
         """POST /list 整目录列举（resale v1 契约）；只读，返回完整分页信封。"""
         if not 1 <= limit <= 500:
             raise ValueError("目录页大小必须为 1 至 500")
+        try:
+            timeout = min(_LIST_DEADLINE_SECONDS, timeout_seconds or _LIST_DEADLINE_SECONDS)
+            return asyncio.run(self._list_page(cursor, limit, timeout))
+        except (TimeoutError, httpx.HTTPError, ValueError, TypeError, AttributeError):
+            raise CatalogUnavailable("上游整目录列举暂不可用") from None
+
+    async def _list_page(self, cursor, limit, timeout):
         body = {"limit": limit}
         if cursor is not None:
             body["cursor"] = cursor
-        try:
-            with httpx.Client(
-                transport=self.transport, timeout=30, follow_redirects=False
+        async with asyncio.timeout(timeout):
+            async with httpx.AsyncClient(
+                transport=self.transport, timeout=timeout, follow_redirects=False
             ) as client:
-                with client.stream(
+                async with client.stream(
                     "POST",
                     f"{self.url}/list",
                     json=body,
@@ -169,12 +177,10 @@ class ItspCatalog:
                     ):
                         raise ValueError
                     chunks = bytearray()
-                    for chunk in response.iter_bytes():
+                    async for chunk in response.aiter_bytes():
                         chunks.extend(chunk)
                         if len(chunks) > self.list_max_bytes:
                             raise ValueError
-            import json
-
             data = json.loads(chunks)
             # 信封基础形状；分页语义（非空页必带 nextCursor 等）由导入侧校验。
             next_cursor = data.get("nextCursor")
@@ -192,8 +198,6 @@ class ItspCatalog:
             if not all(isinstance(item, dict) for item in data["items"]):
                 raise ValueError
             return data
-        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
-            raise CatalogUnavailable("上游整目录列举暂不可用") from None
 
     def fetch(self, items: dict[str, str]) -> dict[str, dict]:
         try:

@@ -11,10 +11,11 @@ import logging
 import time
 import traceback
 from collections import Counter
+from contextlib import contextmanager
 from datetime import timedelta
 from uuid import uuid4
 
-from sqlalchemy import delete, func, insert, or_, select, update
+from sqlalchemy import delete, event, func, insert, or_, select, update
 from sqlalchemy.sql.operators import ge, lt
 
 from app.catalog_import_models import (
@@ -53,6 +54,35 @@ class PageContractError(Exception):
 
 class _StaleCursor(Exception):
     """页面拿到后水位被并发推进；放弃本页，重读游标继续。"""
+
+
+class _SupersededPass(Exception):
+    """取数期间该轮全扫已结束或被新一轮替代，旧页不得推进新一轮。"""
+
+
+@contextmanager
+def _page_budget(session, deadline):
+    """有界调度页：每条 SQL 使用剩余墙时，超时整页回滚。"""
+    if deadline is None:
+        yield
+        return
+    connection = session.connection()
+
+    def budget(_conn, cursor, _statement, _parameters, _context, _many):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise PageContractError("目录同步本轮时间预算已用尽")
+        milliseconds = max(1, min(5000, int(remaining * 1000)))
+        cursor.execute(f"SET LOCAL statement_timeout = '{milliseconds}ms'")
+        cursor.execute("SET LOCAL lock_timeout = '2000ms'")
+
+    event.listen(connection, "before_cursor_execute", budget)
+    try:
+        yield
+        # Session.begin 在退出时才自动 flush；必须在移除预算钩子前落完页内写入。
+        session.flush()
+    finally:
+        event.remove(connection, "before_cursor_execute", budget)
 
 
 def _advisory_lock(session):
@@ -1064,21 +1094,29 @@ def apply_catalog_items(session, items, now) -> Counter:
     return counts
 
 
-def _apply_page(sessions, envelope, cursor_sent, run_id, mode) -> tuple[Counter, bool]:
+def _apply_page(
+    sessions, envelope, cursor_sent, run_id, mode, generation=None, deadline=None,
+) -> tuple[Counter, bool]:
     """单页一个事务：顾问锁内复核水位，幂等应用并推进游标。"""
     items = envelope["items"]
     has_more = envelope["hasMore"]
     next_cursor = envelope["nextCursor"]
     counts = Counter()
     now = now_utc()
-    with sessions.begin() as session:
+    with sessions.begin() as session, _page_budget(session, deadline):
         _advisory_lock(session)
         state = session.scalar(
             select(CatalogImportState)
             .where(CatalogImportState.source_namespace == NAMESPACE)
             .with_for_update()
         )
-        if state is None or state.cursor != cursor_sent:
+        if mode == "full" and generation is not None and (
+            state is None or state.full_generation != generation
+            or not _full_pass_in_progress(state)
+        ):
+            raise _SupersededPass()
+        cursor_field = "cursor" if mode == "full" else "incremental_cursor"
+        if state is None or getattr(state, cursor_field) != cursor_sent:
             raise _StaleCursor()
         if items and next_cursor == cursor_sent:
             # 契约 §2：keyset 非空页末行游标必大于请求游标；相等即上游
@@ -1087,12 +1125,15 @@ def _apply_page(sessions, envelope, cursor_sent, run_id, mode) -> tuple[Counter,
         counts = apply_catalog_items(session, items, now)
         if items:
             # 契约：非空页 nextCursor 恒非空；空页保留原水位。
-            state.cursor = next_cursor
+            setattr(state, cursor_field, next_cursor)
             state.updated_at = now
         if not has_more and mode == "full":
             _reconcile_tombstone_targets(session, now, counts)
             state.last_full_pass_completed_at = now
             state.updated_at = now
+            # 首次独立全扫可建立增量起点；已有增量进度绝不被全扫重置。
+            if state.incremental_cursor is None and items:
+                state.incremental_cursor = next_cursor
         run = session.get(CatalogImportRun, run_id)
         run.pages += 1
         for key in (
@@ -1160,12 +1201,23 @@ def _validate_page(envelope):
         raise PageContractError("空页 nextCursor 必须为 null")
 
 
-def _read_cursor(sessions) -> str | None:
-    with sessions() as session:
+def _read_cursor(sessions, mode="full", deadline=None) -> str | None:
+    with sessions() as session, _page_budget(session, deadline):
         state = session.scalar(
             select(CatalogImportState).where(CatalogImportState.source_namespace == NAMESPACE)
         )
-        return state.cursor if state is not None else None
+        field = "cursor" if mode == "full" else "incremental_cursor"
+        return getattr(state, field) if state is not None else None
+
+
+def _dry_run_cursor(sessions, mode):
+    with sessions() as session:
+        state = session.get(CatalogImportState, NAMESPACE)
+        if state is None:
+            return None
+        if mode == "incremental":
+            return state.incremental_cursor
+        return state.cursor if _full_pass_in_progress(state) else None
 
 
 def _full_pass_in_progress(state) -> bool:
@@ -1195,10 +1247,10 @@ def _current_mode(sessions, settings) -> str:
         return "full"
 
 
-def _begin_pass(sessions, settings) -> str:
-    """决定本轮全量或增量；新一轮全量重置游标，进行中的全量从原水位继续。"""
+def _begin_pass(sessions, settings, requested="auto", deadline=None) -> tuple[str, int]:
+    """全扫只重置旧协议 cursor；增量水位不受定期对账影响。"""
     now = now_utc()
-    with sessions.begin() as session:
+    with sessions.begin() as session, _page_budget(session, deadline):
         _advisory_lock(session)
         state = session.scalar(
             select(CatalogImportState)
@@ -1206,30 +1258,31 @@ def _begin_pass(sessions, settings) -> str:
             .with_for_update()
         )
         if state is None:
-            session.add(
-                CatalogImportState(
-                    source_namespace=NAMESPACE,
-                    cursor=None,
-                    updated_at=now,
-                    full_pass_started_at=now,
-                )
+            state = CatalogImportState(
+                source_namespace=NAMESPACE, cursor=None, incremental_cursor=None,
+                updated_at=now, full_generation=0,
             )
-            return "full"
-        if _full_pass_in_progress(state):
-            return "full"
-        if _full_pass_due(state, settings, now):
+            session.add(state)
+        mode = requested
+        if mode == "auto":
+            mode = "full" if _full_pass_due(state, settings, now) else "incremental"
+        if mode == "full" and not _full_pass_in_progress(state):
             state.cursor = None
             state.full_pass_started_at = now
+            state.full_generation += 1
             state.updated_at = now
-            return "full"
-        return "incremental"
+        return mode, state.full_generation
 
 
 def run_import(
-    sessions, settings: Settings, *, provider=None, max_pages=None, dry_run=False
+    sessions, settings: Settings, *, provider=None, max_pages=None, dry_run=False,
+    mode="auto", max_seconds=None,
 ) -> dict:
     """按水位拉取并应用 /list 页；失败整轮标记 failed，不吞契约错误。"""
     started = time.monotonic()
+    if mode not in {"auto", "full", "incremental"}:
+        raise ValueError("目录同步模式必须是 auto、full 或 incremental")
+    deadline = started + max_seconds if max_seconds is not None else None
     if provider is None and (
         not settings.itsp_catalog_url or not settings.itsp_catalog_token.get_secret_value()
     ):
@@ -1239,7 +1292,11 @@ def run_import(
         settings.itsp_catalog_token.get_secret_value(),
         list_max_bytes=settings.catalog_import_max_bytes,
     )
-    mode = _current_mode(sessions, settings) if dry_run else _begin_pass(sessions, settings)
+    if dry_run:
+        mode = _current_mode(sessions, settings) if mode == "auto" else mode
+        generation = None
+    else:
+        mode, generation = _begin_pass(sessions, settings, mode, deadline)
     counts = Counter()
     pages, error, run_id = 0, None, None
     if not dry_run:
@@ -1255,12 +1312,20 @@ def run_import(
             run_id = run.id
     try:
         retries = 0
-        dry_cursor = None  # 干跑不写库，水位只在本地推进，避免重复拉取同一页。
+        dry_cursor = _dry_run_cursor(sessions, mode) if dry_run else None
         while max_pages is None or pages < max_pages:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             if pages >= SAFE_PAGE_LIMIT:
                 raise PageContractError("页数超出安全上限，疑似上游分页异常")
-            cursor = dry_cursor if dry_run else _read_cursor(sessions)
-            envelope = provider.list_parts(cursor, settings.catalog_import_page_size)
+            cursor = dry_cursor if dry_run else _read_cursor(sessions, mode, deadline)
+            if deadline is not None and isinstance(provider, ItspCatalog):
+                envelope = provider.list_parts(
+                    cursor, settings.catalog_import_page_size,
+                    timeout_seconds=max(0.001, deadline - time.monotonic()),
+                )
+            else:
+                envelope = provider.list_parts(cursor, settings.catalog_import_page_size)
             _validate_page(envelope)
             if dry_run:
                 pages += 1
@@ -1272,7 +1337,11 @@ def run_import(
                 dry_cursor = envelope["nextCursor"]
                 continue
             try:
-                applied, pass_ended = _apply_page(sessions, envelope, cursor, run_id, mode)
+                applied, pass_ended = _apply_page(
+                    sessions, envelope, cursor, run_id, mode, generation, deadline,
+                )
+            except _SupersededPass:
+                break
             except _StaleCursor:
                 retries += 1
                 if retries > 3:
@@ -1332,6 +1401,27 @@ def run_import(
     return result
 
 
+def run_scheduled_import(sessions, settings, *, provider=None) -> dict:
+    """每次 tick 先推进增量，再为到期/未完成全扫分配独立页数和时间预算。"""
+    def lane(mode, pages):
+        try:
+            return run_import(
+                sessions, settings, provider=provider, mode=mode, max_pages=pages,
+                max_seconds=settings.catalog_import_lane_seconds,
+            )
+        except Exception as failure:
+            # 开始/读取水位也可能争锁失败；一条通道失败不能吃掉另一条预算。
+            logger.warning("目录调度通道=%s 暂缓，异常类别=%s", mode, type(failure).__name__)
+            return {"status": "failed", "mode": mode, "pages": 0,
+                    "error": type(failure).__name__}
+
+    incremental = lane("incremental", settings.catalog_import_incremental_pages_per_tick)
+    full = None
+    if _current_mode(sessions, settings) == "full":
+        full = lane("full", settings.catalog_import_pages_per_tick)
+    return {"incremental": incremental, "full": full}
+
+
 def conflict_report(sessions) -> dict:
     """open 冲突按类别计数；只输出计数，不含 PN 或凭据。"""
     with sessions() as session:
@@ -1352,6 +1442,8 @@ def main():
     parser.add_argument("--max-pages", type=int, help="本轮最多处理页数；0 表示只看报告")
     parser.add_argument("--dry-run", action="store_true", help="只拉取并校验，不写数据库")
     parser.add_argument("--report", action="store_true", help="输出 open 冲突按类别计数")
+    parser.add_argument("--mode", choices=("auto", "incremental", "full"), default="auto",
+                        help="auto 兼容旧行为；incremental 只追增量；full 开始或续跑完整对账")
     args = parser.parse_args()
     settings = get_settings()
     database = Database(settings)
@@ -1366,6 +1458,7 @@ def main():
                     settings,
                     max_pages=max_pages,
                     dry_run=args.dry_run,
+                    mode=args.mode,
                 )
             )
     finally:
