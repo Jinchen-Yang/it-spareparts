@@ -129,24 +129,58 @@ def test_counts_follow_canonical_id_and_unknown_identity_stays_null(db, catalog_
         }
 
 
-def test_100_parts_share_one_sales_aggregate_query(db, catalog_client):
+def test_100_parts_share_identity_and_sales_queries(db, catalog_client):
     parts = _parts(db, 100)
+    ids = [p.id for p in parts]
     db.commit()
-    aggregates = []
+    db.expunge_all()  # A fresh request must not benefit from the seed session's identity map.
+    selects = []
 
     def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
-        if "f_sales_line" in statement.lower() and "group by" in statement.lower():
-            aggregates.append(statement)
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(statement.lower())
 
     event.listen(engine, "before_cursor_execute", capture)
     try:
-        response = catalog_client.post(URL, json={"partIds": [p.id for p in parts]})
+        response = catalog_client.post(URL, json={"partIds": ids})
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert response.status_code == 200, response.text
-    assert len(response.json()["items"]) == 100
-    assert {row["salesRecordCount"] for row in response.json()["items"]} == {0}
-    assert len(aggregates) == 1
+    rows = response.json()["items"]
+    assert [row["requestedPartId"] for row in rows] == ids
+    assert {row["salesRecordCount"] for row in rows} == {0}
+    assert sum("from dim_part" in sql for sql in selects) == 1
+    assert sum("f_sales_line" in sql and "group by" in sql for sql in selects) == 1
+
+
+def test_shared_merge_chain_batches_by_depth_and_preserves_hop_limit(db, catalog_client):
+    # A and B converge on a ten-hop chain. Its first node resolves; A/B
+    # are both eleven hops from the target, even if the target is in cache.
+    a, b, *chain = _parts(db, 13)
+    for part, target in [(a, chain[0]), (b, chain[0]), *zip(chain, chain[1:])]:
+        part.status, part.merged_into_id = "merged", target.id
+    requested = [a.id, b.id, chain[0].id, chain[-1].id, a.id]
+    target_id = chain[-1].id
+    db.commit()
+    db.expunge_all()
+    reads = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if "from dim_part" in statement.lower():
+            reads.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        response = catalog_client.post(URL, json={"partIds": requested})
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert response.status_code == 200, response.text
+    rows = response.json()["items"]
+    assert [row["requestedPartId"] for row in rows] == requested[:-1]
+    assert [row["status"] for row in rows] == ["not_found", "not_found", "merged", "active"]
+    assert rows[2]["partId"] == rows[3]["partId"] == target_id
+    # One initial read + nine unseen intermediate nodes shared by both roots.
+    assert 1 <= len(reads) <= 10
 
 
 def test_failed_aggregate_returns_unknown_and_same_session_recovers(db, catalog_client):
