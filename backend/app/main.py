@@ -1,5 +1,6 @@
 """FastAPI 入口。"""
 
+import asyncio
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager
 
@@ -86,11 +87,12 @@ from app.api import (
     workbooks,
 )
 from app.config import check_security, get_settings
-from app.db import engine
+from app.db import SessionLocal, engine
 from app.http_controls import MigrationHttpControlsMiddleware
 from app.maintenance_beta import require_maintenance_beta
 from app.maintenance_boss import require_maintenance_boss
 from app.request_diagnostics import RequestDiagnosticsMiddleware
+from app.services import master_recompute
 from app.services.catalog_delivery import DeliveryWorker
 from app.services.import_job_queue import BatchImportWorker
 from app.services.cycle_sell_delivery import SellIntentWorker
@@ -108,13 +110,32 @@ if _sec_warns:
             "[安全告警] %s（部署到生产前务必在 .env 覆盖，并设 ENVIRONMENT=prod）", w
         )
 
+async def _run_governance_recompute(stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            if await asyncio.to_thread(master_recompute.process_pending, SessionLocal):
+                continue
+        except Exception:
+            _log.exception("无法处理治理重算作业")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=10)
+        except TimeoutError:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     async with AsyncExitStack() as stack:
         for worker in (DeliveryWorker(settings), SellIntentWorker(settings), BatchImportWorker()):
             await worker.start()
             stack.push_async_callback(worker.close)
-        yield
+        stop = asyncio.Event()
+        task = asyncio.create_task(_run_governance_recompute(stop))
+        try:
+            yield
+        finally:
+            stop.set()
+            await task
 
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)

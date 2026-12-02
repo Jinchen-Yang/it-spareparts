@@ -14,6 +14,7 @@ from app.models.fields_audience import (
     FieldValue,
 )
 from app.models.inventory import Inventory, PartSubstitute
+from app.models.master_recompute import GovernanceRecomputeJob
 from app.models.warehouse_analytics import WarehouseAnalyticsDocument, WarehouseAnalyticsLine
 from app.models.maintenance import (
     FMaintenanceLine,
@@ -287,6 +288,7 @@ __all__ = [
     "SysImportError",
     "SysImportJob",
     "SysImportJobFile",
+    "GovernanceRecomputeJob",
     "SysRawFile",
     "SysAuditLog",
     "SysBusinessSetting",

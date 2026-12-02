@@ -96,10 +96,10 @@ def _seed_alias(db, part: DimPart, pn_raw: str, source: str = "shop") -> PartAli
 @pytest.fixture()
 def no_recompute(monkeypatch):
     """合并/回滚会触发真实重算；非重算用例用空实现避免拖慢与耦合。"""
-    monkeypatch.setattr(master_recompute.profit_svc, "recompute", lambda _db: {})
+    monkeypatch.setattr(master_recompute.profit_svc, "recompute", lambda _db, *, commit: {})
     monkeypatch.setattr(master_recompute.inventory_svc, "backfill_costs",
-                        lambda _db: {})
-    monkeypatch.setattr(master_recompute.maintenance_svc, "recompute", lambda _db: {})
+                        lambda _db, *, commit: {})
+    monkeypatch.setattr(master_recompute.maintenance_svc, "recompute", lambda _db, *, commit: {})
 
 
 # ---------------------------------------------------------------- 鉴权与请求头
@@ -581,15 +581,15 @@ def test_merge_runs_full_recompute_and_replay_does_not(client, db, monkeypatch):
     target = _seed_part(db, "PN-R2-M-TGT")
     calls: list[str] = []
 
-    def profit(_db):
+    def profit(_db, *, commit):
         calls.append("profit")
         return {"sales_lines": 1}
 
-    def inventory(_db):
+    def inventory(_db, *, commit):
         calls.append("inventory")
         return {"updated": 1}
 
-    def maintenance(_db):
+    def maintenance(_db, *, commit):
         calls.append("maintenance")
         return {"updated": 1}
 
@@ -626,15 +626,15 @@ def test_merge_recompute_failure_keeps_commit_and_replay_skips(
     target = _seed_part(db, "PN-R2-F-TGT")
     calls: list[str] = []
 
-    def profit(_db):
+    def profit(_db, *, commit):
         calls.append("profit")
         raise RuntimeError("recompute boom")
 
     monkeypatch.setattr(master_recompute.profit_svc, "recompute", profit)
     monkeypatch.setattr(master_recompute.inventory_svc, "backfill_costs",
-                        lambda _db: calls.append("inventory") or {})
+                        lambda _db, *, commit: calls.append("inventory") or {})
     monkeypatch.setattr(master_recompute.maintenance_svc, "recompute",
-                        lambda _db: calls.append("maintenance") or {})
+                        lambda _db, *, commit: calls.append("maintenance") or {})
 
     body = {"source_part_id": source.id, "target_part_id": target.id}
     request_id = _rid()
@@ -658,11 +658,11 @@ def test_merge_recompute_failure_keeps_commit_and_replay_skips(
 
 
 def test_unmerge_runs_full_recompute(client, db, monkeypatch):
-    monkeypatch.setattr(master_recompute.profit_svc, "recompute", lambda _db: {})
+    monkeypatch.setattr(master_recompute.profit_svc, "recompute", lambda _db, *, commit: {})
     monkeypatch.setattr(master_recompute.inventory_svc, "backfill_costs",
-                        lambda _db: {})
+                        lambda _db, *, commit: {})
     monkeypatch.setattr(master_recompute.maintenance_svc, "recompute",
-                        lambda _db: {})
+                        lambda _db, *, commit: {})
     source = _seed_part(db, "PN-R2-U-SRC")
     target = _seed_part(db, "PN-R2-U-TGT")
     merged = client.post(
@@ -674,11 +674,11 @@ def test_unmerge_runs_full_recompute(client, db, monkeypatch):
 
     calls: list[str] = []
     monkeypatch.setattr(master_recompute.profit_svc, "recompute",
-                        lambda _db: calls.append("profit") or {})
+                        lambda _db, *, commit: calls.append("profit") or {})
     monkeypatch.setattr(master_recompute.inventory_svc, "backfill_costs",
-                        lambda _db: calls.append("inventory") or {})
+                        lambda _db, *, commit: calls.append("inventory") or {})
     monkeypatch.setattr(master_recompute.maintenance_svc, "recompute",
-                        lambda _db: calls.append("maintenance") or {})
+                        lambda _db, *, commit: calls.append("maintenance") or {})
     unmerged = client.post(
         f"{BASE}/parts/unmerge",
         json={"merge_log_id": merged.json()["merge_log_id"]},

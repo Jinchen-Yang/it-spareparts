@@ -1,7 +1,7 @@
 import { useUrlState } from "../hooks/useUrlState";
 import PageHeader from "../components/PageHeader";
-import { formatBusinessDateTime } from "../utils/date";
-import { useEffect, useState } from "react";
+import MergeHistory, { recomputeStatusText, type RecomputeJob } from "./governance/MergeHistory";
+import { useCallback, useEffect, useState } from "react";
 import { App, Card, Row, Col, Statistic, Segmented, Tag, Button, Modal, Input, Space, Tooltip, Tabs, Select, Popconfirm, Descriptions } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import ResizableTable from "../components/ResizableTable";
@@ -47,17 +47,6 @@ interface AliasRow {
   pn_raw: string;
   pn_std: string;
   source: string;
-}
-
-interface MergeRow {
-  merge_log_id: number;
-  source_pn: string | null;
-  target_pn: string | null;
-  reason: string | null;
-  created_by: string | null;
-  created_at: string;
-  reverted: boolean;
-  affected_counts: Record<string, number>;
 }
 
 const ISSUE_LABELS: Record<string, string> = {
@@ -173,8 +162,10 @@ function CandidatesTab({ onChanged }: { onChanged: () => void }) {
   const review = async (id: number, action: string) => {
     setActing(id);
     try {
-      await api.post(`/governance/candidates/${id}/review`, { action });
-      message.success(action === "merge" ? "已合并并重算利润" : action === "reject" ? "已否决" : "已确认为独立型号");
+      const { data } = await api.post<{merge?: {recompute_job?: RecomputeJob}}>(`/governance/candidates/${id}/review`, { action });
+      message.success(action === "merge"
+        ? `已合并，${recomputeStatusText(data.merge?.recompute_job)}。可在合并历史查看进度。`
+        : action === "reject" ? "已否决" : "已确认为独立型号");
       load(page); onChanged();
     } catch (e: any) {
       message.error(e?.response?.data?.detail || "操作失败");
@@ -193,7 +184,7 @@ function CandidatesTab({ onChanged }: { onChanged: () => void }) {
     { title: "操作", width: 230, fixed: "right",
       render: (_, r) => (
         <Space>
-          <Popconfirm title={`确认把 ${r.source_pn} 并入 ${r.candidate_pn}？历史采购/销售/库存将归并，并自动重算利润。`}
+          <Popconfirm okText="确认合并" cancelText="取消" title={`确认把 ${r.source_pn} 并入 ${r.candidate_pn}？历史采购、销售和库存将归并，系统会提交重算任务。`}
             onConfirm={() => review(r.id, "merge")}>
             <Button size="small" type="primary" loading={acting === r.id}>合并</Button>
           </Popconfirm>
@@ -339,75 +330,6 @@ function AliasesTab() {
   );
 }
 
-/** 合并历史 + 回滚 */
-function MergesTab({ onChanged }: { onChanged: () => void }) {
-  const { message } = App.useApp();
-  const [rows, setRows] = useState<MergeRow[]>([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(false);
-  const [acting, setActing] = useState<number | null>(null);
-
-  const load = async (p = 1) => {
-    setLoading(true);
-    try {
-      const { data } = await api.get("/governance/merges", { params: { page: p, page_size: 20 } });
-      setRows(data.items); setTotal(data.total); setPage(p);
-    } finally { setLoading(false); }
-  };
-  useEffect(() => { load(1); }, []);
-
-  const unmerge = async (id: number) => {
-    setActing(id);
-    try {
-      await api.post("/governance/parts/unmerge", { merge_log_id: id });
-      message.success("已回滚合并并重算利润");
-      load(page); onChanged();
-    } catch (e: any) {
-      message.error(e?.response?.data?.detail || "回滚失败");
-    } finally { setActing(null); }
-  };
-
-  const cols: ColumnsType<MergeRow> = [
-    { title: "#", dataIndex: "merge_log_id", width: 60 },
-    { title: "源型号（已并入）", dataIndex: "source_pn", width: 200 },
-    { title: "目标型号", dataIndex: "target_pn", width: 200, render: (v) => <b>{v}</b> },
-    { title: "受影响", key: "aff", width: 160,
-      render: (_, r) => {
-        const c = r.affected_counts || {};
-        const parts = [
-          c.f_sales_line_ids ? `销${c.f_sales_line_ids}` : "",
-          c.f_purchase_line_ids ? `采${c.f_purchase_line_ids}` : "",
-          c.inventory_ids ? `存${c.inventory_ids}` : "",
-        ].filter(Boolean);
-        return <span style={{ color: "var(--mb-text-3)" }}>{parts.join(" / ") || "-"}</span>;
-      } },
-    { title: "原因", dataIndex: "reason", ellipsis: true },
-    { title: "操作人", dataIndex: "created_by", width: 90 },
-    { title: "时间", dataIndex: "created_at", width: 160,
-      render: (v: string) => formatBusinessDateTime(v) },
-    { title: "操作", width: 110, fixed: "right",
-      render: (_, r) => r.reverted
-        ? <Tag>已回滚</Tag>
-        : <Popconfirm title={`回滚「${r.source_pn} → ${r.target_pn}」？历史归属将还原并重算利润。`}
-            onConfirm={() => unmerge(r.merge_log_id)}>
-            <Button size="small" danger loading={acting === r.merge_log_id}>回滚</Button>
-          </Popconfirm> },
-  ];
-
-  return (
-    <>
-      <p style={{ color: "var(--mb-text-3)", marginBottom: 12 }}>
-        合并是可逆操作：回滚会按日志把历史采购/销售/库存的归属逐行还原到源型号并重算利润。
-        建议仅回滚最近一次误操作。
-      </p>
-      <ResizableTable storageKey="gov-mergelog" rowKey="merge_log_id" size="small" loading={loading} columns={cols} dataSource={rows}
-        scroll={{ x: 1000 }}
-        pagination={{ current: page, pageSize: 20, total, showSizeChanger: false, onChange: (p) => load(p) }} />
-    </>
-  );
-}
-
 /** 主数据指标（审核说明 §7） */
 function MetricsTab({ metrics }: { metrics: any }) {
   if (!metrics) return null;
@@ -457,11 +379,11 @@ export default function GovernancePage() {
   const [recomputing, setRecomputing] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  const loadTop = () => {
+  const loadTop = useCallback(() => {
     api.get("/governance/summary").then((r) => setSum(r.data));
     api.get("/governance/metrics").then((r) => setMetrics(r.data));
-  };
-  useEffect(() => { loadTop(); }, []);
+  }, []);
+  useEffect(() => { loadTop(); }, [loadTop]);
 
   const recompute = async () => {
     setRecomputing(true);
@@ -538,7 +460,7 @@ export default function GovernancePage() {
             { key: "fact-data-quality", label: "价格与数量疑点", children: <DataQualityIssuesPanel /> },
             { key: "data-quality-calibration", label: "规则校准预览", children: <DataQualityCalibrationPanel /> },
             { key: "candidates", label: "合并候选审核", children: <CandidatesTab onChanged={loadTop} /> },
-            { key: "merges", label: "合并历史", children: <MergesTab onChanged={loadTop} /> },
+            { key: "merges", label: "合并历史", children: <MergeHistory active={tab === "merges"} onChanged={loadTop} /> },
             { key: "issues", label: "质量问题", children: <IssuesTab /> },
             { key: "aliases", label: "别名审核", children: <AliasesTab /> },
             { key: "metrics", label: "主数据指标", children: <MetricsTab metrics={metrics} /> },

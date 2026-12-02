@@ -803,6 +803,11 @@ def merge_parts(
             commit=False,
         )
     except merge.MergeError as exc:
+        # 相同请求可能刚在型号锁前完成；先重读已提交回执，再判断是否业务冲突。
+        db.rollback()
+        replay = _replay(db, actor, fingerprint)
+        if replay is not None:
+            return replay
         raise HTTPException(400, str(exc)) from exc
 
     db.flush()
@@ -816,7 +821,7 @@ def merge_parts(
     return _commit_with_receipt(
         db, actor, request, payload, fingerprint,
         post_commit=lambda committed: master_recompute.recompute_after_master_write(
-            db, committed, operation="merge"
+            db, committed
         ),
     )
 
@@ -834,6 +839,11 @@ def unmerge_parts(
             db, body.merge_log_id, actor.operated_by, commit=False
         )
     except merge.MergeError as exc:
+        # 相同请求可能刚在型号锁前完成；先重读已提交回执，再判断是否业务冲突。
+        db.rollback()
+        replay = _replay(db, actor, fingerprint)
+        if replay is not None:
+            return replay
         raise HTTPException(400, str(exc)) from exc
 
     db.flush()
@@ -847,7 +857,7 @@ def unmerge_parts(
     return _commit_with_receipt(
         db, actor, request, payload, fingerprint,
         post_commit=lambda committed: master_recompute.recompute_after_master_write(
-            db, committed, operation="unmerge"
+            db, committed
         ),
     )
 
