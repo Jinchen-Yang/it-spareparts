@@ -544,7 +544,7 @@ def review_alias(db: Session, alias_id: int, action: str, target_pn: str | None,
 # 一键刷新（导入后/治理操作后调用，全程幂等）
 # ============================================================
 
-def refresh(db: Session) -> dict:
+def refresh(db: Session, *, commit: bool = True) -> dict:
     """字典回填 → 别名/询价关联 → 规格抽取 → 质量扫描 → 质量分。单事务提交。"""
     acquire_master_write_lock(db)
     stats = {}
@@ -555,5 +555,6 @@ def refresh(db: Session) -> dict:
     stats["specs"] = spec_extract.backfill_specs(db)
     stats["issues"] = scan_issues(db)
     stats["quality_scored"] = update_quality_scores(db)
-    db.commit()
+    if commit:
+        db.commit()
     return stats

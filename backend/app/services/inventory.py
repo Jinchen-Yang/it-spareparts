@@ -63,13 +63,14 @@ def list_inventory(db: Session, warehouse: str | None, q: str | None,
             "items": [_row(inv) for inv in rows]}
 
 
-def backfill_costs(db: Session) -> dict:
+def backfill_costs(db: Session, *, commit: bool = True) -> dict:
     """按商品加权平均(不含税,口径同利润COGS)回填 inventory.unit_cost / inventory_value。
 
     单位成本 = Σ(采购量×不含税单价) / Σ采购量，仅取计入成本的采购类型、已生效、单价>0。
     库存金额 = 展示数量(人工修正优先) × 单位成本。无采购记录的商品保持 NULL（界面显示"未计算"）。
     整改 P3：按 part_id 关联（合并后源/目标采购历史归并，与利润口径一致）。
     """
+    db.execute(select(func.pg_advisory_xact_lock(config.DATA_CHANGE_ADVISORY_LOCK_KEY)))
     active = f"AND po.data_status = '{config.ACTIVE_STATUS}'" if config.ACTIVE_STATUS_ONLY else ""
     sql = text(f"""
         WITH cost AS (
@@ -87,12 +88,16 @@ def backfill_costs(db: Session) -> dict:
             WHERE pl.unit_price > 0 AND pl.qty > 0
               AND po.source_type = ANY(:types) {active}
             GROUP BY pl.part_id
+        ), inventory_cost AS (
+            SELECT i.id, c.uc FROM inventory i
+            LEFT JOIN cost c ON c.part_id = i.part_id
+            WHERE c.uc IS NOT NULL OR i.unit_cost IS NOT NULL OR i.inventory_value IS NOT NULL
         )
         UPDATE inventory i SET
             unit_cost = round(c.uc, 2),
             inventory_value = round(c.uc * (CASE WHEN i.is_qty_overridden AND i.manual_qty IS NOT NULL
                                                  THEN i.manual_qty ELSE i.source_qty END), 2)
-        FROM cost c WHERE c.part_id = i.part_id
+        FROM inventory_cost c WHERE c.id = i.id
     """)
     res = db.execute(
         sql,
@@ -101,7 +106,8 @@ def backfill_costs(db: Session) -> dict:
             "tax_factor": tax_policy.TAX_FACTOR,
         },
     )
-    db.commit()
+    if commit:
+        db.commit()
     filled = db.scalar(select(func.count()).select_from(Inventory).where(Inventory.unit_cost.is_not(None)))
     total = db.scalar(select(func.count()).select_from(Inventory))
     return {"updated": res.rowcount, "filled": filled, "total": total,
@@ -118,7 +124,9 @@ def update_inventory(db: Session, inv_id: int, manual_qty: Decimal | None,
                      safety_stock: Decimal | None, clear_override: bool,
                      reason: str | None, operated_by: str | None) -> dict | None:
     """人工修正：写 manual_qty/safety_stock，不动 source_qty；写审计；重算库存金额。"""
-    inv = db.get(Inventory, inv_id)
+    # 人工数量也写库存金额，取价必须与同一轮成本回填串行。
+    db.execute(select(func.pg_advisory_xact_lock(config.DATA_CHANGE_ADVISORY_LOCK_KEY)))
+    inv = db.get(Inventory, inv_id, populate_existing=True)
     if inv is None:
         return None
     before = _row(inv)

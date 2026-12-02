@@ -1,5 +1,5 @@
 import io
-import time
+import hashlib
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable
@@ -12,6 +12,7 @@ from openpyxl.utils import get_column_letter
 from sqlalchemy import func, select
 
 from app import config
+from tests.import_job_helpers import drain_job
 from app.api import imports as imports_api
 from app.auth import hash_password
 from app.config import get_settings
@@ -525,14 +526,10 @@ def _sheet(result: dict, name: str) -> dict:
 
 
 def _wait_for_job(client: TestClient, job_id: int) -> dict:
-    for _ in range(200):
-        response = client.get(f"/api/import/jobs/{job_id}")
-        assert response.status_code == 200, response.text
-        job = response.json()
-        if job["status"] != "processing":
-            return job
-        time.sleep(0.025)
-    pytest.fail("批量导入作业未在 5 秒内结束")
+    drain_job(job_id)
+    response = client.get(f"/api/import/jobs/{job_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 def _fact_counts(db) -> dict[str, int]:
@@ -2167,7 +2164,9 @@ def test_batch_upload_cannot_bypass_any_fatal_precheck_error(
     ) == 0
     assert db.scalar(select(func.count()).select_from(SysRawFile)) == 0
     assert all(count == 0 for count in _fact_counts(db).values())
-    assert not raw_dir.exists()
+    assert {p.stem for p in raw_dir.glob("*.xlsx")} == {
+        hashlib.sha256(blob).hexdigest() for blob in (duplicate, unrecognized, b"not-an-xlsx", over_rows)
+    }
 
 
 def test_pipeline_and_precheck_share_sheet_selection(

@@ -12,7 +12,7 @@ import stat
 import sys
 from typing import Any, NoReturn
 
-from sqlalchemy import select, text
+from sqlalchemy import literal, select, text
 
 _HASH_RE = re.compile(r"[0-9a-f]{64}\Z")
 _CHUNK_SIZE = 1024 * 1024
@@ -148,6 +148,23 @@ def _load_runtime_dependencies() -> tuple[Any, Any, Any]:
     return get_settings(), SessionLocal, SysRawFile
 
 
+def _reference_query(raw_dir: str, raw_file_model):
+    from app.models.system import SysImportJobFile
+
+    batches = select(
+        literal(0).label("kind"), raw_file_model.id.label("entry"), literal(0).label("position"),
+        raw_file_model.file_hash.label("file_hash"), raw_file_model.storage_path.label("storage_path"),
+    )
+    files = select(
+        literal(1), SysImportJobFile.job_id, SysImportJobFile.position, SysImportJobFile.file_hash,
+        literal(os.path.join(raw_dir, "")) + SysImportJobFile.file_hash + ".xlsx",
+    )
+    references = batches.union_all(files).subquery("archive_refs").c
+    return select(references.entry, references.file_hash, references.storage_path).order_by(
+        references.kind, references.entry, references.position,
+    )
+
+
 def _scan(
     raw_dir: str,
     result: dict[str, Any],
@@ -183,13 +200,7 @@ def _scan(
                 ):
                     raise RuntimeError("database transaction is not repeatable read")
                 rows = db.execute(
-                    select(
-                        raw_file_model.id,
-                        raw_file_model.file_hash,
-                        raw_file_model.storage_path,
-                    )
-                    .execution_options(stream_results=True, yield_per=1000)
-                    .order_by(raw_file_model.id)
+                    _reference_query(raw_dir, raw_file_model).execution_options(stream_results=True, yield_per=1000)
                 )
                 for _, file_hash, storage_path in rows:
                     result["references"] += 1

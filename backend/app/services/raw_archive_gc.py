@@ -21,9 +21,9 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app.config import DATA_CHANGE_ADVISORY_LOCK_KEY, get_settings
+from app.config import DATA_CHANGE_ADVISORY_LOCK_KEY, IMPORT_SOURCE_GC_LOCK_KEY, get_settings
 from app.db import SessionLocal
-from app.models.system import SysRawFile
+from app.models.system import SysImportJobFile, SysRawFile
 
 MIN_GRACE_DAYS = 7
 MAX_GRACE_DAYS = 3650
@@ -122,6 +122,9 @@ def _load_references(db: Session) -> tuple[set[str], set[str]]:
         normalized = _normalize_storage_path(storage_path)
         if normalized is not None:
             paths.add(normalized)
+    # 拒绝过的原件亦属此清单的审计凭据，只有删清单后才成为回收候选。
+    hashes.update(db.scalars(select(SysImportJobFile.file_hash).distinct()
+                             .execution_options(stream_results=True, yield_per=1000)))
     return hashes, paths
 
 
@@ -330,6 +333,8 @@ def reap_orphan_archives(
                     text("SELECT pg_advisory_xact_lock(:key)"),
                     {"key": DATA_CHANGE_ADVISORY_LOCK_KEY},
                 )
+                # 新上传的持久清单尚无 SysRawFile，在清理过程中禁止原件重用与入队。
+                db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": IMPORT_SOURCE_GC_LOCK_KEY})
                 if db.execute(
                     text("SHOW transaction_read_only")
                 ).scalar_one() != "on":

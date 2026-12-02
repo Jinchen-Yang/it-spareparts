@@ -1,7 +1,7 @@
 """FastAPI 入口。"""
 
 import logging
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import Depends, FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -92,6 +92,7 @@ from app.maintenance_beta import require_maintenance_beta
 from app.maintenance_boss import require_maintenance_boss
 from app.request_diagnostics import RequestDiagnosticsMiddleware
 from app.services.catalog_delivery import DeliveryWorker
+from app.services.import_job_queue import BatchImportWorker
 from app.services.cycle_sell_delivery import SellIntentWorker
 
 _log = logging.getLogger("startup")
@@ -109,15 +110,11 @@ if _sec_warns:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    worker = DeliveryWorker(settings)
-    cycle_sell_worker = SellIntentWorker(settings)
-    await worker.start()
-    await cycle_sell_worker.start()
-    try:
+    async with AsyncExitStack() as stack:
+        for worker in (DeliveryWorker(settings), SellIntentWorker(settings), BatchImportWorker()):
+            await worker.start()
+            stack.push_async_callback(worker.close)
         yield
-    finally:
-        await cycle_sell_worker.close()
-        await worker.close()
 
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
