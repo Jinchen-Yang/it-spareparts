@@ -1,4 +1,5 @@
 """批量清单、真实进程死亡、租约篡先、后置重算及 GC 的持久化回归。"""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import os
@@ -8,6 +9,8 @@ import sys
 import time
 
 import pytest
+from alembic import command
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from sqlalchemy import func, select, text
@@ -16,11 +19,12 @@ from sqlalchemy.exc import OperationalError
 from app.api import imports
 from app.auth import hash_password
 from app.config import DATA_CHANGE_ADVISORY_LOCK_KEY, get_settings
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 from app.main import app
 from app.models.inventory import Inventory
 from app.models.system import SysImportBatch, SysImportJob, SysImportJobFile, SysRawFile, SysUser
 from app.services import import_job_queue, raw_archive_gc
+from tests.conftest import _alembic_cfg
 from tests.import_job_helpers import drain_job
 
 
@@ -231,3 +235,62 @@ def test_temp_cleanup_error_preserves_accepted_job_and_original_error(db, client
     finally:
         for path in saved:
             unlink(Path(path), missing_ok=True)
+
+
+def test_downgrade_waits_for_concurrent_enqueue_and_preserves_original(db, tmp_path, monkeypatch):
+    raw_dir = tmp_path / "raw"
+    monkeypatch.setattr(get_settings(), "raw_file_dir", str(raw_dir))
+    source = tmp_path / "inventory.xlsx"
+    payload = _inventory(1)
+    source.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    cfg = _alembic_cfg()
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            with SessionLocal.begin() as writer:
+                job = SysImportJob(mode="upsert", total_files=1, status="processing")
+                writer.add(job)
+                import_job_queue.stage_files(writer, job, [(str(source), source.name)], {})
+                writer.flush()
+                job_id = job.id
+                writer_pid = writer.scalar(text("SELECT pg_backend_pid()"))
+                downgrade = workers.submit(command.downgrade, cfg, "ab73d15c804e")
+                deadline = time.monotonic() + 15
+                with engine.connect() as observer:
+                    while time.monotonic() < deadline:
+                        waiting = observer.scalar(text("""
+                            SELECT EXISTS (
+                                SELECT 1 FROM pg_stat_activity
+                                WHERE datname = current_database()
+                                  AND :writer = ANY(pg_blocking_pids(pid))
+                            )
+                        """), {"writer": writer_pid})
+                        observer.rollback()
+                        if waiting:
+                            break
+                        time.sleep(0.05)
+                    else:
+                        pytest.fail("降级没有等待正在提交清单的事务")
+            with pytest.raises(RuntimeError, match="请先完成进行中的批量导入作业"):
+                downgrade.result(timeout=15)
+
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == head
+        assert db.get(SysImportJob, job_id).status == "processing"
+        assert db.get(SysImportJobFile, (job_id, 1)).file_hash == digest
+        archive = raw_dir / f"{digest}.xlsx"
+        assert archive.read_bytes() == payload
+        old = time.time() - 10 * 86400
+        os.utime(archive, (old, old))
+        result = raw_archive_gc.reap_orphan_archives(execute=True)
+        assert result["errors"] == 0 and result["referenced"] == 1
+        assert archive.is_file()
+        db.rollback()
+        drain_job(job_id)
+        assert db.get(SysImportJob, job_id).status == "done"
+        db.rollback()
+        command.downgrade(cfg, "ab73d15c804e")
+    finally:
+        db.rollback()
+        command.upgrade(cfg, "head")
+    assert db.scalar(text("SELECT version_num FROM alembic_version")) == head

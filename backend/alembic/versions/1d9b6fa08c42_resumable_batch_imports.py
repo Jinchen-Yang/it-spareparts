@@ -29,6 +29,9 @@ def upgrade():
 
 
 def downgrade():
+    # Producers write the job before its manifest. Wait in the same order and
+    # keep both locks until commit so no new manifest can pass the check.
+    op.execute("LOCK TABLE sys_import_job, sys_import_job_file IN ACCESS EXCLUSIVE MODE")
     if op.get_bind().scalar(sa.text("""
         SELECT EXISTS (SELECT FROM sys_import_job_file f JOIN sys_import_job j ON j.id=f.job_id
                        WHERE j.status='processing')
