@@ -10,6 +10,8 @@ from app.auth import hash_password
 from app.config import get_settings
 from app.etl import loader, pipeline
 from app.main import app
+from app.models.catalog_delivery import CatalogDelivery
+from app.models.dimensions import DimPart
 from app.models.maintenance import FMaintenanceLine, FMaintenanceOrder
 from app.models.maintenance_project import (
     MaintenanceProject,
@@ -783,6 +785,7 @@ def test_non23514_dimension_write_failure_isolated_at_http(db, tmp_path, monkeyp
     assert "SYN-O001" in orders
     assert "SYN-O002" not in orders
     assert orders["SYN-O001"].order_no == "WBDD-20261105-0001"
+    assert db.scalars(select(DimPart.pn_std).join(CatalogDelivery)).all() == ["PN-GOOD-513"]
 
 
 def test_non23514_dbapierror_outside_savepoint_is_422_without_residual_rows(
