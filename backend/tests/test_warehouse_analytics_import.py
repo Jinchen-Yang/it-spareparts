@@ -4,7 +4,7 @@ from decimal import Decimal
 from openpyxl import Workbook, load_workbook
 import pytest
 
-from app.services.warehouse_analytics_import import parse_warehouse_workbook
+from app.services.warehouse_analytics_import import SHEETS, parse_warehouse_workbook
 
 
 DIRECT_HEADERS = [
@@ -51,6 +51,29 @@ def test_parses_merged_header_and_preserves_missing_quantity(tmp_path):
     assert records[0].head["source_modified_at"] == STAMP
     assert records[0].lines["line1"]["quantity"] == Decimal(0)
     assert records[0].lines["line2"]["quantity"] is None
+
+
+def test_generic_title_requires_unique_warehouse_headers_and_rejects_duplicate_sources(tmp_path):
+    path = direct_book(tmp_path / "duplicate.xlsx", [doc()])
+    book = load_workbook(path)
+    generic = book.create_sheet("Sheet1")
+    generic.append(DIRECT_HEADERS)
+    generic.append(doc())
+    book.save(path)
+
+    with pytest.raises(ValueError, match="重复来源页签"):
+        parse_warehouse_workbook(path)
+
+    # A single tab containing two complete schemas cannot establish a source.
+    _, head, lines = SHEETS["入库单"]
+    book.remove(generic)
+    generic = book.create_sheet("Sheet1")
+    headers = list(dict.fromkeys([*DIRECT_HEADERS, *head.values(), *lines.values()]))
+    generic.append(headers)
+    book.save(path)
+    book.close()
+    with pytest.raises(ValueError, match="无法唯一识别"):
+        parse_warehouse_workbook(path)
 
 
 @pytest.mark.parametrize(("rows", "error"), [

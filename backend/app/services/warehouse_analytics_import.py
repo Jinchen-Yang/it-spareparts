@@ -1,6 +1,7 @@
 """把已核对的仓单导出独立投影为分析事实。"""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -15,6 +16,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app import config
+from app.etl.mapping import MAINTENANCE, detect_file_type
 from app.services.import_safety import validate_xlsx_zip
 
 
@@ -139,7 +141,7 @@ def _read_fields(values, columns, labels):
     return record
 
 
-def _parse_sheet(sheet, source, head_fields, line_fields):
+def _sheet_header(sheet):
     if (sheet.max_column or 0) > config.IMPORT_XLSX_MAX_COLUMNS:
         raise WarehouseImportError("工作表列数超限")
     # 流式读取真实的 XML 行，Excel 保存的 dimension 可能过小。
@@ -148,6 +150,30 @@ def _parse_sheet(sheet, source, head_fields, line_fields):
     _, first = next(rows, (0, ()))
     technical = first if "SeqNo" in first and "ObjectId" in first else None
     labels = next(rows, (0, ()))[1] if technical else first
+    return rows, technical, labels
+
+
+def _default_title_spec(sheet):
+    _, _, labels = _sheet_header(sheet)
+    names = {label for label in labels if isinstance(label, str)}
+    matches = [
+        (source, head_fields, line_fields)
+        for source, head_fields, line_fields in SHEETS.values()
+        if names.issuperset(head_fields.values()) and names.issuperset(line_fields.values())
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches and detect_file_type(list(names)) == MAINTENANCE:
+        raise WarehouseImportError(
+            f"工作表「{sheet.title}」是维保需求单，请使用「数据导入」中的通用导入。"
+        )
+    raise WarehouseImportError(
+        f"尚未支持的工作表「{sheet.title}」：表头无法唯一识别为仓单，请核对原始导出模板。"
+    )
+
+
+def _parse_sheet(sheet, source, head_fields, line_fields):
+    rows, technical, labels = _sheet_header(sheet)
     heads = _positions(source, labels, head_fields)
     lines = _positions(source, labels, line_fields)
     if technical:
@@ -222,6 +248,8 @@ def parse_warehouse_workbook(
             if sheet.title == "重点保留" or (sheet.sheet_state != "visible" and sheet.title.startswith("Hidden_Options_")):
                 continue
             spec = SHEETS.get(_SHEET_ALIASES.get(sheet.title, sheet.title))
+            if spec is None and re.fullmatch(r"Sheet[1-9][0-9]*", sheet.title, re.IGNORECASE):
+                spec = _default_title_spec(sheet)
             if spec is None:
                 raise WarehouseImportError(f"尚未支持的工作表「{sheet.title}」")
             source, head_fields, line_fields = spec
