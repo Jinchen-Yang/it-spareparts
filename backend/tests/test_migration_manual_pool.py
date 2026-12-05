@@ -25,7 +25,7 @@ def _cfg():
 
 
 @pytest.fixture()
-def preserve_pool_seq(migrated):
+def preserve_pool_seq(db):
     with engine.begin() as conn:
         prev = conn.execute(text(
             "SELECT last_value, is_called FROM part_pool_group_id_seq")).one()

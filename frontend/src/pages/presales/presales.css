@@ -21,8 +21,9 @@
 .presales-link:hover:not(:disabled) { color: var(--mb-accent); text-decoration: underline; }
 .presales-link:disabled { color: var(--mb-text-3); cursor: default; }
 .presales-more { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 16px; }
-.presales-more label, .presales-direct label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--mb-text-2); }
+.presales-more label, .presales-direct label, .presales-direct-pn { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--mb-text-2); }
 .presales-direct { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; align-items: end; padding: 16px; border: 1px solid var(--mb-accent); background: var(--mb-accent-soft); border-radius: 8px; }
+.presales-direct-pn .live-part-search-dropdown { width: min(480px, calc(100vw - 48px)); min-width: 100%; }
 .presales-direct p { margin: 0; }
 .presales-hint { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 10px; border-radius: 6px; background: var(--mb-inset); font-size: 13px; }
 .presales-row-editing > td { background: var(--mb-accent-soft) !important; }

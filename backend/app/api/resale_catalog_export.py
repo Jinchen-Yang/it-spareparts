@@ -29,7 +29,7 @@ from app.models.purchase import FPurchaseLine, FPurchaseOrder
 from app.models.sales import FSalesLine, FSalesOrder
 from app.schemas.resale_price_reference import ResalePriceReferenceResponse
 from app.services.resale_pn_lookup import canonical_part as _canonical
-from app.services.resale_pn_lookup import find_pn_candidates_batch
+from app.services.resale_pn_lookup import canonical_parts_by_id, find_pn_candidates_batch
 from app.services.resale_price_reference import (
     PriceReferenceAmbiguous,
     PriceReferenceUnavailable,
@@ -188,17 +188,15 @@ def part_snapshots(
     body: SnapshotRequest, response: Response, _key: CatalogKey, db: DbSession
 ) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    rows: list[tuple[int, DimPart | None, bool]] = []
-    for requested_id in dict.fromkeys(body.partIds):
-        if requested_id < 1:
-            raise HTTPException(422, "partId 必须为正整数")
-        part, merged = _canonical(db, db.get(DimPart, requested_id))
-        rows.append((requested_id, part, merged))
-    part_ids = sorted({row.id for _, row, _ in rows if row is not None})
+    requested_ids = list(dict.fromkeys(body.partIds))
+    if any(part_id < 1 for part_id in requested_ids):
+        raise HTTPException(422, "partId 必须为正整数")
+    canonical = canonical_parts_by_id(db, requested_ids)
+    part_ids = sorted({part.id for part, _ in canonical.values() if part is not None})
     specs = _safe_specs(db, part_ids)
     sales_counts, sales_counts_as_of = _sales_record_counts(db, part_ids)
     items = []
-    for requested_id, part, merged in rows:
+    for requested_id, (part, merged) in canonical.items():
         if part is None:
             items.append({
                 "requestedPartId": requested_id,

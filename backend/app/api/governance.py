@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.auth import current_role
 from app.db import get_db
 from app.models.dimensions import DimPart
+from app.models.master_recompute import GovernanceRecomputeJob
 from app.models.system import SysAuditLog
 from app.security import (
     UserContext,
@@ -28,9 +29,6 @@ from app.services import (
     merge,
     part_rename,
 )
-from app.services import inventory as inventory_svc
-from app.services import maintenance_cost as maintenance_svc
-from app.services import profit as profit_svc
 
 router = APIRouter(
     prefix="/governance",
@@ -89,12 +87,18 @@ class MergeRequest(BaseModel):
     source_pn: str
     target_pn: str
     reason: str | None = None
-    recompute: bool = True   # 合并后自动重算利润/库存成本
+    recompute: bool = True
+    async_recompute: bool = False
 
 
 class UnmergeRequest(BaseModel):
     merge_log_id: int
     recompute: bool = True
+    async_recompute: bool = False
+
+
+class RecomputeRetry(BaseModel):
+    version: int
 
 
 class RenameRequest(BaseModel):
@@ -214,17 +218,12 @@ def merge_parts(
 ) -> dict:
     try:
         result = merge.merge_parts(
-            db, body.source_pn, body.target_pn, body.reason, _operated_by(ctx))
+            db, body.source_pn, body.target_pn, body.reason, _operated_by(ctx),
+            recompute=body.recompute)
     except merge.MergeError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    if body.recompute:
-        # 合并已提交；重算各自管理事务。失败不回滚合并，提示手动重算。
-        master_recompute.recompute_after_master_write(
-            db, result, operation="merge",
-            profit_service=profit_svc,
-            inventory_service=inventory_svc,
-            maintenance_service=maintenance_svc,
-        )
+    if body.recompute and not body.async_recompute:
+        master_recompute.recompute_after_master_write(db, result)
     return _visible(result, ctx)
 
 
@@ -267,22 +266,53 @@ def list_merges(
         select(ProductMergeLog).order_by(desc(ProductMergeLog.id))
         .offset((page - 1) * page_size).limit(page_size)
     ).scalars().all()
-    names = dict(db.execute(select(DimPart.id, DimPart.pn_std).where(DimPart.id.in_(
-        [r.source_part_id for r in rows] + [r.target_part_id for r in rows]))).all()) if rows else {}
+    part_ids = {pid for row in rows for pid in (row.source_part_id, row.target_part_id)}
+    parts = {row.id: row for row in db.execute(
+        select(DimPart.id, DimPart.pn_std, DimPart.status, DimPart.merged_into_id)
+        .where(DimPart.id.in_(part_ids))
+    )} if rows else {}
+    jobs = {job.merge_log_id: master_recompute.describe(job) for job in db.scalars(
+        select(GovernanceRecomputeJob).where(GovernanceRecomputeJob.merge_log_id.in_([r.id for r in rows]))
+    )} if rows else {}
+    latest = dict(db.execute(select(ProductMergeLog.source_part_id, func.max(ProductMergeLog.id))
+                             .where(ProductMergeLog.source_part_id.in_([r.source_part_id for r in rows]))
+                             .group_by(ProductMergeLog.source_part_id)).all()) if rows else {}
     items = []
     for r in rows:
-        src = (r.source_snapshot or {}).get("pn_std") or names.get(r.source_part_id)
-        tgt = names.get(r.target_part_id)
-        src_part = db.get(DimPart, r.source_part_id)
+        source, target = parts.get(r.source_part_id), parts.get(r.target_part_id)
+        src = (r.source_snapshot or {}).get("pn_std") or (source.pn_std if source else None)
         items.append({
-            "merge_log_id": r.id, "source_pn": src, "target_pn": tgt,
+            "merge_log_id": r.id, "source_pn": src, "target_pn": target.pn_std if target else None,
             "reason": r.merge_reason, "created_by": r.created_by, "created_at": r.created_at,
-            "reverted": (src_part is None or src_part.status != "merged"
-                         or src_part.merged_into_id != r.target_part_id),
+            "reverted": (latest.get(r.source_part_id) != r.id or source is None or source.status != "merged"
+                         or source.merged_into_id != r.target_part_id),
+            "recompute_job": jobs.get(r.id),
             "affected_counts": {k: (len(v) if isinstance(v, list) else v)
                                 for k, v in (r.affected_records or {}).items()},
         })
     return _visible({"total": total, "page": page, "page_size": page_size, "items": items}, ctx)
+
+
+@router.get("/merges/{merge_log_id}/recompute")
+def recompute_status(merge_log_id: int, db: Session = Depends(get_db)) -> dict:
+    job = db.get(GovernanceRecomputeJob, merge_log_id)
+    if job is None:
+        raise HTTPException(404, "该合并日志没有重算任务")
+    return master_recompute.describe(job)
+
+
+@router.post("/merges/{merge_log_id}/recompute/retry")
+def retry_recompute(merge_log_id: int, body: RecomputeRetry, db: Session = Depends(get_db),
+                    ctx: UserContext = Depends(get_current_user_context)) -> dict:
+    job = master_recompute.retry(db, merge_log_id, body.version)
+    if job is None:
+        if db.get(GovernanceRecomputeJob, merge_log_id) is None:
+            raise HTTPException(404, "该合并日志没有重算任务")
+        raise HTTPException(409, "任务状态或版本已变化，请刷新后重试")
+    db.add(SysAuditLog(entity_type="merge_log", entity_id=merge_log_id, action="retry_recompute",
+                       after_json={"version": body.version}, operated_by=_operated_by(ctx)))
+    db.commit()
+    return job
 
 
 @router.post("/parts/unmerge")
@@ -292,16 +322,11 @@ def unmerge_parts(
     ctx: UserContext = Depends(get_current_user_context),
 ) -> dict:
     try:
-        result = merge.unmerge(db, body.merge_log_id, _operated_by(ctx))
+        result = merge.unmerge(db, body.merge_log_id, _operated_by(ctx), recompute=body.recompute)
     except merge.MergeError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    if body.recompute:
-        master_recompute.recompute_after_master_write(
-            db, result, operation="unmerge",
-            profit_service=profit_svc,
-            inventory_service=inventory_svc,
-            maintenance_service=maintenance_svc,
-        )
+    if body.recompute and not body.async_recompute:
+        master_recompute.recompute_after_master_write(db, result)
     return _visible(result, ctx)
 
 

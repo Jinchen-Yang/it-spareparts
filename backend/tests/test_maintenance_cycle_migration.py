@@ -62,8 +62,10 @@ def _insert_part(conn, pn: str) -> int:
     ).scalar_one()
 
 
-def test_single_head_is_current_revision():
-    assert _current_head() == REVISION
+def test_single_head_includes_cycle_revision():
+    scripts = ScriptDirectory.from_config(_cfg())
+    head, = scripts.get_heads()
+    assert REVISION in {revision.revision for revision in scripts.iterate_revisions(head, "base")}
 
 
 def test_cycle_page_keys_registered_and_fail_closed_by_default():
@@ -242,7 +244,7 @@ def test_repair_record_row_blocks_downgrade_and_remains(db):
             )
         with pytest.raises(DatabaseError, match="refusing repair-pool downgrade"):
             alembic_command.downgrade(cfg, CYCLE_REVISION)
-        assert _db_version() == REVISION
+        assert _db_version() == _current_head()
         with engine.connect() as conn:
             count = conn.execute(
                 text("SELECT count(*) FROM maintenance_repair_record")
@@ -277,7 +279,7 @@ def test_downgrade_to_baseline_still_removes_cycle_page_keys(db):
                 {"blob": json.dumps({"page_cycle_test": True})},
             )
         alembic_command.upgrade(cfg, "head")
-        assert _db_version() == REVISION
+        assert _db_version() == _current_head()
         with engine.connect() as conn:
             permissions_json = conn.execute(
                 text("SELECT permissions FROM sys_role_template WHERE code = 'admin'")

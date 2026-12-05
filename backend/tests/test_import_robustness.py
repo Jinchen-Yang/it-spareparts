@@ -220,7 +220,7 @@ def test_parse_rate_bounds_and_correction():
 
 def test_job_note_error_sanitized():
     """作业 note 脱敏：整条 SQL 的异常只留类型+首行 200 字（页面刷屏+泄漏双修）。"""
-    from app.api.imports import _short_err
+    from app.services.import_job_queue import _short_err
     huge = Exception("numeric field overflow\nDETAIL: ...\n[SQL: INSERT INTO f_purchase_order (" + "x" * 500000 + ")]")
     out = _short_err(huge)
     assert len(out) < 250 and "INSERT INTO" not in out

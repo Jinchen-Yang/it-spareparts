@@ -161,6 +161,28 @@ class SysImportJob(Base):
     done_files: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     error_files: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     note: Mapped[str | None] = mapped_column(Text)
+    lease_token: Mapped[str | None] = mapped_column(String(32))
+    lease_until: Mapped[datetime | None] = mapped_column(TZDateTime)
+    __table_args__ = (Index("ix_import_job_processing", "id", postgresql_where=text("status = 'processing'")),)
+
+
+class SysImportJobFile(Base):
+    """批量上传清单及逐文件事务的检查点，position 按原始上传顺序从 1 开始。"""
+
+    __tablename__ = "sys_import_job_file"
+    __table_args__ = (
+        CheckConstraint("position > 0", name="ck_import_job_file_position"),
+        CheckConstraint("status IN ('pending','processing','done','failed')",
+                        name="ck_import_job_file_status"),
+    )
+    job_id: Mapped[int] = mapped_column(ForeignKey("sys_import_job.id", ondelete="CASCADE"), primary_key=True)
+    position: Mapped[int] = mapped_column(primary_key=True)
+    filename: Mapped[str] = mapped_column(String(256))
+    file_hash: Mapped[str] = mapped_column(String(64))
+    expected_void_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    batch_id: Mapped[int | None] = mapped_column(ForeignKey("sys_import_batch.id", ondelete="SET NULL"))
+    note: Mapped[str | None] = mapped_column(Text)
 
 
 class SysImportBatch(Base):

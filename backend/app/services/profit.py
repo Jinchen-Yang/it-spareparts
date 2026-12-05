@@ -74,8 +74,10 @@ def _load_purchase_events(db: Session):
     return events, fallback
 
 
-def recompute(db: Session) -> dict:
+def recompute(db: Session, *, commit: bool = True) -> dict:
     """重算所有已生效销售行的成本/利润,批量回填。返回统计。"""
+    # 与导入和治理用同一事务锁；先锁再读，避免旧回放在新版本发布后覆盖成本。
+    db.execute(select(func.pg_advisory_xact_lock(config.DATA_CHANGE_ADVISORY_LOCK_KEY)))
     pur_events, fallback = _load_purchase_events(db)
 
     sq = (
@@ -161,7 +163,8 @@ def recompute(db: Session) -> dict:
 
     for i in range(0, len(updates), 1000):
         db.execute(update(FSalesLine), updates[i:i + 1000])
-    db.commit()
+    if commit:
+        db.commit()
     stats["cost_method"] = config.COST_METHOD
     return stats
 

@@ -210,6 +210,42 @@ def test_absolute_network_deadline(monkeypatch):
     assert asyncio.run(svc.deliver(_claim(), _settings(), transport=httpx.MockTransport(slow))) == "deadline_exceeded"
 
 
+def test_worker_reuses_client_and_closes_it_after_last_receipt(monkeypatch):
+    claims = [_claim(), _claim()]
+    requests = []
+    clients = []
+    original = svc._delivery_client
+
+    async def peer(request):
+        payload = json.loads(request.content)
+        requests.append((payload["deliveryId"], request.headers.get("cookie")))
+        return httpx.Response(200, json={**payload, "status": "applied"},
+                              headers={"Set-Cookie": "session=temporary; Path=/"})
+
+    def make_client():
+        client = original(transport=httpx.MockTransport(peer))
+        clients.append(client)
+        return client
+
+    async def run():
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        pending = iter(claims)
+        def ack(claim, result):
+            assert result == "applied"
+            if claim == claims[-1]:
+                loop.call_soon_threadsafe(stop.set)
+            return True
+        monkeypatch.setattr(svc, "_delivery_client", make_client)
+        monkeypatch.setattr(svc, "claim_one", lambda: next(pending, None))
+        monkeypatch.setattr(svc, "acknowledge", ack)
+        await asyncio.wait_for(svc.run_worker(_settings(), stop, asyncio.Event()), 5)
+
+    asyncio.run(run())
+    assert requests == [(str(claim.delivery_id), None) for claim in claims]
+    assert len(clients) == 1 and clients[0].is_closed
+
+
 def test_worker_default_off():
     async def check():
         worker = svc.DeliveryWorker(_settings())
@@ -235,7 +271,7 @@ def test_enabled_worker_wakes_after_commit_and_finishes_claim_on_shutdown(db, mo
             loop.call_soon_threadsafe(first_poll.set)
             return result
 
-        async def peer(claim, _settings):
+        async def peer(claim, _settings, *, client):
             entered.set()
             await release.wait()
             return "applied"
