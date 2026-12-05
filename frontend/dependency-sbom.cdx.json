@@ -4165,11 +4165,11 @@
       "version": "3.2.0"
     },
     {
-      "bom-ref": "pkg:npm/react-router-dom@7.18.2?path=node_modules%2Freact-router-dom",
+      "bom-ref": "pkg:npm/react-router-dom@7.18.5?path=node_modules%2Freact-router-dom",
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "008289fe38069456f711b7c25e4e46cec862c2dfa5de6a9b0ab36398458c323a90c4d277b2f05ae9b833172082d92c37440d15585d64837b907f63858716fc87"
+          "content": "f4771f0cc53a249fdfa7a8096581b0344e919275464b89018c7d4790dc3de7d982262ef44d5c1d8a9416bf6144a25f6e1a98be4994c5b55a493ed1107dac9e3b"
         }
       ],
       "name": "react-router-dom",
@@ -4183,16 +4183,16 @@
           "value": "false"
         }
       ],
-      "purl": "pkg:npm/react-router-dom@7.18.2",
+      "purl": "pkg:npm/react-router-dom@7.18.5",
       "type": "library",
-      "version": "7.18.2"
+      "version": "7.18.5"
     },
     {
-      "bom-ref": "pkg:npm/react-router@7.18.2?path=node_modules%2Freact-router",
+      "bom-ref": "pkg:npm/react-router@7.18.5?path=node_modules%2Freact-router",
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "69454c8c59b71803d34d92fba18af913b1138aa7d008744b1fe07ee5a7e7202bdfd2bee490ae1e47a48cbb06d24c9c3feedfb5da4853fca6a18a3e3d7ea38222"
+          "content": "75382f7170ceacb3eb94b1eb71902a5af7a22b584c4aa37eac6009cde80ff07b663647d1c4ea2c846581357dd92747198ce1e445d95426d68885930b2f21b23f"
         }
       ],
       "name": "react-router",
@@ -4206,9 +4206,9 @@
           "value": "false"
         }
       ],
-      "purl": "pkg:npm/react-router@7.18.2",
+      "purl": "pkg:npm/react-router@7.18.5",
       "type": "library",
-      "version": "7.18.2"
+      "version": "7.18.5"
     },
     {
       "bom-ref": "pkg:npm/react@18.3.1?path=node_modules%2Freact",

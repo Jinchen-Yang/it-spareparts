@@ -15,7 +15,8 @@ from tests.test_warehouse_analytics_import import CKD_CODES, CKD_HEADERS, ckd_ro
 from tests.boss_board_helpers import client_for
 
 
-def _xlsx(*, invalid_sheet=False, ckd_quantity=2, inbound_number="仓单-inbound", inbound_id="inbound"):
+def _xlsx(*, invalid_sheet=False, ckd_quantity=2, inbound_number="仓单-inbound", inbound_id="inbound",
+          ckd_title="出库_发货单"):
     book = Workbook()
     book.remove(book.active)
     for title in ("入库单", "返库单", "直采直退"):
@@ -31,7 +32,7 @@ def _xlsx(*, invalid_sheet=False, ckd_quantity=2, inbound_number="仓单-inbound
         }
         line = {"source_id": head["source_id"] + "-1", "pn": "TEST-PN", "quantity": 1}
         sheet.append([*(head.get(key) for key in head_fields), *(line.get(key) for key in line_fields)])
-    ckd = book.create_sheet("出库_发货单")
+    ckd = book.create_sheet(ckd_title)
     ckd.append(CKD_CODES)
     ckd.append(CKD_HEADERS)
     ckd.append(ckd_row(quantity=ckd_quantity))
@@ -88,6 +89,44 @@ def test_unsupported_sheet_fails_whole_workbook_without_rows(db, importer):
     assert "出库单" in job["note"]
     assert db.scalar(select(func.count()).select_from(WarehouseAnalyticsDocument)) == 0
     assert db.scalar(select(func.count()).select_from(WarehouseAnalyticsLine)) == 0
+
+
+def test_default_excel_title_uses_ckd_headers_and_publishes_to_analytics(db, importer):
+    accepted = _submit(importer, _xlsx(ckd_title="Sheet1"))
+    assert accepted.status_code == 202
+    job = importer.get(f"/api/import/jobs/{accepted.json()['job_id']}").json()
+    assert job["status"] == "done", job["note"]
+    report = importer.get(f"/api/import/batches/{job['batches'][0]['id']}").json()["report"]
+    assert report["warehouse_sources"]["Sheet1"] == {"documents": 1, "lines": 1}
+
+    reader = client_for(db, username="warehouse-reader", overrides={"page_inventory_analytics": True})
+    root = "/api/inventory/analytics"
+    for source in ("inbound", "outbound", "direct"):
+        params = {"source": source}
+        document, = reader.get(root + "/documents", params=params).json()["items"]
+        detail, = reader.get(root + f"/documents/{document['id']}/lines", params=params).json()["items"]
+        assert document["source"] == source
+        assert detail["pn"] == ("CKD-TEST-PN" if source == "outbound" else "TEST-PN")
+
+
+def test_maintenance_sheet1_points_to_general_import_without_writing_warehouse_rows(db, importer):
+    book = Workbook()
+    book.active.title = "Sheet1"
+    book.active.append(["SeqNo", "ObjectId", "Type"])
+    book.active.append(["需求单号(必填)", "数据ID(不可修改)", "需求类型"])
+    book.active.append(["合成需求单", "synthetic-demand", "备件"])
+    stream = BytesIO()
+    book.save(stream)
+    book.close()
+
+    accepted = _submit(importer, stream.getvalue())
+    assert accepted.status_code == 202
+    job = importer.get(f"/api/import/jobs/{accepted.json()['job_id']}").json()
+    assert job["status"] == "failed"
+    assert "Sheet1" in job["note"]
+    assert "维保需求单" in job["note"]
+    assert "通用导入" in job["note"]
+    assert db.scalar(select(func.count()).select_from(WarehouseAnalyticsDocument)) == 0
 
 
 def test_warehouse_analytics_read_grant_does_not_authorize_web_upload(db):
