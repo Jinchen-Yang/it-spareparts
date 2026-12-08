@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Literal
@@ -40,13 +41,19 @@ def _wake_after_commit(db: Session) -> None:
 
 
 def enqueue(db: Session, part_id: int) -> CatalogDelivery:
-    """Caller owns commit/rollback; every shared create path gets the same hook."""
-    row = CatalogDelivery(part_id=part_id)
-    db.add(row)
+    return enqueue_many(db, [part_id])[0]
+
+
+def enqueue_many(db: Session, part_ids: Iterable[int]) -> list[CatalogDelivery]:
+    """Queue newly inserted identities in the caller's transaction and wake on commit."""
+    rows = [CatalogDelivery(part_id=part_id) for part_id in part_ids]
+    if not rows:
+        return []
+    db.add_all(rows)
     db.flush()
     if not event.contains(db, "after_commit", _wake_after_commit):
         event.listen(db, "after_commit", _wake_after_commit)
-    return row
+    return rows
 
 
 @dataclass(frozen=True)
