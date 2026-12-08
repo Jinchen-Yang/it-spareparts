@@ -10,6 +10,7 @@ import {
   downloadImportErrors, precheckImportFiles, previewExpenseVoid, uploadImportBatch, uploadWarehouseWorkbook,
   type ExpenseVoidPreview, type ImportMode, type ImportPrecheckResult, type UploadImportBatchResult,
 } from "../api/imports";
+import RecentImportJobs, { jobStatus, type ImportJob, type JobBatch, type JobFile } from "./import/RecentImportJobs";
 import ImportPrecheckPanel from "./import/ImportPrecheckPanel";
 import ExpenseVoidPreviewPanel from "./import/ExpenseVoidPreviewPanel";
 import WbddUploadFeedback from "../components/maintenance/WbddUploadFeedback";
@@ -99,26 +100,14 @@ function reportValue(k: string, v: unknown): string {
   }
   return String(v);
 }
-const JOB_STATUS: Record<string, { label: string; color: string }> = {
-  processing: { label: "进行中", color: "blue" },
-  done: { label: "全部完成", color: "green" },
-  partial: { label: "部分成功", color: "orange" },
-  failed: { label: "失败", color: "red" },
+const FILE_PROGRESS: Record<JobFile["status"], string> = {
+  pending: "等待导入", processing: "正在导入", done: "已处理", failed: "失败",
 };
 
 interface Batch {
   id: number; filename: string; file_type: string; status: string;
   uploaded_at: string; uploaded_by: string | null; rows_total: number; rows_inserted: number;
   rows_skipped: number; rows_error: number; rows_inactive: number;
-}
-
-interface JobBatch {
-  id: number; filename: string; file_type: string; status: string;
-  rows_total: number; rows_inserted: number; rows_skipped: number; rows_error: number;
-}
-interface Job {
-  id: number; status: string; mode: string; total_files: number;
-  done_files: number; error_files: number; note: string | null; batches: JobBatch[];
 }
 
 type ImportPhase = "dirty" | "prechecking" | "blocked" | "warning_ready"
@@ -146,7 +135,9 @@ export default function ImportPage() {
   const [warningConfirmed, setWarningConfirmed] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [pollingInterrupted, setPollingInterrupted] = useState(false);
-  const [job, setJob] = useState<Job | null>(null);
+  const [job, setJob] = useState<ImportJob | null>(null);
+  const [showJobs, setShowJobs] = useState(false);
+  const [viewingHistory, setViewingHistory] = useState(false);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [refreshingHistory, setRefreshingHistory] = useState(false);
   const [detail, setDetail] = useState<any | null>(null);
@@ -196,7 +187,7 @@ export default function ImportPage() {
     };
   }, []);
 
-  const activeJob = job?.status === "processing";
+  const activeJob = !viewingHistory && job?.status === "processing";
   const busy = phase === "prechecking" || submitting !== null
     || (activeJob && !pollingInterrupted);
 
@@ -268,6 +259,7 @@ export default function ImportPage() {
   };
 
   const startJob = ({ job_id, total_files }: UploadImportBatchResult, mode: ImportMode | "warehouse") => {
+    setViewingHistory(false);
     setJob({ id: job_id, status: "processing", mode, total_files, done_files: 0,
       error_files: 0, note: null, batches: [] });
     setPollingInterrupted(false);
@@ -277,11 +269,27 @@ export default function ImportPage() {
     void poll(job_id, generation);
   };
 
+  const viewRecentJob = (selected: ImportJob) => {
+    if (pollRef.current) clearTimeout(pollRef.current);
+    if (pollDeadlineTimerRef.current) clearTimeout(pollDeadlineTimerRef.current);
+    resumePollingLockRef.current = false;
+    setViewingHistory(true);
+    setShowJobs(false);
+    setJob(selected);
+    setPollingInterrupted(false);
+    const generation = ++pollGenerationRef.current;
+    if (selected.status === "processing") {
+      pollDeadlineRef.current = Date.now() + POLL_MAX_MS;
+      armPollingDeadline(generation);
+      pollRef.current = window.setTimeout(() => poll(selected.id, generation), 1500);
+    }
+  };
+
   const resumePolling = () => {
     if (resumePollingLockRef.current || !job || job.status !== "processing") return;
     resumePollingLockRef.current = true;
     setPollingInterrupted(false);
-    if (!staged.length) setPhase("processing");
+    if (!staged.length && !viewingHistory) setPhase("processing");
     pollDeadlineRef.current = Date.now() + POLL_MAX_MS;
     const generation = ++pollGenerationRef.current;
     armPollingDeadline(generation);
@@ -701,7 +709,7 @@ export default function ImportPage() {
 
       {job && (
         <Card title={`导入作业 #${job.id}`}
-          extra={<Tag color={JOB_STATUS[job.status]?.color}>{JOB_STATUS[job.status]?.label || job.status}</Tag>}>
+          extra={<Tag color={jobStatus[job.status]?.color}>{jobStatus[job.status]?.label || job.status}</Tag>}>
           {(job.status === "partial" || job.status === "failed") && (
             <Alert type={job.status === "partial" ? "warning" : "error"} showIcon
               message={job.status === "partial" ? "部分文件未导入，见作业明细" : "导入失败，见作业明细"}
@@ -726,6 +734,18 @@ export default function ImportPage() {
             type={job.mode === "warehouse" ? (job.status === "failed" ? "error" : "info") : "warning"}
             showIcon style={{ marginBottom: 12 }} message={job.note}
           />}
+          {!!job.files?.length && (
+            <List<JobFile> header="逐文件进度" size="small" dataSource={job.files} rowKey="position"
+              renderItem={(file) => <List.Item>
+                <Space wrap>
+                  <span>{file.position}. {file.filename}</span>
+                  <Tag>{FILE_PROGRESS[file.status] ?? file.status}</Tag>
+                  {file.batch_id != null && <Button size="small" type="link"
+                    onClick={() => void openDetail(file.batch_id!)}>批次 #{file.batch_id}</Button>}
+                  {file.note && <span>{file.note}</span>}
+                </Space>
+              </List.Item>} />
+          )}
           {job.batches.length > 0 && (
             <ResizableTable storageKey="import-jobbatches" rowKey="id" size="small" columns={jobBatchCols} dataSource={job.batches}
               pagination={false} />
@@ -733,8 +753,13 @@ export default function ImportPage() {
         </Card>
       )}
 
+      {showJobs && <RecentImportJobs onOpen={viewRecentJob} onClose={() => setShowJobs(false)} />}
+
       <Card title="导入历史" extra={
-        <Button loading={refreshingHistory} onClick={refreshHistory}>刷新导入历史</Button>
+        <Space wrap>
+          <Button disabled={busy || activeJob} onClick={() => setShowJobs(true)}>最近导入作业</Button>
+          <Button loading={refreshingHistory} onClick={refreshHistory}>刷新导入历史</Button>
+        </Space>
       }>
         <ResizableTable storageKey="import-batches" rowKey="id" size="small" columns={batchCols} dataSource={batches}
           scroll={{ x: 1080 }} pagination={{ pageSize: 10 }} />

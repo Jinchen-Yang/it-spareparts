@@ -17,6 +17,7 @@ from app.models.model_parts import (
     MachineModel, MachineModelCommand, MachineModelEvidence, MachineModelMember, MachineModelName, MachineModelPending,
 )
 from app.models.inventory import Inventory, PartSubstitute
+from app.models.master_recompute import GovernanceRecomputeJob
 from app.models.warehouse_analytics import WarehouseAnalyticsDocument, WarehouseAnalyticsLine
 from app.models.maintenance import (
     FMaintenanceLine,
@@ -153,6 +154,7 @@ from app.models.system import (
     SysImportBatch,
     SysImportError,
     SysImportJob,
+    SysImportJobFile,
     SysRawFile,
     SysRoleTemplate,
     SysUser,
@@ -290,6 +292,8 @@ __all__ = [
     "SysImportBatch",
     "SysImportError",
     "SysImportJob",
+    "SysImportJobFile",
+    "GovernanceRecomputeJob",
     "SysRawFile",
     "SysAuditLog",
     "SysBusinessSetting",

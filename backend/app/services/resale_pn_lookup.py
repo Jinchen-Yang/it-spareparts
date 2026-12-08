@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -22,7 +24,12 @@ def canonical_part(
 
     返回的第二项表示是否发生过合并重定向。无法唯一确定的链绝不任选一个节点。
     """
-    part = requested
+    return _follow_merge_chain(requested, lambda part_id: db.get(DimPart, part_id))
+
+
+def _follow_merge_chain(
+    part: DimPart | None, get_part: Callable[[int], DimPart | None]
+) -> tuple[DimPart | None, bool]:
     seen: set[int] = set()
     merged = False
     while part is not None and part.status == "merged":
@@ -33,9 +40,33 @@ def canonical_part(
         ):
             return None, True
         seen.add(part.id)
-        part = db.get(DimPart, part.merged_into_id)
+        part = get_part(part.merged_into_id)
         merged = True
     return part, merged
+
+
+def canonical_parts_by_id(
+    db: Session, requested_ids: list[int]
+) -> dict[int, tuple[DimPart | None, bool]]:
+    """批量加载起点和每层未读取的目标，仍从各自起点判断循环及跳数。"""
+    parts: dict[int, DimPart | None] = {}
+    pending = set(requested_ids)
+    # The initial read includes the roots; the final permitted hop needs its target.
+    for _ in range(MAX_MERGE_HOPS + 1):
+        if not pending:
+            break
+        rows = db.scalars(select(DimPart).where(DimPart.id.in_(pending))).all()
+        parts.update(dict.fromkeys(pending))  # Missing identities are cached too.
+        parts.update((part.id, part) for part in rows)
+        pending = {
+            part.merged_into_id for part in rows
+            if part.status == "merged" and part.merged_into_id is not None
+            and part.merged_into_id not in parts
+        }
+    return {
+        part_id: _follow_merge_chain(parts[part_id], parts.get)
+        for part_id in requested_ids
+    }
 
 
 def find_pn_candidates(

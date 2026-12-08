@@ -16,6 +16,7 @@ from sqlalchemy.exc import DataError, ProgrammingError
 
 from app import permissions
 from app.api import imports as imports_api
+from tests.import_job_helpers import drain_job, run_job
 from app.auth import hash_password
 from app.config import get_settings
 from app.main import app
@@ -159,17 +160,6 @@ def test_page_import_runs_the_real_precheck_batch_and_history_flow(
     settings = get_settings()
     monkeypatch.setattr(settings, "raw_file_dir", str(tmp_path / "raw"))
 
-    class InlineThread:
-        def __init__(self, *, target, args, **_kwargs):
-            self.target = target
-            self.args = args
-
-        def start(self):
-            self.target(*self.args)
-
-    # 只替换 imports 模块持有的命名空间，不污染 TestClient/解释器的全局 threading.Thread。
-    monkeypatch.setattr(imports_api, "threading", SimpleNamespace(Thread=InlineThread))
-
     precheck = client.post(
         "/api/import/precheck",
         files=[("files", ("inventory.xlsx", payload,
@@ -185,6 +175,7 @@ def test_page_import_runs_the_real_precheck_batch_and_history_flow(
     )
     assert submitted.status_code == 200, submitted.text
     job_id = submitted.json()["job_id"]
+    drain_job(job_id)
 
     job = client.get(f"/api/import/jobs/{job_id}")
     assert job.status_code == 200, job.text
@@ -252,14 +243,13 @@ def test_import_and_governance_recompute_stats_follow_data_permissions(
     assert uploaded.json()["profit_recompute"] == expected_stats
     assert uploaded.json()["maintenance_recompute"] == expected_stats
 
-    monkeypatch.setattr("app.api.governance.merge.merge_parts", lambda *_args, **_kwargs: {
-        "source_pn": "SOURCE-PN", "target_pn": "TARGET-PN",
-    })
-    monkeypatch.setattr("app.api.governance.profit_svc.recompute", lambda _db: dict(raw_stats))
-    monkeypatch.setattr("app.api.governance.inventory_svc.backfill_costs", lambda _db: {
+    db.add_all([DimPart(pn_std="SOURCE-PN"), DimPart(pn_std="TARGET-PN")])
+    db.commit()
+    monkeypatch.setattr("app.services.master_recompute.profit_svc.recompute", lambda _db, *, commit: dict(raw_stats))
+    monkeypatch.setattr("app.services.master_recompute.inventory_svc.backfill_costs", lambda _db, *, commit: {
         "updated": 0,
     })
-    monkeypatch.setattr("app.api.governance.maintenance_svc.recompute", lambda _db: {
+    monkeypatch.setattr("app.services.master_recompute.maintenance_svc.recompute", lambda _db, *, commit: {
         "updated": 0,
     })
     merged = client.post("/api/governance/parts/merge", json={
@@ -312,22 +302,16 @@ def test_import_and_governance_never_return_internal_exception_details(
     tmp = tmp_path / "worker-safe-error.xlsx"
     tmp.write_bytes(b"not-read-by-mock")
     monkeypatch.setattr("app.api.imports.pipeline.run_import", raise_internal_error)
-    imports_api._process_import_job(
-        job_id, [(str(tmp), "worker-safe-error.xlsx")], "skip", "safe-errors",
-    )
+    run_job(job_id, [(str(tmp), "worker-safe-error.xlsx")])
     job_response = client.get(f"/api/import/jobs/{job_id}")
     assert job_response.status_code == 200, job_response.text
     assert secret not in job_response.text
     assert "secret_finance_table" not in job_response.text
     assert "请联系管理员查看服务端日志" in job_response.json()["note"]
 
-    monkeypatch.setattr("app.api.governance.merge.merge_parts", lambda *_args, **_kwargs: {
-        "source_pn": "SOURCE-PN", "target_pn": "TARGET-PN",
-    })
-    monkeypatch.setattr("app.api.governance.merge.unmerge", lambda *_args, **_kwargs: {
-        "merge_log_id": 1,
-    })
-    monkeypatch.setattr("app.api.governance.profit_svc.recompute", raise_internal_error)
+    db.add_all([DimPart(pn_std="SOURCE-PN"), DimPart(pn_std="TARGET-PN")])
+    db.commit()
+    monkeypatch.setattr("app.services.master_recompute.profit_svc.recompute", raise_internal_error)
     for path, payload in (
         ("/api/governance/parts/merge", {
             "source_pn": "SOURCE-PN", "target_pn": "TARGET-PN",
@@ -657,3 +641,37 @@ def test_permission_metadata_still_describes_the_enforced_contract():
     for key in ("page_import", "page_governance", "page_profit", "page_inventory"):
         assert key in permissions.PAGE_KEYS
         assert permissions.PERMISSION_META[key]["summary"]
+
+
+def test_governance_recompute_status_and_retry_are_page_scoped_and_versioned(db, admin_client, monkeypatch):
+    allowed = _account(admin_client, "job-review", "readonly", {"page_governance": True})
+    denied = _account(admin_client, "job-deny", "readonly", {"page_governance": False})
+    db.add_all([DimPart(pn_std="SRC-JOB"), DimPart(pn_std="TGT-JOB")])
+    db.commit()
+    merged = allowed.post("/api/governance/parts/merge", json={
+        "source_pn": "SRC-JOB", "target_pn": "TGT-JOB", "async_recompute": True,
+    })
+    assert merged.status_code == 200, merged.text
+    job = merged.json()["recompute_job"]
+    assert job["status"] == "pending"
+    path = f"/api/governance/merges/{job['merge_log_id']}/recompute"
+    assert denied.get(path).status_code == 403
+    assert denied.post(path + "/retry", json={"version": 1}).status_code == 403
+    assert allowed.get(path).json() == job
+    assert allowed.get("/api/governance/merges").json()["items"][0]["recompute_job"] == job
+    assert allowed.post(path + "/retry", json={"version": 1}).status_code == 409
+
+    from app.db import SessionLocal
+    from app.services import master_recompute
+
+    def fail(_db, *, commit):
+        raise RuntimeError("private failure details")
+
+    monkeypatch.setattr(master_recompute.profit_svc, "recompute", fail)
+    master_recompute.process_pending(SessionLocal)
+    assert allowed.get(path).json()["error"] == master_recompute.PUBLIC_ERROR
+    assert allowed.post(path + "/retry", json={"version": 2}).status_code == 409
+    response = allowed.post(path + "/retry", json={"version": 1})
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "pending"
+    assert db.scalar(select(SysAuditLog.operated_by).where(SysAuditLog.action == "retry_recompute")) == "job-review"

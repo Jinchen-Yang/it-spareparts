@@ -1476,3 +1476,36 @@ describe("作废预演（Codex 复审：预算跳过 / 同名文件 / 清单上�
     expect(uploadImportBatch).not.toHaveBeenCalled();
   });
 });
+
+describe("历史导入作业", () => {
+  it("重新打开作业继续查询逐文件进度，无需再传 Excel", async () => {
+    const summary = { id: 140, status: "processing", mode: "skip", total_files: 2,
+      done_files: 1, error_files: 0, note: null, created_by: "manager", created_at: "2026-12-02T00:00:00Z" };
+    const files = [
+      { position: 1, filename: "采购.xlsx", status: "done", batch_id: 235, note: null },
+      { position: 2, filename: "销售.xlsx", status: "pending", batch_id: null, note: null },
+    ];
+    const resumedBatchId = 236;
+    let reads = 0;
+    get.mockImplementation(async (url: string) => {
+      if (url === "/import/jobs") return { data: [summary] };
+      if (url === "/import/jobs/140") {
+        reads++;
+        return { data: reads === 1 ? { ...summary, files, batches: [] } : {
+          ...summary, status: "done", done_files: 2, batches: [],
+          files: [files[0], { ...files[1], status: "done", batch_id: resumedBatchId }],
+        } };
+      }
+      return { data: [] };
+    });
+    render(<ImportPage />);
+    fireEvent.click(screen.getByRole("button", { name: "最近导入作业" }));
+    fireEvent.click(await screen.findByRole("button", { name: `查看导入作业 #${summary.id}` }));
+    expect(await screen.findByText("等待导入")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "最近导入作业" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: `批次 #${files[0].batch_id}` })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: `批次 #${resumedBatchId}` }, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getByText("全部完成")).toBeInTheDocument();
+    expect(uploadImportBatch).not.toHaveBeenCalled();
+  });
+});

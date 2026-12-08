@@ -34,11 +34,16 @@ vi.mock("../../../components/workflow/WorkInbox", () => ({ default: (props: {
   const item = { ...task, subject_id: subjectId, subject_type: props.subjectType };
   if ((!props.beforeOpen || await props.beforeOpen(item)) && !mocks.startFailed) props.onOpen(item);
 }}>{subjectId === 1 ? "打开采购待办" : "打开另一张采购待办"}</button>)}</>; } }));
-vi.mock("../../../components/parts/LivePartSearch", () => ({ default: ({ mode, value = [], onChange }: {
-  mode?: string; value?: PartSuggestion[]; onChange: (items: PartSuggestion[]) => void;
-}) => <div>{mode === "multiple" ? [1, 2].map((id) => <button key={id} onClick={() => onChange([
-  ...value.filter((part) => part.part_id !== id), part(id),
-])}>加入 PN-{id}</button>) : <button onClick={() => onChange([part(42)])}>选定已有 PN</button>}</div> }));
+vi.mock("../../../components/parts/LivePartSearch", async (importOriginal) => {
+  const { default: LivePartSearch } = await importOriginal<typeof import("../../../components/parts/LivePartSearch")>();
+  return { default: (props: import("../../../components/parts/LivePartSearch").LivePartSearchProps) => {
+    if (props.inputProps?.role === "combobox") return <LivePartSearch {...props} />;
+    const { mode, value = [], onChange } = props;
+    return <div>{mode === "multiple" ? [1, 2].map((id) => <button key={id} onClick={() => onChange?.([
+      ...value.filter((part) => part.part_id !== id), part(id),
+    ])}>加入 PN-{id}</button>) : <button onClick={() => onChange?.([part(42)])}>选定已有 PN</button>}</div>;
+  } };
+});
 
 import ProcessPage from "../ProcessPage";
 import OfferNewPage from "../OfferNewPage";

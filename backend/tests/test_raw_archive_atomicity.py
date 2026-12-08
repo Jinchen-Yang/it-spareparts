@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from app.api.imports import _process_import_job
+from tests.import_job_helpers import drain_job, stage_job
 from app.auth import hash_password
 from app.config import get_settings
 from app.etl import pipeline
@@ -513,19 +513,17 @@ def test_import_worker_continues_after_archive_error_with_safe_note(
     original_archive = pipeline._archive
     secret_marker = f"SECRET:{tmp_path}:{pipeline.sha256_file(str(failed))}"
 
+    failed_hash = pipeline.sha256_file(str(failed))
+    stage_job(job_id, [(str(failed), failed.name), (str(successful), successful.name)])
+
     def fail_first_archive(source_path, file_hash):
-        if source_path == str(failed):
+        if file_hash == failed_hash:
             raise pipeline.ArchiveError() from OSError(secret_marker)
         return original_archive(source_path, file_hash)
 
     monkeypatch.setattr(pipeline, "_archive", fail_first_archive)
 
-    _process_import_job(
-        job_id,
-        [(str(failed), failed.name), (str(successful), successful.name)],
-        "skip",
-        "archive-worker",
-    )
+    drain_job(job_id)
 
     db.expire_all()
     saved_job = db.get(SysImportJob, job_id)
