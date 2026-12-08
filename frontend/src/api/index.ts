@@ -13,6 +13,7 @@ export * from "./recognize.ts";
 export * from "./bundles.ts";
 export * from "./agents.ts";
 export * from "./inventory.ts";
+export * from "./model-parts.ts";
 export * from "./xgj-listings.ts";
 export * from "./aliases.ts";
 export * from "./pnMaster.ts";

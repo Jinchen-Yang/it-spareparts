@@ -31,7 +31,7 @@ it.each([false, true])("普通员工更多入口保留业务导航且不包含�
   render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter initialEntries={["/inbox"]}><AppNavigation mobile={mobile} user={user} onSignOut={async () => {}} /></MemoryRouter></ConfigProvider>);
   fireEvent.click(screen.getByRole("button", { name: "更多" }));
   const menu = mobile ? await screen.findByRole("dialog", { name: "更多" }) : await screen.findByRole("menu");
-  expect(within(menu).getAllByRole("link").map((link) => link.textContent)).toEqual(["资料待办", "批量上传", "库存", "PN 合并"]);
+  expect(within(menu).getAllByRole("link").map((link) => link.textContent)).toEqual(["机型备件池", "资料待办", "批量上传", "库存", "PN 合并"]);
   expect(screen.queryByRole("link", { name: "Excel 协作表" })).toBeNull();
   expect(screen.queryByRole("link", { name: "账号管理" })).toBeNull();
 });

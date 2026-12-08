@@ -6,6 +6,7 @@ import type { User } from "../api";
 import "./AppNavigation.css";
 
 const secondaryEntries = [
+  { to: "/model-parts", label: "机型备件池" },
   { to: "/catalog-tasks", label: "资料待办" },
   { to: "/upload", label: "批量上传" },
   { to: "/imports", label: "库存" },

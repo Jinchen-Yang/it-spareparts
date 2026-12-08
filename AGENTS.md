@@ -20,6 +20,8 @@
 
 ## 核心口径（2026-10-10～12 业务方确认）
 
+- **机型备件池（2026-11-30，双端候选）**。itsp 和 Shop 的 `/model-parts` 使用同一页面组件。一个机型与 PN 的归属可带多条部位、适用配置和来源。查询核对同一条已确认明细，Shop 按 part_id 只计一份好坏库存。itsp 维护归属及待核原号，核定时重查员工所见的精确候选。Shop 员工从「更多」进入，维护链接带当前筛选跳至 itsp，按实名权限办理。互通 PN 池另管料号替代关系。[双端契约与验收](docs/integrations/model-parts-v1.md)
+
 - **坏件循环按件数上电商（2026-11-12，商城接收端已实现，未部署）**：修好数量只加商城库存，itsp 只记「出口 = 电商」和件数。仍用 #89 的 `POST /api/integrations/cycle/sell-intents`：v1 继续 `qty=1`，v2 为 1–1000，幂等键仍是 `deliveryId`。废品回 `conflict`，不入可售库存；本期作废不自动减库存。迁移 `0029_cycle_sell_qty`。`CYCLE_SELL_TOKEN_SHA256` 默认空，空则 404。不调用 itsp，闲管家仍只记录。见 [契约 v2](docs/integrations/cycle-sell-intent-v2.md) 与 [实现计划](docs/plans/2026-11-12-坏件循环商城侧实现计划.md)。
 
 - **单 PN 目录通知（2026-10-29 技术候选，未部署）**：在 D-36 既有自动发布边界内，新增独立目录凭据认证的 `/api/integrations/catalog/parts/sync`，按原 part_id 拉取当前 `/by-ids` 快照；复用导入保护、锁和白名单，不动全量水位、不写库存流水、不排研究任务。持久 UUID 回执随目标应用同事务提交，旧通知/旧批量页不得覆盖较新镜像；默认关闭，迁移 `0027_catalog_delivery_receipt`，启用/回退见[配对契约](docs/integrations/catalog-single-part-delivery-v1.md)。

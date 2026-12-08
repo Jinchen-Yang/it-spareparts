@@ -23,6 +23,7 @@ const ImportArchivesPage = lazy(() => import("./pages/ImportArchivesPage"));
 const AliasMergePage = lazy(() => import("./pages/AliasMergePage"));
 const CycleSellPage = lazy(() => import("./pages/CycleSellPage"));
 const XgjInventoryPage = lazy(() => import("./pages/XgjInventoryPage"));
+const ModelPartsPage = lazy(() => import("./pages/ModelPartsPage"));
 
 function ProductRoute({ detail = false, mobile }: { detail?: boolean; mobile: boolean }) {
   const location = useLocation();
@@ -58,6 +59,7 @@ function AppContent() {
             <Route path="/m/capture/legacy" element={<LegacyPhoneCapturePage />} />
             <Route path="/inbox" element={<InboxPage />} />
             <Route path="/catalog-tasks" element={<CatalogTasksPage />} />
+            <Route path="/model-parts" element={<ModelPartsPage />} />
             <Route path="/imports" element={<ImportPage admin={auth.user.role === "admin"} />} />
             <Route path="/import-archives" element={auth.user.role === "admin" ? <ImportArchivesPage /> : <Navigate to="/imports" replace />} />
             <Route path="/aliases" element={<AliasMergePage />} />
