@@ -47,6 +47,9 @@ def postgres_database(postgres_settings):
         connection.execute(text(f'CREATE SCHEMA "{schema}"'))
     try:
         with database.engine.connect() as connection:
+            # CI 每例重建完整迁移链，DDL 在共享宿主机上可能超过应用的 5s 预算。
+            # 仅初始建库事务放宽；commit/rollback 后连接仍回到原有 5s，锁门禁不变。
+            connection.execute(text("SET LOCAL statement_timeout='30s'"))
             config = Config(str(ALEMBIC_CONFIG))
             config.attributes["connection"] = connection
             command.upgrade(config, "head")

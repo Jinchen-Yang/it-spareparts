@@ -633,6 +633,15 @@ Q "select count(*) from pg_indexes where schemaname='public' and indexname='ix_p
 
 5. 全量 `completed` 且水位非空后，将 `CATALOG_IMPORT_ENABLED=true` 写入 env 并重启 worker，进入增量＋24h 全量对账。关闭时改回 `false` 并重启 worker；已写入的映射与商品保留。
 
+
+### 0035 增量同步与全量对账
+
+升级前暂停当前定时目录 worker，并从生产备份演练 0035 升级及上一版本的读取兼容性。迁移将原有 `cursor` 原样复制给 `incremental_cursor`。若旧全量尚在进行，两个任务都从最后提交的游标接续，增量首次会追赶此前积压。全量对账继续用 `cursor`，并用 `full_generation` 识别已结束的旧批次。回退旧 worker 时保留新版表结构，可从原全量位置续跑。
+
+新版 worker 每轮先跑增量，到期或尚未完成时再推进全量。`CATALOG_IMPORT_INCREMENTAL_PAGES_PER_TICK` 控制增量页数，`CATALOG_IMPORT_PAGES_PER_TICK` 控制全量页数，默认分别为 2。`CATALOG_IMPORT_LANE_SECONDS` 是每路每轮的时间预算，默认 10 秒。
+
+定向排查时，给 `app.services.catalog_import` 加 `--mode incremental` 或 `--mode full`。`--mode auto` 沿用单路命令的自动选择。部署后查 `catalog_import_run` 的两类记录，并核对 `catalog_import_state` 的 `incremental_cursor`、`cursor` 与实际全量完成时点。单次限页任务结束只表示该轮结束。
+
 ## 旧数据迁移
 
 [迁移工具说明](migrate_legacy/README.md)列出仅允许读取的旧表、文件根目录和幂等规则。优先在隔离机器恢复旧库备份，文件卷只读挂载；执行端一次性把照片传到 OSS，不让新应用服务器承接图片处理流量。
@@ -660,6 +669,18 @@ docker compose --env-file /root/IT-shop/private/next.env -f deploy/prod.compose.
 ```
 
 ## 验收、切换与回退
+
+生产即时目录通知由 ITSP 向商城投递。切流控制器在候选 API 就绪后运行第一条命令，返回非零即停止切换。切流后立即运行第二条；返回非零时按该次发布的入口回退步骤处理。两步都通过才能登记发布成功。部署只调整专用接收路由时，`SHOP_CATALOG_RECEIVER` 填该路由指向的容器名。两个变量均为运行中的容器名或 ID。
+
+```bash
+python3 deploy/scripts/check_catalog_delivery.py candidate \
+  --sender "$ITSP_SENDER" --receiver "$SHOP_CATALOG_RECEIVER"
+# 执行已批准的切流步骤后
+python3 deploy/scripts/check_catalog_delivery.py live \
+  --sender "$ITSP_SENDER" --receiver "$SHOP_CATALOG_RECEIVER"
+```
+
+两步各自核对投递开关和配对凭据。切前在商城候选 API 上校验，切后从 ITSP 发送容器走配置的生产 HTTPS 入口。探针固定发送空 JSON，预期匿名请求返回 401，已认证请求返回 422。发布记录保存两次退出状态。生产环境文件须持久配置 `CATALOG_SYNC_ENABLED` 和 `CATALOG_SYNC_TOKEN_SHA256`，以免后续 Compose 重建恢复默认关闭状态。
 
 - 业务方选定域名并对当次 Caddy 变更授权后，由现场 agent 制作精确入口变更；本目录不生成占位域名的 Caddy 配置、不改 Caddy。frontend 已由 `prod.compose.yml` 接入既有入口网络（见上文“前端外部网络”），不再依赖手工连接。
 - 真实 Bucket 验证 CORS、V4签名、登录后拖到多个 PN、重复图去重、上传失败重试、直传登记失败后的恢复、手机首图识别/人工确认、连拍、整套下载；从应用服务器网络日志确认不发生图片下载/回传。用用户提供的 10–20 张去敏贴码照记录模型版本与识别结果。

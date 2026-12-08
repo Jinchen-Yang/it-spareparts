@@ -69,12 +69,14 @@ class CatalogImportConflict(Base):
 
 
 class CatalogImportState(Base):
-    """分页水位与全量对账进度；空页保留原水位，只有非空页推进 cursor。"""
+    """独立增量水位与全量进度；cursor 保留旧 worker 可安全接续的全量位置。"""
 
     __tablename__ = "catalog_import_state"
 
     source_namespace: Mapped[str] = mapped_column(String(16), primary_key=True)
     cursor: Mapped[str | None] = mapped_column(Text)
+    incremental_cursor: Mapped[str | None] = mapped_column(Text)
+    full_generation: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     full_pass_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_full_pass_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
