@@ -13,6 +13,9 @@ from app.models.fields_audience import (
     FieldDef,
     FieldValue,
 )
+from app.models.model_parts import (
+    MachineModel, MachineModelCommand, MachineModelEvidence, MachineModelMember, MachineModelName, MachineModelPending,
+)
 from app.models.inventory import Inventory, PartSubstitute
 from app.models.master_recompute import GovernanceRecomputeJob
 from app.models.warehouse_analytics import WarehouseAnalyticsDocument, WarehouseAnalyticsLine
@@ -176,6 +179,8 @@ from app.models.replenishment import (
 
 __all__ = [
     "CatalogDelivery",
+    "MachineModel", "MachineModelName", "MachineModelMember", "MachineModelPending",
+    "MachineModelCommand", "MachineModelEvidence",
     "WorkbookOperation",
     "AudienceGroup", "AudienceGroupMember", "AudienceRule", "AudienceRuleMember",
     "FieldDef", "FieldValue", "FieldAnchorUsage",

@@ -2,7 +2,7 @@
 // 发版规范：每次更新 → ① 升 APP_VERSION ② 在 CHANGELOG 顶部新增一条（最新在最前）。
 // 升版后用户首次打开会在主页看到一次「更新提示」，并可点版本号查看完整日志。
 
-export const APP_VERSION = "1.49.1";
+export const APP_VERSION = "1.50.0";
 
 export interface ChangelogEntry {
   version: string;
@@ -11,6 +11,14 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.50.0",
+    date: "2026-12-08",
+    items: [
+      "销售管理新增机型备件池。可按机型查配件，也可按 PN 查适用机型；库存显示商城的实时好件数和坏件数。",
+      "有主数据维护权限的员工可建机型、批量预览并添加 PN、核对有歧义的匹配。商城可查询同一份目录。",
+    ],
+  },
   {
     version: "1.49.1",
     date: "2026-12-05",

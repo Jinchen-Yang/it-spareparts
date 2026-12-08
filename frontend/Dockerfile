@@ -5,6 +5,7 @@ WORKDIR /app
 # npm 源可由构建参数覆盖（国内服务器走镜像，默认上游 npmjs）
 ARG NPM_REGISTRY=https://registry.npmjs.org
 COPY package.json package-lock.json ./
+COPY vendor/ ./vendor/
 RUN npm config set registry ${NPM_REGISTRY} && npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
