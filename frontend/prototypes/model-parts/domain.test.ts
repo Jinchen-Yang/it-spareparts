@@ -4,21 +4,20 @@ import { applyImport, createModel, previewImport, removeMember, resolvePending, 
 import { seedCatalog } from "./sample.ts";
 import type { Catalog, Part, SearchFilters } from "./types.ts";
 
-const all: SearchFilters = { q: "", stock: "all", category: "", modelId: "" };
+const all: SearchFilters = { q: "", category: "", modelId: "" };
 const g3 = "r6900-g3", g5 = "r6900-g5", power = "DEMO-P1600-A";
 const ids = (state: Catalog, filters: Partial<SearchFilters>) => searchCatalog(state, { ...all, ...filters }).map((hit) => hit.part.id);
 
-test("中文、品牌别名、紧邻型号与规格在同一关系上组合，可继续叠加库存和品类条件", () => {
+test("中文、品牌别名、紧邻型号与规格在同一关系上组合，可继续叠加品类条件", () => {
   const state = seedCatalog();
   for (const q of ["华三6900G3 电源1600W", "华三 R6900 G3 PSU 1600 W", "H3C UniServer R6900 G3 电源 １６００Ｗ"]) {
-    const hits = searchCatalog(state, { ...all, q, stock: "good", category: "电源" });
+    const hits = searchCatalog(state, { ...all, q, category: "电源" });
     assert.deepEqual(hits.map((r) => r.part.id), [power]);
     assert.deepEqual(hits[0].members.map((m) => m.modelId), [g3]);
     assert.ok(hits[0].reasons.some((r) => r.includes("规格")));
     assert.ok(hits[0].reasons.some((r) => r.includes("机型")));
   }
   assert.deepEqual(ids(state, { q: "华三6900G3 电源1600W", category: "风扇" }), []);
-  assert.deepEqual(ids(state, { q: "华三6900G3 电源1600W", stock: "zero" }), []);
   assert.deepEqual(ids(state, { q: "1400W" }), []);
 });
 
@@ -50,11 +49,10 @@ test("跨品牌同别名可检出多个机型，同一标准 PN 跨机型只显�
   assert.deepEqual(ids(state, { q: "DEMO-FIELD-07" }), []);
 });
 
-test("竖线并列整组查询，每组内部求交；库存和品类约束所有组，结果按 PN 和归属去重", () => {
+test("竖线并列整组查询，每组内部求交；品类约束所有组，结果按 PN 和归属去重", () => {
   const state = seedCatalog();
   const pair = { q: "DEMO-P1600-A ｜ DEMO-FAN-A | DEMO-P1600-A" };
   assert.deepEqual(new Set(ids(state, pair)), new Set([power, "DEMO-FAN-A"]));
-  assert.deepEqual(ids(state, { ...pair, stock: "good" }), [power]);
   assert.deepEqual(ids(state, { ...pair, category: "风扇" }), ["DEMO-FAN-A"]);
   const machines = searchCatalog(state, { ...all, q: "R6900G3 电源 | R6900G5 风扇" });
   assert.deepEqual(new Set(machines.map((hit) => hit.part.pn)), new Set([power, "DEMO-P1200-B", "DEMO-FAN-B"]));
@@ -101,13 +99,10 @@ test("含中文或内部空格的整值 PN 优先，型号字样不会截走其�
   }
 });
 
-test("零库存只命中明确的双零；缺少库存映射和只存坏件分别处理", () => {
+test("未接入任何库存的 PN 仍可按机型和类别查出", () => {
   const state = seedCatalog();
-  assert.ok(ids(state, { q: "R6900G3", stock: "zero" }).includes("DEMO-FAN-A"));
-  assert.ok(!ids(state, { q: "R6900G3", stock: "zero" }).includes("DEMO-MGMT-A"));
-  assert.deepEqual(ids(state, { modelId: g3, stock: "unknown" }), ["DEMO-MGMT-A"]);
-  assert.deepEqual(ids(state, { q: "网卡", modelId: g3, stock: "good" }), []);
-  assert.deepEqual(ids(state, { q: "网卡", modelId: g3, stock: "bad" }), ["DEMO-NIC10-A"]);
+  assert.deepEqual(ids(state, { q: "网卡", modelId: g3 }), ["DEMO-NIC10-A"]);
+  assert.ok(ids(state, { modelId: g3 }).includes("DEMO-MGMT-A"));
 });
 
 test("同品牌的规范名称与别名均防重；新机型从空目录开始", () => {
@@ -261,7 +256,7 @@ test("清单里原有待核行不会占用另一行明确标准 PN 的入池名�
   }
 });
 
-test("同一机型和料号的多条适用明细独立求交并只展示一份库存，待核笔记不参与适用查询", () => {
+test("同一机型和料号的多条适用明细独立求交并按 PN 去重，待核笔记不参与适用查询", () => {
   const state = seedCatalog();
   const member = state.members.find(m => m.modelId === g3 && m.partId === power)!;
   member.evidence = [
@@ -275,7 +270,7 @@ test("同一机型和料号的多条适用明细独立求交并只展示一份�
   const found = searchCatalog(state, { ...all, modelId: g3, q: "前仓 低温 | 后仓 高温" });
   assert.equal(found.length, 1);
   assert.equal(found[0].members.length, 1);
-  assert.equal(found[0].part.good, 4);
+  assert.equal(found[0].part.pn, power);
   assert.deepEqual(ids(state, { modelId: g3, q: "原号甲 手册甲" }), [power]);
   member.evidence = member.evidence.slice(-1);
   assert.deepEqual(ids(state, { modelId: g3, q: power }), [power]);

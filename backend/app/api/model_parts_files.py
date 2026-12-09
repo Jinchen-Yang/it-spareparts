@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException, Request, Response
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.api.model_parts import catalog
+from app.api.model_parts import master_catalog
 from app.auth import AuthDep, SessionDep
 from app.services import model_parts_images
 from app.services.gallery import StorageDep
@@ -32,8 +32,7 @@ def export_pool(
     database: SessionDep,
     storage: StorageDep,
 ) -> Response:
-    view = catalog(request, Response(), auth, database, v=3)
-    database.close()
+    snapshot = master_catalog(request, Response(), auth, database)["catalog"]
 
     def images(ids):
         try:
@@ -43,7 +42,7 @@ def export_pool(
             return {}
 
     try:
-        data = make_workbook(view.catalog.model_dump(), body, view.stockAsOf, images)
+        data = make_workbook(snapshot, body, images)
     except ExportScopeChanged as exc:
         raise HTTPException(409, str(exc)) from exc
     except ExportTooLarge as exc:

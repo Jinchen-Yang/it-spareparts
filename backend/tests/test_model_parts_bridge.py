@@ -424,7 +424,7 @@ def test_invalid_master_references_and_malformed_destinations_are_rejected():
     ).model_parts_itsp_web_origin
 
 
-def test_staff_v3_export_reads_real_stock_once_and_returns_workbook(
+def test_staff_exports_master_catalog_and_configuration_without_stock(
     login_client, test_app, postgres_database, users, monkeypatch, client
 ):
     import io
@@ -447,13 +447,50 @@ def test_staff_v3_export_reads_real_stock_once_and_returns_workbook(
 
     monkeypatch.setattr(api, 'fetch_master_catalog', lambda settings, **kw: fetch_master_catalog(
         settings, transport=httpx.MockTransport(master), **kw))
-    body = dict(modelIds=['m1', 'm2'], expectedRevision=2, plan={'m1': 3, 'm2': 1})
+    body = dict(modelIds=['m1', 'm2'], expectedRevision=2)
     path = '/api/model-parts/export'
     assert client.post(path, json=body).status_code == 401
     staff = login_client('staff')
     assert staff.get(CATALOG_PATH, params={'v':3}).json()['catalog']['members'] == payload['members']
+    monkeypatch.setattr(api, 'read_stock', lambda *_: pytest.fail('queried stock'))
     response = staff.post(path, json=body)
     assert response.status_code == 200 and response.headers['Cache-Control'] == 'no-store'
-    ws = load_workbook(io.BytesIO(response.content))['缺件清单']
-    assert [ws[cell].value for cell in ('A2','D2','E2','G2')] == ['LAB-10',10,4,6]
+    ws = load_workbook(io.BytesIO(response.content))['备件清单']
+    assert ws['A2'].value == 'LAB-10' and ws.max_column == 6
+    line = dict(partId='10', position='前槽', condition='单路', quantity=3, unitPriceCents=None)
+    config = {**body, 'modelIds': ['m1'], 'composition': [line]}
+    download = staff.post(path, json=config)
+    assert download.status_code == 200
+    ws = load_workbook(io.BytesIO(download.content))['整机配置']
+    assert [ws[cell].value for cell in ('D2', 'F2', 'G2', 'H3', 'H4')] == [
+        'LAB-10', 3, '待询价', 0, '待核实（1 项待询价）',
+    ]
+    cross_tuple = {**config, 'composition': [{**line, 'condition': '双路'}]}
+    assert staff.post(path, json=cross_tuple).status_code == 409
     assert staff.post(path, json={**body, 'expectedRevision':1}).status_code == 409
+
+
+def test_master_catalog_returns_only_machine_data_without_counting_stock(client, test_app, login_client, monkeypatch):
+    from app.api import model_parts as api
+    from app.services.model_parts import MasterCatalogV3
+
+    path = "/api/model-parts/master-catalog"
+    configure(test_app)
+    data = evidence_catalog()
+    data["version"] = 3
+    for member in data["members"]:
+        member.update(quantity=2, note="合成料表")
+
+    def fetch(_settings, *, version):
+        assert version == 3
+        return MasterCatalogV3.model_validate(data)
+
+    monkeypatch.setattr(api, "fetch_master_catalog", fetch)
+    monkeypatch.setattr(api, "read_stock", lambda *_: pytest.fail("queried stock"))
+    assert client.get(path).status_code == 401
+    response = login_client("staff").get(path)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    view = response.json()
+    assert set(view) == {"catalog", "canMaintain", "maintenanceUrl"} and view["canMaintain"] is False
+    assert view["catalog"]["members"] == data["members"]
+    assert set(view["catalog"]["parts"][0]) == {"id", "pn", "name", "category", "specs", "aliases"}

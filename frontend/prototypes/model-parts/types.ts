@@ -12,8 +12,6 @@ export interface Part {
   aliases: string[];
   category: string;
   specs: string[];
-  good: number | null;
-  bad: number | null;
 }
 
 export interface Evidence {
@@ -57,7 +55,6 @@ export interface SearchFilters {
   q: string;
   modelId: string; // 空字符串表示全部机型。
   category: string; // 空字符串表示全部部件类别。
-  stock: "all" | "good" | "bad" | "zero" | "unknown";
 }
 
 export interface SearchResult {

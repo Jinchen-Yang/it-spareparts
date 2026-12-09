@@ -5,11 +5,9 @@ function part(
   name: string,
   category: string,
   specs: string[],
-  good: number | null,
-  bad: number | null,
   aliases: string[] = [],
 ): Part {
-  return { id: pn, pn, name, category, specs, good, bad, aliases };
+  return { id: pn, pn, name, category, specs, aliases };
 }
 
 function member(
@@ -33,20 +31,20 @@ export function seedCatalog(): Catalog {
       { id: r49, brand: "新华三", name: "H3C UniServer R4900 G3", aliases: ["华三4900G3", "R4900G3", "4900G3"] },
     ],
     parts: [
-      part("DEMO-P1600-A", "1600W 热插拔电源", "电源", ["1600W", "交流", "铂金级"], 4, 1, ["PSU-LAB-16"]),
-      part("DEMO-P1200-B", "1200W 冗余电源", "电源", ["1200W", "交流", "冗余"], 2, 0),
-      part("DEMO-FAN-A", "双转子风扇模块", "风扇", ["热插拔", "双转子"], 0, 0),
-      part("DEMO-MAIN-G3", "系统主板", "主板", ["双路计算节点", "DDR4"], 1, 0),
-      part("DEMO-BP24-A", "24 盘位硬盘背板", "背板", ["24SFF", "2.5 英寸", "SAS"], 3, 0),
-      part("DEMO-NIC10-A", "双口万兆光口网卡", "网卡", ["10GbE", "SFP+", "双口"], 0, 1),
-      part("DEMO-RAID8-A", "八口阵列控制卡", "阵列卡", ["12Gb/s", "SAS", "RAID"], 1, 0),
-      part("DEMO-MGMT-A", "系统管理模块", "管理板", ["管理板", "管理网络"], null, null),
-      part("DEMO-RISER-A", "PCIe 转接板", "转接板", ["PCIe", "全高"], 0, 0),
-      part("DEMO-FAN-B", "高风量风扇模块", "风扇", ["热插拔", "高风量"], 2, 0, ["DEMO-DUAL"]),
-      part("DEMO-FAN-C", "低功耗风扇模块", "风扇", ["低功耗"], 1, 0, ["DEMO-DUAL"]),
-      part("DEMO-P800-C", "800W 交流电源", "电源", ["800W", "交流"], 2, 0),
-      part("DEMO-SAS-12G", "SAS 外置扩展卡", "扩展卡", ["12Gb/s", "SAS"], 2, 0),
-      part("DEMO-CABLE-01", "存储背板信号线", "线缆", ["SAS", "内接"], 0, 0),
+      part("DEMO-P1600-A", "1600W 热插拔电源", "电源", ["1600W", "交流", "铂金级"], ["PSU-LAB-16"]),
+      part("DEMO-P1200-B", "1200W 冗余电源", "电源", ["1200W", "交流", "冗余"]),
+      part("DEMO-FAN-A", "双转子风扇模块", "风扇", ["热插拔", "双转子"]),
+      part("DEMO-MAIN-G3", "系统主板", "主板", ["双路计算节点", "DDR4"]),
+      part("DEMO-BP24-A", "24 盘位硬盘背板", "背板", ["24SFF", "2.5 英寸", "SAS"]),
+      part("DEMO-NIC10-A", "双口万兆光口网卡", "网卡", ["10GbE", "SFP+", "双口"]),
+      part("DEMO-RAID8-A", "八口阵列控制卡", "阵列卡", ["12Gb/s", "SAS", "RAID"]),
+      part("DEMO-MGMT-A", "系统管理模块", "管理板", ["管理板", "管理网络"]),
+      part("DEMO-RISER-A", "PCIe 转接板", "转接板", ["PCIe", "全高"]),
+      part("DEMO-FAN-B", "高风量风扇模块", "风扇", ["热插拔", "高风量"], ["DEMO-DUAL"]),
+      part("DEMO-FAN-C", "低功耗风扇模块", "风扇", ["低功耗"], ["DEMO-DUAL"]),
+      part("DEMO-P800-C", "800W 交流电源", "电源", ["800W", "交流"]),
+      part("DEMO-SAS-12G", "SAS 外置扩展卡", "扩展卡", ["12Gb/s", "SAS"]),
+      part("DEMO-CABLE-01", "存储背板信号线", "线缆", ["SAS", "内接"]),
     ],
     members: [
       member(g3, "DEMO-P1600-A", "后置电源仓", "冗余供电配置"),

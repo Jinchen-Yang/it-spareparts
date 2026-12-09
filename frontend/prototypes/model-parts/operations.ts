@@ -55,7 +55,7 @@ export function exactPartsByPn(pns: string[], reply: CandidateReply): Map<string
 }
 export interface Examples {
   defaultModel: string;
-  queries: { title: string; caption: string; q: string; stock: "all" | "good" }[];
+  queries: { title: string; caption: string; q: string }[];
   paste: string;
   sheet: string;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText, statusCode } from "./editorRequests";
 import { commandBody, validMembershipVersion, type Commit, type FindCandidates, type Receipt } from "./operations";
 import type { Catalog } from "./types";
@@ -8,8 +8,6 @@ export type PoolView = {
   catalog: Catalog;
   canMaintain: boolean;
   maintenanceUrl: string | null;
-  stockStatus: "live" | "unavailable";
-  stockAsOf: string | null;
 };
 
 import type { PoolServices } from "./poolServices";
@@ -29,21 +27,10 @@ function requestId(): string {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
-function stockSummary(view: PoolView) {
-  if (view.stockStatus === "unavailable") return "Shop 库存暂时不可用，当前数量显示为未知。";
-  if (!view.stockAsOf) return "库存来源为 Shop。";
-  const time = new Date(view.stockAsOf);
-  if (!Number.isFinite(time.getTime())) return "库存来源为 Shop。";
-  return "Shop 库存更新于 " + time.toLocaleString("zh-CN", { hour12: false });
-}
-
 export default function LivePage({ host }: { host: PoolHost }) {
   const [received, setReceived] = useState<{ host: PoolHost; view: PoolView } | null>(null);
   const view = received?.host === host ? received.view : null;
-  const catalog = useMemo(() => {
-    if (!view || view.stockStatus === "live") return view?.catalog;
-    return { ...view.catalog, parts: view.catalog.parts.map(part => ({ ...part, good: null, bad: null })) };
-  }, [view]);
+  const catalog = view?.catalog;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const readRequest = useRef<AbortController | null>(null);
@@ -125,6 +112,5 @@ export default function LivePage({ host }: { host: PoolHost }) {
   return <Workbench services={host} catalog={catalog} canMaintain={view.canMaintain} requireMembershipVersion commit={commit} findCandidates={host.candidates}
     maintenanceUrl={view.maintenanceUrl} toolbar={retry} noticeBar={<>
       {error && <p className="store-warning" role="alert">刷新失败，当前显示上次读取的清单。{error}</p>}
-      <p className={view.stockStatus === "unavailable" ? "store-warning" : "pool-stock-status"}>{stockSummary(view)}</p>
     </>} />;
 }

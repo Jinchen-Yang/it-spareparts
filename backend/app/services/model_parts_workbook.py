@@ -4,6 +4,7 @@ import io
 import re
 from collections import defaultdict
 from collections.abc import Callable
+from decimal import Decimal
 from typing import Annotated
 
 from openpyxl import Workbook
@@ -23,6 +24,15 @@ class MemberKey(BaseModel):
     partId: Identity
 
 
+class CompositionLine(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    partId: Identity
+    position: str = Field(min_length=1, max_length=512)
+    condition: str = Field(max_length=512)
+    quantity: Count
+    unitPriceCents: int | None = Field(ge=0, le=9_999_999_999)
+
+
 class ExportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     modelIds: list[Identity] = Field(min_length=1, max_length=1000)
@@ -31,20 +41,26 @@ class ExportRequest(BaseModel):
     memberKeys: list[MemberKey] | None = Field(default=None, max_length=50000)
     includeImages: bool = False
     expectedRevision: int = Field(ge=0)
-    plan: dict[Identity, Count] | None = None
+    composition: list[CompositionLine] | None = Field(
+        default=None, min_length=1, max_length=50000
+    )
 
     @model_validator(mode="after")
     def validate_scope(self):
         for ids in (self.modelIds, self.partIds, self.pendingIds):
             if ids and len(ids) != len(set(ids)):
                 raise ValueError("所选对象重复")
-        if self.plan is not None and (
-            set(self.plan) != set(self.modelIds)
-            or self.partIds is not None
-            or self.pendingIds is not None
-            or self.memberKeys is not None
-        ):
-            raise ValueError("计划台数必须覆盖所选机型，测算须使用完整机型池")
+        if self.composition is not None:
+            if len(self.modelIds) != 1 or any(
+                items is not None
+                for items in (self.partIds, self.pendingIds, self.memberKeys)
+            ):
+                raise ValueError("配置估价须单选机型，并仅提交本次选装的部件")
+            positions = {line.position for line in self.composition}
+            if len(positions) != len(self.composition) or any(
+                not p.strip() for p in positions
+            ):
+                raise ValueError("每个选装部位只能选择一个 PN，部位不能为空")
         return self
 
 
@@ -84,6 +100,8 @@ def _row(ws, *values):
             cell.data_type = "s"
         else:
             cell = WriteOnlyCell(ws, value=value)
+        if isinstance(value, Decimal):
+            cell.number_format = "#,##0.00"
         cell.alignment = _WRAP
         cells.append(cell)
     ws.append(cells)
@@ -131,20 +149,140 @@ def _scope(catalog, body):
     return models, members, pending
 
 
-def make_workbook(
-    catalog: dict, body: ExportRequest, stock_as_of, load_images: Callable
-) -> bytes:
+def _load_images(ids, body, load_images):
+    if not body.includeImages or not ids:
+        return {}
+    if len(ids) > 200:
+        raise ExportTooLarge("带图导出限 200 个 PN，请缩小范围或取消嵌图")
+    return load_images(list(ids))
+
+
+def _thumbnail(ws, row, col, preview, requested):
+    if not preview:
+        ws.cell(row, col).value = "无可用缩略图" if requested else "未选嵌图"
+        return
+    img = Image(io.BytesIO(preview))
+    ratio = min(1, 88 / img.width, 60 / img.height)
+    img.width, img.height = (
+        max(1, int(img.width * ratio)),
+        max(1, int(img.height * ratio)),
+    )
+    ws.add_image(img, ws.cell(row, col).coordinate)
+    ws.row_dimensions[row].height = 48
+
+
+def _yuan(cents):
+    # Excel 仅保留 15 位有效数字。大额小计、合计按精确到分的文本输出。
+    value = Decimal(cents).scaleb(-2)
+    return value if cents < 10**15 else format(value, ".2f")
+
+
+def _composition(book, model, parts, members, lines, body, load_images):
+    selected = {(line.partId, line.position, line.condition) for line in lines}
+    sources = defaultdict(dict)
+    for member in members:
+        for row in member["evidence"]:
+            key = (member["partId"], row["position"], row["condition"])
+            if row["status"] == "confirmed" and key in selected:
+                sources[key][row["source"]] = None
+    ids = {line.partId for line in lines}
+    if selected.difference(sources) or ids.difference(parts):
+        raise ExportScopeChanged(
+            "所选 PN、部位和适用配置缺少同一条已确认依据，请刷新后重新选择"
+        )
+    images = _load_images(ids, body, load_images)
+    ws = _sheet(
+        book,
+        "整机配置",
+        [
+            ("机型", 26),
+            ("部位", 20),
+            ("适用配置", 30),
+            ("PN", 24),
+            ("品名", 32),
+            ("实装数量", 14),
+            ("参考单价（元）", 20),
+            ("小计（元）", 30),
+            ("来源", 40),
+            ("缩略图", 18),
+        ],
+    )
+    known_cents = 0
+    missing_prices = 0
+    first_picture_row = {}
+    for row, line in enumerate(lines, start=2):
+        part = parts[line.partId]
+        unit = line.unitPriceCents
+        amount = None if unit is None else unit * line.quantity
+        if amount is None:
+            missing_prices += 1
+        else:
+            known_cents += amount
+        key = (line.partId, line.position, line.condition)
+        _row(
+            ws,
+            model["name"],
+            line.position,
+            line.condition,
+            part["pn"],
+            part["name"],
+            line.quantity,
+            "待询价" if unit is None else _yuan(unit),
+            "待核实" if amount is None else _yuan(amount),
+            "、".join(filter(None, sources[key])),
+        )
+        if line.partId in first_picture_row:
+            ws.cell(row, 10).value = f"见第 {first_picture_row[line.partId]} 行"
+        else:
+            preview = images.get(line.partId)
+            _thumbnail(ws, row, 10, preview, body.includeImages)
+            if preview:
+                first_picture_row[line.partId] = row
+    ws.auto_filter.ref = f"A1:J{ws.max_row}"
+    _row(ws, None, None, None, None, None, None, "已知小计（元）", _yuan(known_cents))
+    _row(
+        ws,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        "所选配置参考价（元）",
+        f"待核实（{missing_prices} 项待询价）"
+        if missing_prices
+        else _yuan(known_cents),
+    )
+
+
+def make_workbook(catalog: dict, body: ExportRequest, load_images: Callable) -> bytes:
     models, members, pending = _scope(catalog, body)
+    book = Workbook()
+    book.remove(book.active)
+    if body.composition is not None:
+        _composition(
+            book,
+            models[body.modelIds[0]],
+            {p["id"]: p for p in catalog["parts"]},
+            members,
+            body.composition,
+            body,
+            load_images,
+        )
+    else:
+        _catalog_sheets(book, catalog, models, members, pending, body, load_images)
+    output = io.BytesIO()
+    book.save(output)
+    return output.getvalue()
+
+
+def _catalog_sheets(book, catalog, models, members, pending, body, load_images):
     grouped = defaultdict(list)
     for m in members:
         grouped[m["partId"]].append(m)
     parts = {p["id"]: p for p in catalog["parts"] if p["id"] in grouped}
     if sum(len(r["evidence"]) for r in members) + len(pending) > 50000:
         raise ExportTooLarge("本次导出超过 50000 条明细，请分池导出")
-    if body.includeImages and len(parts) > 200:
-        raise ExportTooLarge("带图导出限 200 个 PN，请缩小范围或取消嵌图")
-    book = Workbook()
-    book.remove(book.active)
     summary = _sheet(
         book,
         "备件清单",
@@ -154,9 +292,6 @@ def make_workbook(
             ("分类", 18),
             ("规格", 38),
             ("适用机型", 34),
-            ("好件在手", 14),
-            ("坏件在手", 14),
-            ("库存读取时间", 34),
             ("缩略图", 18),
         ],
     )
@@ -174,21 +309,6 @@ def make_workbook(
             ("候选备件编号", 28),
         ],
     )
-    plan_sheet = None
-    if body.plan:
-        plan_sheet = _sheet(
-            book,
-            "缺件清单",
-            [
-                ("PN", 24),
-                ("品名", 30),
-                ("机型及计划台数", 38),
-                ("需求合计", 16),
-                ("好件在手", 16),
-                ("坏件在手", 16),
-                ("缺件数", 16),
-            ],
-        )
     per_model = {}
     if len(models) > 1:
         for mid, model in models.items():
@@ -196,13 +316,9 @@ def make_workbook(
             name = re.sub(r"[\\/*?:\[\]\x00-\x1f]", "-", model["name"]).strip("'")
             title = (f"{len(per_model) + 1}-" + name)[:31].rstrip("'")
             per_model[mid] = _sheet(book, title, _DETAIL)
-    images = load_images(list(parts)) if body.includeImages and parts else {}
+    images = _load_images(parts, body, load_images)
     for row, (pid, part) in enumerate(parts.items(), start=2):
         entries = grouped[pid]
-        good, bad = part["good"], part["bad"]
-        good_cell = "待查" if good is None else good
-        bad_cell = "待查" if bad is None else bad
-        preview = images.get(pid)
         _row(
             summary,
             part["pn"],
@@ -210,20 +326,8 @@ def make_workbook(
             part["category"],
             "、".join(part["specs"]),
             "、".join(models[r["modelId"]]["name"] for r in entries),
-            good_cell,
-            bad_cell,
-            str(stock_as_of) if stock_as_of else "待查",
-            None if preview else ("无可用缩略图" if body.includeImages else "未选嵌图"),
         )
-        if preview:
-            img = Image(io.BytesIO(preview))
-            ratio = min(1, 88 / img.width, 60 / img.height)
-            img.width, img.height = (
-                int(img.width * ratio) or 1,
-                int(img.height * ratio) or 1,
-            )
-            summary.add_image(img, f"I{row}")
-            summary.row_dimensions[row].height = 48
+        _thumbnail(summary, row, 6, images.get(pid), body.includeImages)
         for entry in entries:
             model_id = entry["modelId"]
             qty = entry.get("quantity")
@@ -243,28 +347,6 @@ def make_workbook(
                 _row(detail, *values)
                 if model_id in per_model:
                     _row(per_model[model_id], *values)
-        if plan_sheet is not None:
-            plan = body.plan
-            demand = (
-                None
-                if any(r.get("quantity") is None for r in entries)
-                else sum(plan[r["modelId"]] * r["quantity"] for r in entries)
-            )
-            if demand is not None and demand > 2**53 - 1:
-                demand = None
-            _row(
-                plan_sheet,
-                part["pn"],
-                part["name"],
-                "、".join(
-                    f"{models[r['modelId']]['name']} × {plan[r['modelId']]}"
-                    for r in entries
-                ),
-                "待核实" if demand is None else demand,
-                good_cell,
-                bad_cell,
-                "待核实" if demand is None or good is None else max(0, demand - good),
-            )
     for r in pending:
         _row(
             review,
@@ -278,6 +360,3 @@ def make_workbook(
         )
     for ws in book:
         ws.auto_filter.ref = f"A1:{get_column_letter(ws.max_column)}{ws.max_row}"
-    output = io.BytesIO()
-    book.save(output)
-    return output.getvalue()

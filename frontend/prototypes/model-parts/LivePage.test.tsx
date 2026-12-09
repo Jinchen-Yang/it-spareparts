@@ -4,12 +4,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import LivePage, { type PoolHost, type PoolView } from "./LivePage";
 import type { Part } from "./types";
 
-const psu: Part = { id: "15", pn: "P-1600", name: "1600W 电源", aliases: ["P-SOURCE"], category: "电源", specs: ["1600W"], good: 3, bad: 0 };
+const psu: Part = { id: "15", pn: "P-1600", name: "1600W 电源", aliases: ["P-SOURCE"], category: "电源", specs: ["1600W"] };
 function snapshot(edit = false): PoolView {
   return { catalog: {
     version: 2, revision: 8, models: [{ id: "m", name: "验收机型", brand: "样机", aliases: [] }],
     parts: [psu], members: [{ modelId: "m", partId: "15", evidence: [{ rawPns: ["P-1600"], position: "后置", condition: "", source: "厂商手册", status: "confirmed" }] }], pending: [],
-  }, canMaintain: edit, maintenanceUrl: "https://itsp.example/model-parts?ticket=private", stockStatus: "live", stockAsOf: null };
+  }, canMaintain: edit, maintenanceUrl: "https://itsp.example/model-parts?ticket=private" };
 }
 function hostFor(view: PoolView) {
   return {
@@ -44,9 +44,9 @@ it("旧主库忽略 v2 参数时显示可重试的版本提示，刷新后可读
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("只读入口按同一目录查件、只传查询上下文，Shop 库存不可用时按未知处理", async () => {
+it("只读入口按主数据查件、忽略旧库存筛选，仅传查询上下文", async () => {
   const view = snapshot();
-  view.stockStatus = "unavailable";
+  window.history.replaceState(null, "", "/model-parts#model=m&stock=good");
   const storage = vi.spyOn(Storage.prototype, "getItem");
   render(<LivePage host={hostFor(view)} />);
   await screen.findByRole("table", { name: "备件查询结果" });
@@ -58,12 +58,11 @@ it("只读入口按同一目录查件、只传查询上下文，Shop 库存不�
   expect(url.origin).toBe("https://itsp.example");
   expect(url.search).toBe("");
   expect(Object.fromEntries(new URLSearchParams(url.hash.slice(1)))).toEqual({ model: "m", q: "P-1600" });
-  fireEvent.change(screen.getByRole("combobox", { name: "库存条件" }), { target: { value: "good" } });
-  expect(screen.getByText("没有符合条件的备件")).toBeTruthy();
-  fireEvent.change(screen.getByRole("combobox", { name: "库存条件" }), { target: { value: "unknown" } });
+  expect(screen.queryByRole("combobox", { name: "库存条件" })).toBeNull();
+  expect(screen.queryByRole("columnheader", { name: "好件" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "查看 P-1600 详情" }));
   expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "移出此机型" })).toBeNull();
-  expect(screen.getAllByText("未知").length).toBeGreaterThan(1);
+  expect(screen.queryByText("坏件在手")).toBeNull();
 });
 
 it("来源明确的批次先精确取主库候选，排除项跳过，提交结果取服务端回执", async () => {
@@ -295,7 +294,7 @@ it("目录版本未变的候选冲突重新读取精确候选，保留搜索和�
   expect(host.command.mock.calls[1][0].expectedCandidateIds).toEqual(["15", "42"]);
 });
 
-it("原型读取旧浏览器资料保留待核原文和唯一库存，不用拼接备注作适用判断", async () => {
+it("原型读取旧浏览器资料保留待核原文，不用拼接备注作适用判断", async () => {
   const { default: App } = await import("./App");
   const legacy = { ...snapshot().catalog, version: 1, members: [{ modelId: "m", partId: "15", rawPns: ["一", "二"],
     position: "前仓 / 后仓", condition: "低温 / 高温", source: "厂商旧表" }] };
@@ -408,7 +407,7 @@ it("批量移动分预览和提交两步，并提交当前归属版本和目标�
   expect(host.command.mock.calls[0][0]).toMatchObject({ action: "transfer", modelId: "m", targetModelId: "n", mode: "move", expectedRevision: 8, items: [{ partId: "15", expectedMembershipVersion: "a".repeat(64) }] });
 });
 
-it("只读员工可看图库和测算，共用 PN 的好件库存只抵扣一次", async () => {
+it("只读员工可看图库，同一 PN 的其他机型不混入当前组合", async () => {
   const view = v3View(false);
   view.catalog.members.push({ ...view.catalog.members[0], modelId: "n", quantity: 2 });
   const host = { ...hostFor(view), images: vi.fn().mockResolvedValue({ items: [{ partId: "15", thumbnailUrl: "/t", imageUrl: "/o" }] }), exportWorkbook: vi.fn() };
@@ -420,12 +419,14 @@ it("只读员工可看图库和测算，共用 PN 的好件库存只抵扣一次
   expect(await screen.findByAltText("P-1600 原图")).toBeTruthy();
   fireEvent.click(screen.getByLabelText("关闭弹窗"));
   expect(screen.queryByRole("button", { name: "改池名" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "导出 Excel" }));
+  fireEvent.click(screen.getByRole("button", { name: "组合与估价" }));
   const d = within(screen.getByRole("dialog"));
-  fireEvent.change(d.getByLabelText("导出范围"), { target: { value: "plan" } });
-  fireEvent.click(d.getByLabelText("目标机型"));
-  fireEvent.change(d.getByLabelText("验收机型计划台数"), { target: { value: "2" } });
-  expect(d.getByRole("row", { name: "P-1600 10 3 0 7" })).toBeTruthy();
+  const select = d.getByLabelText("后置 可选 PN") as HTMLSelectElement;
+  fireEvent.change(select, { target: { value: select.options[1].value } });
+  expect((d.getByLabelText("后置 用量") as HTMLInputElement).value).toBe("4");
+  expect(d.getByText("所选配置参考价：待核实")).toBeTruthy();
+  fireEvent.change(d.getByLabelText("后置 参考单价（元）"), {target:{value:"25.05"}});
+  expect(d.getByText("所选配置参考价 ¥100.20")).toBeTruthy();
   expect(host.command).not.toHaveBeenCalled();
 });
 
@@ -435,7 +436,7 @@ it("切换机型或筛选会清空历史勾选，图库失败不影响目录", a
   await screen.findByRole("button", { name: "重新载图" });
   fireEvent.click(screen.getByLabelText("选择 P-1600"));
   expect(screen.getByText("已选 1 个 PN")).toBeTruthy();
-  fireEvent.change(screen.getByRole("combobox", { name: "库存条件" }), { target: { value: "good" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "部件类别" }), { target: { value: "电源" } });
   expect(screen.queryByText("已选 1 个 PN")).toBeNull();
   expect(screen.getByRole("button", { name: "查看 P-1600 详情" })).toBeTruthy();
 });
@@ -697,4 +698,90 @@ it("按已选导出时刷新发现最后一条归属失效，弹窗内提示重�
   expect(d.getByRole("alert").textContent).toMatch(/请重新选择/);
   expect((d.getByRole("button", { name: "下载 Excel" }) as HTMLButtonElement).disabled).toBe(true);
   expect(host.exportWorkbook).not.toHaveBeenCalled();
+});
+
+it("组合只允许选择同机型已确认部位，替换 PN 清掉旧价，缺价显式导出为空值", async () => {
+  const view = v3View(false);
+  const evidence = view.catalog.members[0].evidence[0];
+  view.catalog.parts.push({ ...psu, id: "16", pn: "P-1200" }, { ...psu, id: "17", pn: "P-UNKNOWN" });
+  view.catalog.members.push({ modelId: "m", partId: "16", quantity: null, evidence: [{ ...evidence, condition: "仅双路" }, { ...evidence, position: "前置", status: "needs_review" }] },
+    { modelId: "n", partId: "17", evidence: [evidence] });
+  const host = { ...hostFor(view), exportWorkbook: vi.fn().mockResolvedValue(new Blob()) };
+  Object.defineProperty(URL,"createObjectURL",{configurable:true,value:vi.fn(()=>"blob:composition")});
+  Object.defineProperty(URL,"revokeObjectURL",{configurable:true,value:vi.fn()});
+  vi.spyOn(HTMLAnchorElement.prototype,"click").mockImplementation(()=>{});
+  render(<LivePage host={host}/>);
+  fireEvent.click(await screen.findByRole("button",{name:"组合与估价"}));
+  const d = within(screen.getByRole("dialog"));
+  expect(d.queryByLabelText("前置 可选 PN")).toBeNull();
+  expect(d.queryByRole("option",{name:/P-UNKNOWN/})).toBeNull();
+  const select = d.getByLabelText("后置 可选 PN") as HTMLSelectElement;
+  fireEvent.change(select,{target:{value:select.options[1].value}});
+  fireEvent.change(d.getByLabelText("后置 参考单价（元）"),{target:{value:"13.45"}});
+  expect(d.getByText("所选配置参考价 ¥53.80")).toBeTruthy();
+  fireEvent.change(select,{target:{value:select.options[2].value}});
+  expect((d.getByLabelText("后置 参考单价（元）") as HTMLInputElement).value).toBe("");
+  expect(d.getByText("所选配置参考价：待核实")).toBeTruthy();
+  const download = d.getByRole("button",{name:"导出组合 Excel"}) as HTMLButtonElement;
+  expect(download.disabled).toBe(true);
+  fireEvent.change(d.getByLabelText("后置 用量"),{target:{value:"2"}});
+  fireEvent.click(download);
+  await waitFor(()=>expect(host.exportWorkbook).toHaveBeenCalledTimes(1));
+  expect(host.exportWorkbook.mock.calls[0][0]).toEqual({modelIds:["m"],includeImages:false,expectedRevision:8,
+    composition:[{partId:"16",position:"后置",condition:"仅双路",quantity:2,unitPriceCents:null}]});
+  fireEvent.change(d.getByLabelText("后置 参考单价（元）"),{target:{value:"0"}});
+  expect(d.getByText("所选配置参考价 ¥0.00")).toBeTruthy();
+  host.read.mockResolvedValue({...view,catalog:{...view.catalog,revision:9}});
+  await act(async()=>window.dispatchEvent(new Event("focus")));
+  expect(await d.findByText(/目录已更新/)).toBeTruthy();
+  expect(download.disabled).toBe(true);
+});
+
+it("多部位风扇逐位填写用量，组合和导出各计一件", async () => {
+  const view = v3View();
+  const [member] = view.catalog.members;
+  const base = member.evidence[0];
+  view.catalog.parts[0] = { ...psu, pn: "FAN-2", name: "热插拔风扇" };
+  member.quantity = 2;
+  member.evidence = ["前风扇位", "后风扇位"].map(position => ({ ...base, position }));
+  const host = { ...hostFor(view), exportWorkbook: vi.fn().mockResolvedValue(new Blob()) };
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:fan" });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  render(<LivePage host={host} />);
+  fireEvent.click(await screen.findByRole("button", { name: "组合与估价" }));
+  const dialog = within(screen.getByRole("dialog"));
+  const exportButton = dialog.getByRole("button", { name: "导出组合 Excel" }) as HTMLButtonElement;
+  for (const position of ["前风扇位", "后风扇位"]) {
+    const select = dialog.getByLabelText(position + " 可选 PN") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: select.options[1].value } });
+    const quantity = dialog.getByLabelText(position + " 用量") as HTMLInputElement;
+    expect(quantity.value).toBe("");
+    expect(exportButton.disabled).toBe(true);
+    fireEvent.change(quantity, { target: { value: "1" } });
+    fireEvent.change(dialog.getByLabelText(position + " 参考单价（元）"), { target: { value: "12.50" } });
+  }
+  expect(dialog.getByText("所选配置参考价 ¥25.00")).toBeTruthy();
+  fireEvent.click(exportButton);
+  await waitFor(() => expect(host.exportWorkbook).toHaveBeenCalledTimes(1));
+  expect(host.exportWorkbook.mock.calls[0][0].composition).toEqual(["前风扇位", "后风扇位"].map(position => ({
+    partId: member.partId, position, condition: "", quantity: 1, unitPriceCents: 1250,
+  })));
+});
+
+it("同一部位的多条依据、配置及其他待核部位均不会阻止带入整机标准用量", async () => {
+  const view = v3View();
+  const [member] = view.catalog.members;
+  const base = member.evidence[0];
+  member.evidence = [base, { ...base, source: "复核手册" }, { ...base, condition: "双路" },
+    { ...base, position: "侧面", status: "needs_review" }];
+  render(<LivePage host={hostFor(view)} />);
+  fireEvent.click(await screen.findByRole("button", { name: "组合与估价" }));
+  const dialog = within(screen.getByRole("dialog"));
+  const select = dialog.getByLabelText("后置 可选 PN") as HTMLSelectElement;
+  expect(select.options.length).toBe(3);
+  for (const option of Array.from(select.options).slice(1)) {
+    fireEvent.change(select, { target: { value: option.value } });
+    expect((dialog.getByLabelText("后置 用量") as HTMLInputElement).value).toBe("4");
+  }
 });

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "./Editors";
 import { errorText, useSubmission } from "./editorRequests";
 import { membershipSnapshots, useMembershipSelection } from "./useMembershipSelection";
-import { shortageRows } from "./plan";
+import { downloadExcel } from "./downloadExcel";
 import type { Catalog, Member, SearchResult } from "./types";
 import type { Commit } from "./operations";
 import type { ArchivedPool, ExportInput, HistoryEntry, PoolServices } from "./poolServices";
@@ -77,19 +77,13 @@ export function ExportPool({ catalog, scope, visible, pendingIds, selected, expo
 }) {
   const [range, setRange] = useState(selected.length ? "selected" : "filtered");
   const [models, setModels] = useState<string[]>(scope ? [scope] : []);
-  const [counts, setCounts] = useState<Record<string, string>>({});
-  const planned = range === "plan";
-  const plan = Object.fromEntries(models.map(id => [id, Number(counts[id] ?? 1)]));
-  const validPlan = models.length > 0 && Object.values(plan).every(n => Number.isSafeInteger(n) && n > 0 && n <= 1000000);
-  const needs = planned && validPlan ? shortageRows(catalog, plan) : [];
   const [includeImages, setImages] = useState(false);
   const controller = useRef<AbortController>();
   const saving = useSubmission();
   useEffect(() => () => controller.current?.abort(), [controller]);
   async function download() {
-    const modelIds = range === "multi" || planned ? models : scope ? [scope] : catalog.models.map(m => m.id);
+    const modelIds = range === "multi" ? models : scope ? [scope] : catalog.models.map(m => m.id);
     const input: ExportInput = { modelIds, includeImages, expectedRevision: catalog.revision };
-    if (planned) input.plan = plan;
     if (range === "selected") {
       input.partIds = selected;
       input.pendingIds = [];
@@ -101,22 +95,18 @@ export function ExportPool({ catalog, scope, visible, pendingIds, selected, expo
     const request = new AbortController(); controller.current = request;
     const blob = await exportWorkbook(input, request.signal);
     if (request.signal.aborted) return;
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = "整机备件池.xlsx"; document.body.appendChild(a); a.click(); a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadExcel(blob, "整机备件池.xlsx");
   }
   return <Dialog title="导出 Excel" onClose={onClose}><form className="ppe-form" onSubmit={e => { e.preventDefault(); void saving.submit(download, onClose); }}>
     <div className="ppe-body ppe-fields"><label>导出范围<select value={range} disabled={saving.busy} onChange={e => setRange(e.target.value)}>
       <option value="selected" disabled={!selected.length}>已勾选的 PN（{selected.length}）</option><option value="filtered">当前筛选结果（{visible.length + pendingIds.length}）</option><option value="pool">{scope ? "当前机型池全部记录" : "全部机型池"}</option>
-      <option value="multi">勾选多个机型池</option><option value="plan">按计划台数测算缺件</option>
-    </select></label>{(range === "multi" || planned) && <fieldset className="pool-fields"><legend>选择机型{planned && "及台数"}</legend>
+      <option value="multi">勾选多个机型池</option>
+    </select></label>{(range === "multi") && <fieldset className="pool-fields"><legend>选择机型</legend>
       {catalog.models.map(m => <div className="pool-filters" key={m.id}><label className="pool-check"><input type="checkbox" checked={models.includes(m.id)} disabled={saving.busy} onChange={e => setModels(e.target.checked ? [...models, m.id] : models.filter(id => id !== m.id))} />{m.name}</label>
-        {planned && models.includes(m.id) && <input type="number" aria-label={m.name + "计划台数"} min={1} max={1000000} step={1} required value={counts[m.id] ?? "1"} disabled={saving.busy} onChange={e => setCounts({ ...counts, [m.id]: e.target.value })} />}</div>)}</fieldset>}
-      {planned && validPlan && <><p>共 {needs.length} 个 PN，其中 {needs.filter(r => r.shortage !== null && r.shortage > 0).length} 个缺件，{needs.filter(r => r.shortage === null).length} 个待核实。</p>
-        <div className="pool-plan"><table><thead><tr>{["PN", "计划需求", "好件", "坏件", "缺件"].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>{needs.map(({ part, demand, shortage }) => <tr key={part.id}><td>{part.pn}</td><td>{demand ?? "待核实"}</td><td>{part.good ?? "待查"}</td><td>{part.bad ?? "待查"}</td><td>{shortage ?? "待核实"}</td></tr>)}</tbody></table></div></>}
+      </div>)}</fieldset>}
       <label className="pool-check"><input type="checkbox" checked={includeImages} disabled={saving.busy} onChange={e => setImages(e.target.checked)} />嵌入 PN 缩略图</label>
     {range === "selected" && !selected.length && <p role="alert">勾选已失效，请重新选择。</p>}
-    {saving.error && <p role="alert">{saving.error}</p>}</div><footer className="ppe-footer"><button type="button" className="btn" onClick={onClose}>取消</button><button className="btn primary" disabled={saving.busy || planned && !validPlan || range === "multi" && !models.length || range === "selected" && !selected.length}>{saving.busy ? "正在生成…" : "下载 Excel"}</button></footer></form></Dialog>;
+    {saving.error && <p role="alert">{saving.error}</p>}</div><footer className="ppe-footer"><button type="button" className="btn" onClick={onClose}>取消</button><button className="btn primary" disabled={saving.busy || range === "multi" && !models.length || range === "selected" && !selected.length}>{saving.busy ? "正在生成…" : "下载 Excel"}</button></footer></form></Dialog>;
 }
 
 const actionNames: Record<string, string> = { create: "新建", import: "导入", resolve: "核对", remove: "移出", rename: "改名", archive: "删除", restore: "恢复", transfer: "批量调整", merge: "合并", copy: "复制", split: "拆分", annotate: "编辑归属" };
