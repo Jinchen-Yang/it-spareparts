@@ -1,7 +1,16 @@
-import type { ImportChoices, ImportRow, Part } from "./types";
+import type { Evidence, ImportChoices, ImportRow, Part } from "./types";
 import { key } from "./search";
 
-export type PoolAction =
+export interface VersionedItem { partId: string; expectedMembershipVersion: string }
+export type ManagementAction =
+  | { action: "rename"; modelId: string; name: string }
+  | { action: "archive" | "restore"; modelId: string }
+  | { action: "merge"; modelId: string; targetModelId: string }
+  | { action: "transfer"; mode: "add" | "move" | "remove"; modelId: string; targetModelId?: string; items: VersionedItem[] }
+  | { action: "copy" | "split"; modelId: string; brand: string; name: string; items: VersionedItem[]; keepSource?: boolean }
+  | { action: "annotate"; modelId: string; partId: string; expectedMembershipVersion: string; quantity: number | null; note?: string; evidence?: Evidence[] };
+
+export type PoolAction = ManagementAction
   | { action: "create"; brand: string; name: string; aliases: string[] }
   | { action: "import"; modelId: string; text: string; choices: ImportChoices; rows: ImportRow[] }
   | { action: "resolve"; pendingId: string; partId: string; source: string; expectedCandidateIds: string[] }

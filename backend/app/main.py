@@ -23,6 +23,8 @@ from app.api.integrations_cycle import router as integrations_cycle_router
 from app.api.integrations_gallery import router as integrations_gallery_router
 from app.api.inventory import router as inventory_router
 from app.api.model_parts import router as model_parts_router
+from app.api.model_parts_files import router as model_parts_files_router
+from app.api.model_parts_images import router as model_parts_images_router
 from app.api.nocodb_access import router as nocodb_access_router
 from app.api.pn import router as pn_router
 from app.api.pn_master import router as pn_master_router
@@ -175,6 +177,8 @@ def create_app(
     application.include_router(recognize_router, prefix="/api")
     application.include_router(inventory_router, prefix="/api")
     application.include_router(model_parts_router, prefix="/api")
+    application.include_router(model_parts_files_router, prefix="/api")
+    application.include_router(model_parts_images_router, prefix="/api")
     application.include_router(integrations_gallery_router, prefix="/api")
     application.include_router(integrations_catalog_router, prefix="/api")
     application.include_router(integrations_cycle_router, prefix="/api")

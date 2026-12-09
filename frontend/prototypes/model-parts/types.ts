@@ -28,6 +28,8 @@ export interface Member {
   modelId: string;
   partId: string;
   membershipVersion?: string;
+  quantity?: number | null;
+  note?: string;
   evidence: Evidence[]; // 部位、配置、来源和原号属于同一份适用记录。
 }
 
@@ -43,7 +45,7 @@ export interface Pending {
 }
 
 export interface Catalog {
-  version: 2;
+  version: 2 | 3;
   revision: number;
   models: Machine[];
   parts: Part[];

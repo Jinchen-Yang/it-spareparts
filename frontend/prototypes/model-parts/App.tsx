@@ -61,6 +61,7 @@ export default function App() {
         case "remove":
           next = removeMember(state, action.modelId, action.partId);
           break;
+        default: throw new Error("此操作需要连接正式目录。");
       }
       receipt.revision = next.revision;
       return next;

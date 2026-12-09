@@ -5,6 +5,9 @@ import { validMembershipVersion, type Commit } from "./operations";
 import { useSubmission } from "./editorRequests";
 import type { Catalog, Machine, Part, Pending, SearchResult } from "./types.ts";
 
+import { PartThumbnail, usePartImages } from "./PartImages";
+import type { PoolServices } from "./poolServices";
+
 export function shortModel(model: Machine) {
   return model.name.replace(/^H3C\s+UniServer\s+/i, "").replace(/^UniServer\s+/i, "");
 }
@@ -13,19 +16,25 @@ function number(value: number | null) {
   return value === null ? "未知" : String(value);
 }
 
-export function ResultTable({ rows, catalog, modelId, queried, open }: {
+export function ResultTable({ rows, catalog, modelId, queried, open, checked, selectable, toggle, images, edit }: {
+  edit?: (row: SearchResult) => void; checked?: Set<string>; selectable?: Map<string, string>; toggle?: (id: string, add: boolean) => void; images?: PoolServices["images"];
   rows: SearchResult[]; catalog: Catalog; modelId: string; queried: boolean; open: (part: Part) => void;
 }) {
+  const media = usePartImages(rows.map(r => r.part.id), images);
   const models = new Map(catalog.models.map(m => [m.id, m]));
   return <table className="result-table" aria-label="备件查询结果">
     <thead><tr><th>备件 / PN</th><th>部件 / 规格</th><th className="num">好件</th><th className="num">坏件</th>
       <th>{modelId ? "安装位置" : "匹配机型"}</th><th aria-label="查看档案" /></tr></thead>
-    <tbody>{rows.map(({ part, members, reasons }) => {
+    <tbody>{rows.map(row => {
+      const { part, members, reasons } = row;
       const modelNames = members.map(m => models.get(m.modelId)).filter((m): m is Machine => Boolean(m)).map(shortModel);
       const positions = [...new Set(members.flatMap(m => m.evidence.map(e => e.position)).filter(Boolean))];
       return <tr key={part.id}>
-        <td className="identity-cell"><button className="part-link" onClick={() => open(part)}>
-          <strong>{part.name}</strong><code>{part.pn}</code></button>
+        <td className="identity-cell"><div className="pn-identity">
+          {checked && <input type="checkbox" aria-label={"选择 " + part.pn} checked={checked.has(part.id)} disabled={!selectable?.has(part.id)} onChange={e => toggle?.(part.id, e.target.checked)} />}
+          {images && <PartThumbnail pn={part.pn} image={media.reply?.images.get(part.id)} loaded={Boolean(media.reply)} failed={media.reply?.failed} retry={media.retry} />}
+          <button className="part-link" onClick={() => open(part)}>
+          <strong>{part.name}</strong><code>{part.pn}</code></button></div>
           {queried && reasons.length > 0 && <div className="reason">命中 {reasons.join(" · ")}</div>}</td>
         <td className="spec-cell"><span className="type-label">{part.category}</span>
           {part.specs.length > 0 && <span className="spec-line">{part.specs.join(" · ")}</span>}</td>
@@ -33,7 +42,7 @@ export function ResultTable({ rows, catalog, modelId, queried, open }: {
         <td className="num"><span className="mobile-label">坏件 </span><span className={part.bad ? "qty bad" : "qty"}>{number(part.bad)}</span></td>
         <td className="scope-cell"><span className="mobile-label">{modelId ? "位置 " : "机型 "}</span>
           {modelId ? positions.join("、") || "待补位置" : modelNames.join("、")}</td>
-        <td className="open-cell"><button className="icon-button" aria-label={"查看 " + part.pn + " 详情"} onClick={() => open(part)}><RightOutlined aria-hidden="true" /></button></td>
+        <td className="open-cell">{edit && <button className="bare small" aria-label={"编辑 " + part.pn + " 归属"} onClick={() => edit(row)}>编辑</button>}<button className="icon-button" aria-label={"查看 " + part.pn + " 详情"} onClick={() => open(part)}><RightOutlined aria-hidden="true" /></button></td>
       </tr>;
     })}</tbody>
   </table>;
@@ -82,6 +91,7 @@ export function PartDetail({ part, catalog, result, onClose, onModel, commit, re
               setRemoving({ model: model.id, revision: catalog.revision, membershipVersion: member.membershipVersion }); saving.setError("");
             }}>移出此机型</button>}</div>
           {commit && missingVersion && <p className="list-secondary">缺少归属版本，请刷新清单后再移出。</p>}
+          {catalog.version === 3 && <dl className="relation-fields"><dt>标准用量</dt><dd>{member.quantity ?? "未填写"}</dd><dt>备注</dt><dd>{member.note || "未填写"}</dd></dl>}
           {member.evidence.map((detail, index) => <div className="relation-evidence" key={index}>
             {detail.status === "needs_review" && <strong className="pending-status">历史资料待核</strong>}
             <dl className="relation-fields"><dt>部位</dt><dd>{detail.position || "待补充"}</dd>

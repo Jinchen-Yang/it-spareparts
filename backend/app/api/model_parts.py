@@ -14,6 +14,7 @@ from app.services.model_parts import (
     CatalogUnavailable,
     MasterCatalog,
     MasterCatalogV2,
+    MasterCatalogV3,
     StockItem,
     StockQuery,
     dedicated_credentials,
@@ -28,7 +29,7 @@ MAX_BODY = 64 * 1024
 
 
 class CatalogView(DTO):
-    catalog: MasterCatalog | MasterCatalogV2
+    catalog: MasterCatalog | MasterCatalogV2 | MasterCatalogV3
     canMaintain: Literal[False]
     maintenanceUrl: str | None
     stockStatus: Literal["live", "unavailable"]
@@ -111,7 +112,7 @@ def catalog(
     response: Response,
     auth: AuthDep,
     database: SessionDep,
-    v: Annotated[int, Query(ge=1, le=2)] = 1,
+    v: Annotated[int, Query(ge=1, le=3)] = 1,
 ):
     settings = request.app.state.settings
     response.headers.update(NO_STORE)

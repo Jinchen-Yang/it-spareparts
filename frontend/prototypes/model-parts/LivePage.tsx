@@ -12,7 +12,9 @@ export type PoolView = {
   stockAsOf: string | null;
 };
 
-export type PoolHost = {
+import type { PoolServices } from "./poolServices";
+
+export type PoolHost = PoolServices & {
   read(signal: AbortSignal): Promise<PoolView>;
   candidates: FindCandidates;
   command(input: Record<string, unknown>): Promise<Receipt>;
@@ -57,7 +59,7 @@ export default function LivePage({ host }: { host: PoolHost }) {
     try {
       const snapshot = await host.read(request.signal);
       if (request.signal.aborted) return;
-      if (snapshot.catalog?.version !== 2) throw new Error("机型目录版本与页面不兼容，请在服务更新后刷新清单。");
+      if (snapshot.catalog?.version !== 2 && snapshot.catalog?.version !== 3) throw new Error("机型目录版本与页面不兼容，请在服务更新后刷新清单。");
       if (snapshot.catalog.revision < acknowledgedRevision.current) throw new Error("最新保存的版本尚未读回，请再刷新清单。");
       setReceived({ host, view: snapshot }); setError("");
     } catch (cause) {
@@ -120,7 +122,7 @@ export default function LivePage({ host }: { host: PoolHost }) {
     <header className="page-heading"><h1>机型备件池</h1>{retry}</header>
     {error ? <p className="store-warning" role="alert">机型清单读取失败。{error}</p> : <p role="status">正在读取机型与备件清单…</p>}
   </section></div>;
-  return <Workbench catalog={catalog} canMaintain={view.canMaintain} requireMembershipVersion commit={commit} findCandidates={host.candidates}
+  return <Workbench services={host} catalog={catalog} canMaintain={view.canMaintain} requireMembershipVersion commit={commit} findCandidates={host.candidates}
     maintenanceUrl={view.maintenanceUrl} toolbar={retry} noticeBar={<>
       {error && <p className="store-warning" role="alert">刷新失败，当前显示上次读取的清单。{error}</p>}
       <p className={view.stockStatus === "unavailable" ? "store-warning" : "pool-stock-status"}>{stockSummary(view)}</p>

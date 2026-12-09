@@ -147,7 +147,7 @@ def test_native_v2_catalog_preserves_groups_and_reads_one_stock(
         "/api/integrations/model-parts/v2/catalog",
         "/api/integrations/model-parts/v1/catalog",
     ]
-    assert staff.get(CATALOG_PATH, params={"v": 3}).status_code == 422
+    assert staff.get(CATALOG_PATH, params={"v": 4}).status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -422,3 +422,38 @@ def test_invalid_master_references_and_malformed_destinations_are_rejected():
     assert Settings(
         model_parts_itsp_web_origin="http://127.0.0.1:32100"
     ).model_parts_itsp_web_origin
+
+
+def test_staff_v3_export_reads_real_stock_once_and_returns_workbook(
+    login_client, test_app, postgres_database, users, monkeypatch, client
+):
+    import io
+
+    from openpyxl import load_workbook
+
+    import app.api.model_parts as api
+    from app.services.model_parts import fetch_master_catalog
+
+    configure(test_app)
+    insert_parts(postgres_database, users['staff'])
+    payload = evidence_catalog()
+    payload.update(version=3)
+    payload['members'][0].update(quantity=3, note='检查风道')
+    payload['members'].append({**payload['members'][0], 'modelId': 'm2', 'quantity': 1})
+
+    def master(request):
+        assert request.url.path.endswith('/v3/catalog')
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(api, 'fetch_master_catalog', lambda settings, **kw: fetch_master_catalog(
+        settings, transport=httpx.MockTransport(master), **kw))
+    body = dict(modelIds=['m1', 'm2'], expectedRevision=2, plan={'m1': 3, 'm2': 1})
+    path = '/api/model-parts/export'
+    assert client.post(path, json=body).status_code == 401
+    staff = login_client('staff')
+    assert staff.get(CATALOG_PATH, params={'v':3}).json()['catalog']['members'] == payload['members']
+    response = staff.post(path, json=body)
+    assert response.status_code == 200 and response.headers['Cache-Control'] == 'no-store'
+    ws = load_workbook(io.BytesIO(response.content))['缺件清单']
+    assert [ws[cell].value for cell in ('A2','D2','E2','G2')] == ['LAB-10',10,4,6]
+    assert staff.post(path, json={**body, 'expectedRevision':1}).status_code == 409

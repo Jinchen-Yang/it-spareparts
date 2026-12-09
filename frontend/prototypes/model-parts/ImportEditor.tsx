@@ -19,7 +19,7 @@ function canPick(row: ImportRow) {
   return approved && ["match", "evidence", "unknown", "ambiguous", "ignored"].includes(row.status);
 }
 
-export function ImportEditor({ state, modelId, onClose, commit, findCandidates, examples, onSaved }: EditorProps & { modelId: string }) {
+export function ImportEditor({ state, modelId, onClose, commit, findCandidates, readWorkbook, examples, onSaved }: EditorProps & { modelId: string }) {
   const [tab, setTab] = useState<"paste" | "search">("paste");
   const [query, setQuery] = useState("");
   const [input, setInput] = useState("");
@@ -55,6 +55,20 @@ export function ImportEditor({ state, modelId, onClose, commit, findCandidates, 
 
   useEffect(() => { if (revision !== null) previewHeading.current?.focus(); }, [revision]);
 
+  const [parsing, setParsing] = useState(false);
+  const workbookRequest = useRef<AbortController>();
+  useEffect(() => () => workbookRequest.current?.abort(), []);
+  async function readFile(file?: File) {
+    if (!file || !readWorkbook) return;
+    workbookRequest.current?.abort();
+    const ctrl = new AbortController(); workbookRequest.current = ctrl;
+    setParsing(true); setError("");
+    try {
+      const reply = await readWorkbook(file, ctrl.signal);
+      if (!ctrl.signal.aborted) reviseText(reply.text);
+    } catch (cause) { if (!ctrl.signal.aborted) setError(errorText(cause)); }
+    finally { if (!ctrl.signal.aborted) setParsing(false); }
+  }
   function reviseText(value: string) {
     active.current?.abort(); setPreviewing(false);
     setInput(value); setChoices({}); setError("");
@@ -127,10 +141,12 @@ export function ImportEditor({ state, modelId, onClose, commit, findCandidates, 
         {revision === null ? <>
           <div className="ppe-segment" role="group" aria-label="添加方式">
             <button type="button" aria-pressed={tab === "paste"} onClick={() => setTab("paste")}>粘贴清单</button>
-            <button type="button" aria-pressed={tab === "search"} onClick={() => setTab("search")}>搜索 PN 档案</button>
+            <button type="button" disabled={parsing} aria-pressed={tab === "search"} onClick={() => setTab("search")}>搜索 PN 档案</button>
           </div>
           {tab === "paste" ? <div className="ppe-fields">
-            <label>PN 清单<textarea ref={pasteBox} data-dialog-focus rows={7} value={input} spellCheck={false} onChange={(e) => reviseText(e.target.value)}
+            {readWorkbook && <label>从 Excel 读取清单<input type="file" accept=".xlsx" disabled={previewing || saving.busy || parsing} onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; void readFile(file); }} /></label>}
+            {parsing && <p role="status">正在读取 Excel…</p>}
+            <label>PN 清单<textarea disabled={parsing} ref={pasteBox} data-dialog-focus rows={7} value={input} spellCheck={false} onChange={(e) => reviseText(e.target.value)}
               placeholder={"每行一个 PN，或直接粘贴 Excel 四列\nPN　部位　适用配置　来源"} /></label>
             <p className="ppe-input-tip">可直接粘贴 Excel 单元格。带「核对结果」列时，仅「确认纳入」的行参与匹配。</p>
             {examples && !input.trim() && <div className="ppe-input-examples">
@@ -198,7 +214,7 @@ export function ImportEditor({ state, modelId, onClose, commit, findCandidates, 
       <footer className="ppe-footer">
         {revision === null ? <>
           <button type="button" className="btn subtle" onClick={onClose}>取消</button>
-          <button type="button" className="btn primary" disabled={!input.trim() || previewing} onClick={preview}>{previewing ? "正在匹配…" : "预览清单"}</button>
+          <button type="button" className="btn primary" disabled={!input.trim() || previewing || parsing} onClick={preview}>{previewing ? "正在匹配…" : "预览清单"}</button>
         </> : <>
           <button type="button" className="btn subtle" disabled={saving.busy || previewing} onClick={previous}>返回编辑</button>
           {unacknowledged ? <button type="button" className="btn primary" disabled={saving.busy} onClick={() => submit(unacknowledged)}>重试上次提交</button> :
