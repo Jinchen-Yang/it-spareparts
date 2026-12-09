@@ -1,3 +1,7 @@
+import findImage from "../../prototypes/model-parts/guide/find.webp";
+import composeImage from "../../prototypes/model-parts/guide/compose.webp";
+import exportImage from "../../prototypes/model-parts/guide/export.webp";
+import manageImage from "../../prototypes/model-parts/guide/manage.webp";
 import EmbeddedPage, { type PoolHost, type PoolView } from "../../prototypes/model-parts/EmbeddedPage";
 import { readModelParts, readModelPartImages, exportModelParts } from "../api/model-parts";
 
@@ -6,6 +10,7 @@ async function maintainInItsp(): Promise<never> {
 }
 
 const host: PoolHost = {
+  guideImages: { find: findImage, compose: composeImage, export: exportImage, manage: manageImage },
   read: signal => readModelParts<PoolView>(signal),
   images: readModelPartImages,
   exportWorkbook: exportModelParts,

@@ -13,12 +13,13 @@ import type { Catalog, Machine } from "./types.ts";
 
 import { ManagePool, managementLabels, type ManagementKind } from "./ManagePool";
 import { membershipSnapshots, useMembershipSelection } from "./useMembershipSelection";
+import { PoolGuide } from "./PoolGuide";
 import { Composition } from "./Composition";
 import { ComparePools, ExportPool, PoolRecords } from "./PoolTools";
 import type { PoolServices } from "./poolServices";
 import type { Member } from "./types";
 
-type Overlay = { kind: "manage"; operation: ManagementKind; members: Member[]; targetId?: string; fromId?: string } | {kind: "compose" | "compare" | "export" | "archives" | "history"} | { kind: "new" | "pick" } | { kind: "import" | "review" | "detail"; id: string };
+type Overlay = { kind: "manage"; operation: ManagementKind; members: Member[]; targetId?: string; fromId?: string } | {kind: "guide" | "compose" | "compare" | "export" | "archives" | "history"} | { kind: "new" | "pick" } | { kind: "import" | "review" | "detail"; id: string };
 
 function initialView(catalog: Catalog, defaultModel = "") {
   const url = new URLSearchParams(window.location.hash.slice(1));
@@ -163,6 +164,7 @@ export default function Workbench({ catalog, services, commit, canMaintain, requ
     <main className="workspace">
       <section className="page-heading"><div><h1>机型备件池</h1><p>查看机型的安装部位与可选 PN，组合配置并估算参考价。</p></div>
         <div className="pool-actions">{toolbar}
+          {enhanced && services?.guideImages && <button type="button" className="btn" onClick={() => setOverlay({ kind: "guide" })}>使用指南</button>}
           {enhanced && catalog.models.length > 0 && <button className="btn" onClick={() => setOverlay({ kind: "compose" })}>组合与估价</button>}
           {enhanced && catalog.models.length > 1 && <button className="btn" onClick={() => setOverlay({ kind: "compare" })}>对比池</button>}
           {enhanced && canMaintain && services?.archives && <button className="btn" onClick={() => setOverlay({ kind: "archives" })}>回收站</button>}
@@ -227,6 +229,7 @@ export default function Workbench({ catalog, services, commit, canMaintain, requ
         </section>
       </div>
     </main>
+    {enhanced && services?.guideImages && overlay?.kind === "guide" && <PoolGuide images={services.guideImages} canMaintain={canMaintain} onClose={editorProps.onClose} />}
     {enhanced && managedModel && canMaintain && overlay?.kind === "manage" && <ManagePool {...editorProps} model={managedModel} targetId={overlay.targetId} kind={overlay.operation} chosen={overlay.members} />}
     {enhanced && overlay?.kind === "compose" && <Composition catalog={catalog} scope={scope} exportWorkbook={services?.exportWorkbook} onClose={editorProps.onClose} />}
     {enhanced && overlay?.kind === "compare" && <ComparePools catalog={catalog} scope={scope} transfer={canMaintain ? (fromId, targetId, rows) => setOverlay({ kind: "manage", operation: "add", fromId, targetId, members: rows }) : undefined} onClose={editorProps.onClose} />}

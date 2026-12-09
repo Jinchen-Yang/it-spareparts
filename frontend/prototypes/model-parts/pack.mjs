@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,10 +37,11 @@ try {
     getCanonicalFileName: name => name, getCurrentDirectory: () => root, getNewLine: () => "\n",
   }));
 
+  await cp(join(root, "guide"), join(staging, "guide"), { recursive: true });
   await writeFile(join(staging, "package.json"), JSON.stringify({
-    name: "@spareparts/model-parts-workbench", version: "3.1.0", private: true, type: "module",
-    exports: { ".": { types: "./types/EmbeddedPage.d.ts", import: "./index.js" } },
-    files: ["index.js", "types"], peerDependencies: { react: "^18.3.0", "react-dom": "^18.3.0", "@ant-design/icons": "^5.6.0" },
+    name: "@spareparts/model-parts-workbench", version: "3.2.0", private: true, type: "module",
+    exports: { ".": { types: "./types/EmbeddedPage.d.ts", import: "./index.js" }, "./guide/*.webp": "./guide/*.webp" },
+    files: ["index.js", "types", "guide/*.webp"], peerDependencies: { react: "^18.3.0", "react-dom": "^18.3.0", "@ant-design/icons": "^5.6.0" },
   }, null, 2) + "\n");
   await mkdir(destination, { recursive: true });
   execFileSync("npm", ["pack", "--ignore-scripts", "--silent", "--pack-destination", destination], { cwd: staging, stdio: "inherit" });

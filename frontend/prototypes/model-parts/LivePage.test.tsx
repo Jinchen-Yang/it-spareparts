@@ -785,3 +785,29 @@ it("同一部位的多条依据、配置及其他待核部位均不会阻止带�
     expect((dialog.getByLabelText("后置 用量") as HTMLInputElement).value).toBe("4");
   }
 });
+
+it.each([true, false])("使用指南按当前维护权限显示场景，切换和关闭均不执行操作（%s）", async canMaintain => {
+  const view = snapshot(canMaintain);
+  view.catalog.version = 3;
+  const host = { ...hostFor(view), exportWorkbook: vi.fn(), guideImages: {
+    find: "/find.webp", compose: "/compose.webp", export: "/export.webp", manage: "/manage.webp",
+  } };
+  render(<LivePage host={host} />);
+  const trigger = await screen.findByRole("button", { name: "使用指南" });
+  trigger.focus(); fireEvent.click(trigger);
+  const dialog = screen.getByRole("dialog", { name: "整机池使用指南" });
+  const guide = within(dialog);
+  expect(guide.getByRole("button", { name: "查替换件" }).getAttribute("aria-pressed")).toBe("true");
+  expect(guide.getByRole("img").getAttribute("src")).toBe("/find.webp");
+  expect(Boolean(guide.queryByRole("button", { name: "维护机型池" }))).toBe(canMaintain);
+  for (const [name, src] of [["组合估价", "/compose.webp"], ["导出备件清单", "/export.webp"], ...(canMaintain ? [["维护机型池", "/manage.webp"]] : [])]) {
+    fireEvent.click(guide.getByRole("button", { name }));
+    expect(guide.getByRole("link").getAttribute("href")).toBe(src);
+    expect(guide.getByRole("img").getAttribute("src")).toBe(src);
+  }
+  fireEvent(dialog, new Event("cancel", { cancelable: true }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(host.command).not.toHaveBeenCalled();
+  expect(host.exportWorkbook).not.toHaveBeenCalled();
+});

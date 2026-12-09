@@ -3,7 +3,10 @@ export interface PartImage { partId: string; thumbnailUrl: string | null; imageU
 export interface ArchivedPool { id: string; name: string; brand: string }
 export interface HistoryEntry { id: string; action: string; actor: string; createdAt: string; modelId?: string; targetModelId?: string; partIds?: string[] }
 export interface ExportInput { modelIds: string[]; partIds?: string[]; pendingIds?: string[]; memberKeys?: { modelId: string; partId: string }[]; includeImages: boolean; expectedRevision: number; composition?: CompositionLine[] }
+import type { GuideImages } from "./PoolGuide";
+
 export interface PoolServices {
+  guideImages?: GuideImages;
   readWorkbook?(file: File, signal: AbortSignal): Promise<{ text: string }>;
   images?(partIds: string[], signal: AbortSignal): Promise<{ items: PartImage[] }>;
   archives?(signal: AbortSignal): Promise<{ items: ArchivedPool[] }>;
