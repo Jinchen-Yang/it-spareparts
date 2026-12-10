@@ -125,3 +125,14 @@
   .ppe-preview li { padding: 10px; }
   .ppe-row-detail { margin-left: 0; }
 }
+
+.ppe-dialog.pool-guide { width: min(100% - 24px, 880px); }
+.pool-guide nav { display: flex; gap: 6px; flex-wrap: wrap; }
+.pool-guide nav .btn[aria-pressed=true] { background: #254e3d; border-color: #254e3d; color: #fff; }
+.pool-guide ol { margin: 16px 0; padding-inline-start: 1.8em; }
+.pool-guide li { margin-block: 5px; }
+.pool-guide li::marker { font-weight: 700; }
+.pool-guide figure { margin: 0; }
+.pool-guide figure a { display: block; }
+.pool-guide img { display: block; max-width: 100%; height: auto; margin: auto; }
+.pool-guide figcaption { margin-block: 4px; text-align: center; color: #56635c; font-size: 13px; }

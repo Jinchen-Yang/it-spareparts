@@ -14,10 +14,9 @@ function decode(raw: string): Catalog {
     throw new Error("原型数据版本无法读取");
   }
   const strings = (values: unknown) => Array.isArray(values) && values.every(v => typeof v === "string");
-  const qty = (value: unknown) => value === null || (typeof value === "number" && Number.isInteger(value) && value >= 0);
   const valid = data.models.every((m: Catalog["models"][number]) => m && strings([m.id, m.name, m.brand]) && strings(m.aliases))
     && data.parts.every((p: Catalog["parts"][number]) => p && strings([p.id, p.pn, p.name, p.category])
-      && strings(p.aliases) && strings(p.specs) && qty(p.good) && qty(p.bad))
+      && strings(p.aliases) && strings(p.specs))
     && data.pending.every((p: Catalog["pending"][number]) => p && strings([p.id, p.modelId, p.rawPn, p.source, p.position, p.condition])
       && ["unknown", "ambiguous"].includes(p.reason) && strings(p.candidateIds));
   if (!valid) throw new Error("原型档案结构无法读取");

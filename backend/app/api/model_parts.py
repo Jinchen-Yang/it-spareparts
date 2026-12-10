@@ -14,6 +14,7 @@ from app.services.model_parts import (
     CatalogUnavailable,
     MasterCatalog,
     MasterCatalogV2,
+    MasterCatalogV3,
     StockItem,
     StockQuery,
     dedicated_credentials,
@@ -28,7 +29,7 @@ MAX_BODY = 64 * 1024
 
 
 class CatalogView(DTO):
-    catalog: MasterCatalog | MasterCatalogV2
+    catalog: MasterCatalog | MasterCatalogV2 | MasterCatalogV3
     canMaintain: Literal[False]
     maintenanceUrl: str | None
     stockStatus: Literal["live", "unavailable"]
@@ -105,22 +106,38 @@ def integration_stock(
     )
 
 
+def _read_catalog(request: Request, response: Response, database, version: int):
+    settings = request.app.state.settings
+    response.headers.update(NO_STORE)
+    # 完成账号校验后释放连接，再等待主库目录。
+    database.close()
+    try:
+        result = fetch_master_catalog(settings, version=version)
+    except CatalogUnavailable as exc:
+        raise HTTPException(503, str(exc), headers=NO_STORE) from None
+    origin = settings.model_parts_itsp_web_origin
+    return result, str(origin).rstrip("/") + "/model-parts" if origin else None
+
+
+@router.get("/model-parts/master-catalog")
+def master_catalog(request: Request, response: Response, auth: AuthDep, database: SessionDep) -> dict:
+    result, maintenance_url = _read_catalog(request, response, database, 3)
+    return {
+        "catalog": result.model_dump(exclude={"parts": {"__all__": {"good", "bad"}}}),
+        "canMaintain": False,
+        "maintenanceUrl": maintenance_url,
+    }
+
+
 @router.get("/model-parts/catalog", response_model=CatalogView)
 def catalog(
     request: Request,
     response: Response,
     auth: AuthDep,
     database: SessionDep,
-    v: Annotated[int, Query(ge=1, le=2)] = 1,
+    v: Annotated[int, Query(ge=1, le=3)] = 1,
 ):
-    settings = request.app.state.settings
-    response.headers.update(NO_STORE)
-    # require_auth 已校验当前账号，先释放只读事务的连接，再等待对端。
-    database.close()
-    try:
-        result = fetch_master_catalog(settings, version=v)
-    except CatalogUnavailable as exc:
-        raise HTTPException(503, str(exc), headers=NO_STORE) from None
+    result, maintenance_url = _read_catalog(request, response, database, v)
     ids = [part.id for part in result.parts]
     stamp = now_utc()
     status = "live"
@@ -132,11 +149,10 @@ def catalog(
         quantities = dict.fromkeys(ids, (None, None))
     for part in result.parts:
         part.good, part.bad = quantities[part.id]
-    origin = settings.model_parts_itsp_web_origin
     return CatalogView(
         catalog=result,
         canMaintain=False,
-        maintenanceUrl=str(origin).rstrip("/") + "/model-parts" if origin else None,
+        maintenanceUrl=maintenance_url,
         stockStatus=status,
         stockAsOf=stamp,
     )

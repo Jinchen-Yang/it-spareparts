@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { PoolServices } from "./poolServices";
 import type { FormEvent, ReactNode } from "react";
 import { exactLocalParts } from "./import";
 import type { Commit, Examples, FindCandidates } from "./operations";
@@ -10,6 +11,7 @@ export interface EditorProps {
   onClose: () => void;
   commit: Commit;
   findCandidates?: FindCandidates;
+  readWorkbook?: PoolServices["readWorkbook"];
   examples?: Examples;
   onSaved: (message: string, modelId?: string) => void;
 }

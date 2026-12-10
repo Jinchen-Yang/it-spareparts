@@ -114,16 +114,6 @@ function queryTerms(query: string, state: Catalog): string[] {
   return [...new Set(terms)];
 }
 
-function inStock(part: Part, stock: SearchFilters["stock"]): boolean {
-  switch (stock) {
-    case "all": return true;
-    case "good": return part.good !== null && part.good > 0;
-    case "bad": return part.bad !== null && part.bad > 0;
-    case "zero": return part.good === 0 && part.bad === 0;
-    case "unknown": return part.good === null || part.bad === null;
-  }
-}
-
 interface Match { rank: number; reason: string }
 
 function textMatches(text: string, term: string): boolean {
@@ -206,7 +196,7 @@ export function searchCatalog(state: Catalog, filters: SearchFilters): SearchRes
     if (filters.modelId && member.modelId !== filters.modelId) continue;
     const model = models.get(member.modelId);
     const part = parts.get(member.partId);
-    if (!model || !part || (filters.category && part.category !== filters.category) || !inStock(part, filters.stock)) continue;
+    if (!model || !part || (filters.category && part.category !== filters.category)) continue;
     // 同组的部位、条件、原号与来源必须出自同一条已核明细。无明细仍能按档案和机型查找。
     const confirmed = member.evidence.filter(detail => detail.status === "confirmed");
     const memberPns = new Set(confirmed.flatMap(detail => detail.rawPns.map(key)));

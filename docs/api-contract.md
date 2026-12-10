@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 83 个接口，涉及 18 个页面。
+共 85 个接口，涉及 18 个页面。
 
 ## 按接口
 
@@ -54,7 +54,9 @@
 | GET | `/api/import-archives` | 管理员查询原始工作簿档案 | query: page, page_size | PageResult&lt;ImportArchive&gt; | 含业务校验失败但工作簿可读取的档案；只在管理员页面展示。 | 原始导入档案 |
 | GET | `/api/import-archives/{id}/raw-rows` | 管理员逐行查看原始工作簿 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 保留表头、无表头列、原始类型、格式、公式及缓存值。 | 原始导入档案 |
 | GET | `/api/imports/{id}/raw-rows` | 管理员查看批次原始单元格 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 原始业务字段不进入商品搜索或 AI 上下文。 | 库存导入、原始导入档案 |
-| GET | `/api/model-parts/catalog` | 读取主库机型备件清单及商城好坏库存 | — | { catalog, canMaintain, maintenanceUrl, stockStatus, stockAsOf } | 页面使用 v=2，每个机型和 PN 保留独立的适用明细。省略 v 读取旧版目录。未映射的库存为 null，主库目录不可用返回 503。 | 机型备件池 |
+| GET | `/api/model-parts/master-catalog` | 读取机型、可选 PN 及逐条适用依据 | — | { catalog, canMaintain, maintenanceUrl } | 每个机型和 PN 保留部位、配置及来源。主库目录暂时不可用时返回 503。 | 机型备件池 |
+| POST | `/api/model-parts/images` | 批量读取备件主图 | { partIds } | { items } | — | 机型备件池 |
+| POST | `/api/model-parts/export` | 导出整机备件池 Excel | { modelIds, partIds?, pendingIds?, memberKeys?, includeImages, expectedRevision, composition? } | Excel 工作簿 | — | 机型备件池 |
 | GET | `/api/cycle-sell/store-listings` | 管理员查看配置店铺的真实在售商品 | query: page, page_size | { items: XgjStoreListing[], total, shop } | — | 库存上架 |
 | GET | `/api/cycle-sell/inventory` | 管理员查看闲鱼上架库存与任务状态 | query: q, page, page_size | { items: XgjInventoryItem[]（含 publish_mode、listing_revision、listing_description）, total, enabled } | — | 库存上架 |
 | GET | `/api/cycle-sell/categories` | 管理员查看闲鱼可选类目 | — | { items: { id, name }[] } | — | 库存上架 |
@@ -241,7 +243,9 @@
 
 ### 机型备件池
 
-- `GET /api/model-parts/catalog` — 读取主库机型备件清单及商城好坏库存
+- `GET /api/model-parts/master-catalog` — 读取机型、可选 PN 及逐条适用依据
+- `POST /api/model-parts/images` — 批量读取备件主图
+- `POST /api/model-parts/export` — 导出整机备件池 Excel
 
 ### 库存上架
 

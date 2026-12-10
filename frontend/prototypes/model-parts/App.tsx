@@ -28,8 +28,8 @@ function reviewSheetExample() {
 const examples: Examples = {
   defaultModel: "r6900-g3",
   queries: [
-    { title: "机型、部件、规格和库存", caption: "华三6900G3 电源1600W · 有好件", q: "华三6900G3 电源1600W", stock: "good" },
-    { title: "同时查两个 PN，任一命中", caption: "DEMO-P1600-A | DEMO-FAN-A", q: "DEMO-P1600-A | DEMO-FAN-A", stock: "all" },
+    { title: "机型、部件和规格", caption: "华三6900G3 电源1600W", q: "华三6900G3 电源1600W" },
+    { title: "同时查两个 PN，任一命中", caption: "DEMO-P1600-A | DEMO-FAN-A", q: "DEMO-P1600-A | DEMO-FAN-A" },
   ],
   paste: exampleInput(), sheet: reviewSheetExample(),
 };
@@ -61,6 +61,7 @@ export default function App() {
         case "remove":
           next = removeMember(state, action.modelId, action.partId);
           break;
+        default: throw new Error("此操作需要连接正式目录。");
       }
       receipt.revision = next.revision;
       return next;
@@ -75,7 +76,7 @@ export default function App() {
         <button className="icon-button" aria-label="原型使用说明" title="原型使用说明" onClick={() => setHelp(true)}><QuestionCircleOutlined aria-hidden="true" /></button></div>
     </div></header>} />
     {help && <Dialog title="使用机型备件池原型" onClose={() => setHelp(false)}>
-      <div className="help-body"><h3><SearchOutlined aria-hidden="true" /> 组合查询</h3><p>同组条件同时满足，用竖线 | 分开两组查询可查任一组。库存筛选作用于每组。</p>
+      <div className="help-body"><h3><SearchOutlined aria-hidden="true" /> 组合查询</h3><p>同组条件同时满足，用竖线 | 分开两组查询可查任一组。</p>
         <h3><ApartmentOutlined aria-hidden="true" /> 机型归属</h3><p>在备件档案中可查看适用机型、配置和依据。未找到档案的原号可留在「待核对」。</p>
         <h3><DatabaseOutlined aria-hidden="true" /> 演示数据</h3><p>此原型使用示例资料，修改保存在当前浏览器。</p></div></Dialog>}
   </>;

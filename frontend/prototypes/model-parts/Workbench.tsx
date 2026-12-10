@@ -9,21 +9,24 @@ import { Dialog, ModelEditor, PendingEditor } from "./Editors";
 import { ImportEditor } from "./ImportEditor";
 import { searchCatalog } from "./domain.ts";
 import { EmptyResults, PartDetail, PendingList, ResultTable, shortModel } from "./Results";
-import type { Catalog, Machine, SearchFilters } from "./types.ts";
+import type { Catalog, Machine } from "./types.ts";
 
-type Overlay = { kind: "new" | "pick" } | { kind: "import" | "review" | "detail"; id: string };
-const stockLabels: Record<SearchFilters["stock"], string> = {
-  all: "全部库存", good: "有好件", bad: "有坏件", zero: "零库存", unknown: "库存未知",
-};
+import { ManagePool, managementLabels, type ManagementKind } from "./ManagePool";
+import { membershipSnapshots, useMembershipSelection } from "./useMembershipSelection";
+import { PoolGuide } from "./PoolGuide";
+import { Composition } from "./Composition";
+import { ComparePools, ExportPool, PoolRecords } from "./PoolTools";
+import type { PoolServices } from "./poolServices";
+import type { Member } from "./types";
+
+type Overlay = { kind: "manage"; operation: ManagementKind; members: Member[]; targetId?: string; fromId?: string } | {kind: "guide" | "compose" | "compare" | "export" | "archives" | "history"} | { kind: "new" | "pick" } | { kind: "import" | "review" | "detail"; id: string };
 
 function initialView(catalog: Catalog, defaultModel = "") {
   const url = new URLSearchParams(window.location.hash.slice(1));
   const target = url.get("model") ?? defaultModel;
-  const stock = url.get("stock") ?? "all";
   return {
     modelId: catalog.models.some(model => model.id === target) ? target : "",
     q: url.get("q") ?? "", pendingQ: url.get("pendingQ") ?? "", category: url.get("category") ?? "",
-    stock: Object.prototype.hasOwnProperty.call(stockLabels, stock) ? stock as SearchFilters["stock"] : "all" as const,
     tab: url.get("view") === "pending" ? "pending" as const : "members" as const,
   };
 }
@@ -64,6 +67,7 @@ function SearchBox({ query, setQuery, placeholder, label }: {
 
 interface WorkbenchProps {
   catalog: Catalog;
+  services?: PoolServices;
   commit: Commit;
   canMaintain: boolean;
   requireMembershipVersion?: boolean;
@@ -86,7 +90,7 @@ function maintenanceLink(base: string | null | undefined, context: URLSearchPara
   } catch { return undefined; }
 }
 
-export default function Workbench({ catalog, commit, canMaintain, requireMembershipVersion = false, findCandidates, maintenanceUrl, examples, header, noticeBar, toolbar }: WorkbenchProps) {
+export default function Workbench({ catalog, services, commit, canMaintain, requireMembershipVersion = false, findCandidates, maintenanceUrl, examples, header, noticeBar, toolbar }: WorkbenchProps) {
   const [view, setView] = useState(() => initialView(catalog, examples?.defaultModel));
   const [page, setPage] = useState(0);
   const [overlay, setOverlay] = useState<Overlay | null>(null);
@@ -94,9 +98,12 @@ export default function Workbench({ catalog, commit, canMaintain, requireMembers
   const [notice, setNotice] = useState("");
   const selected = catalog.models.find(m => m.id === view.modelId);
   const scope = selected?.id ?? "";
-  const filters = { q: view.q, modelId: scope, stock: view.stock, category: view.category };
-  const results = useMemo(() => searchCatalog(catalog, filters), [catalog, view.q, scope, view.stock, view.category]);
-  const members = catalog.members.filter(m => !scope || m.modelId === scope);
+  const enhanced = catalog.version === 3;
+  const filters = { q: view.q, modelId: scope, category: view.category };
+  const results = useMemo(() => searchCatalog(catalog, filters), [catalog, view.q, scope, view.category]);
+  const members = useMemo(() => catalog.members.filter(m => !scope || m.modelId === scope), [catalog.members, scope]);
+  const selectable = useMemo(() => membershipSnapshots(members, new Set(results.map(row => row.part.id))), [members, results]);
+  const { checked: checkedIds, toggle, clear, warning: selectionWarning } = useMembershipSelection(catalog.revision, selectable);
   const pnCount = new Set(members.map(m => m.partId)).size;
   const categories = Array.from(new Set(catalog.parts.map(p => p.category))).filter(Boolean).sort((a, b) => a.localeCompare(b, "zh-CN"));
   const pending = catalog.pending.filter(p => !scope || p.modelId === scope);
@@ -111,11 +118,17 @@ export default function Workbench({ catalog, commit, canMaintain, requireMembers
   const pages = Math.max(1, Math.ceil(visibleCount / pageSize));
   const currentPage = Math.min(page, pages - 1);
   const offset = currentPage * pageSize;
+  const visibleRows = results.slice(offset, offset + pageSize);
+  const selectablePageIds = visibleRows.map(row => row.part.id).filter(id => selectable.has(id));
+  function manage(operation: ManagementKind) {
+    setOverlay({ kind: "manage", operation, members: members.filter(m => checkedIds.has(m.partId)) });
+  }
+  const managedModel = overlay?.kind === "manage" && overlay.fromId ? catalog.models.find(m => m.id === overlay.fromId) : selected;
   const detail = overlay?.kind === "detail" ? catalog.parts.find(p => p.id === overlay.id) : undefined;
   const review = overlay?.kind === "review" ? catalog.pending.find(p => p.id === overlay.id) : undefined;
-  function update(params: Partial<typeof view>) { setPage(0); setView(old => ({ ...old, ...params })); }
+  function update(params: Partial<typeof view>) { clear(); setPage(0); setView(old => ({ ...old, ...params })); }
   function switchModel(id: string, clean = false) {
-    update(clean ? { modelId: id, q: "", pendingQ: "", category: "", stock: "all", tab: "members" } : { modelId: id, pendingQ: "" });
+    update(clean ? { modelId: id, q: "", pendingQ: "", category: "", tab: "members" } : { modelId: id, pendingQ: "" });
     setOverlay(null);
   }
   function saved(message: string, modelId?: string) {
@@ -128,7 +141,7 @@ export default function Workbench({ catalog, commit, canMaintain, requireMembers
     else if (catalog.models.length) { setTarget(catalog.models[0].id); setOverlay({ kind: "pick" }); }
     else setOverlay({ kind: "new" });
   }
-  function resetQuery() { update({ q: "", category: "", stock: "all" }); }
+  function resetQuery() { update({ q: "", category: "" }); }
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(""), 6500);
@@ -138,24 +151,30 @@ export default function Workbench({ catalog, commit, canMaintain, requireMembers
   if (view.q) context.set("q", view.q);
   if (view.pendingQ) context.set("pendingQ", view.pendingQ);
   if (view.category) context.set("category", view.category);
-  if (view.stock !== "all") context.set("stock", view.stock);
   if (view.tab !== "members") context.set("view", view.tab);
   const locationHash = "#" + context.toString();
   useEffect(() => {
     try { window.history.replaceState(window.history.state, "", locationHash); } catch { /* 浏览器可限制历史写入。 */ }
   }, [locationHash]);
   const maintenanceHref = !canMaintain && maintenanceLink(maintenanceUrl, context);
-  const hasFilters = Boolean(view.q || view.category || view.stock !== "all");
-  const editorProps = { state: catalog, onClose: () => setOverlay(null), commit, onSaved: saved, findCandidates, examples };
+  const hasFilters = Boolean(view.q || view.category);
+  const editorProps = { state: catalog, onClose: () => setOverlay(null), commit, onSaved: saved, findCandidates, readWorkbook: services?.readWorkbook, examples };
   return <div className="model-workbench">
     {header}
     <main className="workspace">
-      <section className="page-heading"><div><h1>机型备件池</h1><p>按整机整理备件，按 PN 反查适用机型。</p></div>
+      <section className="page-heading"><div><h1>机型备件池</h1><p>查看机型的安装部位与可选 PN，组合配置并估算参考价。</p></div>
         <div className="pool-actions">{toolbar}
+          {enhanced && services?.guideImages && <button type="button" className="btn" onClick={() => setOverlay({ kind: "guide" })}>使用指南</button>}
+          {enhanced && catalog.models.length > 0 && <button className="btn" onClick={() => setOverlay({ kind: "compose" })}>组合与估价</button>}
+          {enhanced && catalog.models.length > 1 && <button className="btn" onClick={() => setOverlay({ kind: "compare" })}>对比池</button>}
+          {enhanced && canMaintain && services?.archives && <button className="btn" onClick={() => setOverlay({ kind: "archives" })}>回收站</button>}
+          {enhanced && canMaintain && services?.history && <button className="btn" onClick={() => setOverlay({ kind: "history" })}>操作记录</button>}
+          {enhanced && services?.exportWorkbook && <button className="btn" onClick={() => setOverlay({ kind: "export" })}>{checkedIds.size ? `导出已选 ${checkedIds.size} 项` : "导出 Excel"}</button>}
           {canMaintain && <button className="btn new-model" onClick={() => setOverlay({ kind: "new" })}><PlusOutlined aria-hidden="true" />新建机型</button>}
           {maintenanceHref && <a className="btn" href={maintenanceHref} referrerPolicy="no-referrer">在 itsp 维护</a>}
         </div></section>
       {noticeBar}
+      {selectionWarning && <p role="status">{selectionWarning}</p>}
       <div className="workspace-grid">
         <Directory models={catalog.models} members={catalog.members} selected={scope} select={switchModel} />
         <section className="catalog-panel" aria-label="机型备件工作区">
@@ -163,6 +182,7 @@ export default function Workbench({ catalog, commit, canMaintain, requireMembers
             <div className="model-heading-text"><h2>{selected?.name || "全部机型"}</h2>
               <p>{selected ? [selected.brand, ...selected.aliases.slice(0, 3)].filter(Boolean).join(" · ") : "跨机型查询，按 PN 合并显示结果"}</p></div>
             {canMaintain && <button className="btn primary add-member" onClick={add}><PlusOutlined aria-hidden="true" />添加备件</button>}</header>
+          {enhanced && canMaintain && selected && <details className="pool-manage" key={selected.id}><summary>管理池</summary><div className="pool-toolbar" aria-label="管理当前机型池">{(["rename", "merge", "archive"] as const).map(kind => <button type="button" key={kind} className="btn" disabled={kind === "merge" && catalog.models.length < 2} onClick={() => manage(kind)}>{managementLabels[kind]}</button>)}</div></details>}
           <div className="view-tabs" aria-label="清单视图"><button aria-pressed={view.tab === "members"} onClick={() => update({ tab: "members" })}>
             <FolderOpenOutlined aria-hidden="true" />备件清单 <span>{pnCount}</span></button>
             <button aria-pressed={view.tab === "pending"} onClick={() => update({ tab: "pending" })}>
@@ -173,19 +193,25 @@ export default function Workbench({ catalog, commit, canMaintain, requireMembers
               <div className="filter-row">
                 <label>部件类别<select value={view.category} onChange={e => update({ category: e.target.value })}>
                   <option value="">全部类别</option>{categories.map(c => <option key={c}>{c}</option>)}</select></label>
-                <label>库存条件<select value={view.stock} onChange={e => update({ stock: e.target.value as SearchFilters["stock"] })}>
-                  {Object.entries(stockLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
                 {hasFilters && <button className="bare small" onClick={resetQuery}>清除条件</button>}
                 {examples && <details className="example-menu"><summary>查询示例</summary><div>
                   {examples.queries.map(example => <button key={example.title} onClick={e => {
-                    update({ modelId: "", q: example.q, category: "", stock: example.stock });
+                    update({ modelId: "", q: example.q, category: "" });
                     e.currentTarget.closest("details")?.removeAttribute("open");
                   }}><strong>{example.title}</strong><span>{example.caption}</span></button>)}
                 </div></details>}
               </div>
             </section>
-            <div className="results-meta" aria-live="polite"><span><b>{results.length}</b> 个备件 PN</span><small>{hasFilters ? "符合当前查询条件" : "含零库存备件"}</small></div>
-            {results.length ? <ResultTable rows={results.slice(offset, offset + pageSize)} catalog={catalog} modelId={scope} queried={Boolean(view.q.trim())} open={p => setOverlay({ kind: "detail", id: p.id })} />
+            <div className="results-meta" aria-live="polite"><span><b>{results.length}</b> 个备件 PN</span><small>{hasFilters ? "符合当前查询条件" : ""}</small></div>
+            {enhanced && results.length > 0 && <div className="pool-toolbar" aria-label="选择备件">
+              <label className="pool-check"><input type="checkbox" disabled={!selectablePageIds.length} checked={selectablePageIds.length > 0 && selectablePageIds.every(id => checkedIds.has(id))}
+                onChange={e => toggle(selectablePageIds, e.target.checked)} />选本页</label>
+              <button className="bare small" disabled={!selectable.size} onClick={() => toggle([...selectable.keys()], true)}>选全部筛选结果</button>
+              {checkedIds.size > 0 && <><strong>已选 {checkedIds.size} 个 PN</strong><button className="bare small" onClick={clear}>清空选择</button>
+                {canMaintain && scope && (["add", "move", "remove", "copy", "split", "annotate"] as const).map(kind => <button className="btn" key={kind} disabled={kind === "annotate" && checkedIds.size !== 1 || (kind === "add" || kind === "move") && catalog.models.length < 2} onClick={() => manage(kind)}>{managementLabels[kind]}</button>)}
+              </>}
+            </div>}
+            {results.length ? <ResultTable rows={visibleRows} edit={enhanced && canMaintain && scope ? row => setOverlay({ kind: "manage", operation: "annotate", members: members.filter(member => member.partId === row.part.id) }) : undefined} checked={enhanced ? checkedIds : undefined} selectable={selectable} toggle={(id, add) => toggle([id], add)} images={services?.images} catalog={catalog} modelId={scope} queried={Boolean(view.q.trim())} open={p => setOverlay({ kind: "detail", id: p.id })} />
               : <EmptyResults title={hasFilters ? "没有符合条件的备件" : scope ? "这个机型还没有已确认的备件" : "还没有已确认的机型备件"}>
                 {hasFilters ? <button className="btn" onClick={resetQuery}>清除查询条件</button> : canMaintain && <button className="btn" onClick={add}>添加第一条备件</button>}</EmptyResults>}
           </> : <>
@@ -203,6 +229,12 @@ export default function Workbench({ catalog, commit, canMaintain, requireMembers
         </section>
       </div>
     </main>
+    {enhanced && services?.guideImages && overlay?.kind === "guide" && <PoolGuide images={services.guideImages} canMaintain={canMaintain} onClose={editorProps.onClose} />}
+    {enhanced && managedModel && canMaintain && overlay?.kind === "manage" && <ManagePool {...editorProps} model={managedModel} targetId={overlay.targetId} kind={overlay.operation} chosen={overlay.members} />}
+    {enhanced && overlay?.kind === "compose" && <Composition catalog={catalog} scope={scope} exportWorkbook={services?.exportWorkbook} onClose={editorProps.onClose} />}
+    {enhanced && overlay?.kind === "compare" && <ComparePools catalog={catalog} scope={scope} transfer={canMaintain ? (fromId, targetId, rows) => setOverlay({ kind: "manage", operation: "add", fromId, targetId, members: rows }) : undefined} onClose={editorProps.onClose} />}
+    {enhanced && services?.exportWorkbook && overlay?.kind === "export" && <ExportPool catalog={catalog} scope={scope} exportWorkbook={services.exportWorkbook} visible={view.tab === "members" ? results : []} pendingIds={view.tab === "pending" ? pendingResults.map(r => r.id) : []} selected={[...checkedIds]} onClose={editorProps.onClose} />}
+    {enhanced && canMaintain && services && (overlay?.kind === "archives" || overlay?.kind === "history") && <PoolRecords kind={overlay.kind} catalog={catalog} services={services} commit={commit} onClose={editorProps.onClose} saved={saved} />}
     {canMaintain && overlay?.kind === "new" && <ModelEditor {...editorProps} />}
     {canMaintain && overlay?.kind === "import" && <ImportEditor {...editorProps} modelId={overlay.id} />}
     {canMaintain && overlay?.kind === "review" && review && <PendingEditor {...editorProps} row={review} />}

@@ -23,8 +23,8 @@ _SEARCH_CATALOG_FIELDS = (
 )
 
 
-def search_rows_statement():
-    main_id = (
+def main_image_id_statement():
+    return (
         select(Image.id)
         .where(Image.pn_id == PN.id, Image.status == "gallery", Image.is_defect.is_(False))
         .order_by(Image.sort_order, Image.created_at, Image.id)
@@ -32,12 +32,15 @@ def search_rows_statement():
         .correlate(PN)
         .scalar_subquery()
     )
+
+
+def search_rows_statement():
     columns = [
         getattr(PN, name) for name in (*_SEARCH_FIELDS, *_SEARCH_CATALOG_FIELDS) if name != "skus"
     ]
     return (
         select(PN, Image, PN.itsp_snapshot["needs_review"].label("upstream_review"))
-        .outerjoin(Image, Image.id == main_id)
+        .outerjoin(Image, Image.id == main_image_id_statement())
         .options(load_only(*columns, raiseload=True), selectinload(PN.skus))
     )
 

@@ -677,3 +677,103 @@ def test_migration_round_trip_keeps_business_tables(postgres_database):
             "response_json",
             "created_at",
         }
+
+
+def test_pool_images_share_main_photo_and_preserve_partial_results(
+    client, login_client, postgres_database, users, storage, monkeypatch
+):
+    from app.services.storage import StorageUnavailable
+
+    active, _, pn_id = make_part(postgres_database, users, 7001)
+    empty, _, _ = make_part(postgres_database, users, 7002)
+    retired, _, _ = make_part(postgres_database, users, 7003, catalog_active=False)
+    for color in ("red", "green", "blue", "yellow"):
+        upload_image(client, storage, active, color)
+    with postgres_database.sessions() as session:
+        defect, candidate, main, alternate = session.scalars(
+            select(Image).where(Image.pn_id == pn_id).order_by(Image.sort_order, Image.file_no)
+        ).all()
+        defect.is_defect = True
+        candidate.status = "candidate"
+        main.thumbnail_status = "ready"
+        main.thumb_key = "test/thumb.png"
+        main_id = main.id
+        main_key = main.oss_key
+        session.commit()
+
+    ids = [str(active), str(empty), str(retired), "9999", str(active)]
+    staff = login_client("staff")
+    public_path = "/api/model-parts/images"
+    internal_path = f"{BASE}/model-parts/images"
+    params = {"partIds": ",".join(ids)}
+    displayed = staff.post(public_path, json={"partIds": ids})
+    internal = client.get(internal_path, params=params, headers=headers())
+    assert displayed.status_code == internal.status_code == 200
+    assert displayed.headers["cache-control"] == internal.headers["cache-control"] == "no-store"
+    items = displayed.json()["items"]
+    assert displayed.json() == internal.json()
+    assert [item["partId"] for item in items] == ids
+    assert (
+        items[0]
+        == items[-1]
+        == {
+            "partId": str(active),
+            "thumbnailUrl": storage.signed_get("test/thumb.png"),
+            "imageUrl": storage.signed_get(main_key),
+        }
+    )
+    assert list_images(client, active).json()["main_image"]["id"] == str(main_id)
+    assert all(item["imageUrl"] is None and item["thumbnailUrl"] is None for item in items[1:-1])
+    import base64
+
+    storage.put_if_absent("test/thumb.png", picture("blue"), "image/png")
+    bytes_path = f"{BASE}/model-parts/thumbnails"
+    thumb_response = client.get(bytes_path, params=params, headers=headers())
+    assert thumb_response.status_code == 200
+    pictures = thumb_response.json()["items"]
+    assert [entry["partId"] for entry in pictures] == ids
+    assert base64.b64decode(pictures[0]["jpeg"]).startswith(b"\xff\xd8")
+    assert all(entry["jpeg"] is None for entry in pictures[1:-1])
+    assert client.get(bytes_path, params=params).status_code == 401
+    with postgres_database.sessions() as session:
+        session.get(Image, main_id).thumbnail_status = "pending"
+        session.commit()
+    pending = client.get(internal_path, params=params, headers=headers()).json()["items"][0]
+    assert pending == {**items[0], "thumbnailUrl": None}
+
+    def unavailable(*args, **kwargs):
+        raise StorageUnavailable("unavailable")
+
+    monkeypatch.setattr(storage, "signed_get", unavailable)
+    assert client.get(internal_path, params=params, headers=headers()).status_code == 503
+    assert staff.post(public_path, json={"partIds": ids}).status_code == 503
+
+
+def test_pool_image_reads_enforce_identity_and_batch_bounds(client, login_client):
+    public_path = "/api/model-parts/images"
+    internal_path = f"{BASE}/model-parts/images"
+    assert client.post(public_path, json={"partIds": ["1"]}).status_code in (401, 403)
+    assert client.get(internal_path, params={"partIds": "1"}).status_code == 401
+    assert (
+        client.get(
+            internal_path, params={"partIds": "1"}, headers=headers(token="stock")
+        ).status_code
+        == 401
+    )
+    assert (
+        client.get(
+            internal_path, params={"partIds": "1"}, headers=headers(include_user=False)
+        ).status_code
+        == 400
+    )
+    staff = login_client("staff")
+    for invalid in (["1"] * 101, ["01"], [str(2**63)], ["1,2"]):
+        assert staff.post(public_path, json={"partIds": invalid}).status_code == 422
+    for invalid_query in (",".join(["1"] * 101), "01", str(2**63), "1,x"):
+        assert (
+            client.get(
+                internal_path, params={"partIds": invalid_query}, headers=headers()
+            ).status_code
+            == 422
+        )
+    assert staff.post(public_path, json={"partIds": []}).json() == {"items": []}

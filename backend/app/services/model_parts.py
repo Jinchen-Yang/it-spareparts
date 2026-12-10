@@ -82,6 +82,11 @@ class EvidenceMember(MemberKey):
     evidence: Annotated[list[Evidence], Field(min_length=1)]
 
 
+class ManagedMember(EvidenceMember):
+    quantity: Annotated[int, Field(ge=1, le=2**31 - 1)] | None
+    note: str
+
+
 class Pending(DTO):
     id: Identity
     modelId: Identity
@@ -125,6 +130,10 @@ class MasterCatalog(Catalog[Member]):
 
 class MasterCatalogV2(Catalog[EvidenceMember]):
     version: Annotated[int, Field(ge=2, le=2)]
+
+
+class MasterCatalogV3(Catalog[ManagedMember]):
+    version: Literal[3]
 
 
 class StockQuery(DTO):
@@ -217,15 +226,15 @@ def fetch_master_catalog(
     *,
     version: int = 1,
     transport=None,
-) -> MasterCatalog | MasterCatalogV2:
+) -> MasterCatalog | MasterCatalogV2 | MasterCatalogV3:
     token, _ = dedicated_credentials(settings)
     if not settings.model_parts_itsp_catalog_url or not token:
         raise CatalogUnavailable("主库机型目录未配置")
     url = urlsplit(str(settings.model_parts_itsp_catalog_url))
-    path = re.sub(r"/v[12]/catalog$", f"/v{version}/catalog", url.path)
+    path = re.sub(r"/v[123]/catalog$", f"/v{version}/catalog", url.path)
     try:
         raw = asyncio.run(_raw_catalog(url._replace(path=path).geturl(), token, transport))
-        schema = MasterCatalogV2 if version == 2 else MasterCatalog
+        schema = {1: MasterCatalog, 2: MasterCatalogV2, 3: MasterCatalogV3}[version]
         return schema.model_validate_json(raw)
     except (TimeoutError, httpx.HTTPError, ValueError):
         raise CatalogUnavailable("主库机型目录暂不可用") from None
