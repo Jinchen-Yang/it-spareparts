@@ -6,11 +6,12 @@ import Dashboard from "../PurchaseAnalyticsDashboard";
 import { makeReadCache } from "../useDashboardRead";
 import { businessToday } from "../../../../utils/date";
 
-const calls = vi.hoisted(() => ({ options: vi.fn(), orders: vi.fn() }));
+const calls = vi.hoisted(() => ({ options: vi.fn(), orders: vi.fn(), returnCosts: vi.fn() }));
 vi.mock("../../../../api/purchaseAnalytics", async (original) => ({
   ...(await original()),
   fetchPurchaseAnalyticsOptions: (...a: unknown[]) => calls.options(...a),
   fetchPurchaseAnalyticsOrders: (...a: unknown[]) => calls.orders(...a),
+  fetchPurchaseReturnCosts: (...a: unknown[]) => calls.returnCosts(...a),
 }));
 vi.mock("../AnalyticsWorkbench", () => ({
   default: (p: WorkbenchProps) => (
@@ -139,4 +140,29 @@ it("沿用周交叉格时按采购区间裁剪时间，保留非时间维度供�
     resolveTimeScope({ week: "2026-11-16", buyer: "甲" }, { date_from: "2026-11-18", date_to: "2026-11-30" }),
   ).toEqual({ scope: { buyer: "甲" }, from: "2026-11-18", to: "2026-11-22", hasBucket: true });
   expect(resolveTimeScope({ month: null }, {})).toBeNull();
+});
+
+describe("退货成本", () => {
+  it("按退货月分别展示已知零、未知金额和无数据", async () => {
+    const year = businessToday().year();
+    calls.returnCosts.mockResolvedValue({
+      data: { year, items: [
+        { month: year + "-01", cost_amount: "0.00", orders: 1, missing_amount_orders: 0 },
+        { month: year + "-02", cost_amount: null, orders: 1, missing_amount_orders: 1 },
+      ] },
+    });
+    mount("/purchases/analytics?view=returns");
+    expect(await screen.findByRole("cell", { name: "0.00" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "未知" })).toBeInTheDocument();
+    expect(screen.getAllByRole("cell", { name: "无数据" })).toHaveLength(10);
+    expect(calls.returnCosts).toHaveBeenCalledWith(year);
+    expect(calls.options).not.toHaveBeenCalled();
+  });
+
+  it("无成本权限时不请求金额", async () => {
+    localStorage.setItem("permissions", JSON.stringify({ data_purchase_cost: false }));
+    mount("/purchases/analytics?view=returns");
+    expect(await screen.findByText("当前账号无采购成本权限")).toBeInTheDocument();
+    expect(calls.returnCosts).not.toHaveBeenCalled();
+  });
 });
