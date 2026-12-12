@@ -25,6 +25,7 @@ from app.security import (UserContext, apply_field_visibility, get_current_user_
                           is_field_hidden, is_scoped_sales, record_access_log, require_page)
 from app.services import purchase_analysis, purchase_analytics, purchase_buyer_ranks, purchase_query
 from app.services import purchase_analytics_cube as pcube
+from app.services import purchase_return_cost
 
 router = APIRouter(prefix="/purchases", tags=["purchases"])
 
@@ -188,6 +189,21 @@ def analytics_options(
         db, ctx, customer_q=customer_q, customer_page=customer_page,
         customer_page_size=customer_page_size, selected_customer_ids=selected_customer_id)
     return apply_field_visibility(data, ctx)
+
+
+@router.get("/analytics/return-costs")
+def analytics_return_costs(
+    year: int = Query(..., ge=2000, le=2100),
+    db: Session = Depends(get_db),
+    _: str = Depends(current_role),
+    _page: None = Depends(require_page("page_purchase_analytics")),
+    ctx: UserContext = Depends(get_current_user_context),
+) -> dict:
+    _guard_scoped(ctx)
+    if is_field_hidden(ctx, "cost_amount"):
+        raise HTTPException(403, "当前账号无采购成本权限")
+    record_access_log(ctx, "analytics_return_costs", "purchases/analytics", {"year": year})
+    return {"year": year, "items": purchase_return_cost.monthly_costs(db, year)}
 
 
 @router.get("/analytics/summary")

@@ -11,6 +11,7 @@ from app import config
 from app.models.dimensions import DimPart
 from app.models.inventory import Inventory
 from app.models.maintenance import (
+    FMaintenanceLine,
     FMaintenanceOrder,
     MaintenanceDemandDeleteIntent,
     MaintenanceDemandTombstone,
@@ -31,6 +32,7 @@ from app.models.maintenance_warehouse import (
 from app.models.system import SysImportBatch
 from app.services import maintenance_project_operations as operations
 from app.services import maintenance_warehouse_site_issue_bridge as bridge
+from tests.boss_board_helpers import client_for
 
 
 def _uuid(index: int) -> str:
@@ -222,6 +224,15 @@ def test_exact_warehouse_candidate_can_confirm_under_production_gate(
     monkeypatch,
 ):
     facts = _seed_exact_shipment(db)
+    other_part = DimPart(pn_std="SYN-BRIDGE-COLLISION-PN")
+    db.add(other_part)
+    db.flush()
+    db.add_all([
+        FMaintenanceLine(raw_line_id="SYN-BRIDGE-WBDD-LINE", order_id=facts["order"].id,
+                         part_id=facts["part"].id, qty=Decimal("5"), import_batch_id=facts["order"].import_batch_id),
+        FMaintenanceLine(raw_line_id=facts["line"].source_line_id, order_id=facts["order"].id,
+                         part_id=other_part.id, qty=Decimal("99"), import_batch_id=facts["order"].import_batch_id),
+    ])
     bridge.synchronize_delivery_sources(
         db,
         document_ids={facts["document"].document_id},
@@ -277,6 +288,18 @@ def test_exact_warehouse_candidate_can_confirm_under_production_gate(
     assert int(db.scalar(select(func.count()).select_from(Inventory)) or 0) == (
         inventory_before
     )
+    client = client_for(db, username="diff-bridge-admin", role="admin")
+    response = client.post("/api/maintenance/site-issues/search", json={"project_id": facts["project"].project_id})
+    assert response.status_code == 200, response.text
+    [line] = response.json()["rows"][0]["lines"]
+    assert line["source_order_id"] == facts["order"].raw_order_id
+    assert line["source_line_id"] == facts["line"].source_line_id
+    comparison = line["demand_comparison"]
+    assert comparison["status"] == "matched"
+    assert comparison["match_basis"] == "order_and_part"
+    assert Decimal(comparison["demand_quantity"]) == 5
+    assert Decimal(comparison["issued_quantity"]) == 1
+    assert Decimal(comparison["difference"]) == 4
 
 
 def test_open_mapping_ambiguity_deactivates_candidate_and_empty_scope_is_noop(db):

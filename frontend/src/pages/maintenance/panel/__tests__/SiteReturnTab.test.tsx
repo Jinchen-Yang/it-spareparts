@@ -16,6 +16,36 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe("领用行要求以服务端快照为准", () => {
+  it("展示最新需求、跨单累计、负差量与待核对原因，不把空值显示为零", async () => {
+    mocks.search.mockResolvedValue({ data: { total: 1, rows: [{
+      issue_id: "issue-diff", issue_no: "ISSUE-DIFF", workflow_status: "confirmed", lines: [
+        { issue_line_id: "diff", pn: "PN-DIFF", quantity: "2.000", demand_comparison: {
+          status: "matched", match_basis: "wbdd_line", demand_order_no: "WBDD-SYN", demand_quantity: "3.000", issued_quantity: "5.000", difference: "-2.000",
+        } },
+        { issue_line_id: "anchor", pn: "PN-DIFF", quantity: "3.000", demand_comparison: {
+          status: "matched", match_basis: "order_and_part", demand_order_no: "WBDD-SYN", demand_quantity: "3.000", issued_quantity: "5.000", difference: "-2.000",
+        } },
+        { issue_line_id: "void", pn: "PN-VOID", quantity: "1.000", demand_comparison: {
+          status: "order_voided", demand_order_no: "WBDD-VOID", demand_quantity: "4.000", issued_quantity: "1.000", difference: null,
+        } },
+        { issue_line_id: "partial", pn: "PN-PARTIAL", quantity: "3.000", demand_comparison: {
+          status: "group_has_unresolved_issues", match_basis: "order_and_part", demand_order_no: "WBDD-PARTIAL", demand_quantity: "10.000", issued_quantity: "3.000", difference: null,
+        } },
+        { issue_line_id: "missing", pn: "PN-MISSING", quantity: "1.000", demand_comparison: {
+          status: "missing_order_reference", match_basis: null, demand_order_no: null, demand_quantity: null, issued_quantity: null, difference: null,
+        } },
+      ],
+    }] } });
+    render(<SiteReturnTab projectId="p1" exportBase="项目" canUpload={false} onChanged={vi.fn()} registerRefresh={vi.fn()} />);
+    expect(await screen.findByText("同单同型号汇总 · 已校验原始明细")).toBeInTheDocument();
+    expect(screen.getAllByText("同单同型号汇总 · 按需求单关联").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("最新需求 3.000 · 已关联累计已领 5.000")).toHaveLength(2);
+    expect(screen.getAllByText("差量 -2.000（超领）")).toHaveLength(2);
+    expect(screen.getByText("待核对：需求单已作废或取消")).toBeInTheDocument();
+    expect(screen.getByText("待核对：同组有领用关联待确认，已领数量不完整，暂不计算差量")).toBeInTheDocument();
+    expect(screen.getByText("待核对：缺少可验证的原需求单头或单号")).toBeInTheDocument();
+    expect(screen.queryByText(/^差量 0/)).not.toBeInTheDocument();
+  });
   it("整单作废时间按北京时间跨午夜换日", async () => {
     mocks.search.mockResolvedValue({ data: { total: 1, rows: [{ issue_id: "voided", issue_no: "VOID-1", workflow_status: "void", voided_at: "2026-10-01T16:05:00Z", lines: [] }] } });
     render(<SiteReturnTab projectId="p1" exportBase="项目" canUpload={false} onChanged={vi.fn()} registerRefresh={vi.fn()} />);

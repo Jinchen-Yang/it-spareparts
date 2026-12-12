@@ -292,3 +292,16 @@ export const fetchPurchaseAnalyticsOrderDetail = (
     { params: p },
   );
 };
+
+export interface PurchaseReturnCostMonth {
+  month: string;
+  cost_amount: string | null;
+  orders: number;
+  missing_amount_orders: number;
+}
+
+export function fetchPurchaseReturnCosts(year: number) {
+  return api.get<{ year: number; items: PurchaseReturnCostMonth[] }>("/purchases/analytics/return-costs", {
+    params: { year },
+  });
+}
