@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Alert, Button, Descriptions, Input, Modal, Space, Table, Tag, Typography } from "antd";
 import type {
   SiteIssueDocument,
+  SiteIssueDemandComparison,
   SiteIssueLine,
   MaintenanceCategoryFilterInput,
 } from "../../../api/maintenanceOperations";
@@ -37,6 +38,40 @@ function idempotencyKey(): string {
     ? globalThis.crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   return `site-void-${suffix}`;
+}
+
+const DEMAND_COMPARISON_REASON: Record<Exclude<SiteIssueDemandComparison["status"], "matched" | "not_actual">, string> = {
+  missing_order_reference: "缺少可验证的原需求单头或单号",
+  ambiguous_order_reference: "本项目内需求单号不唯一",
+  demand_not_found: "本项目需求单或关联明细缺失，或无法确认归属",
+  conflicting_reference: "需求单头、单号或明细型号存在冲突",
+  group_has_unresolved_issues: "同组有领用关联待确认，已领数量不完整，暂不计算差量",
+  order_voided: "需求单已作废或取消",
+  line_voided: "该型号的需求明细均已作废",
+  part_not_found: "该需求单没有此型号的需求明细",
+  demand_not_effective: "需求单未生效",
+  invalid_demand_quantity: "需求数量缺失或无效",
+};
+
+function DemandComparison({ comparison }: { comparison?: SiteIssueDemandComparison }) {
+  if (!comparison || comparison.status === "not_actual") return <span>—</span>;
+  const { status, match_basis, demand_order_no, demand_quantity, issued_quantity, difference } = comparison;
+  const hasQuantities = issued_quantity !== null;
+  return <Space direction="vertical" size={0}>
+    {demand_order_no ? <span>{demand_order_no}</span> : null}
+    {hasQuantities ? <>
+      <Typography.Text type="secondary">
+        同单同型号汇总{match_basis === "wbdd_line" ? " · 已校验原始明细" : " · 按需求单关联"}
+      </Typography.Text>
+      <span>最新需求 {raw(demand_quantity)} · 已关联累计已领 {issued_quantity}</span>
+      {difference !== null ? <Typography.Text type={difference.startsWith("-") ? "danger" : undefined}>
+        差量 {difference}{difference.startsWith("-") ? "（超领）" : ""}
+      </Typography.Text> : null}
+    </> : null}
+    {status !== "matched" ? <Typography.Text type="warning">
+      待核对：{DEMAND_COMPARISON_REASON[status]}
+    </Typography.Text> : null}
+  </Space>;
 }
 
 interface SiteReturnRow {
@@ -292,6 +327,9 @@ export function SiteReturnTab({
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             按当前主数据库品类筛选领用明细；作废操作仍影响整张领用单。
           </Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            需求核对仅提示，不修改单据。按需求单和型号累计有效的已关联领用，不受分页或筛选影响；同组数值请勿重复相加。差量 = 最新需求 − 已关联累计已领。
+          </Typography.Text>
           {canManageIssues ? <SiteIssueReturnBatch key={`return-requirement-${projectId}`}
             selection={selectedLines} disabled={loading || !!loadError || editingPending}
             onChanged={async () => { setSelectedLineIds([]); return onChanged(); }} /> : null}
@@ -310,7 +348,7 @@ export function SiteReturnTab({
             title: canCorrectLine(row) ? "选择领用行" : "此来源或状态不支持页面更正返还要求",
           }),
         } : undefined}
-        scroll={{ x: 1320 }}
+        scroll={{ x: 1560 }}
         expandable={{
           rowExpandable: (row) => !!row.line,
           expandedRowRender: (row) => <Descriptions size="small" column={{ xs: 1, sm: 2, md: 3 }}>
@@ -354,6 +392,8 @@ export function SiteReturnTab({
           </Space> },
           { title: "SN", render: (_value, item) => raw(item.line?.serial_number) },
           { title: "领用数量", render: (_value, item) => raw(item.line?.quantity) },
+          { title: "需求与领用核对", width: 240,
+            render: (_value, item) => <DemandComparison comparison={item.line?.demand_comparison} /> },
           {
             title: "是否应返还",
             render: (_value, item) => {

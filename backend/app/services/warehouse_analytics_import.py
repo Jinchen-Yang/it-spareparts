@@ -86,6 +86,15 @@ def _text(value):
 def _value(key, value):
     if _text(value) is None:
         return None
+    if key == "return_cost_amount":
+        try:
+            amount = Decimal(str(value).strip())
+            if (not amount.is_finite() or abs(amount) >= 10**12
+                    or amount.quantize(Decimal("0.01")) != amount):
+                raise ValueError
+        except (InvalidOperation, ValueError):
+            raise WarehouseImportError("退货成本金额须为可精确表示到分的金额") from None
+        return amount
     if key in {"whole_qty", "quantity"}:
         try:
             number = Decimal(str(value).strip())
@@ -175,6 +184,8 @@ def _default_title_spec(sheet):
 def _parse_sheet(sheet, source, head_fields, line_fields):
     rows, technical, labels = _sheet_header(sheet)
     heads = _positions(source, labels, head_fields)
+    if source == "direct" and "退货成本金额" in labels:
+        heads.update(_positions(source, labels, {"return_cost_amount": "退货成本金额"}))
     lines = _positions(source, labels, line_fields)
     if technical:
         matched = (len(technical) == len(labels)
@@ -206,6 +217,8 @@ def _parse_sheet(sheet, source, head_fields, line_fields):
                 for key in ("number", "source_id", "business_date", "source_modified_at", "status"):
                     if head[key] is None:
                         raise WarehouseImportError(f"单头缺少「{head_fields[key]}」")
+                if "return_cost_amount" in head:
+                    head["return_cost_observed_at"] = head["source_modified_at"]
                 if source == "outbound" and not head["number"].startswith("CKD-"):
                     raise WarehouseImportError("出库单号必须是 CKD 单号")
                 if head["source_id"] in documents or head["number"] in numbers:
@@ -313,14 +326,20 @@ def _apply_batch(db, doc, line, source, records, counts):
                 raise WarehouseImportError(f"{source}：源修改时间早于现存单据版本")
             if version == old["source_modified_at"]:
                 previous = old_lines[old["id"]]
-                head_equal = all(old[k] == v for k, v in head.items())
+                observed = old["return_cost_observed_at"]
+                adds_return_cost = (
+                    "return_cost_observed_at" in head and (observed is None or observed < version)
+                )
+                cost_fields = {"return_cost_amount", "return_cost_observed_at"} if adds_return_cost else set()
+                head_equal = all(old[k] == v for k, v in head.items() if k not in cost_fields)
                 lines_equal = previous.keys() == record.lines.keys() and all(
                     all(previous[ident][k] == v for k, v in row.items()) for ident, row in record.lines.items()
                 )
                 if not head_equal or not lines_equal:
                     raise WarehouseImportError(f"{source}：同一源修改时间的单据或明细内容冲突")
-                counts["unchanged"] += 1
-                continue
+                if not adds_return_cost:
+                    counts["unchanged"] += 1
+                    continue
         counts["updated" if old is not None else "inserted"] += 1
         changes.append(record)
     if not changes:

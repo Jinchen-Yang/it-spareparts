@@ -288,6 +288,17 @@ export interface SiteIssueCandidateDirectory {
   page_size: number;
 }
 
+export interface SiteIssueDemandComparison {
+  status: "matched" | "not_actual" | "missing_order_reference" | "ambiguous_order_reference"
+    | "demand_not_found" | "conflicting_reference" | "order_voided" | "line_voided" | "part_not_found"
+    | "demand_not_effective" | "invalid_demand_quantity" | "group_has_unresolved_issues";
+  match_basis: "wbdd_line" | "order_and_part" | null;
+  demand_order_no: string | null;
+  demand_quantity: string | null;
+  issued_quantity: string | null;
+  difference: string | null;
+}
+
 export interface SiteIssueLine {
   issue_line_id: string;
   line_no: number;
@@ -306,6 +317,7 @@ export interface SiteIssueLine {
   unit?: string | null;
   remark?: string | null;
   demand_order_no?: string | null;
+  demand_comparison?: SiteIssueDemandComparison;
   return_requirement?: {
     requirement_status: "required" | "exempt" | "pending_category";
     required_quantity: string;
