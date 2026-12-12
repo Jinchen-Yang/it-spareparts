@@ -1,3 +1,8 @@
+/// <reference types="vite/client" />
+import findImage from "@spareparts/model-parts-workbench/guide/find.webp";
+import composeImage from "@spareparts/model-parts-workbench/guide/compose.webp";
+import exportImage from "@spareparts/model-parts-workbench/guide/export.webp";
+import manageImage from "@spareparts/model-parts-workbench/guide/manage.webp";
 import { useMemo } from "react";
 import type { AxiosRequestConfig } from "axios";
 import EmbeddedPage, { type PoolHost } from "@spareparts/model-parts-workbench";
@@ -13,7 +18,7 @@ function forSession(token: string | null): PoolHost {
     checkSession();
     try {
       const response = await api.request<T>({
-        ...options, url: "/model-parts/" + path, headers: { Authorization: "Bearer " + token }, timeout: 15000,
+        ...options, url: "/model-parts/" + path, headers: { Authorization: "Bearer " + token }, timeout: options.timeout ?? 15000,
       });
       checkSession();
       return response.data;
@@ -25,7 +30,16 @@ function forSession(token: string | null): PoolHost {
     }
   }
   return {
-    read: signal => request("catalog", { params: { v: 2 }, signal }),
+    guideImages: { find: findImage, compose: composeImage, export: exportImage, manage: manageImage },
+    read: signal => request("master-catalog", { signal }),
+    images: (partIds, signal) => request("images", { method: "POST", data: { partIds }, signal }),
+    readWorkbook: (file, signal) => {
+      const form = new FormData(); form.append("file", file);
+      return request("import-preview", { method: "POST", data: form, signal });
+    },
+    archives: signal => request("archives", { signal }),
+    history: signal => request("history", { signal }),
+    exportWorkbook: (input, signal) => request("export", { method: "POST", data: input, signal, responseType: "blob", timeout: 120000 }),
     candidates: (input, signal) => request("candidates", { method: "POST", data: input, signal }),
     command: input => request("commands", { method: "POST", data: input }),
   };

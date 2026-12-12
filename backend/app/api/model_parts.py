@@ -5,13 +5,15 @@ import hmac
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
-from sqlalchemy import select, text
+from sqlalchemy import case, cast, func, select, text
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
 from app import permissions
 from app.auth import current_identity
 from app.config import get_settings
 from app.db import get_db
+from app.models.model_parts import MachineModel, MachineModelCommand
 from app.models.system import SysUser
 from app.schemas.model_parts import Candidates, CommandBody
 from app.services import model_parts_catalog, model_parts_commands
@@ -101,9 +103,95 @@ def export_catalog_v2(response: Response, db: Db) -> dict:
     return _export_catalog(response, db, 2)
 
 
+@integration.get("/v3/catalog", dependencies=[Depends(catalog_reader)])
+def export_catalog_v3(response: Response, db: Db) -> dict:
+    return _export_catalog(response, db, 3)
+
+
+@router.get("/archives")
+def archives(response: Response, db: Db, _actor: Annotated[str, Depends(maintainer)]) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    rows = db.scalars(
+        select(MachineModel)
+        .where(
+            MachineModel.archived_at.is_not(None),
+            MachineModel.merged_into_id.is_(None),
+        )
+        .order_by(MachineModel.archived_at.desc(), MachineModel.id.desc())
+    )
+    return {"items": [{"id": str(row.id), "name": row.name, "brand": row.brand} for row in rows]}
+
+
+@router.get("/history")
+def history(
+    response: Response,
+    db: Db,
+    _actor: Annotated[str, Depends(maintainer)],
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    entry = MachineModelCommand
+    rows = db.execute(
+        select(
+            entry.request_id,
+            entry.action,
+            entry.actor,
+            entry.created_at,
+            entry.command["modelId"].astext,
+            entry.command["targetModelId"].astext,
+            entry.result["modelId"].astext,
+            entry.command["partId"].astext,
+            case(
+                (
+                    entry.action == "import",
+                    func.coalesce(
+                        entry.before["affectedParts"],
+                        func.jsonb_path_query_array(entry.command, cast("$.rows[*].partId", JSONPATH)),
+                    ),
+                ),
+                (
+                    entry.action == "merge",
+                    func.jsonb_path_query_array(entry.before, cast("$.members[*].partId", JSONPATH)),
+                ),
+                else_=func.jsonb_path_query_array(entry.command, cast("$.items[*].partId", JSONPATH)),
+            ),
+            entry.before["pending"]["modelId"].astext,
+        )
+        .order_by(entry.created_at.desc(), entry.request_id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    return {
+        "items": [
+            {
+                "id": str(rid),
+                "action": action,
+                "actor": actor,
+                "createdAt": timestamp.isoformat(),
+                "modelId": source or resolved or result,
+                "targetModelId": target or (result if source and result != source else None),
+                "partIds": list(dict.fromkeys(pid for pid in (parts or [part]) if pid)),
+            }
+            for rid, action, actor, timestamp, source, target, result, part, parts, resolved in rows
+        ]
+    }
+
+
+@router.get("/master-catalog")
+def native_master_catalog(response: Response, identity: Reader, db: Db) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    begin_read(db)
+    return {
+        "canMaintain": editor_name(db, identity) is not None,
+        "maintenanceUrl": None,
+        "catalog": model_parts_catalog.catalog(db, 3, stock_fields=False),
+    }
+
+
 @router.get("/catalog")
 def native_catalog(
-    response: Response, identity: Reader, db: Db, v: Annotated[int, Query(ge=1, le=2)] = 1
+    response: Response, identity: Reader, db: Db, v: Annotated[int, Query(ge=1, le=3)] = 1
 ) -> dict:
     response.headers["Cache-Control"] = "no-store"
     begin_read(db)

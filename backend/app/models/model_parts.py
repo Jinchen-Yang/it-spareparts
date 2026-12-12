@@ -3,7 +3,16 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, ForeignKeyConstraint, Index, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -16,6 +25,8 @@ class MachineModel(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     brand: Mapped[str] = mapped_column(String(128))
     name: Mapped[str] = mapped_column(String(192))
+    archived_at: Mapped[datetime | None] = mapped_column(TZDateTime)
+    merged_into_id: Mapped[int | None] = mapped_column(ForeignKey("machine_model.id"))
 
 
 class MachineModelName(Base):
@@ -39,7 +50,13 @@ class MachineModelMember(Base):
     condition: Mapped[str] = mapped_column(Text)
     source: Mapped[str] = mapped_column(Text)
     raw_pns: Mapped[list] = mapped_column(JSONB)
-    __table_args__ = (Index("ix_machine_model_member_part", "part_id"),)
+    quantity_needs_review: Mapped[bool] = mapped_column(server_default="false")
+    quantity: Mapped[int | None]
+    note: Mapped[str] = mapped_column(Text, server_default="")
+    __table_args__ = (
+        Index("ix_machine_model_member_part", "part_id"),
+        CheckConstraint("quantity > 0", name="ck_machine_model_member_quantity"),
+    )
 
 
 class MachineModelEvidence(Base):
@@ -58,7 +75,8 @@ class MachineModelEvidence(Base):
         ForeignKeyConstraint(
             ("model_id", "part_id"),
             ("machine_model_member.model_id", "machine_model_member.part_id"),
-            name="fk_machine_model_evidence_member", ondelete="CASCADE",
+            name="fk_machine_model_evidence_member",
+            ondelete="CASCADE",
         ),
         Index("ix_machine_model_evidence_member", "model_id", "part_id"),
         CheckConstraint("status IN ('confirmed', 'needs_review')", name="ck_machine_model_evidence_status"),
@@ -77,8 +95,9 @@ class MachineModelPending(Base):
     source: Mapped[str] = mapped_column(Text)
     reason: Mapped[str] = mapped_column(String(16))
     candidate_ids: Mapped[list] = mapped_column(JSONB)
+    copied_member: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
-        UniqueConstraint("model_id", "raw_key", name="uq_machine_model_pending_raw"),
+        Index("ix_machine_model_pending_raw", "model_id", "raw_key"),
         CheckConstraint("reason in ('unknown','ambiguous')", name="ck_machine_model_pending_reason"),
     )
 

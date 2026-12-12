@@ -439,11 +439,11 @@
       "version": "2.3.1"
     },
     {
-      "bom-ref": "pkg:npm/%40spareparts/model-parts-workbench@2.0.0?path=node_modules%2F%40spareparts%2Fmodel-parts-workbench",
+      "bom-ref": "pkg:npm/%40spareparts/model-parts-workbench@3.2.0?path=node_modules%2F%40spareparts%2Fmodel-parts-workbench",
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "cc1531d262b1a4fff8198da7ad73e9278f595ff937c0d724dcccceb144eaa54b9e3494e572f659f51274b38c6a401bbbfbf8611104266fce04d1a438c199cdab"
+          "content": "361986a6549ca7a2d80406e852a8d11fbf7d11002ab8a0f2949cda3c4bfee7959e523f068b4767fdf42c865abd1618793fa264e89060f896f52b2fbe9a98a41f"
         }
       ],
       "name": "@spareparts/model-parts-workbench",
@@ -457,9 +457,9 @@
           "value": "false"
         }
       ],
-      "purl": "pkg:npm/%40spareparts/model-parts-workbench@2.0.0",
+      "purl": "pkg:npm/%40spareparts/model-parts-workbench@3.2.0",
       "type": "library",
-      "version": "2.0.0"
+      "version": "3.2.0"
     },
     {
       "bom-ref": "pkg:npm/%40types/debug@4.1.13?path=node_modules%2F%40types%2Fdebug",

@@ -43,9 +43,10 @@ def canonical_ids(db: Session, ids) -> dict[int, int]:
     for _ in range(MAX_MERGE_HOPS + 1):
         if not pending:
             break
-        rows = db.execute(
-            select(DimPart.id, DimPart.status, DimPart.merged_into_id).where(DimPart.id.in_(pending))
-        )
+        query = select(DimPart.id, DimPart.status, DimPart.merged_into_id).where(DimPart.id.in_(pending))
+        if db.info.get("model_parts_lock_identities"):
+            query = query.order_by(DimPart.id).with_for_update(read=True)
+        rows = db.execute(query)
         for pid, status, parent in rows:
             nodes[pid] = parent if status == "merged" else pid
         pending = {nodes[pid] for pid in pending if pid in nodes} - nodes.keys()
@@ -100,7 +101,7 @@ def lookup(db: Session, raws: list[str]) -> dict[str, set[int]]:
     return {name: {current[pid] for pid in (exact[name] or aliases[name])} for name in keys}
 
 
-def part_views(db: Session, ids) -> list[dict]:
+def part_views(db: Session, ids, *, stock_fields: bool = True) -> list[dict]:
     ids = set(ids)
     if not ids:
         return []
@@ -128,8 +129,7 @@ def part_views(db: Session, ids) -> list[dict]:
             "category": p.category_minor or p.category_major or "未分类",
             "aliases": [a for a in aliases[p.id] if key(a) != key(p.pn_std)],
             "specs": list(dict.fromkeys(specs[p.id])),
-            "good": None,
-            "bad": None,
+            **({"good": None, "bad": None} if stock_fields else {}),
         }
         for p in db.scalars(select(DimPart).where(DimPart.id.in_(ids)).order_by(DimPart.pn_std, DimPart.id))
     ]
@@ -202,7 +202,11 @@ def evidence_view(row, status: str) -> dict:
 
 def member_groups(db: Session, model_id: int | None = None) -> dict:
     """按当前规范身份分组，保留所有原始归属及稳定的次序。"""
-    query = select(MachineModelMember)
+    query = (
+        select(MachineModelMember)
+        .join(MachineModel, MachineModelMember.model_id == MachineModel.id)
+        .where(MachineModel.archived_at.is_(None))
+    )
     if model_id is not None:
         query = query.where(MachineModelMember.model_id == model_id)
     rows = list(db.scalars(query.order_by(MachineModelMember.model_id, MachineModelMember.part_id)))
@@ -214,7 +218,11 @@ def member_groups(db: Session, model_id: int | None = None) -> dict:
 
 
 def stored_evidence(db: Session, model_id: int | None = None) -> dict:
-    query = select(MachineModelEvidence)
+    query = (
+        select(MachineModelEvidence)
+        .join(MachineModel, MachineModelEvidence.model_id == MachineModel.id)
+        .where(MachineModel.archived_at.is_(None))
+    )
     if model_id is not None:
         query = query.where(MachineModelEvidence.model_id == model_id)
     result = defaultdict(list)
@@ -235,13 +243,22 @@ def legacy_detail(details: list[dict]) -> dict:
     return {"position": "", "condition": "", "source": "", "rawPns": []}
 
 
+def member_annotations(origins):
+    quantities = {row.quantity for row in origins if row.quantity is not None}
+    return {
+        "quantity": next(iter(quantities)) if len(quantities) == 1 and not any(r.quantity_needs_review for r in origins) else None,
+        "note": joined(*(row.note for row in origins)),
+    }
+
+
 def member_projection(model_id: int, part_id: int, origins: list, stored: dict, version: int) -> dict:
     details = [detail for row in origins for detail in origin_evidence(row, stored)]
     return {
         "modelId": str(model_id),
         "partId": str(part_id),
         "membershipVersion": membership_version(model_id, part_id, (row.part_id for row in origins)),
-        **({"evidence": details} if version == 2 else legacy_detail(details)),
+        **({"evidence": details} if version >= 2 else legacy_detail(details)),
+        **(member_annotations(origins) if version >= 3 else {}),
     }
 
 
@@ -262,30 +279,50 @@ def joined(*values: str) -> str:
     return " / ".join(dict.fromkeys(value for value in values if value))
 
 
-def catalog(db: Session, version: int = 1) -> dict:
+def pending_choices(db: Session, rows: list) -> dict[int, set[int]]:
+    matches = lookup(db, [row.raw_pn for row in rows if not row.copied_member])
+    copied = canonical_ids(db, {int(row.copied_member["partId"]) for row in rows if row.copied_member})
+    return {
+        row.id: {copied[int(row.copied_member["partId"])]} if row.copied_member else matches[key(row.raw_pn)]
+        for row in rows
+    }
+
+
+def catalog(db: Session, version: int = 1, *, stock_fields: bool = True) -> dict:
     models = {
         m.id: {"id": str(m.id), "brand": m.brand, "name": m.name, "aliases": []}
-        for m in db.scalars(select(MachineModel).order_by(MachineModel.id))
+        for m in db.scalars(
+            select(MachineModel).where(MachineModel.archived_at.is_(None)).order_by(MachineModel.id)
+        )
     }
     for row in db.scalars(
-        select(MachineModelName).where(MachineModelName.is_primary.is_(False)).order_by(MachineModelName.id)
+        select(MachineModelName)
+        .where(MachineModelName.model_id.in_(models), MachineModelName.is_primary.is_(False))
+        .order_by(MachineModelName.id)
     ):
         models[row.model_id]["aliases"].append(row.name)
     grouped = member_groups(db)
     stored = stored_evidence(db)
-    pending = list(db.scalars(select(MachineModelPending).order_by(MachineModelPending.id)))
-    current_choices = lookup(db, [row.raw_pn for row in pending])
+    pending = list(
+        db.scalars(
+            select(MachineModelPending)
+            .where(MachineModelPending.model_id.in_(models))
+            .order_by(MachineModelPending.id)
+        )
+    )
+    current_choices = pending_choices(db, pending)
     pending_rows = []
     visible_ids = {pid for _, pid in grouped}
     for row in pending:
-        choices = current_choices[key(row.raw_pn)]
+        choices = current_choices[row.id]
         visible_ids.update(choices)
-        pending_rows.append(pending_view(row, choices, current=True))
+        view = pending_view(row, choices, current=True)
+        pending_rows.append(view)
     return {
         "version": version,
         "revision": revision(db),
         "models": list(models.values()),
-        "parts": part_views(db, visible_ids),
+        "parts": part_views(db, visible_ids, stock_fields=stock_fields),
         "members": [
             member_projection(mid, pid, origins, stored, version) for (mid, pid), origins in grouped.items()
         ],

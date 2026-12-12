@@ -58,6 +58,9 @@ def original_snapshot(member, stored):
         "modelId": str(member.model_id),
         "partId": str(member.part_id),
         "rawPns": list(member.raw_pns),
+        "quantity": member.quantity,
+        "quantityNeedsReview": member.quantity_needs_review,
+        "note": member.note,
         "position": member.position,
         "condition": member.condition,
         "source": member.source,
@@ -159,8 +162,13 @@ class MembershipEditor:
 
 
 def require_model(db, model_id):
-    if db.get(MachineModel, int(model_id)) is None:
+    model = db.get(MachineModel, int(model_id))
+    if model is None:
         raise HTTPException(404, "机型不存在，请刷新目录")
+
+    if model.archived_at is not None:
+        raise HTTPException(409, "机型已归档或合并，请刷新目录")
+    return model
 
 
 def import_rows(db, body: Import):
@@ -215,11 +223,14 @@ def import_rows(db, body: Import):
             members.confirm(target, row.rawPn, row.position, row.condition, row.source)
     counts = members.save()
     pending = len(new_pending)
+    before = {"affectedParts": sorted({str(detail.part_id) for detail in members.new_evidence})}
+    if members.before:
+        before["members"] = list(members.before.values())
     changed = members.added + members.evidence_added + pending
     return (
         {**counts, "pending": pending, "skipped": len(body.rows) - changed},
         bool(changed),
-        {"members": list(members.before.values())} if members.before else {},
+        before,
     )
 
 
@@ -227,9 +238,10 @@ def resolve_pending(db, body: Resolve):
     row = db.get(MachineModelPending, int(body.pendingId))
     if row is None:
         raise HTTPException(409, "待核记录已处理，请刷新")
+    require_model(db, row.model_id)
     if body.expectedCandidateIds is None:
         raise HTTPException(409, "缺少核对时的候选清单，请刷新页面并重新核对")
-    allowed = catalog.lookup(db, [row.raw_pn])[catalog.key(row.raw_pn)]
+    allowed = catalog.pending_choices(db, [row])[row.id]
     if allowed != {int(pid) for pid in body.expectedCandidateIds}:
         raise HTTPException(409, "待核原号的档案候选已变更，请刷新后重新核对")
     part_id = int(body.partId)
@@ -241,6 +253,10 @@ def resolve_pending(db, body: Resolve):
     before = {"pending": catalog.pending_view(row, row.candidate_ids)}
     # 人工核对明确指向所选规范身份。即使另一条旧归属已合并到它，新增证据
     # 也要挂当前 ID；将来撤销主库合并时，两次独立确认各自保留。
+    if row.copied_member:
+        from app.services.model_pool_operations import accept_copied_member
+
+        return accept_copied_member(db, row, part_id, body.source, before)
     members = MembershipEditor(db, row.model_id)
     members.confirm(
         part_id,
@@ -291,7 +307,12 @@ def execute(db: Session, actor: str, body) -> dict:
     old = catalog.revision(db)
     if old != body.expectedRevision:
         raise HTTPException(409, "机型目录已变更，请刷新后重新预览")
+    from app.services.model_pool_operations import MANAGEMENT_COMMANDS
+
+    # Master-data merges do not take the directory revision lock. Lock only inspected identities.
+    db.info["model_parts_lock_identities"] = True
     handlers = {
+        **MANAGEMENT_COMMANDS,
         "create": create_model,
         "import": import_rows,
         "resolve": resolve_pending,

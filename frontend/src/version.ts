@@ -2,7 +2,7 @@
 // 发版规范：每次更新 → ① 升 APP_VERSION ② 在 CHANGELOG 顶部新增一条（最新在最前）。
 // 升版后用户首次打开会在主页看到一次「更新提示」，并可点版本号查看完整日志。
 
-export const APP_VERSION = "1.50.1";
+export const APP_VERSION = "1.51.0";
 
 export interface ChangelogEntry {
   version: string;
@@ -11,6 +11,14 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.51.0",
+    date: "2026-12-12",
+    items: [
+      "数据中心的机型备件池支持按安装部位查看可替换 PN 和缩略图。选择实装数量、填写参考单价后，可估算整机价格并导出 Excel。",
+      "池维护人员可改名、合并、拆分和恢复机型池。点击页面顶部的「使用指南」可查看分步截图。",
+    ],
+  },
   {
     version: "1.50.1",
     date: "2026-12-12",
