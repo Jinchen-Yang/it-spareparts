@@ -2,7 +2,7 @@
 // 发版规范：每次更新 → ① 升 APP_VERSION ② 在 CHANGELOG 顶部新增一条（最新在最前）。
 // 升版后用户首次打开会在主页看到一次「更新提示」，并可点版本号查看完整日志。
 
-export const APP_VERSION = "1.50.0";
+export const APP_VERSION = "1.50.1";
 
 export interface ChangelogEntry {
   version: string;
@@ -11,6 +11,14 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.50.1",
+    date: "2026-12-12",
+    items: [
+      "维保项目的领用明细可核对最新需求量与累计已领用量。需求有变动时显示差量，关联有疑问时提示核对，原领用单保持不变。",
+      "采购分析新增退货成本。导入直采直发退货单后，可按月查看已生效单据的退货成本和缺少金额的单数。",
+    ],
+  },
   {
     version: "1.50.0",
     date: "2026-12-08",

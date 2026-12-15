@@ -18,6 +18,8 @@ class WarehouseAnalyticsDocument(Base):
     business_date: Mapped[date]
     source_modified_at: Mapped[datetime] = mapped_column(DateTime(timezone=False))
     status: Mapped[str] = mapped_column(Text)
+    return_cost_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    return_cost_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=False))
     kind: Mapped[str | None] = mapped_column(Text)
     center: Mapped[str | None] = mapped_column(Text)
     outbound_warehouse: Mapped[str | None] = mapped_column(Text)

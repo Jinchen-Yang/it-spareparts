@@ -27,6 +27,7 @@ import { WorkbenchProvider, type WorkbenchView } from "./WorkbenchUI";
 const Workbench = lazy(() => import("./AnalyticsWorkbench"));
 const Pool = lazy(() => import("./PurchasePoolAnalytics"));
 const Legacy = lazy(() => import("./PurchaseAnalyticsPage"));
+const ReturnCosts = lazy(() => import("./PurchaseReturnCosts"));
 const views = {
   boards: "多框排行",
   matrix: "紧凑矩阵",
@@ -35,6 +36,7 @@ const views = {
   structure: "采购结构与关联",
   pool: "PN 互通池",
   legacy: "汇总与导出",
+  returns: "退货成本",
 } as const;
 type View = keyof typeof views;
 const drillKeys = ["drill", "drill_name", "drill_from", "drill_to", "page", "order_id", "sort", "dir"];
@@ -123,7 +125,7 @@ export default function PurchaseAnalyticsDashboard() {
   const ids = effective.customerIds.slice(0, 200);
   const optKey = JSON.stringify([query, ids, revision]);
   const opt = useDashboardRead(
-    view !== "legacy" && !dead ? optKey : null,
+    view !== "legacy" && view !== "returns" && !dead ? optKey : null,
     () => optionsCache.get(optKey, async () => (await fetchPurchaseAnalyticsOptions(query, ids)).data),
     owner,
     stale,
@@ -162,7 +164,7 @@ export default function PurchaseAnalyticsDashboard() {
   };
   const listKey = JSON.stringify([listQuery, revision]);
   const orders = useDashboardRead(
-    drill && !dead && !scopeError && view !== "legacy" ? listKey : null,
+    drill && !dead && !scopeError && view !== "legacy" && view !== "returns" ? listKey : null,
     () => ordersCache.get(listKey, async () => (await fetchPurchaseAnalyticsOrders(listQuery)).data),
     owner,
     stale,
@@ -283,7 +285,15 @@ export default function PurchaseAnalyticsDashboard() {
   return (
     <ConfigProvider theme={analyticsControlTheme}>
       <PreviewCacheContext.Provider value={previewCache}>
-        {view === "legacy" ? (
+        {view === "returns" ? (
+          <>
+            <PageHeader title="采购分析" extra={refreshButton} />
+            {nav}
+            <Suspense fallback={<Spin />}>
+              <ReturnCosts owner={owner} onStale={stale} revision={revision} costRestricted={costRestricted} />
+            </Suspense>
+          </>
+        ) : view === "legacy" ? (
           <>
             <Button size="small" onClick={back}>
               返回上一个面板

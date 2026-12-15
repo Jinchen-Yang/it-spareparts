@@ -56,6 +56,7 @@ from app import tax_policy
 from app.security import UserContext, is_field_hidden
 from app.services import maintenance_bad_returns
 from app.services import maintenance_consumption_cost
+from app.services.maintenance_demand_issue_comparison import compare_issue_lines
 from app.services import maintenance_periods
 from app.services import maintenance_project
 from app.services import maintenance_project_assignments
@@ -2342,6 +2343,9 @@ def search_site_issues(
     )
     from app.services.maintenance_site_return_requirements import line_details
     details = line_details(db, line_rows, project=project)
+    comparisons = compare_issue_lines(db, project_id=project_id, issues=issues, lines=line_rows)
+    for line_id, comparison in comparisons.items():
+        details.setdefault(line_id, {})["demand_comparison"] = comparison
     rows = [site_issue_dict(issue, by_issue[issue.issue_id], line_details=details) for issue in issues]
     if part_match is not None and issues:
         # The existing void action affects the complete issue, even when the
