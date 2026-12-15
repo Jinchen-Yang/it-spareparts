@@ -43,6 +43,8 @@ describe("领用行要求以服务端快照为准", () => {
     expect(screen.getAllByText("差量 -2.000（超领）")).toHaveLength(2);
     expect(screen.getByText("待核对：需求单已作废或取消")).toBeInTheDocument();
     expect(screen.getByText("待核对：同组有领用关联待确认，已领数量不完整，暂不计算差量")).toBeInTheDocument();
+    expect(screen.getByText("已关联累计已领 3.000")).toBeInTheDocument();
+    expect(screen.queryByText(/最新需求 10\.000/)).not.toBeInTheDocument();
     expect(screen.getByText("待核对：缺少可验证的原需求单头或单号")).toBeInTheDocument();
     expect(screen.queryByText(/^差量 0/)).not.toBeInTheDocument();
   });
