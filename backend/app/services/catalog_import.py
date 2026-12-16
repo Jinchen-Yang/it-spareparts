@@ -37,6 +37,7 @@ from app.services.catalog_mirror import (
 )
 from app.services.itsp_catalog import CatalogUnavailable, ItspCatalog, snapshot_fields
 from app.services.pn import itsp_vcode_base, normalize_pn, provision_catalog_pn
+from app.stock_guard import has_warehouse_binding
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,8 @@ def _ensure_actor(session) -> User:
 def _is_pure_shell(session, pn, actor_id) -> bool:
     """纯目录壳：导入自建、未被人工合并、恰好两条零库存 SKU 且无业务引用。"""
     if pn.created_by != actor_id or pn.merged_into_id is not None:
+        return False
+    if has_warehouse_binding(session, pn.id):
         return False
     skus = list(pn.skus)
     if len(skus) != 2 or any(sku.qty_on_hand != 0 for sku in skus):

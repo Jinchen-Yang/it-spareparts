@@ -88,8 +88,8 @@ describe("登录与 PN 商品", () => {
     expect(document.querySelector('input[type="password"]')).toBeNull();
   }, 60_000);
 
-  it("非管理员打开维修可买回到商品页", async () => {
-    window.history.replaceState({}, "", "/cycle-sell");
+  it.each(["/cycle-sell", "/warehouse"])("非管理员打开 %s 回到商品页", async (path) => {
+    window.history.replaceState({}, "", path);
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       if (input === "/api/auth/me") return session();
       if (String(input).startsWith("/api/pn?")) return page();
@@ -145,11 +145,28 @@ describe("登录与 PN 商品", () => {
     // AntD 在 test 环境将两个抽屉的标题 ID 都设为 test-id；按可见对话框核对标题。
     const drawer = await screen.findByRole("dialog");
     expect(within(drawer).getByText("更多")).toBeTruthy();
-    expect(within(drawer).getAllByRole("link").map((entry) => entry.textContent)).toEqual(["机型备件池", "资料待办", "批量上传", "库存", "PN 合并", "Excel 协作表", "账号管理", "维修可买", "库存上架"]);
+    expect(within(drawer).getAllByRole("link").map((entry) => entry.textContent)).toEqual(["机型备件池", "资料待办", "批量上传", "库存", "PN 合并", "Excel 协作表", "账号管理", "维修可买", "库房管理", "库存上架"]);
+    expect(within(drawer).getByRole("link", { name: "库房管理" }).getAttribute("href")).toBe("/warehouse");
     expect(within(drawer).getByText("员工甲")).toBeTruthy();
     fireEvent.click(within(drawer).getByRole("button", { name: "退出登录" }));
     await screen.findByRole("heading", { name: "登录备件图库" });
     expect(screen.queryByRole("navigation", { name: "手机主导航" })).toBeNull();
+  }, 30_000);
+
+  it("独立库房启用后，PN 保留资料编辑和历史流水，关闭旧盘点与合并入口", async () => {
+    window.history.replaceState({}, "", "/pn/pn-1");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (input === "/api/auth/me") return json({ user: { ...user, role: "admin", inventree_enabled: true }, csrf_token: "offline-csrf" });
+      if (input === "/api/pn/pn-1") return json(product);
+      throw new Error(String(input));
+    }));
+    renderApp();
+    await screen.findByRole("heading", { name: "PN-001" });
+    expect(screen.getByRole("link", { name: "库房管理" }).getAttribute("href")).toBe("/warehouse?q=PN-001");
+    expect(screen.getByRole("button", { name: "编辑商品资料" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "历史数量流水" })).toHaveLength(2);
+    expect(screen.queryByText("盘点改数")).toBeNull();
+    expect(screen.queryByText("合并 PN 别名")).toBeNull();
   }, 30_000);
 
   it("编辑简介、参数和好坏件描述，保留已有复杂参数的值与类型", async () => {

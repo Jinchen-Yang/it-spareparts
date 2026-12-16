@@ -51,6 +51,7 @@ from app.services.pn_master_identity import (
 )
 from app.services.queue import enqueue_thumbnail
 from app.services.storage import Storage
+from app.stock_guard import managed, require_legacy
 
 LEASE_SECONDS = 120
 logger = logging.getLogger(__name__)
@@ -242,6 +243,7 @@ def follow_merge_idempotency_key(source_id: UUID, target_id: UUID) -> UUID:
 
 def queue_follow_merge(database: Session, *, source_id: UUID, target_id: UUID, actor_id: UUID):
     """itsp 已合并后，用现有 shop 合并服务把 PA 并入 PB；重复调用返回同一任务。"""
+    require_legacy(database)
     idempotency_key = follow_merge_idempotency_key(source_id, target_id)
     existing = database.scalar(
         select(AliasMerge).where(AliasMerge.idempotency_key == idempotency_key)
@@ -371,6 +373,7 @@ def prepare_merge(
     actor_user: str | None = None,
     sync_itsp: bool = True,
 ) -> AliasMerge:
+    require_legacy(database)
     key = int.from_bytes(
         hashlib.sha256(f"alias:{payload.idempotency_key}".encode()).digest()[:8], signed=True
     )
@@ -386,6 +389,7 @@ def prepare_merge(
             raise HTTPException(409, "幂等键已用于另一组合并")
         return existing
     source, target = _pn_pair(database, payload.source_pn_id, payload.target_pn_id, lock=True)
+    require_legacy(database, (source.id, target.id))
     # 等待 PN 锁期间可能同一请求已完成准备，再查幂等键，避免重试误报预留冲突。
     existing = database.scalar(
         select(AliasMerge).where(AliasMerge.idempotency_key == payload.idempotency_key)
@@ -516,6 +520,8 @@ def _locked_merge(database: Session, merge_id: UUID) -> tuple[AliasMerge, PN, PN
 def change_merge_state(
     database: Session, merge_id: UUID, actor_id: UUID, *, cancel: bool
 ) -> AliasMerge:
+    if not cancel:
+        require_legacy(database)
     merge, _source, _target = _locked_merge(database, merge_id)
     if merge.status == "applied":
         raise HTTPException(409, "合并已完成，不能取消或重复启动")
@@ -560,7 +566,9 @@ def change_merge_state(
 def publish_merge(
     database: Session, merge_id: UUID, token: UUID, *, settings=None
 ) -> bool:
+    require_legacy(database)
     merge, source, target = _locked_merge(database, merge_id)
+    require_legacy(database, (source.id, target.id))
     if (
         merge.status != "running"
         or merge.lease_token != token
@@ -751,6 +759,9 @@ def process_one_merge(
     sessions, storage: Storage, cloud: CloudImages, *, settings=None
 ) -> bool:
     with sessions.begin() as database:
+        if managed(database):
+            # 保留待处理任务及预留。接管后不能继续复制图片或发布旧数量账。
+            return False
         now = now_utc()
         merge = database.scalar(
             select(AliasMerge)

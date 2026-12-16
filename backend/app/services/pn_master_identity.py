@@ -25,6 +25,7 @@ from app.models import (
     now_utc,
 )
 from app.services.itsp_pn_master import PnMasterRejected
+from app.stock_guard import has_warehouse_binding
 
 SOURCE_NAMESPACE = "itsp"
 SYSTEM_USERNAME = "itsp-follow-merge"
@@ -45,7 +46,7 @@ def parse_version(value) -> datetime | None:
 
 def is_pure_shell(session: Session, pn: PN) -> bool:
     """纯空壳：好坏库存 0、无 stock_txn、无未删除图片、无入库明细、无人工资料。"""
-    if pn.manual_catalog:
+    if pn.manual_catalog or has_warehouse_binding(session, pn.id):
         return False
     stock = session.scalar(
         select(func.coalesce(func.sum(SKU.qty_on_hand), 0)).where(SKU.pn_id == pn.id)

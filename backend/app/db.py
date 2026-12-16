@@ -3,10 +3,11 @@
 from collections.abc import Iterator
 
 from fastapi import Request
-from sqlalchemy import MetaData, create_engine, text
+from sqlalchemy import MetaData, create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import Settings
+from app.stock_guard import set_inventory_mode
 
 
 class Base(DeclarativeBase):
@@ -34,6 +35,11 @@ class Database:
             },
         )
         self.sessions = sessionmaker(bind=self.engine, expire_on_commit=False)
+        event.listen(self.sessions, "after_begin", set_inventory_mode)
+        self.configure_inventory(settings)
+
+    def configure_inventory(self, settings: Settings) -> None:
+        self.sessions.configure(info={"inventree_enabled": settings.inventree_enabled})
 
     def ping(self) -> None:
         with self.engine.connect() as connection:

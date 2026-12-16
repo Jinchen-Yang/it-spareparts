@@ -15,7 +15,7 @@ from app.catalog_import_models import CatalogImportConflict, CatalogImportState,
 from app.models import PN, now_utc
 
 ALEMBIC_CONFIG = Path(__file__).resolve().parents[1] / "alembic.ini"
-CURRENT_HEAD = "0035_catalog_watermarks"
+CURRENT_HEAD = "0039_warehouse_guards"
 
 
 def test_all_migrations_render_postgresql_sql_without_a_database():
@@ -49,6 +49,10 @@ def test_all_migrations_render_postgresql_sql_without_a_database():
         "xianguanjia_category",
         "pn_listing_category",
         "xgj_publish_job",
+        "warehouse_binding",
+        "warehouse_sku",
+        "warehouse_offer",
+        "xgj_listing_batch",
     ):
         assert f"CREATE TABLE {table}" in sql
     assert "schema_version" in sql
@@ -63,7 +67,9 @@ def test_all_migrations_render_postgresql_sql_without_a_database():
 def test_migration_chain_has_a_single_head():
     heads = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_heads()
     assert heads == [CURRENT_HEAD]
-    watermarks = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_revision(CURRENT_HEAD)
+    watermarks = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_revision(
+        "0035_catalog_watermarks"
+    )
     assert watermarks is not None and watermarks.down_revision == "0034_xgj_open_inventory"
     revision = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG))).get_revision(
         "0031_xgj_publish_job"

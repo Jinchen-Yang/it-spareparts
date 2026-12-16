@@ -247,6 +247,10 @@ class ResearchNodes:
                 )
             )
             physical_claim = sku_copy and physical_item_claim(str(item["value"]))
+            # 这两组字段是同一 PN 的销售文案。明确写反件况时保留候选供复核。
+            wrong_grade = sku_copy and not physical_claim and (
+                ("坏件" if item["field"].startswith("good_") else "好件") in str(item["value"])
+            )
             fields.append(
                 {
                     **item,
@@ -254,11 +258,13 @@ class ResearchNodes:
                     "confidence": confidence,
                     "adjustments": (["仅闲鱼来源减 0.1"] if marketplace_only else [])
                     + (["包含未授权售后政策"] if sales_policy else [])
+                    + (["文案件况与目标 SKU 不符"] if wrong_grade else [])
                     + (["包含未经实物核验的真伪、成色或检测承诺"] if physical_claim else []),
                     "eligible": cited
                     and bool(item["value"])
                     and not sales_policy
                     and not physical_claim
+                    and not wrong_grade
                     and confidence > max(0.7, state["threshold"]),
                 }
             )

@@ -8,7 +8,7 @@ import { ApiError, adjustStock, getStockLedger, type PageResult, type Sku, type 
 const kinds: Record<StockLedgerItem["kind"], string> = { in: "入库", adjust: "盘点", revert: "撤销", opening: "期初", merge: "型号合并", reassign_out: "实收归属转出", reassign_in: "实收归属转入" };
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
 
-export default function StockPanel({ sku, onChanged, onReload }: { sku: Sku; onChanged: (sku: Sku) => void; onReload: (signal?: AbortSignal) => Promise<void> }) {
+export default function StockPanel({ sku, onChanged, onReload, readOnly }: { readOnly?: boolean; sku: Sku; onChanged: (sku: Sku) => void; onReload: (signal?: AbortSignal) => Promise<void> }) {
   const [editing, setEditing] = useState(false);
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const cache = usePageCache();
@@ -73,8 +73,8 @@ export default function StockPanel({ sku, onChanged, onReload }: { sku: Sku; onC
   }
 
   return <>
-    <Space wrap><Button onClick={() => { setEditSnapshot(sku); form.setFieldsValue({ quantity: sku.qty_on_hand, reason: "" }); setError(null); setConflict(false); setEditing(true); }}>盘点改数</Button><Button onClick={() => { setPage(1); setLedgerOpen(true); }}>数量流水</Button></Space>
-    <Modal title={`盘点${sku.grade === "good" ? "好件" : "坏件"}数量`} open={editing} onCancel={() => setEditing(false)} footer={null} closable={!saving} maskClosable={!saving} keyboard={!saving} destroyOnHidden>
+    <Space wrap>{!readOnly && <Button onClick={() => { setEditSnapshot(sku); form.setFieldsValue({ quantity: sku.qty_on_hand, reason: "" }); setError(null); setConflict(false); setEditing(true); }}>盘点改数</Button>}<Button onClick={() => { setPage(1); setLedgerOpen(true); }}>{readOnly ? "历史数量流水" : "数量流水"}</Button></Space>
+    <Modal title={`盘点${sku.grade === "good" ? "好件" : "坏件"}数量`} open={editing && !readOnly} onCancel={() => setEditing(false)} footer={null} closable={!saving} maskClosable={!saving} keyboard={!saving} destroyOnHidden>
       <Typography.Paragraph>打开盘点时记录 {editSnapshot.qty_on_hand} 件。填写盘点后的实际数量和原因，系统会记录调整流水。</Typography.Paragraph>
       {error && <Alert className="form-alert" type="error" showIcon message={error} />}
       {conflict && <Alert className="form-alert" type="warning" showIcon message="数量已发生变化。请刷新并重新核对，系统不会自动覆盖。" action={<Button onClick={() => void reload()} loading={saving}>刷新数量</Button>} />}

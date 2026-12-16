@@ -43,6 +43,7 @@ from app.services.price_reference import (
     PriceReferenceUnavailable,
     get_price_provider,
 )
+from app.stock_guard import LEGACY_DISABLED, managed, require_legacy
 
 router = APIRouter(tags=["库存"])
 AdapterDep = Annotated[ImportAdapter, Depends(get_import_adapter)]
@@ -52,7 +53,9 @@ PageSize = Annotated[int, Query(ge=1, le=100)]
 
 
 @router.get("/imports/config", response_model=ImportConfiguration)
-def import_configuration(auth: AuthDep, adapter: AdapterDep):
+def import_configuration(auth: AuthDep, adapter: AdapterDep, database: SessionDep):
+    if managed(database):
+        return ImportConfiguration(configured=False, adapter_version=None, message=LEGACY_DISABLED)
     return ImportConfiguration(
         configured=adapter.configured,
         adapter_version=adapter.version if adapter.configured else None,
@@ -70,6 +73,7 @@ async def preview(
     adapter: AdapterDep,
     filename: Annotated[str, Query(min_length=1, max_length=255)],
 ):
+    require_legacy(database)
     if not adapter.configured:
         raise HTTPException(503, "等待业务方 Excel 样例确认列映射，当前不能入账")
     if "/" in filename or "\\" in filename or any(ord(c) < 32 for c in filename):

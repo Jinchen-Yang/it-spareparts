@@ -1,0 +1,92 @@
+# 仅与 docker-compose.yml 组合使用。仓库服务及其数据库都不映射宿主机端口。
+x-warehouse-client: &warehouse-client
+  INVENTREE_ENABLED: "true"
+  INVENTREE_URL: http://inventree:8000
+  INVENTREE_TOKEN: ${INVENTREE_TOKEN:?请设置独立的仓库访问令牌}
+x-warehouse-worker: &warehouse-worker
+  image: it-shop-next-backend:development
+  env_file: [./deploy/.env]
+  environment:
+    <<: *warehouse-client
+    APP_ENV: development
+    DATABASE_URL: ${CONTAINER_DATABASE_URL:-postgresql+psycopg://shop:shop@db:5432/shop}
+  networks: [default, stock-api]
+  depends_on:
+    backend:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  inventree-db:
+    image: postgres:15
+    networks: [stock-data]
+    environment:
+      POSTGRES_DB: warehouse
+      POSTGRES_USER: warehouse
+      POSTGRES_PASSWORD: ${INVENTREE_DB_PASSWORD:?请设置独立的库存数据库密码}
+    volumes: [inventree-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U warehouse -d warehouse"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  inventree:
+    build: ./inventree
+    networks: [stock-data, stock-api]
+    depends_on:
+      inventree-db:
+        condition: service_healthy
+    environment:
+      INVENTREE_DB_HOST: inventree-db
+      INVENTREE_DB_PORT: "5432"
+      INVENTREE_DB_NAME: warehouse
+      INVENTREE_DB_USER: warehouse
+      INVENTREE_DB_PASSWORD: ${INVENTREE_DB_PASSWORD:?请设置独立的库存数据库密码}
+      SHOP_STOCK_TOKEN: ${INVENTREE_TOKEN:?请设置独立的仓库访问令牌}
+    volumes: [inventree-data:/home/inventree/data]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=5)"]
+      start_period: 10m
+      interval: 10s
+      timeout: 6s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    environment: *warehouse-client
+    networks: [default, stock-api]
+    depends_on:
+      inventree:
+        condition: service_healthy
+  worker:
+    environment:
+      INVENTREE_ENABLED: "true"
+  agent:
+    environment:
+      INVENTREE_ENABLED: "true"
+  stock-reconcile:
+    <<: *warehouse-worker
+    command: ["python", "-m", "app.warehouse_worker"]
+  stock-order-sync:
+    <<: *warehouse-worker
+    profiles: [stock-orders]
+    command: ["python", "-m", "app.xgj.order_worker"]
+  stock-listings:
+    <<: *warehouse-worker
+    profiles: [stock-listings]
+    command: ["python", "-m", "app.xgj.open_worker"]
+
+networks:
+  stock-api:
+    internal: true
+  stock-data:
+    internal: true
+volumes:
+  inventree-db:
+  inventree-data:

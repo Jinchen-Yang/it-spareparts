@@ -18,8 +18,11 @@ from app.config import Settings, get_settings
 from app.cycle_sell_models import CycleSellListing
 from app.db import Database
 from app.models import PN, SKU, now_utc
+from app.stock_guard import has_warehouse_binding
 from app.xgj.listing_description import stored_listing_description, validate_listing_description
+from app.xgj.listing_offer import balances_for_publication, listing_offer, queue_sold_out
 from app.xgj.open_api import OpenApi, OpenApiError, OpenApiRejected
+from app.xgj.order_inbox import has_shortage
 from app.xgj.store import _image_url
 from app.xianguanjia_models import XgjPublishJob, XianguanjiaCategory
 
@@ -167,6 +170,7 @@ def finish(
     product_id: int | None = None,
     item_id: str | None = None,
     confirmed_quantity: int | None = None,
+    stock_cap: int | None = None,
 ) -> None:
     with sessions.begin() as session:
         row = owned_row(session, job)
@@ -204,6 +208,10 @@ def finish(
             listing.list_price_cents = job.request["list_price_cents"]
         listing.publish_detail = detail
         listing.updated_at = now_utc()
+        if stock_cap is not None and (stock_cap == 0 or stock_cap < detail["request"]["qty"]):
+            # 发布到回读之间库存可能再次下降，与完成回执同事务补偿。
+            session.flush()
+            queue_sold_out(session, listing.sku_id, job.request["shop"], stock_cap)
 
 
 def stock_fields(request: dict) -> dict:
@@ -216,21 +224,56 @@ def stock_fields(request: dict) -> dict:
     return {"stock": quantity, "price": price}
 
 
-def check_stock(sessions: sessionmaker, job: Job, quantity: int | None = None) -> None:
+def _current_cap(sessions: sessionmaker, settings: Settings, job: Job) -> int | None:
+    if not settings.inventree_enabled:
+        return None
+    sku_id = UUID(job.request["outer_id"])
+    with sessions() as session:
+        if has_shortage(session, sku_id):
+            return 0
+        balance = balances_for_publication(session, settings, [sku_id]).get(sku_id)
+    return balance.available if balance is not None else None
+
+
+def check_stock(
+    sessions: sessionmaker, settings: Settings, job: Job, quantity: int | None = None
+) -> None:
     if quantity is None:
         quantity = stock_fields(job.request)["stock"]
+    if settings.inventree_enabled != ("content_revision" in job.request):
+        raise JobError("库存来源已切换，请重新确认上架")
     with sessions() as session:
+        if settings.inventree_enabled:
+            sku_id = UUID(job.request["outer_id"])
+            balance = balances_for_publication(session, settings, [sku_id]).get(sku_id)
+            if balance is None or balance.available < quantity:
+                raise JobError("可售库存不足或未知，请核对仓库")
         row = session.execute(
-            select(SKU.qty_on_hand, PN.catalog_active, PN.merged_into_id)
+            select(SKU, PN, CycleSellListing)
             .select_from(CycleSellListing)
             .join(SKU, SKU.id == CycleSellListing.sku_id)
             .join(PN, PN.id == SKU.pn_id)
             .where(CycleSellListing.id == job.listing_id)
         ).one_or_none()
-    if row is None or not row.catalog_active or row.merged_into_id is not None:
-        raise JobError("商品已停用或合并")
-    if row.qty_on_hand < quantity:
-        raise JobError("当前商城库存不足，请重新填写挂出数量")
+        if row is None or not row[1].catalog_active or row[1].merged_into_id is not None:
+            raise JobError("商品已停用或合并")
+        sku, pn, listing = row
+        if not settings.inventree_enabled:
+            if has_warehouse_binding(session, pn.id):
+                raise JobError("已由独立仓接管，请核对仓库配置")
+            if sku.qty_on_hand < quantity:
+                raise JobError("当前商城库存不足，请重新填写挂出数量")
+            return
+        if str(sku.id) != job.request["outer_id"]:
+            raise JobError("挂牌对应的 SKU 已变化")
+        offer = listing_offer(
+            session, pn, sku, balance, job.request["mode"],
+            listing.publish_detail.get("request", {}),
+        )
+        if offer.blocked:
+            raise JobError(offer.blocked)
+        if offer.revision != job.request["content_revision"]:
+            raise JobError("库存、选图、文案或价格已变化，请核对确认后再上架")
 
 
 def create_payload(request: dict, settings: Settings) -> dict:
@@ -317,7 +360,9 @@ def description_state_matches(details: dict, shop: dict, job: Job) -> bool:
 
 
 def created_content(job: Job) -> str | None:
-    return job.request.get("content") if job.request.get("mode") == "create" else None
+    if job.request.get("mode") == "create" or job.request.get("require_content_readback"):
+        return job.request.get("content")
+    return None
 
 
 def description_shop_fields(shop: dict, content: str) -> dict:
@@ -359,7 +404,9 @@ def description_shop_fields(shop: dict, content: str) -> dict:
     return fields
 
 
-def update_fields(sessions: sessionmaker, job: Job, details: dict) -> dict:
+def update_fields(
+    sessions: sessionmaker, settings: Settings, job: Job, details: dict
+) -> dict:
     desired = stock_fields(job.request)
     with sessions() as session:
         listing = session.get(CycleSellListing, job.listing_id)
@@ -368,9 +415,13 @@ def update_fields(sessions: sessionmaker, job: Job, details: dict) -> dict:
     remote_quantity = provider_quantity(details)
     if type(prior_quantity) is not int or remote_quantity is None:
         raise JobError("无法核实已挂牌数量，请核对闲管家后台")
+    if settings.inventree_enabled and not fields_match(
+        details, {"price": previous.get("list_price_cents")}
+    ):
+        raise JobError("闲鱼当前售价已变化，请先核对闲管家后台")
     if desired["stock"] == prior_quantity:
         # 仅改价时不把本地快照里的旧数量写回，保留闲鱼已售后的余量。
-        check_stock(sessions, job, remote_quantity)
+        check_stock(sessions, settings, job, remote_quantity)
         return {"price": desired["price"]}
     if remote_quantity != prior_quantity:
         raise JobError("闲鱼剩余数量已变化，请先核对闲管家后台")
@@ -378,7 +429,7 @@ def update_fields(sessions: sessionmaker, job: Job, details: dict) -> dict:
         details, {"price": desired["price"]}
     ):
         raise JobError("闲鱼当前售价已变化，请先核对闲管家后台")
-    check_stock(sessions, job)
+    check_stock(sessions, settings, job)
     return desired
 
 
@@ -426,7 +477,9 @@ def wait_for_created_content(sessions: sessionmaker, job: Job, product_id: int) 
     )
 
 
-def publish(sessions: sessionmaker, api: OpenApi, job: Job, product_id: int) -> None:
+def publish(
+    sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job, product_id: int
+) -> None:
     expected_content = created_content(job)
     require_content = expected_content is not None and job.request.get("require_content_readback")
     try:
@@ -442,6 +495,11 @@ def publish(sessions: sessionmaker, api: OpenApi, job: Job, product_id: int) -> 
         finish(sessions, job, error=str(exc), needs_review=True)
         return
     reported_content = shop.get("content")
+    if (
+        settings.inventree_enabled
+        and shop.get("title", job.request["title"]) != job.request["title"]
+    ):
+        raise JobError("远端商品标题与待上架设置不一致，请核对闲管家后台")
     if (
         expected_content is not None
         and isinstance(reported_content, str)
@@ -460,7 +518,7 @@ def publish(sessions: sessionmaker, api: OpenApi, job: Job, product_id: int) -> 
         raise JobError("远端商品当前不可重新上架，请核对闲管家后台")
     if not stock_matches(details, job):
         raise JobError("远端库存或标价与待上架设置不一致")
-    check_stock(sessions, job)
+    check_stock(sessions, settings, job)
     begin_remote_write(
         sessions,
         api,
@@ -472,7 +530,9 @@ def publish(sessions: sessionmaker, api: OpenApi, job: Job, product_id: int) -> 
     )
 
 
-def reconcile(sessions: sessionmaker, api: OpenApi, job: Job, phase: str) -> None:
+def reconcile(
+    sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job, phase: str
+) -> None:
     product_id = int(job.result["external_listing_id"])
     details = shop = None
     try:
@@ -486,7 +546,7 @@ def reconcile(sessions: sessionmaker, api: OpenApi, job: Job, phase: str) -> Non
             record_step(
                 sessions, job, {"phase": "ready_to_publish", "external_listing_id": str(product_id)}
             )
-            publish(sessions, api, job, product_id)
+            publish(sessions, api, settings, job, product_id)
             return
         if phase == "wait_delist" and status == 31:
             finish(sessions, job, product_id=product_id, item_id=shop_item_id(shop))
@@ -511,19 +571,25 @@ def reconcile(sessions: sessionmaker, api: OpenApi, job: Job, phase: str) -> Non
                     and not job.request.get("require_content_readback")
                 )
             )
-            if (
-                quantity is not None
-                and fields_match(details, expected)
-                and content_matches
-            ):
-                finish(
-                    sessions,
-                    job,
-                    product_id=product_id,
-                    item_id=shop_item_id(shop),
-                    confirmed_quantity=quantity,
+            cap = _current_cap(sessions, settings, job)
+            if quantity is not None and content_matches:
+                # 发布回读前已成交，价和店铺核对无误且实际已售罄时立即下架。
+                sold_out = (
+                    cap == 0
+                    and "stock" in expected
+                    and quantity < expected["stock"]
+                    and fields_match(details, {"price": job.request["list_price_cents"]})
                 )
-                return
+                if fields_match(details, expected) or sold_out:
+                    finish(
+                        sessions,
+                        job,
+                        product_id=product_id,
+                        item_id=shop_item_id(shop),
+                        confirmed_quantity=quantity,
+                        stock_cap=cap,
+                    )
+                    return
     polls = job.result.get("polls", 0) + 1
     if polls >= MAX_POLLS:
         finish(sessions, job, error="开放平台结果仍未确认，请核对闲管家后台", needs_review=True)
@@ -544,17 +610,17 @@ def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job)
     if job.request.get("shop") != settings.xgj_open_api_shop:
         raise JobError("任务关联的店铺与当前开放平台配置不一致")
     if phase == "ready_to_publish":
-        publish(sessions, api, job, int(job.result["external_listing_id"]))
+        publish(sessions, api, settings, job, int(job.result["external_listing_id"]))
         return
     if phase in {
         "wait_delist", "wait_publish", "wait_update", "wait_relist_edit", "wait_description",
     }:
-        reconcile(sessions, api, job, phase)
+        reconcile(sessions, api, settings, job, phase)
         return
 
     mode = job.request.get("mode")
     if job.action == "publish" and mode == "create":
-        check_stock(sessions, job)
+        check_stock(sessions, settings, job)
         payload = create_payload(job.request, settings)
         record_step(sessions, job, {"phase": "creating"})
         try:
@@ -572,7 +638,7 @@ def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job)
             return
         product_id = int(identifier)
         record_draft(sessions, job, product_id)
-        publish(sessions, api, job, product_id)
+        publish(sessions, api, settings, job, product_id)
         return
 
     identifier = str(job.request.get("product_id") or "")
@@ -581,6 +647,38 @@ def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job)
     product_id = int(identifier)
     details, shop = read_detail(api, job, product_id)
     status = details.get("product_status")
+    if "warehouse_limit" in job.request:
+        cap = _current_cap(sessions, settings, job)
+        if cap is None or cap != job.request["warehouse_limit"]:
+            raise JobError("可售库存已变化或未知，等待下次对账")
+        if mode == "reduce":
+            if not listing_is_live(details, shop):
+                raise JobError("远端商品已不在售，请核对闲管家后台")
+            # 只允许缩减，禁止补回已售余量、改价或重新上架。
+            with sessions() as session:
+                listing = session.get(CycleSellListing, job.listing_id)
+                previous = listing.publish_detail.get("request", {})
+            remote = provider_quantity(details)
+            if remote is None or not fields_match(
+                details, {"price": job.request["list_price_cents"]}
+            ):
+                raise JobError("闲鱼价量已变化或未知，请核对闲管家后台")
+            if remote <= cap:
+                finish(
+                    sessions,
+                    job,
+                    product_id=product_id,
+                    item_id=shop_item_id(shop),
+                    confirmed_quantity=remote,
+                )
+            elif remote != previous.get("qty"):
+                raise JobError("闲鱼剩余数量已变化，请核对闲管家后台")
+            else:
+                begin_remote_write(
+                    sessions, api, job, "wait_update", "product/edit/stock",
+                    product_id, {"stock": cap},
+                )
+            return
     if job.action == "delist":
         if status == 31:
             finish(sessions, job, product_id=product_id, item_id=shop_item_id(shop))
@@ -614,7 +712,7 @@ def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job)
         return
 
     if mode == "update" and listing_is_live(details, shop):
-        fields = update_fields(sessions, job, details)
+        fields = update_fields(sessions, settings, job, details)
         if fields_match(details, fields):
             finish(
                 sessions,
@@ -629,9 +727,25 @@ def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job)
         return
     if mode != "relist" or status not in {21, 31}:
         raise JobError("远端商品状态已变化，请核对闲管家后台")
-    check_stock(sessions, job)
+    check_stock(sessions, settings, job)
+    if settings.inventree_enabled:
+        if (
+            shop.get("content") != job.request["content"]
+            or shop.get("title", job.request["title"]) != job.request["title"]
+        ):
+            raise JobError("原挂牌标题或简介已变化，请核对闲管家后台")
+        with sessions() as session:
+            listing = session.get(CycleSellListing, job.listing_id)
+            saved = listing.publish_detail.get("request", {})
+        # 售罄挂牌的原剩余量可以为零，新的挂出数量仍必须是正整数。
+        if not stock_matches(details, job) and (
+            provider_quantity(details) is None
+            or provider_quantity(details) != saved.get("qty")
+            or not fields_match(details, {"price": saved.get("list_price_cents")})
+        ):
+            raise JobError("远端草稿的数量或标价已变化，请核对闲管家后台")
     if stock_matches(details, job):
-        publish(sessions, api, job, product_id)
+        publish(sessions, api, settings, job, product_id)
         return
     begin_remote_write(
         sessions,

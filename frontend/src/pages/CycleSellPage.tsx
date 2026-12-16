@@ -1,3 +1,4 @@
+import { useWarehouseRole } from "../auth/AuthContext";
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, Form, InputNumber, Select, Table, Tag, Typography } from "antd";
 import { Link } from "react-router-dom";
@@ -14,6 +15,7 @@ const PUBLISH_STATUS_TEXT: Record<string, { text: string; color?: string }> = {
 };
 
 export default function CycleSellPage() {
+  const warehouse = useWarehouseRole();
   const [operatorId, setOperatorId] = useState<string | undefined>();
   const [users, setUsers] = useState<User[]>([]);
   const [rows, setRows] = useState<CycleDelivery[]>([]);
@@ -24,12 +26,12 @@ export default function CycleSellPage() {
 
   async function load(nextPage = page) {
     const [setting, people, deliveries] = await Promise.all([
-      readCycleSell.settings(),
-      listUsers(1, 100),
+      warehouse ? null : readCycleSell.settings(),
+      warehouse ? null : listUsers(1, 100),
       readCycleSell.deliveries(nextPage),
     ]);
-    setOperatorId(setting.operator_user_id ?? undefined);
-    setUsers(people.items.filter((person) => person.active));
+    setOperatorId(setting?.operator_user_id ?? undefined);
+    setUsers(people?.items.filter((person) => person.active) ?? []);
     setRows(deliveries.items);
     setTotal(deliveries.total);
     setPage(deliveries.page);
@@ -63,11 +65,11 @@ export default function CycleSellPage() {
   }
 
   return (
-    <Card title="维修可买" extra={<Link to="/xgj-inventory">库存上架</Link>}>
-      <Typography.Paragraph>维修送过来的货按维修来源入库。在这里选择入库经办人、查看投递记录与标价。</Typography.Paragraph>
+    <Card title={warehouse ? "维修投递记录" : "维修可买"} extra={<Link to="/xgj-inventory">库存上架</Link>}>
+      {warehouse ? <Alert type="info" className="form-alert" message="以下为历史投递，维修去向不再自动入账。请按实收数量在库房登记。" action={<Link to="/warehouse">库房管理</Link>} /> : <Typography.Paragraph>维修送过来的货按维修来源入库。在这里选择入库经办人、查看投递记录与标价。</Typography.Paragraph>}
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
       {saved && <Alert type="success" showIcon message="经办人已保存" style={{ marginBottom: 16 }} />}
-      <Form layout="inline" style={{ marginBottom: 16 }}>
+      {!warehouse && <Form layout="inline" style={{ marginBottom: 16 }}>
         <Form.Item label="入库经办人">
           <Select
             aria-label="入库经办人"
@@ -80,7 +82,7 @@ export default function CycleSellPage() {
           </Select>
         </Form.Item>
         <Button type="primary" onClick={() => void saveOperator()} disabled={!operatorId}>保存经办人</Button>
-      </Form>
+      </Form>}
       <Table
         rowKey="delivery_id"
         dataSource={rows}
@@ -98,11 +100,12 @@ export default function CycleSellPage() {
           { title: "好坏", dataIndex: "condition_bucket", render: (value: string) => value === "good" ? "好件" : "坏件" },
           { title: "本笔", dataIndex: "qty" },
           { title: "在手", dataIndex: "qty_on_hand", render: (value: number | null) => value ?? "—" },
-          { title: "状态", dataIndex: "buyable", render: (value: boolean) => value ? <Tag color="green">可买</Tag> : <Tag>还没入库</Tag> },
+          { title: warehouse ? "原状态" : "状态", dataIndex: "buyable", render: (value: boolean) => value ? <Tag color="green">可买</Tag> : <Tag>还没入库</Tag> },
           {
-            title: "标价（元）",
+            title: warehouse ? "原标价（元）" : "标价（元）",
             render: (_value, row: CycleDelivery) => (
               <InputNumber
+                disabled={!!warehouse}
                 aria-label={`${row.pn_display || row.part_id}标价`}
                 min={0}
                 value={row.list_price_cents == null ? null : row.list_price_cents / 100}

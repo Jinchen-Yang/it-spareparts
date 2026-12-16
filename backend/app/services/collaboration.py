@@ -22,6 +22,7 @@ from app.services.import_adapter import InvalidImportFile
 from app.services.inventory import _change, build_import_summary, refresh_import_catalog
 from app.services.pn import normalize_pn
 from app.services.project_ledger import SHEET_NAME, _occurred_at, _text
+from app.stock_guard import require_legacy
 
 PREVIEW_SECONDS = 900
 
@@ -466,9 +467,13 @@ def _plan(session, archive, changes):
         touched[source_key] = source
         touched[target_key] = target_sku
         if source_key != target_key:
+            # 覆盖层预览和确认、NocoDB 重放都会重新生成计划。禁止跨 SKU 搬账。
+            require_legacy(session)
             outgoing[source_key] += 1
             deltas[source_key] -= 1
             deltas[target_key] += 1
+    if deltas:
+        require_legacy(session, {touched[key].pn_id for key in deltas if touched[key]})
     for (pn, grade), sku in sorted(touched.items()):
         before_qty = sku.qty_on_hand if sku else 0
         if before_qty < outgoing[pn, grade]:

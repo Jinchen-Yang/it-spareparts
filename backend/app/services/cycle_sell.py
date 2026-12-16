@@ -15,6 +15,7 @@ from app.models import PN, SKU, Image, now_utc
 from app.services.alias_guard import lock_writable_pns
 from app.services.inventory import _change
 from app.services.xianguanjia import HeldPublisher, ListingPublisher, ListingRequest
+from app.stock_guard import managed, require_legacy
 from app.xianguanjia_models import PnListingCategory, XianguanjiaCategory
 
 SOURCE = "维修"
@@ -40,6 +41,7 @@ def set_operator(
     sessions: sessionmaker, operator_user_id: UUID, publisher: ListingPublisher
 ) -> UUID:
     with sessions.begin() as session:
+        require_legacy(session)
         row = _setting(session)
         row.operator_user_id = operator_user_id
         waiting = session.scalars(
@@ -91,7 +93,8 @@ def list_rows(sessions: sessionmaker, *, page: int = 1, page_size: int = 50) -> 
                     "pn_display": None if pn is None else pn.pn_display,
                     "qty": row.qty,
                     "qty_on_hand": None if sku is None else sku.qty_on_hand,
-                    "buyable": listing is not None
+                    "buyable": not managed(session)
+                    and listing is not None
                     and listing.status == "buyable"
                     and row.stock_applied,
                     "list_price_cents": None if listing is None else listing.list_price_cents,
@@ -107,6 +110,7 @@ def set_price(
     sessions: sessionmaker, part_id: int, condition_bucket: str, cents: int | None
 ) -> bool:
     with sessions.begin() as session:
+        require_legacy(session)
         listing = session.scalar(
             select(CycleSellListing).where(
                 CycleSellListing.part_id == part_id,
@@ -141,6 +145,7 @@ def _apply(
     delivery: CycleSellDelivery,
     publisher: ListingPublisher,
 ) -> Receipt:
+    require_legacy(session)
     # 废品在读目录和经办人之前拒绝。缺目录不能变成可重试的 blocked，保存经办人也不能把废品入账。
     if delivery.schema_version == 2 and delivery.condition_bucket == "bad":
         delivery.status = "conflict"
@@ -171,6 +176,7 @@ def _apply(
         delivery.status = "conflict"
         delivery.block_code = None
         return Receipt("conflict")
+    require_legacy(session, (pn.id,))
     link = session.get(CatalogPartLink, ("itsp", delivery.part_id), populate_existing=True)
     if link is None or link.status != "active" or link.pn_id != pn.id:
         delivery.status = "conflict" if link is not None and link.status == "merged" else "blocked"
@@ -269,24 +275,27 @@ def receive(
     schema_version: int,
 ) -> Receipt:
     with sessions.begin() as session:
-        # 不存在的行锁不住。冲突插入只留一行，另一笔再锁住这一行。第一次收下的身份获胜。
-        session.execute(
-            pg_insert(CycleSellDelivery)
-            .values(
-                delivery_id=delivery_id,
-                unit_id=unit_id,
-                part_id=part_id,
-                condition_bucket=condition_bucket,
-                qty=qty,
-                schema_version=schema_version,
-                stock_applied=False,
-                status="blocked",
-                created_at=now_utc(),
+        # 切换后只允许旧凭证查重。未知或未入账的投递返回冲突，留待双方人工核对。
+        if not managed(session):
+            # 不存在的行锁不住。冲突插入只留一行，另一笔再锁住这一行。第一次收下的身份获胜。
+            session.execute(
+                pg_insert(CycleSellDelivery)
+                .values(
+                    delivery_id=delivery_id,
+                    unit_id=unit_id,
+                    part_id=part_id,
+                    condition_bucket=condition_bucket,
+                    qty=qty,
+                    schema_version=schema_version,
+                    stock_applied=False,
+                    status="blocked",
+                    created_at=now_utc(),
+                )
+                .on_conflict_do_nothing(index_elements=[CycleSellDelivery.delivery_id])
             )
-            .on_conflict_do_nothing(index_elements=[CycleSellDelivery.delivery_id])
-        )
         delivery = session.get(CycleSellDelivery, delivery_id, with_for_update=True)
         if delivery is None:
+            require_legacy(session)
             raise HTTPException(500, "投递没有写入")
         if (
             delivery.schema_version != schema_version

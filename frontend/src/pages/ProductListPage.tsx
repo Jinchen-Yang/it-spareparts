@@ -13,6 +13,7 @@ import { UploadBoundary, useUploads } from "../uploads/GlobalUploadProvider";
 import { useQuery } from "@tanstack/react-query";
 import { mergeProductSnapshot, prefetchProduct, rememberProduct, usePageCache } from "../cache/PageCache";
 import BackgroundRefreshIndicator from "../components/BackgroundRefreshIndicator";
+import { useWarehouseRole } from "../auth/AuthContext";
 import "./ProductListPage.css";
 
 type Filters = { q?: string; category?: string; fill_status?: FillStatus; missing_image?: boolean };
@@ -21,6 +22,7 @@ type DrawerFilters = Filters & { stock: "in_stock" | "all" };
 export default function ProductListPage(props: { mobile?: boolean }) { return <UploadBoundary><ProductListContent {...props} /></UploadBoundary>; }
 
 function ProductListContent({ mobile = false }: { mobile?: boolean }) {
+  const warehouse = useWarehouseRole();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const grade = params.get("grade") === "bad" ? "bad" : "good";
@@ -150,7 +152,7 @@ function ProductListContent({ mobile = false }: { mobile?: boolean }) {
       <div className="page-header">
         <div>
           <h1 id="product-list-heading">商品列表</h1>
-          <p className="sub">{mobile ? "按好件、坏件浏览商品，打开详情保存图片和复制描述。" : "照片拖到对应 PN 即可上传；好件与坏件分别记录库存和描述。"}</p>
+          <p className="sub">{warehouse ? <>库存显示上次同步的在手数，含待检和占用。{warehouse === "admin" && <Link to="/warehouse">查看实时库存</Link>}</> : mobile ? "按好件、坏件浏览商品，打开详情保存图片和复制描述。" : "照片拖到对应 PN 即可上传；好件与坏件分别记录库存和描述。"}</p>
         </div>
         <Button type="primary" icon={<PlusOutlined aria-hidden="true" />} onClick={() => { setCreateError(null); setCreating(true); }}>新建 PN</Button>
       </div>

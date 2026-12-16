@@ -386,7 +386,7 @@ def test_verified_product_source_cannot_authorize_physical_item_promises(field, 
     ],
 )
 def test_neutral_specs_condition_and_unconfirmed_copy_still_apply(value):
-    result = score_copy("good_description", value)
+    result = score_copy("bad_description" if "坏件" in value else "good_description", value)
     assert result["eligible"] is True
     assert result["adjustments"] == []
 
@@ -427,3 +427,11 @@ def test_compiled_graph_rejects_observed_authenticity_copy_and_keeps_product_spe
     )
     assert [item["eligible"] for item in result["fields"]] == [False, True]
     assert result["fields"][1]["value"] == {"接口": "PCIe x4"}
+
+
+@pytest.mark.parametrize("grade,opposite", [("good", "坏件"), ("bad", "好件")])
+@pytest.mark.parametrize("field", ["title", "description"])
+def test_opposite_grade_copy_requires_review(grade, opposite, field):
+    proposal = score_copy(f"{grade}_{field}", f"DDR4 16GB {opposite}，状态以实物为准")
+    assert not proposal["eligible"]
+    assert proposal["adjustments"] == ["文案件况与目标 SKU 不符"]

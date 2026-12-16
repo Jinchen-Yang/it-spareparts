@@ -73,8 +73,12 @@ class UserResponse(BaseModel):
     created_at: datetime
 
 
+class SessionUser(UserResponse):
+    inventree_enabled: bool = False
+
+
 class AuthResponse(BaseModel):
-    user: UserResponse
+    user: SessionUser
     csrf_token: str
 
 

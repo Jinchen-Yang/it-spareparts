@@ -16,6 +16,7 @@ const adminEntries = [
   { to: "/collaboration", label: "Excel 协作表", external: true },
   { to: "/accounts", label: "账号管理" },
   { to: "/cycle-sell", label: "维修可买" },
+  { to: "/warehouse", label: "库房管理" },
   { to: "/xgj-inventory", label: "库存上架" },
 ];
 
@@ -25,7 +26,12 @@ export default function AppNavigation({ user, onSignOut, mobile }: { user: User 
   useEffect(() => setMoreOpen(false), [location.pathname, mobile, user?.id]);
   const grade = new URLSearchParams(location.search).get("grade") === "bad" ? "bad" : "good";
   const productHome = mobile || location.pathname.startsWith("/m/") ? `/m/pn?grade=${grade}` : "/pn";
-  const entries = user?.role === "admin" ? [...secondaryEntries, ...adminEntries] : secondaryEntries;
+  const entries = (user?.role === "admin" ? [...secondaryEntries, ...adminEntries] : secondaryEntries).map((item) => {
+    if (user?.inventree_enabled && item.to === "/cycle-sell") return { ...item, label: "维修投递记录" };
+    if (user?.inventree_enabled && item.to === "/imports") return { ...item, label: "导入记录与导出" };
+    if (user?.inventree_enabled && item.to === "/aliases") return { ...item, label: "PN 合并记录" };
+    return item;
+  });
   const moreActive = entries.some((entry) => location.pathname.startsWith(entry.to)) || location.pathname === "/import-archives";
   const pageTitle = location.pathname.endsWith("/photos") ? "PN 原图"
     : /^\/(m\/)?pn\/[^/]+$/.test(location.pathname) ? "商品详情"

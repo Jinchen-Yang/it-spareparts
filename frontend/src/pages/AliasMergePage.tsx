@@ -1,3 +1,4 @@
+import { useWarehouseRole } from "../auth/AuthContext";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Checkbox, Empty, Pagination, Progress, Space, Tag, Typography } from "antd";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -27,6 +28,7 @@ function Preview({ value }: { value: MergePreview }) {
 }
 
 export default function AliasMergePage() {
+  const warehouse = useWarehouseRole();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const jobId = params.get("job");
@@ -143,10 +145,10 @@ export default function AliasMergePage() {
         {active && <Typography.Paragraph type="secondary">图片复制完成后，后台一次性合并数量与图库。两边 PN 暂时不能修改。{pollStopped ? "自动刷新已暂停，可手动查看进度。" : "本页会短时自动刷新。"}</Typography.Paragraph>}
         {job.status === "failed" && <Alert className="form-alert" type="warning" message={job.itsp_written ? "主数据已合并，只能重试；不能取消。" : "合并尚未记账，可从已有进度继续，或取消以解除两边 PN 的预留。"} description={job.error_code === "lease_expired" ? "后台处理超时，请重试。" : "图片复制或发布未完成，请重试；持续失败时联系管理员查看后台记录。"} />}
         {job.status === "cancelled" && <Alert className="form-alert" type="info" message="合并已取消，数量未合并，两边 PN 可以继续编辑。" />}
-        <Space wrap><Button disabled={!!busy} onClick={() => { setPollVersion((value) => value + 1); void loadJob(); }}>刷新任务</Button>{job.status === "failed" && <Button type="primary" loading={busy === "retry"} disabled={!!busy} onClick={() => void changeJob("retry")}>继续合并</Button>}{(active || job.status === "failed") && <Button danger loading={busy === "cancel"} disabled={!!busy || job.itsp_written} onClick={() => void changeJob("cancel")}>取消合并并解除预留</Button>}{job.itsp_written && <Typography.Text type="secondary">主数据已合并，只能重试，不能取消</Typography.Text>}<Link to={`/pn/${job.target_pn_id}`}>查看主 PN</Link></Space>
+        <Space wrap><Button disabled={!!busy} onClick={() => { setPollVersion((value) => value + 1); void loadJob(); }}>刷新任务</Button>{!warehouse && job.status === "failed" && <Button type="primary" loading={busy === "retry"} disabled={!!busy} onClick={() => void changeJob("retry")}>继续合并</Button>}{!warehouse && (active || job.status === "failed") && <Button danger loading={busy === "cancel"} disabled={!!busy || job.itsp_written} onClick={() => void changeJob("cancel")}>取消合并并解除预留</Button>}{job.itsp_written && <Typography.Text type="secondary">主数据已合并，只能重试，不能取消</Typography.Text>}<Link to={`/pn/${job.target_pn_id}`}>查看主 PN</Link></Space>
       </> : <Typography.Paragraph>未读取到任务，请刷新重试。<Button onClick={() => void loadJob()}>刷新任务</Button></Typography.Paragraph>}
       {(!job || job.status === "cancelled") && <Button className="merge-new" disabled={!!busy} onClick={() => { setSource(null); setTarget(null); setParams({}); }}>重新选择 PN</Button>}
-    </Card> : <><div className="merge-picker-grid"><PnMergePicker label="来源 PN" value={source} excludeId={target?.id} disabled={!!busy || uncertain} onChange={(value) => choose("source", value)} /><PnMergePicker label="主 PN" value={target} excludeId={source?.id} disabled={!!busy || uncertain} onChange={(value) => choose("target", value)} /></div>
+    </Card> : warehouse ? <Alert type="info" className="form-alert" showIcon message="已启用独立库房，暂停合并 PN，以免改变库存归属。可查看历史任务。" action={warehouse === "admin" && <Link to="/warehouse">库房管理</Link>} /> : <><div className="merge-picker-grid"><PnMergePicker label="来源 PN" value={source} excludeId={target?.id} disabled={!!busy || uncertain} onChange={(value) => choose("source", value)} /><PnMergePicker label="主 PN" value={target} excludeId={source?.id} disabled={!!busy || uncertain} onChange={(value) => choose("target", value)} /></div>
       <Space wrap className="merge-actions"><Button disabled={!source || !target || !!busy || uncertain} onClick={() => { const previous = source; choose("source", target); choose("target", previous); }}>交换来源与主 PN</Button><Button type="primary" loading={busy === "preview"} disabled={!source || !target || source.id === target.id || !!busy || uncertain} onClick={() => void makePreview()}>{preview ? "重新读取预览" : "预览合并"}</Button></Space>
       {preview && <><Preview value={preview} /><div className="merge-confirm"><Checkbox checked={accepted} disabled={!!busy || uncertain} onChange={(event) => setAccepted(event.target.checked)}>我已核对主 PN、好坏件数量、资料保留规则和图片处理，确认是同一型号。</Checkbox>{uncertain && <Alert className="form-alert" type="warning" message="上次请求结果尚未确认。请重试同一次确认，系统不会重复合并；也可在下方任务记录中查看。" />}<Button danger type="primary" loading={busy === "create"} disabled={!accepted || !!busy} onClick={() => void confirm()}>{uncertain ? "重试同一次确认" : `确认合并到 ${preview.target.pn}`}</Button></div></>}
     </>}

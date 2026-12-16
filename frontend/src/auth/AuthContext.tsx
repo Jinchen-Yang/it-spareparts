@@ -96,8 +96,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   function updateCurrentUser(value: User) {
     if (userRef.current?.id === value.id) {
-      userRef.current = value;
-      setUser(value);
+      const current = { ...value, inventree_enabled: value.inventree_enabled ?? userRef.current.inventree_enabled };
+      userRef.current = current;
+      setUser(current);
     }
   }
 
@@ -113,6 +114,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       {children}
     </AuthContext.Provider>
   );
+}
+
+export function useWarehouseRole() {
+  const user = useContext(AuthContext)?.user;
+  return user?.inventree_enabled ? user.role : null;
 }
 
 export function useAuth() {

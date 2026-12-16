@@ -1,6 +1,7 @@
 import type { PnImage } from "./image-types.ts";
 
 export interface User {
+  inventree_enabled?: boolean;
   id: string;
   username: string;
   display_name: string;

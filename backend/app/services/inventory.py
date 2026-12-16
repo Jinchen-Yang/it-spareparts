@@ -22,6 +22,7 @@ from app.models import PN, SKU, AuditLog, ImportBatch, ImportRow, StockTxn, now_
 from app.services.alias_guard import assert_pn_writable, lock_writable_pns, resolve_pn
 from app.services.import_adapter import ImportAdapter, InvalidImportFile
 from app.services.workbook_archive import parse_workbook_archive, save_workbook_archive
+from app.stock_guard import require_legacy
 
 
 def audit(database: Session, actor_id: UUID, action: str, entity_id: UUID, detail: dict) -> None:
@@ -79,6 +80,7 @@ def refresh_import_catalog(database: Session, pns) -> None:
 def preview_import(
     database: Session, *, content: bytes, filename: str, actor_id: UUID, adapter: ImportAdapter
 ) -> ImportBatch:
+    require_legacy(database)
     digest = hashlib.sha256(content).hexdigest()
     existing = database.scalar(select(ImportBatch.id).where(ImportBatch.file_sha256 == digest))
     if existing:
@@ -204,6 +206,7 @@ def _lock_skus(database: Session, ids, *, allow_inactive: bool = False) -> dict[
     ids = set(ids)
     pn_ids = database.scalars(select(SKU.pn_id).where(SKU.id.in_(ids)).distinct()).all()
     lock_writable_pns(database, pn_ids, allow_inactive=allow_inactive)
+    require_legacy(database, pn_ids)
     return {
         sku.id: sku
         for sku in database.scalars(
@@ -233,6 +236,7 @@ def confirm_import(
     actor_id: UUID,
     on_pn_created: Callable[[Session, PN], None] | None = None,
 ) -> ImportBatch:
+    require_legacy(database)
     batch = _batch(database, batch_id)
     if batch.status == "applied":
         return batch
@@ -335,6 +339,7 @@ def confirm_import(
 
 
 def revert_import(database: Session, *, batch_id: UUID, actor_id: UUID, reason: str) -> ImportBatch:
+    require_legacy(database)
     batch = _batch(database, batch_id)
     if batch.status == "reverted":
         return batch
@@ -391,6 +396,7 @@ def adjust_stock(
     reason: str,
     actor_id: UUID,
 ) -> SKU:
+    require_legacy(database)
     sku = _lock_skus(database, [sku_id]).get(sku_id)
     if sku is None:
         raise HTTPException(404, "商品不存在")
@@ -430,6 +436,7 @@ def apply_opening(
     origin: dict | None = None,
 ) -> StockTxn:
     """旧库迁移期初；调用方提交事务。只追加、不覆盖现有数量，相同来源只入账一次。"""
+    require_legacy(database)
     if type(quantity) is not int or not 0 <= quantity <= MAX_QUANTITY:
         raise ValueError("期初数量必须为非负整数")
     if not external_reference or len(external_reference) > 256 or not reason.strip():

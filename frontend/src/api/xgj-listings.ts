@@ -8,6 +8,12 @@ export interface XgjInventoryItem {
   pn_id: string;
   pn: string;
   quality: "good" | "bad";
+  /** 独立库存模式才提供。stock 表示可售件数，未知时不能用占位的 0 代替真实余额。 */
+  title?: string;
+  content_revision?: string;
+  stock_known?: boolean;
+  on_hand?: number | null;
+  publish_blocked?: string | null;
   description: string | null;
   listing_description: string;
   stock: number;
@@ -47,6 +53,7 @@ export interface XgjListingInput {
   category_id: string;
   mode: XgjPublishMode;
   expected_revision: string | null;
+  content_revision?: string;
   description?: string;
 }
 
@@ -58,11 +65,31 @@ export interface XgjDescriptionInput extends XgjDelistInput {
   description: string;
 }
 
+export type XgjBatchOperation = { sku_id: string } & (
+  | { action: "publish"; payload: XgjListingInput }
+  | { action: "delist"; payload: XgjDelistInput }
+);
+
+export interface XgjBatch {
+  request_id: string;
+  created_at: string;
+  items: {
+    sku_id: string;
+    pn: string | null;
+    quality: XgjInventoryItem["quality"] | null;
+    action: XgjBatchOperation["action"];
+    job_id: string | null;
+    status: "queued" | "running" | "done" | "failed" | "needs_review" | "rejected";
+    awaiting_readback: boolean;
+    error: string | null;
+  }[];
+}
+
 export const listXgjInventory = endpoint(
-  { method: "GET", path: "/api/cycle-sell/inventory", summary: "管理员查看闲鱼上架库存与任务状态", pages: ["库存上架"], request: "query: q, page, page_size", response: "{ items: XgjInventoryItem[]（含 publish_mode、listing_revision、listing_description）, total, enabled }" },
+  { method: "GET", path: "/api/cycle-sell/inventory", summary: "管理员查看闲鱼上架库存与任务状态", pages: ["库存上架"], request: "query: q, page, page_size", response: "{ items: XgjInventoryItem[]（含 publish_mode、listing_revision、listing_description，独立库存下含可售量与 content_revision）, total, enabled, warehouse_enabled }" },
   (q: string, page: number, pageSize: number, signal?: AbortSignal) => {
     const params = new URLSearchParams({ q, page: String(page), page_size: String(pageSize) });
-    return request<{ items: XgjInventoryItem[]; total: number; enabled: boolean }>(`/api/cycle-sell/inventory?${params}`, { signal });
+    return request<{ items: XgjInventoryItem[]; total: number; enabled: boolean; warehouse_enabled?: boolean }>(`/api/cycle-sell/inventory?${params}`, { signal });
   },
 );
 
@@ -72,8 +99,26 @@ export const listXgjCategories = endpoint(
 );
 
 export const publishXgjInventory = endpoint(
-  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/publish", summary: "提交闲鱼上架或更新任务", pages: ["库存上架"], request: "{ quantity, price（分）, category_id, mode, expected_revision, description?（仅首次创建时） }", response: "202 { job_id, status }" },
+  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/publish", summary: "提交闲鱼上架或更新任务", pages: ["库存上架"], request: "{ quantity, price（分）, category_id, mode, expected_revision, description?（仅首次创建时）, content_revision?（独立库存时必填） }", response: "202 { job_id, status }" },
   (skuId: string, body: XgjListingInput, signal?: AbortSignal) => request<{ job_id: string; status: "queued" }>(`/api/cycle-sell/inventory/${encodeURIComponent(skuId)}/publish`, { method: "POST", body, signal }),
+);
+
+const batchPath = "/api/cycle-sell/inventory/batches";
+
+export const submitXgjBatch = endpoint(
+  { method: "POST", path: batchPath, summary: "管理员按请求号提交批量上架或下架", pages: ["库存上架"], request: "{ request_id, items: [{ sku_id, action, payload }]（1–200 条） }", response: "202 XgjBatch（逐项任务及拒绝原因）" },
+  (requestId: string, items: XgjBatchOperation[], signal?: AbortSignal) =>
+    request<XgjBatch>(batchPath, { method: "POST", body: { request_id: requestId, items }, signal, timeoutMs: 60_000 }),
+);
+
+export const listXgjBatches = endpoint(
+  { method: "GET", path: batchPath, summary: "查看本人最近提交的库存上架批次", pages: ["库存上架"], request: "query: limit", response: "{ items: XgjBatch[] }" },
+  (signal?: AbortSignal) => request<{ items: XgjBatch[] }>(`${batchPath}?limit=10`, { signal }),
+);
+
+export const getXgjBatch = endpoint(
+  { method: "GET", path: batchPath + "/{request_id}", summary: "按请求号回查上架批次中每项任务的执行结果", pages: ["库存上架"], response: "XgjBatch" },
+  (requestId: string, signal?: AbortSignal) => request<XgjBatch>(`${batchPath}/${encodeURIComponent(requestId)}`, { signal }),
 );
 
 export const delistXgjInventory = endpoint(

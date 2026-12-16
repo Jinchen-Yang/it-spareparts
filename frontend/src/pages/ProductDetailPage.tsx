@@ -1,3 +1,4 @@
+import { useWarehouseRole } from "../auth/AuthContext";
 import { CatalogAuditTable, CatalogSnapshotTable } from "../components/CatalogFieldTable";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Descriptions, Form, Input, Modal, Radio, Space, Spin, Tabs, Typography } from "antd";
@@ -56,6 +57,7 @@ export default function ProductDetailPage(props: { mobile?: boolean }) {
 
 function ProductDetailContent({ mobile = false }: { mobile?: boolean }) {
   const { id = "" } = useParams();
+  const warehouse = useWarehouseRole();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const canonicalQuery = useRef(params.toString()); canonicalQuery.current = params.toString();
@@ -207,7 +209,7 @@ function ProductDetailContent({ mobile = false }: { mobile?: boolean }) {
         <>
           <div className="page-header">
             <div><h1 id="product-detail-heading" className="pn-text">{pn.pn_display}</h1><p className="sub product-detail-summary"><span>{pn.brand || "品牌待填"}{pn.category_major ? ` · ${categoryLabel(pn.category_major)}` : ""}{pn.category_minor ? ` / ${categoryLabel(pn.category_minor)}` : ""}</span><BackgroundRefreshIndicator active={detail.isFetching} /></p></div>
-            <Space wrap><PnStatus status={pn.fill_status} />{!mobile && <Link to={`/aliases?source=${encodeURIComponent(pn.id)}`}>合并 PN 别名</Link>}<Button type="primary" icon={<EditOutlined aria-hidden="true" />} onClick={() => { setSaveError(null); setConflict(null); form.setFieldsValue(editValues(pn)); setEditing(true); }}>编辑商品资料</Button></Space>
+            <Space wrap><PnStatus status={pn.fill_status} />{warehouse === "admin" && <Link to={`/warehouse?q=${encodeURIComponent(pn.pn_display)}`}>库房管理</Link>}{!warehouse && !mobile && <Link to={`/aliases?source=${encodeURIComponent(pn.id)}`}>合并 PN 别名</Link>}<Button type="primary" icon={<EditOutlined aria-hidden="true" />} onClick={() => { setSaveError(null); setConflict(null); form.setFieldsValue(editValues(pn)); setEditing(true); }}>编辑商品资料</Button></Space>
           </div>
           {pn.catalog_completeness && <Alert type={pn.catalog_completeness.complete ? "success" : "info"} className="form-alert" showIcon message={pn.catalog_completeness.complete ? "商品资料完整" : `资料待完善：${[...pn.catalog_completeness.missing_fields, ...pn.catalog_completeness.conflicts].map((item) => item.label).join("、")}`} description={<Link to="/catalog-tasks">查看共享资料待办与负责人</Link>} />}
           <Button onClick={() => void readAudit()}>查看人工修改记录</Button>
@@ -241,10 +243,10 @@ function ProductDetailContent({ mobile = false }: { mobile?: boolean }) {
           <div className="grade-grid">
             {(mobile ? [grade] : ["good", "bad"] as Grade[]).map((grade) => {
               const sku = pn.skus.find((item) => item.grade === grade);
-              return <Card key={grade} title={grade === "good" ? "好件" : "坏件"} extra={<span>在库 <strong>{sku?.qty_on_hand ?? 0}</strong> 件</span>}>
+              return <Card key={grade} title={grade === "good" ? "好件" : "坏件"} extra={<span>{warehouse ? "上次同步在手" : "在库"} <strong>{sku?.qty_on_hand ?? (warehouse ? "未知" : 0)}</strong> 件</span>}>
                 <Typography.Title level={2} className="section-title">{sku?.title || "标题待填"}</Typography.Title>
                 <Typography.Paragraph className="description-text" type={sku?.description ? undefined : "secondary"}>{sku?.description || "暂无描述，可编辑补充。"}</Typography.Paragraph>
-                {!mobile && sku && <StockPanel key={sku.id} sku={sku} onChanged={updateStock} onReload={reloadStock} />}
+                {!mobile && sku && <StockPanel readOnly={!!warehouse} key={sku.id} sku={sku} onChanged={updateStock} onReload={reloadStock} />}
               </Card>;
             })}
           </div>
