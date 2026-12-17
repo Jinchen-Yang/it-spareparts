@@ -26,6 +26,8 @@ export interface WarehouseSku {
   description: string;
   desc_status: string;
   price_cents: number | null;
+  /** 列表按首发顺序解析的可预览图片，含自动选图，不能拿来覆盖手选的 image_ids。 */
+  preview_images?: { id: string; url: string }[];
   image_ids: string[];
   offer_version: number;
   qty_on_hand: number;
@@ -98,7 +100,7 @@ const pages = ["库房管理"];
 const api = "/api/warehouse";
 
 export const listWarehouse = endpoint(
-  { method: "GET", path: api + "/skus", summary: "管理员按 PN 查询好坏件及库位余额", pages, request: "search, page, page_size=20", response: "PageResult<WarehousePn> & { enabled }", notes: "未绑定或余额未知时不允许登记库存变动。" },
+  { method: "GET", path: api + "/skus", summary: "管理员按 PN 查询好坏件及库位余额", pages, request: "search, page, page_size=20", response: "PageResult<WarehousePn> & { enabled }", notes: "每档 preview_images 按首发顺序返回 0–9 张图片的 id 和预览 url，独立于手选 image_ids。未绑定或余额未知时不允许登记库存变动。" },
   (search: string, page: number, signal?: AbortSignal) => {
     const query = new URLSearchParams({ search, page: String(page), page_size: "20" });
     return request<PageResult<WarehousePn> & { enabled: boolean }>(`${api}/skus?${query}`, { signal, timeoutMs: 30_000 });

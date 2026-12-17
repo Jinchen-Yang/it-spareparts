@@ -185,6 +185,60 @@ def test_warehouse_input_and_two_independent_offers(
             assert admin.post(BASE + "/commands", json=payload | {"quantity": 1}).status_code == 422
 
 
+def test_warehouse_preview_images(managed, product, postgres_database, login_client, monkeypatch):
+    admin = login_client()
+    install(monkeypatch, lambda _: httpx.Response(200, json={"balances": []}))
+
+    def rows():
+        item = admin.get(BASE + "/skus").json()["items"][0]
+        return {sku["grade"]: sku for sku in item["skus"]}
+
+    assert all(not sku["preview_images"] for sku in rows().values())
+    with postgres_database.sessions.begin() as db:
+        images = [
+            Image(
+                pn_id=product.id,
+                file_no=i,
+                sort_order=i,
+                filename=f"{i}.png",
+                oss_key=f"demo/{i}.png",
+                width=100,
+                height=100,
+                bytes=100,
+                content_type="image/png",
+                sha256=f"{i:064x}",
+                source="upload",
+                is_defect=i == 1,
+                has_foreign_watermark=i == 2,
+                status="candidate" if i == 3 else "gallery",
+                deleted_at=now_utc() if i == 4 else None,
+            )
+            for i in range(1, 15)
+        ]
+        db.add_all(images)
+    previews = [
+        {"id": str(img.id), "url": f"/api/cycle-sell/inventory/images/{img.id}"} for img in images
+    ]
+    auto = rows()
+    assert auto["good"]["preview_images"] == previews[4:13]
+    assert auto["bad"]["preview_images"] == previews[:1] + previews[4:12]
+    assert auto["good"]["image_ids"] == auto["bad"]["image_ids"] == []
+
+    selected = [previews[-1], previews[0]]
+    ids = [p["id"] for p in selected]
+    url = f"{BASE}/skus/{auto['bad']['sku_id']}/offer"
+    payload = {"price_cents": 1234, "image_ids": ids, "expected_version": 0}
+    assert admin.put(url, json=payload).status_code == 200
+    assert rows()["bad"]["preview_images"] == selected
+    with postgres_database.sessions.begin() as db:
+        db.get(Image, images[-1].id).deleted_at = now_utc()
+    # 手选封面失效，保留原选图供核对，不能用剩余图片或自动选图替代。
+    current = rows()
+    assert current["bad"]["image_ids"] == ids
+    assert current["bad"]["preview_images"] == []
+    assert current["good"]["preview_images"] == auto["good"]["preview_images"]
+
+
 def test_closed_on_invalid_service_data(managed, product, monkeypatch):
     sku, other = product.skus
     for row in (qty(sku, 1) | {"available": 2}, qty(other, 1), qty(sku, 1) | {"available": True}):

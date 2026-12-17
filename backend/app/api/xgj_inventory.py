@@ -28,6 +28,7 @@ from app.xgj.listing_offer import (
     gallery_images,
     listing_offer,
     listing_sources,
+    preview_image,
 )
 from app.xgj.open_api import OpenApiError
 from app.xgj_batch_models import XgjListingBatch
@@ -264,7 +265,7 @@ def inventory(
                 on_hand=balance.on_hand if balance is not None else None,
                 publish_blocked=offer.blocked,
                 content_revision=offer.revision,
-                images=[_preview_image(image.id) for image in offer.images],
+                images=[preview_image(image.id) for image in offer.images],
             )
             if item["publish_mode"] != "create":
                 item["listing_description"] = stored_listing_description(saved) or ""
@@ -274,7 +275,7 @@ def inventory(
                 item["listing_description"] = offer.description
                 item["price"] = offer.default_price
         else:
-            item["images"] = [_preview_image(i) for i in images_by_sku.get(sku.id, [])]
+            item["images"] = [preview_image(i) for i in images_by_sku.get(sku.id, [])]
             if pn.id in managed_pns:
                 item.update(
                     stock=0, stock_known=False, publish_blocked="已由独立仓接管，请核对仓库配置"
@@ -286,10 +287,6 @@ def inventory(
         "enabled": settings.xgj_open_api_ready,
         "warehouse_enabled": settings.inventree_enabled,
     }
-
-
-def _preview_image(image_id):
-    return {"id": image_id, "url": f"/api/cycle-sell/inventory/images/{image_id}"}
 
 
 def _inventory_item(sku, pn, listing, job, is_legacy, mapped_category):

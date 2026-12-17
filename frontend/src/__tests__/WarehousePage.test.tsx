@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import { ConfigProvider } from "antd";
 import { MemoryRouter } from "react-router-dom";
 import { setCsrfToken, type WarehousePn, type WarehouseSku } from "../api";
@@ -72,9 +72,106 @@ it("同 PN 两档区分可售为零和库存未知，不使用商城原账替代
   const unknown = within(screen.getByRole("region", { name: "PN123 坏件" }));
   expect(known.getByText("可售").nextElementSibling?.textContent).toBe("0");
   expect(known.getByText("在手").nextElementSibling?.textContent).toBe("3");
-  expect(known.getByText("¥12.89")).toBeTruthy();
+  expect(known.getByText("待检").nextElementSibling?.textContent).toBe("2");
+  expect(known.getByDisplayValue("12.89")).toBeTruthy();
+  expect(unknown.getByPlaceholderText("未定价")).toBeTruthy();
   expect(unknown.getByText("在手").nextElementSibling?.textContent).toBe("未知");
   expect(unknown.getByRole("button", { name: "库存操作" }).hasAttribute("disabled")).toBe(true);
+}, 30_000);
+
+it("两档展示各自的首图，自动选图可预览且改价不固化图片", async () => {
+  const front = { id: "a", url: "/img/front" };
+  const back = { id: "b", url: "/img/back" };
+  const item = { ...base, skus: [
+    { ...good, preview_images: [front, back] },
+    { ...bad, image_ids: ["b"], preview_images: [back] },
+  ] };
+  const writes = mount(item, () => response({ ...good, price_cents: 1200, offer_version: 3 }));
+  const cover = await screen.findByAltText("PN123 好件 封面");
+  expect(cover.getAttribute("src")).toBe(front.url);
+  expect(screen.getByAltText("PN123 坏件 封面").getAttribute("src")).toBe(back.url);
+  expect(screen.getByRole("button", { name: "查看 PN123 好件 商品图，共 2 张" })).toBeTruthy();
+  fireEvent.error(cover);
+  expect(screen.getByText("加载失败")).toBeTruthy();
+  const price = screen.getByLabelText("PN123 好件默认售价（元）");
+  act(() => price.focus());
+  fireEvent.change(price, { target: { value: "12" } });
+  fireEvent.keyDown(price, { key: "Enter" });
+  await screen.findByText("已保存");
+  expect(document.activeElement).toBe(screen.getByLabelText("PN123 坏件默认售价（元）"));
+  expect(writes.map((w) => w.body)).toEqual([{ expected_version: 2, image_ids: [], price_cents: 1200 }]);
+}, 30_000);
+
+it("区分无图和失效的手选图，不用图片 ID 拼接预览链接", async () => {
+  mount({ ...base, skus: [{ ...good, preview_images: [] }, { ...bad, image_ids: ["b"], preview_images: [] }] });
+  expect(await screen.findByText("暂无图")).toBeTruthy();
+  expect(screen.getByText("选图失效")).toBeTruthy();
+  expect(screen.queryByAltText(/封面/)).toBeNull();
+});
+
+it("行内回车和失焦各保存一次，只改本档售价并保留选图顺序", async () => {
+  const item = { ...base, skus: [{ ...good, image_ids: ["d", "a"] }, { ...bad, offer_version: 0 }] };
+  const writes = mount(item, ({ path, body }) => {
+    const sku = item.skus.find((s) => path.endsWith(`/${s.sku_id}/offer`))!;
+    sku.price_cents = Number(body?.price_cents);
+    sku.offer_version++;
+    return response(sku);
+  });
+  const first = await screen.findByLabelText("PN123 好件默认售价（元）");
+  const second = screen.getByLabelText("PN123 坏件默认售价（元）");
+  act(() => first.focus());
+  fireEvent.change(first, { target: { value: "12.3" } });
+  fireEvent.keyDown(first, { key: "Enter" });
+  act(() => second.focus());
+  await screen.findByDisplayValue("12.30");
+  fireEvent.change(second, { target: { value: "5" } });
+  act(() => second.blur());
+  await screen.findByDisplayValue("5.00");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(writes).toEqual([
+    { method: "PUT", path: "/api/warehouse/skus/sg/offer", csrf: "synthetic",
+      body: { expected_version: 2, image_ids: ["d", "a"], price_cents: 1230 } },
+    { method: "PUT", path: "/api/warehouse/skus/sb/offer", csrf: "synthetic",
+      body: { expected_version: 0, image_ids: [], price_cents: 500 } },
+  ]);
+}, 30_000);
+
+it("行内售价留空、无效、未变化或按 Esc 放弃时不写入", async () => {
+  const writes = mount();
+  const price = await screen.findByLabelText("PN123 好件默认售价（元）");
+  for (const value of ["", "0", "12.345", "1000000.01", "12.89", "19"]) {
+    act(() => price.focus());
+    fireEvent.change(price, { target: { value } });
+    if (value === "19") fireEvent.keyDown(price, { key: "Escape" });
+    act(() => price.blur());
+  }
+  expect(screen.getByDisplayValue("12.89")).toBeTruthy();
+  expect(writes).toHaveLength(0);
+}, 30_000);
+
+it("行内售价冲突保留输入，核对后用最新版本和选图保存", async () => {
+  const item = { ...base, skus: [good, bad] };
+  const writes = mount(item, () => {
+    if (item.skus[0].offer_version === 3) {
+      item.skus[0] = { ...item.skus[0], offer_version: 4, price_cents: 1870 };
+      return response(item.skus[0]);
+    }
+    item.skus[0] = { ...good, offer_version: 3, price_cents: 1900, image_ids: ["b"] };
+    return response({ detail: "该档的价格或选图已变更，请刷新核对后重试" }, 409);
+  });
+  const price = await screen.findByLabelText("PN123 好件默认售价（元）");
+  act(() => price.focus());
+  fireEvent.change(price, { target: { value: "18.70" } });
+  act(() => price.blur());
+  await screen.findByText(/价格或选图已变更/);
+  const confirm = await screen.findByRole("button", { name: "保存输入价" });
+  expect(screen.getByDisplayValue("18.70")).toBeTruthy();
+  act(() => price.focus());
+  act(() => price.blur());
+  expect(writes).toHaveLength(1);
+  fireEvent.click(confirm);
+  await screen.findByText("已保存");
+  expect(writes[1].body).toEqual({ expected_version: 3, image_ids: ["b"], price_cents: 1870 });
 }, 30_000);
 
 it("期初待核对只能按原始参数重试，库存操作仍停用", async () => {

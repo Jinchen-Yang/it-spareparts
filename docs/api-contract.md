@@ -54,7 +54,7 @@
 | GET | `/api/import-archives` | 管理员查询原始工作簿档案 | query: page, page_size | PageResult&lt;ImportArchive&gt; | 含业务校验失败但工作簿可读取的档案；只在管理员页面展示。 | 原始导入档案 |
 | GET | `/api/import-archives/{id}/raw-rows` | 管理员逐行查看原始工作簿 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 保留表头、无表头列、原始类型、格式、公式及缓存值。 | 原始导入档案 |
 | GET | `/api/imports/{id}/raw-rows` | 管理员查看批次原始单元格 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 原始业务字段不进入商品搜索或 AI 上下文。 | 库存导入、原始导入档案 |
-| GET | `/api/warehouse/skus` | 管理员按 PN 查询好坏件及库位余额 | search, page, page_size=20 | PageResult&lt;WarehousePn&gt; & { enabled } | 未绑定或余额未知时不允许登记库存变动。 | 库房管理 |
+| GET | `/api/warehouse/skus` | 管理员按 PN 查询好坏件及库位余额 | search, page, page_size=20 | PageResult&lt;WarehousePn&gt; & { enabled } | 每档 preview_images 按首发顺序返回 0–9 张图片的 id 和预览 url，独立于手选 image_ids。未绑定或余额未知时不允许登记库存变动。 | 库房管理 |
 | POST | `/api/warehouse/bind` | 管理员绑定 PN 和两档 SKU，核对原库存并建立期初 | { request_id, pn_id, tracked, opening: StockOpening[] } | WarehousePn | — | 库房管理 |
 | POST | `/api/warehouse/commands` | 管理员按库位收货、出库、调拨、盘点或改判 | WarehouseCommand，含 request_id、expected_version、件数、原因及追踪件序列号 | { request_id, balances: StockBalance[], replayed } | 盘点数量为该库位实数。超时用同一请求号和原内容重试。 | 库房管理 |
 | GET | `/api/warehouse/skus/{sku_id}/history` | 管理员核查库存凭证 | — | { items: StockHistory[] } | — | 库房管理 |
@@ -73,7 +73,7 @@
 | GET | `/api/cycle-sell/inventory/batches/{request_id}` | 按请求号回查上架批次中每项任务的执行结果 | — | XgjBatch | — | 库存上架 |
 | POST | `/api/cycle-sell/inventory/{sku_id}/delist` | 提交闲鱼下架任务 | { expected_revision } | 202 { job_id, status } | — | 库存上架 |
 | POST | `/api/cycle-sell/inventory/{sku_id}/description` | 提交已有闲鱼挂牌的商品简介编辑任务 | { description, expected_revision } | 202 { job_id, status } | — | 库存上架 |
-| GET | `/api/cycle-sell/inventory/images/{image_id}` | 管理员通过短时签名查看库存图库图片 | — | 302 跳转至 OSS | — | 库存上架 |
+| GET | `/api/cycle-sell/inventory/images/{image_id}` | 管理员通过短时签名查看库存图库图片 | — | 302 跳转至 OSS | — | 库存上架、库房管理 |
 | POST | `/api/alias-merges/preview` | 预览两个 PN 合并后的数量及图片处理 | { source_pn_id, target_pn_id } | MergePreview { source, target, quantities, images, version_token } | 主 PN 的商品资料保留；预览不变更库存。前台不展示 SN。 | PN 别名合并 |
 | POST | `/api/alias-merges` | 确认预览并创建 PN 别名合并任务 | { source_pn_id, target_pn_id, version_token, idempotency_key } | 202，AliasMerge | 同一次确认重试沿用 UUID；409 时重新预览并确认。云端完成图片复制后一次性发布数量与图库。 | PN 别名合并 |
 | GET | `/api/alias-merges` | 读取 PN 合并任务记录 | query: page=1, page_size=20 | PageResult&lt;AliasMerge&gt; | — | PN 别名合并 |
@@ -260,6 +260,7 @@
 - `PUT /api/warehouse/skus/{sku_id}/offer` — 管理员设置单档默认售价与首发选图
 - `GET /api/xgj/orders` — 管理员核对闲管家订单的库存处理状态
 - `POST /api/xgj/orders/{order_no}/retry` — 管理员重新同步待核对订单
+- `GET /api/cycle-sell/inventory/images/{image_id}` — 管理员通过短时签名查看库存图库图片
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
 - `PATCH /api/pn/{id}` — 人工修改 PN 参数和好坏件描述
 

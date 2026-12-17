@@ -136,6 +136,6 @@ CONTRACT.push({
   method: "GET",
   path: "/api/cycle-sell/inventory/images/{image_id}",
   summary: "管理员通过短时签名查看库存图库图片",
-  pages: ["库存上架"],
+  pages: ["库存上架", "库房管理"],
   response: "302 跳转至 OSS",
 });

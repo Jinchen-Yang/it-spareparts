@@ -15,6 +15,7 @@ from app.services import warehouse
 from app.services.alias_guard import lock_writable_pns
 from app.services.catalog_search import active_catalog, query_parts
 from app.warehouse_models import WarehouseBinding, WarehouseOffer
+from app.xgj.listing_offer import listing_images, preview_image
 
 router = APIRouter(prefix="/warehouse", tags=["库房管理"])
 
@@ -46,13 +47,19 @@ def _sku(sku, offer, balance):
     )
 
 
-def _format(pn, bindings, offers, balances, *, pending=False):
+def _format(pn, bindings, offers, balances, *, pending=False, images=None):
+    rows = []
+    for sku in pn.skus:
+        row = _sku(sku, offers.get(sku.id), balances.get(sku.id))
+        if images is not None:
+            row["preview_images"] = [preview_image(image.id) for image in images[sku.id]]
+        rows.append(row)
     return dict(
         pn_id=pn.id,
         pn=pn.pn_display,
         tracked=bindings.get(pn.id),
         binding_pending=pending,
-        skus=[_sku(sku, offers.get(sku.id), balances.get(sku.id)) for sku in pn.skus],
+        skus=rows,
     )
 
 
@@ -102,14 +109,18 @@ def skus(
     ).all()
     bindings = {b.pn_id: b.tracked for b in mapping if b.completed}
     pending = {b.pn_id for b in mapping if not b.completed}
-    ids = [s.id for pn in pns for s in pn.skus]
-    offers = _offers(db, ids)
+    rows = [sku for pn in pns for sku in pn.skus]
+    offers = _offers(db, [sku.id for sku in rows])
+    images = listing_images(db, rows, offers)
     bound = [s.id for pn in pns if pn.id in bindings for s in pn.skus]
     total = db.scalar(select(func.count()).select_from(PN).where(*conditions))
     db.commit()
     live = _live(settings, bound)
     return dict(
-        items=[_format(pn, bindings, offers, live, pending=pn.id in pending) for pn in pns],
+        items=[
+            _format(pn, bindings, offers, live, pending=pn.id in pending, images=images)
+            for pn in pns
+        ],
         page=page,
         page_size=page_size,
         total=total,

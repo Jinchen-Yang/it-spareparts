@@ -92,6 +92,10 @@ def default_image_ids(session, sku_ids):
     return images_by_sku
 
 
+def preview_image(image_id: UUID):
+    return {"id": image_id, "url": f"/api/cycle-sell/inventory/images/{image_id}"}
+
+
 @dataclass(frozen=True)
 class ListingSource:
     offer: WarehouseOffer | None
@@ -109,6 +113,18 @@ def listing_sources(session, skus: list[SKU]) -> dict[UUID, ListingSource]:
         row.sku_id: row
         for row in session.scalars(select(WarehouseOffer).where(WarehouseOffer.sku_id.in_(sku_ids)))
     }
+    images = listing_images(session, skus, offers)
+    return {
+        sku.id: ListingSource(offers.get(sku.id), images[sku.id], sku.id in shortages)
+        for sku in skus
+    }
+
+
+def listing_images(
+    session, skus: list[SKU], offers: dict[UUID, WarehouseOffer]
+) -> dict[UUID, list[Image]]:
+    """库房和上架页按同一套规则批量解析首发图，保持手选顺序。"""
+    sku_ids = {sku.id for sku in skus}
     image_ids = {
         key: [UUID(image_id) for image_id in offer.image_ids]
         for key, offer in offers.items()
@@ -116,6 +132,8 @@ def listing_sources(session, skus: list[SKU]) -> dict[UUID, ListingSource]:
     }
     image_ids.update(default_image_ids(session, sku_ids - image_ids.keys()))
     ids = {image_id for chosen in image_ids.values() for image_id in chosen}
+    if not ids:
+        return {sku.id: [] for sku in skus}
     images = {
         image.id: image for image in session.scalars(gallery_images().where(Image.id.in_(ids)))
     }
@@ -133,7 +151,7 @@ def listing_sources(session, skus: list[SKU]) -> dict[UUID, ListingSource]:
         # 指定过的图一旦撤销，不能拿另一张图默默替换，也不能只发残余部分。
         if len(chosen) > 9 or len(chosen) != len(set(chosen)) or len(valid) != len(chosen):
             valid = []
-        result[sku.id] = ListingSource(offers.get(sku.id), valid, sku.id in shortages)
+        result[sku.id] = valid
     return result
 
 
