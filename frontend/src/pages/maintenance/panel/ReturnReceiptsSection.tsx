@@ -52,6 +52,11 @@ interface DemandOption {
   capacity: import("../../../api/maintenanceOperations").ReturnReceiptDemandCandidate;
 }
 
+function demandAddress(demand?: DemandOption["capacity"]) {
+  const address = demand?.receiver_address?.trim();
+  return address ? <div className="receipt-demand-address">收货地址：{address}</div> : null;
+}
+
 interface ReceiptFormValues {
   project_id: string;
   wbdd_no?: string | null;
@@ -310,6 +315,8 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
     return { count: lines.length, duplicates };
   }, [serialsValue]);
   const [editing, setEditing] = useState<ReturnReceipt | null>(null);
+  // 编辑保留原关联时，单号可能已被另一张需求单复用。
+  const keepsOriginalOrder = editing && targetProject === editing.project_id && demandValue === editing.order_no;
   const [modalOpen, setModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -323,10 +330,8 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
   // 失败静默降级为全量列表，不打断填单。竞态沿用组件内既有序号守卫。
   const loadPnMatchedDemands = useCallback(async (project: string, partId: number | null) => {
     const seq = ++pnDemandSeq.current;
-    if (partId == null) {
-      setPnMatchedDemands(null);
-      return;
-    }
+    setPnMatchedDemands(null);
+    if (partId == null) return;
     try {
       const response = await getReturnReceiptDemands(project, {
         part_id: partId, page_size: 50,
@@ -854,7 +859,13 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
           {demandError ? <Alert type="warning" message={demandError} action={<Button size="small" onClick={() => { void loadDemands(targetProject); }}>重试加载需求单</Button>} /> : null}
           <Form.Item
             name="wbdd_no"
-            extra={selectedCapacity ? `已收 ${capacityQty(selectedCapacity.received_qty)} / 下单 ${capacityQty(selectedCapacity.demand_qty)}；剩余可录 ${capacityQty(selectedCapacity.remaining_qty)}${editing ? `；本行最多可填 ${capacityQty(selectedCapacity.max_qty)}` : ""}` : undefined}
+            extra={selectedCapacity ? (
+              <>
+                {(!keepsOriginalOrder || selectedCapacity.source_order_id === editing.source_order_id)
+                  && demandAddress(selectedCapacity)}
+                {`已收 ${capacityQty(selectedCapacity.received_qty)} / 下单 ${capacityQty(selectedCapacity.demand_qty)}；剩余可录 ${capacityQty(selectedCapacity.remaining_qty)}${editing ? `；本行最多可填 ${capacityQty(selectedCapacity.max_qty)}` : ""}`}
+              </>
+            ) : undefined}
             label="维保需求单（可选——不选则计入项目「未关联需求单」）"
           >
             <Select
@@ -873,6 +884,8 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
               }}
               placeholder={demands.length ? "选择或搜索需求单（可搜单号 / PN）" : "本项目暂无可选需求单"}
               options={wbddOptions}
+              classNames={{ popup: { root: "receipt-demand-popup" } }}
+              optionRender={({ label, data }) => <>{label}{demandAddress(data.capacity)}</>}
               loading={demandLoading}
             />
           </Form.Item>

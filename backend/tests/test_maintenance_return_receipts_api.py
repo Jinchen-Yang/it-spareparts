@@ -445,6 +445,25 @@ def _demands(client: TestClient, project_id: str, **params) -> dict:
     return resp.json()
 
 
+@pytest.mark.parametrize("visible", [True, False])
+def test_demand_candidates_show_only_permitted_order_address(db, visible):
+    project = _project(db, project_id=str(uuid4()))
+    order = _wbdd(db, project=project, order_no="WBDD-A", demand_qty=2)
+    order.receiver_address = "合成市东区测试路 18 号"
+    order.receiver = "合成收件人"
+    order.receiver_phone = "000-12345678"
+    _wbdd(db, project=project, order_no="WBDD-B", demand_qty=1)
+    client = _client(db, username="receipt-address", role="boss",
+                     permissions={"page_maintenance": True, "data_customer": visible})
+
+    rows = _demands(client, project.project_id)["rows"]
+    assert {row["order_no"]: row["receiver_address"] for row in rows} == {
+        "WBDD-A": order.receiver_address if visible else None,
+        "WBDD-B": None,
+    }
+    assert all("receiver" not in row and "receiver_phone" not in row for row in rows)
+
+
 def test_demand_candidates_part_id_hits_and_excludes(db):
     """按 PN 建议（2026-10-12）：含该备件活跃行的单返回，不含的排除。"""
     project = _project(db, project_id=str(uuid4()))

@@ -207,6 +207,20 @@ body {
 /* 数字/金额右对齐列用等宽数字，对齐更整齐 */
 .ant-table-cell { font-variant-numeric: tabular-nums; }
 
+/* 登记返还时在窄屏上也能对照单号、剩余数量和收货地址。 */
+.receipt-demand-popup .ant-select-item-option-content {
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.receipt-demand-address {
+  color: var(--mb-text-2);
+  font-size: var(--mb-font-size-sm);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 /* ---------- 壳层 v2：左侧栏 ---------- */
 /* 侧栏收起按钮：键盘聚焦时给清晰焦点环（可访问性） */
 .ant-layout-sider button:focus-visible {

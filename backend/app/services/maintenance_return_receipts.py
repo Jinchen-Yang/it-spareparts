@@ -600,13 +600,15 @@ def _order_no(db: Session, source_order_id: str | None) -> str | None:
 def demand_candidates(
     db: Session, *, project_id: str, page: int, page_size: int, q: str | None = None,
     part_id: int | None = None, capacity_only: bool = False,
-    receipt_id: str | None = None,
+    receipt_id: str | None = None, include_address: bool = False,
 ) -> dict:
     """Receipt selectors expose only effective WBDD identities in this project."""
     _get_project(db, project_id)
+    columns = [FMaintenanceOrder.raw_order_id, FMaintenanceOrder.order_no, FMaintenanceOrder.order_date]
+    if include_address:
+        columns.append(FMaintenanceOrder.receiver_address)
     stmt = active_beta_maintenance_orders(
-        select(FMaintenanceOrder.raw_order_id, FMaintenanceOrder.order_no,
-               FMaintenanceOrder.order_date)
+        select(*columns)
         .join(MaintenanceSourceOrderAssignment,
               MaintenanceSourceOrderAssignment.source_order_id == FMaintenanceOrder.raw_order_id)
         .where(MaintenanceSourceOrderAssignment.project_id == project_id,
@@ -670,8 +672,7 @@ def demand_candidates(
     # the search/PN filter. Only the receipt's authorized identity is exposed;
     # the scoped summary below still withholds another project's quantities.
     if current and current.source_order_id not in {row.raw_order_id for row in rows}:
-        own_order = db.execute(select(FMaintenanceOrder.raw_order_id, FMaintenanceOrder.order_no,
-                                      FMaintenanceOrder.order_date)
+        own_order = db.execute(select(*columns)
             .where(FMaintenanceOrder.raw_order_id == current.source_order_id)).first()
         if own_order:
             rows.append(own_order)
@@ -698,6 +699,8 @@ def demand_candidates(
         candidates.append({
             "source_order_id": row.raw_order_id, "order_no": row.order_no,
             "order_date": row.order_date.isoformat() if row.order_date else None,
+            # 编辑时会补回历史单号，仅当前项目内仍生效的需求单可展示地址。
+            "receiver_address": row.receiver_address if include_address and summary and summary.effective else None,
             "demand_qty": _qty(summary.demand_qty) if summary and summary.demand_qty is not None else None,
             "received_qty": _qty(summary.received_qty) if summary and summary.received_qty is not None else None,
             "remaining_qty": _qty(summary.remaining_qty) if summary and summary.remaining_qty is not None else None,

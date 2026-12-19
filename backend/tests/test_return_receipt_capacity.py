@@ -310,6 +310,7 @@ def test_two_real_connections_compete_for_last_unit(db):
 def test_edit_current_order_is_first_page_even_after_assignment_disappears(db):
     from app.models.maintenance_source_assignment import MaintenanceSourceOrderAssignment
     project, order, client = _setup(db)
+    order.receiver_address = '已移出项目的收货地址'
     row = _historical(db, project, order, 5)
     _wbdd(db, project=project, order_no='AAA-FIRST', demand_qty=10)
     assignment = db.query(MaintenanceSourceOrderAssignment).filter_by(
@@ -326,6 +327,7 @@ def test_edit_current_order_is_first_page_even_after_assignment_disappears(db):
     assert response.status_code == 200, response.text
     current = response.json()['rows'][0]
     assert current['source_order_id'] == order.raw_order_id and current['is_current']
+    assert current['receiver_address'] is None
     assert current['received_qty'] is None
     assert current['max_qty'] == '5.000'
     assert _edit(client, row, qty=4, wbdd_no=order.order_no).status_code == 200

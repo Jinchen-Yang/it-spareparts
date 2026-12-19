@@ -34,6 +34,7 @@ from app.security import (
     require_page,
 )
 from app.services import maintenance_return_receipts as receipts
+from app.services.maintenance_order_contact import can_view_order_contact
 from app.services.maintenance_project_assignments import can_access_project
 
 
@@ -226,6 +227,7 @@ def receipt_demand_candidates(
         return receipts.demand_candidates(
             db, project_id=project_id, page=page, page_size=page_size, q=q,
             part_id=part_id, capacity_only=True, receipt_id=receipt_id,
+            include_address=can_view_order_contact(ctx),
         )
     except (receipts.ReturnReceiptError, receipts.ReturnSummaryError) as exc:
         _raise_service_error(exc)
