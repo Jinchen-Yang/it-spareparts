@@ -1,5 +1,7 @@
 """机型备件池的命令边界与预览基线。"""
 
+import re
+import unicodedata
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -173,6 +175,22 @@ class SelectedCommand(Command):
         return values
 
 
+class Group(SelectedCommand):
+    action: Literal["group"]
+    groupName: Annotated[str, StringConstraints(min_length=1, max_length=64)] | None
+
+    @field_validator("groupName", mode="before")
+    @classmethod
+    def single_line(cls, value):
+        if isinstance(value, str):
+            if re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ufffe\uffff]", value):
+                raise ValueError("组名不能包含换行、控制字符或 Excel 不支持的字符")
+            if not any(unicodedata.category(ch)[0] in "LNPS" for ch in value):
+                raise ValueError("组名需包含可见字符")
+            return value.strip(PN_EDGE_SPACE)
+        return value
+
+
 class Transfer(SelectedCommand):
     action: Literal["transfer"]
     mode: Literal["add", "move", "remove"]
@@ -210,6 +228,6 @@ class Annotate(Command, SelectedMember):
 
 
 CommandBody = Annotated[
-    Create | Import | Resolve | Remove | Rename | Archive | Merge | Transfer | Clone | Annotate,
+    Create | Import | Resolve | Remove | Rename | Archive | Merge | Transfer | Clone | Annotate | Group,
     Field(discriminator="action"),
 ]

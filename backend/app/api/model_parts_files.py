@@ -34,7 +34,7 @@ router = APIRouter(prefix="/model-parts", tags=["model-parts"])
 )
 def export_pool(body: ExportRequest, user: Reader, db: Db) -> Response:
     begin_read(db)
-    snapshot = model_parts_catalog.catalog(db, 3, stock_fields=False)
+    snapshot = model_parts_catalog.catalog(db, 3, stock_fields=False, groups=True)
     db.rollback()
 
     def images(ids):

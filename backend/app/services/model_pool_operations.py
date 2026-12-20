@@ -76,7 +76,8 @@ def check_destination(db, src, destination_id):
 
 
 def selected_groups(db, model_id, items):
-    groups = catalog.member_groups(db, model_id)
+    selected = {int(item.partId) for item in items} if items is not None else None
+    groups = catalog.member_groups(db, model_id, selected=selected)
     if items is None:
         return [origins for origins in groups.values()]
     result = []
@@ -322,6 +323,18 @@ def adjust(db, body):
     )
 
 
+def group_members(db, body):
+    model = require_model(db, body.modelId)
+    selected = selected_groups(db, model.id, body.items)
+    before = []
+    for origins in selected:
+        for row in origins:
+            if row.group_name != body.groupName:
+                before.append({"partId": str(row.part_id), "groupName": row.group_name})
+                row.group_name = body.groupName
+    return {"modelId": str(model.id)}, bool(before), {"members": before}
+
+
 def edit_evidence(db, model_id, origins, proposed):
     persisted = db.scalars(
         select(MachineModelEvidence)
@@ -398,5 +411,6 @@ MANAGEMENT_COMMANDS = {
     "copy": adjust,
     "split": adjust,
     "transfer": adjust,
+    "group": group_members,
     "annotate": annotate,
 }

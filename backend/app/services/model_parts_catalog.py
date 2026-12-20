@@ -19,7 +19,11 @@ from app.models.model_parts import (
     MachineModelPending,
 )
 from app.schemas.model_parts import PN_EDGE_SPACE
-from app.services.resale_catalog_matching import like_pattern, search_condition, search_terms
+from app.services.resale_catalog_matching import (
+    like_pattern,
+    search_condition,
+    search_terms,
+)
 from app.services.resale_pn_lookup import MAX_MERGE_HOPS
 
 
@@ -45,7 +49,8 @@ def canonical_ids(db: Session, ids) -> dict[int, int]:
             break
         query = select(DimPart.id, DimPart.status, DimPart.merged_into_id).where(DimPart.id.in_(pending))
         if db.info.get("model_parts_lock_identities"):
-            query = query.order_by(DimPart.id).with_for_update(read=True)
+            # 主档合并可能先锁父级再改子级。遇到正在改写的身份就退回，避免反向等锁。
+            query = query.order_by(DimPart.id).with_for_update(read=True, nowait=True)
         rows = db.execute(query)
         for pid, status, parent in rows:
             nodes[pid] = parent if status == "merged" else pid
@@ -101,7 +106,15 @@ def lookup(db: Session, raws: list[str]) -> dict[str, set[int]]:
     return {name: {current[pid] for pid in (exact[name] or aliases[name])} for name in keys}
 
 
-def part_views(db: Session, ids, *, stock_fields: bool = True) -> list[dict]:
+def _categories(part: DimPart, groups: bool) -> dict:
+    if not groups:
+        return {"category": part.category_minor or part.category_major or "未分类"}
+    major = (part.category_major or "").strip(PN_EDGE_SPACE)
+    minor = (part.category_minor or "").strip(PN_EDGE_SPACE)
+    return {"majorCategory": major or minor or "未分类", "category": minor or major or "未分类"}
+
+
+def part_views(db: Session, ids, *, stock_fields: bool = True, groups: bool = False) -> list[dict]:
     ids = set(ids)
     if not ids:
         return []
@@ -126,7 +139,7 @@ def part_views(db: Session, ids, *, stock_fields: bool = True) -> list[dict]:
             "id": str(p.id),
             "pn": p.pn_std,
             "name": p.summary or p.description or p.pn_std,
-            "category": p.category_minor or p.category_major or "未分类",
+            **_categories(p, groups),
             "aliases": [a for a in aliases[p.id] if key(a) != key(p.pn_std)],
             "specs": list(dict.fromkeys(specs[p.id])),
             **({"good": None, "bad": None} if stock_fields else {}),
@@ -200,7 +213,7 @@ def evidence_view(row, status: str) -> dict:
     }
 
 
-def member_groups(db: Session, model_id: int | None = None) -> dict:
+def member_groups(db: Session, model_id: int | None = None, *, selected: set[int] | None = None) -> dict:
     """按当前规范身份分组，保留所有原始归属及稳定的次序。"""
     query = (
         select(MachineModelMember)
@@ -209,6 +222,15 @@ def member_groups(db: Session, model_id: int | None = None) -> dict:
     )
     if model_id is not None:
         query = query.where(MachineModelMember.model_id == model_id)
+    if selected is not None:
+        # 主档合并和撤销都会先锁规范 PN。先固定它们，再向回查找这次选中的全部原始归属。
+        # 直接按归属表 part_id 筛选会漏掉已合并 PN，锁整池则会和无关档案编辑互相阻塞。
+        current = canonical_ids(db, selected)
+        if any(pid != target for pid, target in current.items()):
+            raise HTTPException(409, "备件身份已更新，请刷新后重新选择")
+        origins = select(DimPart.id).where(DimPart.id.in_(selected)).cte("selected_origins", recursive=True)
+        origins = origins.union(select(DimPart.id).join(origins, DimPart.merged_into_id == origins.c.id))
+        query = query.where(MachineModelMember.part_id.in_(select(origins.c.id)))
     rows = list(db.scalars(query.order_by(MachineModelMember.model_id, MachineModelMember.part_id)))
     targets = canonical_ids(db, {r.part_id for r in rows})
     grouped = defaultdict(list)
@@ -251,7 +273,15 @@ def member_annotations(origins):
     }
 
 
-def member_projection(model_id: int, part_id: int, origins: list, stored: dict, version: int) -> dict:
+def member_group_name(origins) -> str | None:
+    # 主档合并后原归属仍各自保留。多个自定义组冲突时回到自动分类，待人工重新分组。
+    names = {row.group_name for row in origins if row.group_name is not None}
+    return next(iter(names)) if len(names) == 1 else None
+
+
+def member_projection(
+    model_id: int, part_id: int, origins: list, stored: dict, version: int, *, groups: bool = False
+) -> dict:
     details = [detail for row in origins for detail in origin_evidence(row, stored)]
     return {
         "modelId": str(model_id),
@@ -259,6 +289,7 @@ def member_projection(model_id: int, part_id: int, origins: list, stored: dict, 
         "membershipVersion": membership_version(model_id, part_id, (row.part_id for row in origins)),
         **({"evidence": details} if version >= 2 else legacy_detail(details)),
         **(member_annotations(origins) if version >= 3 else {}),
+        **({"groupName": member_group_name(origins)} if groups else {}),
     }
 
 
@@ -288,7 +319,7 @@ def pending_choices(db: Session, rows: list) -> dict[int, set[int]]:
     }
 
 
-def catalog(db: Session, version: int = 1, *, stock_fields: bool = True) -> dict:
+def catalog(db: Session, version: int = 1, *, stock_fields: bool = True, groups: bool = False) -> dict:
     models = {
         m.id: {"id": str(m.id), "brand": m.brand, "name": m.name, "aliases": []}
         for m in db.scalars(
@@ -322,9 +353,10 @@ def catalog(db: Session, version: int = 1, *, stock_fields: bool = True) -> dict
         "version": version,
         "revision": revision(db),
         "models": list(models.values()),
-        "parts": part_views(db, visible_ids, stock_fields=stock_fields),
+        "parts": part_views(db, visible_ids, stock_fields=stock_fields, groups=groups),
         "members": [
-            member_projection(mid, pid, origins, stored, version) for (mid, pid), origins in grouped.items()
+            member_projection(mid, pid, origins, stored, version, groups=groups)
+            for (mid, pid), origins in grouped.items()
         ],
         "pending": pending_rows,
     }

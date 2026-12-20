@@ -838,7 +838,10 @@ def test_workbook_preview_and_export_through_native_routes(setup, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr("app.services.model_parts_stock._endpoint", lambda *_: pytest.fail("queried stock"))
         response = client.post(path, json=selection, headers=reader)
-        line = dict(partId=pid, position="电源仓", condition="1600W配置", quantity=2, unitPriceCents=12345)
+        line = {
+            "partId": pid, "position": "电源仓", "condition": "1600W配置",
+            "quantity": 2, "unitPriceCents": 12345,
+        }
         configured = client.post(path, json={**selection, "composition": [line]}, headers=reader)
         assert configured.status_code == 200
         config = load_workbook(io.BytesIO(configured.content))
@@ -849,6 +852,8 @@ def test_workbook_preview_and_export_through_native_routes(setup, monkeypatch):
     book = load_workbook(io.BytesIO(response.content))
     assert book.sheetnames == ['备件清单', '适用明细', '待核对']
     assert book['备件清单']['A2'].value == 'TEST-P16'
+    assert book['备件清单']['G2'].value == '电源'
+    assert book['备件清单']['H2'].value is None
     assert client.post(path, json=dict(selection,expectedRevision=1),headers=reader).status_code == 409
     wb = Workbook()
     wb.active.append(['PN', '安装位置'])
@@ -875,5 +880,9 @@ def test_master_catalog_is_independent_of_stock_and_preserves_reader_permissions
     view = response.json()
     assert set(view) == {"catalog", "canMaintain", "maintenanceUrl"} and view["canMaintain"] is True
     assert view["catalog"]["members"][0]["evidence"][0]["position"] == "电源仓"
-    assert set(view["catalog"]["parts"][0]) == {"id", "pn", "name", "category", "specs", "aliases"}
+    assert set(view["catalog"]["parts"][0]) == {
+        "id", "pn", "name", "category", "majorCategory", "specs", "aliases"
+    }
+    assert view["catalog"]["parts"][0]["majorCategory"] == "电源"
+    assert view["catalog"]["members"][0]["groupName"] is None
     assert client.get(path, headers=headers("readonly", "catalog-reader")).json()["canMaintain"] is False

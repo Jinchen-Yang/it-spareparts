@@ -14,7 +14,6 @@ from app.auth import current_identity
 from app.config import get_settings
 from app.db import get_db
 from app.models.model_parts import MachineModel, MachineModelCommand
-from app.models.system import SysUser
 from app.schemas.model_parts import Candidates, CommandBody
 from app.services import model_parts_catalog, model_parts_commands
 from app.services.model_parts_stock import enrich_model_parts_stock
@@ -40,20 +39,12 @@ def reader(identity: Identity):
 def editor_name(db: Session, identity: dict) -> str | None:
     if identity.get("authn") != "sys_user" or identity.get("fb") or not identity.get("sub"):
         return None
-    user = db.scalar(
-        select(SysUser).where(
-            SysUser.username == identity["sub"], SysUser.is_active.is_(True), SysUser.deleted_at.is_(None)
-        )
-    )
-    if not user or not page(identity, "page_master_data"):
+    if not page(identity, "page_master_data"):
         return None
-    actual = permissions.runtime_safe(permissions.effective_for_user(user))
-    if not all(
-        permissions.page_permission_allowed(role=user.role, permission_map=actual, page_key=required)
-        for required in ("page_parts", "page_master_data")
-    ):
-        return None
-    return user.username
+    username = identity["sub"]
+    if model_parts_commands.can_edit(db, username, int(identity.get("tv", 0))):
+        return username
+    return None
 
 
 Reader = Annotated[dict, Depends(reader)]
@@ -87,10 +78,10 @@ def begin_read(db: Session):
     db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
 
 
-def _export_catalog(response: Response, db: Session, version: int) -> dict:
+def _export_catalog(response: Response, db: Session, version: int, *, groups: bool = False) -> dict:
     response.headers["Cache-Control"] = "no-store"
     begin_read(db)
-    return model_parts_catalog.catalog(db, version)
+    return model_parts_catalog.catalog(db, version, groups=groups)
 
 
 @integration.get("/v1/catalog", dependencies=[Depends(catalog_reader)])
@@ -104,8 +95,9 @@ def export_catalog_v2(response: Response, db: Db) -> dict:
 
 
 @integration.get("/v3/catalog", dependencies=[Depends(catalog_reader)])
-def export_catalog_v3(response: Response, db: Db) -> dict:
-    return _export_catalog(response, db, 3)
+def export_catalog_v3(response: Response, db: Db, groups: bool = False) -> dict:
+    # 旧版商城严格校验 v3 的字段集合，只有主动请求的客户端才返回分组。
+    return _export_catalog(response, db, 3, groups=groups)
 
 
 @router.get("/archives")
@@ -185,7 +177,7 @@ def native_master_catalog(response: Response, identity: Reader, db: Db) -> dict:
     return {
         "canMaintain": editor_name(db, identity) is not None,
         "maintenanceUrl": None,
-        "catalog": model_parts_catalog.catalog(db, 3, stock_fields=False),
+        "catalog": model_parts_catalog.catalog(db, 3, stock_fields=False, groups=True),
     }
 
 
@@ -217,7 +209,7 @@ def list_candidates(body: Candidates, response: Response, db: Db, _identity: Rea
 
 @router.post("/commands")
 def apply_command(
-    body: CommandBody, response: Response, db: Db, actor: Annotated[str, Depends(maintainer)]
+    body: CommandBody, response: Response, db: Db, identity: Reader, actor: Annotated[str, Depends(maintainer)]
 ) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    return model_parts_commands.execute(db, actor, body)
+    return model_parts_commands.execute(db, actor, body, token_version=int(identity.get("tv", 0)))

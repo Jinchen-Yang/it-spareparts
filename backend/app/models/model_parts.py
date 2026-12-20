@@ -53,6 +53,7 @@ class MachineModelMember(Base):
     quantity_needs_review: Mapped[bool] = mapped_column(server_default="false")
     quantity: Mapped[int | None]
     note: Mapped[str] = mapped_column(Text, server_default="")
+    group_name: Mapped[str | None] = mapped_column(String(64))
     __table_args__ = (
         Index("ix_machine_model_member_part", "part_id"),
         CheckConstraint("quantity > 0", name="ck_machine_model_member_quantity"),

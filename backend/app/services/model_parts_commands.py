@@ -5,9 +5,11 @@ import json
 from collections import defaultdict
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from app import permissions
 from app.models.dimensions import DimPart
 from app.models.model_parts import (
     MachineModel,
@@ -17,6 +19,7 @@ from app.models.model_parts import (
     MachineModelName,
     MachineModelPending,
 )
+from app.models.system import SysUser
 from app.schemas.model_parts import Create, Import, Remove, Resolve
 from app.services import model_parts_catalog as catalog
 
@@ -61,6 +64,7 @@ def original_snapshot(member, stored):
         "quantity": member.quantity,
         "quantityNeedsReview": member.quantity_needs_review,
         "note": member.note,
+        "groupName": member.group_name,
         "position": member.position,
         "condition": member.condition,
         "source": member.source,
@@ -277,7 +281,7 @@ def remove_member(db, body: Remove):
     require_model(db, body.modelId)
     target = int(body.partId)
     mid = int(body.modelId)
-    rows = catalog.member_groups(db, mid).get((mid, target), ())
+    rows = catalog.member_groups(db, mid, selected={target}).get((mid, target), ())
     if (
         not rows
         or catalog.membership_version(int(body.modelId), target, (row.part_id for row in rows))
@@ -291,9 +295,39 @@ def remove_member(db, body: Remove):
     return {}, True, before
 
 
-def execute(db: Session, actor: str, body) -> dict:
-    # 模块使用一份全局清单版本。序列化维护写入，读请求在可重复读快照中不持此锁。
-    db.execute(select(func.pg_advisory_xact_lock(0x4D504F4F, 76)))
+def can_edit(db: Session, actor: str, token_version: int, *, lock: bool = False) -> bool:
+    query = select(SysUser).where(
+        SysUser.username == actor, SysUser.is_active.is_(True), SysUser.deleted_at.is_(None)
+    )
+    if lock:
+        # 排队期间权限可能被收回。重新加载，持共享锁直到归属和回执一起提交。
+        query = query.with_for_update(read=True, nowait=True).execution_options(populate_existing=True)
+    user = db.scalar(query)
+    if user is None or token_version != (user.token_version or 0):
+        return False
+    actual = permissions.runtime_safe(permissions.effective_for_user(user))
+    return all(
+        permissions.page_permission_allowed(role=user.role, permission_map=actual, page_key=required)
+        for required in ("page_parts", "page_master_data")
+    )
+
+
+def execute(db: Session, actor: str, body, *, token_version: int) -> dict:
+    # 目录共用一个修订号。只在写事务串行，读者仍用不加锁的快照。
+    try:
+        db.execute(text("SET LOCAL lock_timeout = '1000ms'"))
+        db.execute(select(func.pg_advisory_xact_lock(0x4D504F4F, 76)))
+        if not can_edit(db, actor, token_version, lock=True):
+            raise HTTPException(403, "账号或维护权限已变化，请重新登录并核对清单")
+        return _apply_locked(db, actor, body)
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) not in {"55P03", "40P01"}:
+            raise
+        db.rollback()
+        raise HTTPException(423, "机型备件池或相关档案正在更新，暂时无法确认保存结果，请稍后重试") from exc
+
+
+def _apply_locked(db: Session, actor: str, body) -> dict:
     # 表中明确提供空的核对结论，与未提供该列的普通 PN 清单具有不同语义。
     payload = body.model_dump(mode="json", exclude_unset=True)
     fingerprint = hashlib.sha256(
@@ -303,9 +337,13 @@ def execute(db: Session, actor: str, body) -> dict:
     if receipt:
         if receipt.actor != actor or receipt.fingerprint != fingerprint:
             raise HTTPException(409, "该请求编号已用于其他操作，请重新预览")
-        return dict(receipt.result)
+        result = dict(receipt.result)
+        db.rollback()  # 回执重放没有新写入，立即释放目录和账号锁。
+        return result
     old = catalog.revision(db)
     if old != body.expectedRevision:
+        if body.action == "group":
+            raise HTTPException(409, "机型目录已变更，请关闭弹窗，刷新清单后重新选择。")
         raise HTTPException(409, "机型目录已变更，请刷新后重新预览")
     from app.services.model_pool_operations import MANAGEMENT_COMMANDS
 
