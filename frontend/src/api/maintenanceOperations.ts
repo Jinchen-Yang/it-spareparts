@@ -1965,6 +1965,8 @@ export const getMaintenanceExpenseReconcile = (
 // 按数量统计 / 可修改作废 + 审计；登记即视为已收到返件）
 // ---------------------------------------------------------------------------
 
+export type ReceiptReturnType = "unused" | "replaced";
+
 export interface ReturnReceipt {
   receipt_id: string;
   project_id: string;
@@ -1980,6 +1982,7 @@ export interface ReturnReceipt {
   description: string | null;
   components?: { row_id: string; pn: string; description: string | null; qty: string | number; condition: string | null }[];
   receipt_kind?: "part" | "machine" | "component";
+  return_type?: ReceiptReturnType | null;
   review_required?: boolean;
   /**三位小数字符串（后端 _qty 约定）；手工登记恒为整数。 */
   qty: string;
@@ -2027,6 +2030,7 @@ export interface ReturnReceiptSearchResult {
 export interface ReturnReceiptCreateInput {
   pn: string;
   qty: number;
+  return_type?: ReceiptReturnType | null;
   wbdd_no?: string | null;
   part_id?: number | null;
   description?: string | null;
@@ -2038,6 +2042,7 @@ export interface ReturnReceiptCreateInput {
 }
 
 export interface ReturnReceiptUpdateInput {
+  return_type?: ReceiptReturnType | null;
   project_id?: string;
   description?: string | null;
   version: number;

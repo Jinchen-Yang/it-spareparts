@@ -172,6 +172,7 @@ async function chooseContract(no: string) {
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  localStorage.setItem("beta_features", JSON.stringify({ maintenance: true }));
   mocks.getBoardProjectOrders.mockImplementation(
     (_id: string, params?: { contract_no?: string }) => Promise.resolve(
       params?.contract_no === "XSDD-2"
@@ -465,6 +466,19 @@ describe("备件与需求单 tab（#259 三处修正）", () => {
     expect(within(ordersTable).queryByText("WBDD-B11")).toBeNull();
     expect(within(ordersTable).getByTitle("1").closest("li"))
       .toHaveClass("ant-pagination-item-active");
+  });
+
+  it("未开放采购关联的账号只刷新需求单和明细，登记领用或返还后不会误报失败", async () => {
+    localStorage.setItem("beta_features", JSON.stringify({ maintenance: false }));
+    mocks.getProjectProcurement.mockRejectedValue(new Error("403"));
+    const registerRefresh = vi.fn();
+    renderTab(["XSDD-1"], registerRefresh);
+    await waitFor(() => expect(orderLink("WBDD-1")).toBeTruthy());
+    await act(async () => {
+      expect(await lastRegistered(registerRefresh)()).toBe(true);
+    });
+    expect(mocks.getBoardProjectOrders).toHaveBeenCalledTimes(2);
+    expect(mocks.getProjectProcurement).not.toHaveBeenCalled();
   });
 
   it("落库后的读回屏障把采购段一起算进去：三段都重读，采购段失败则屏障为 false", async () => {

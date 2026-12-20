@@ -16,6 +16,7 @@ import {
 import type { WbddImportReport, WbddMissing } from "../../api/maintenanceWbddImport";
 import { getWbddMissing, uploadWbdd } from "../../api/maintenanceWbddImport";
 import { readPermissionMap } from "../../nav";
+import { publishMaintenanceChange } from "../../utils/maintenanceRefresh";
 import OrderContactInfo from "../../components/maintenance/OrderContactInfo";
 import WbddReconciliation from "../../components/maintenance/WbddReconciliation";
 import WbddUploadFeedback from "../../components/maintenance/WbddUploadFeedback";
@@ -155,6 +156,7 @@ export function MaintenanceDemandsPage() {
     includeMissing: boolean,
     requireMissingSnapshot = false,
   ) => {
+    publishMaintenanceChange();
     const refreshes = [refreshLatestDemands(false)];
     if (includeMissing) refreshes.push(loadMissing(false, !requireMissingSnapshot));
     const results = await Promise.allSettled(refreshes);
@@ -291,7 +293,7 @@ export function MaintenanceDemandsPage() {
       render: (v) => v ?? "—",
     },
     { title: "明细行数", dataIndex: "line_count", width: 90, align: "right" },
-    { title: "数量核对（当前累计）", key: "return_summary", width: 215, render: (_, row) => <Space direction="vertical" size={0}>
+    { title: "数量核对（当前累计）", key: "return_summary", width: 280, render: (_, row) => <Space direction="vertical" size={0} style={{ width: "100%" }}>
       <ReturnStatusColumn summary={row.return_summary} error={row.return_summary_error} />
       {!canEditLines && !isVoided(row) ? <Button type="link" size="small" onClick={() => setLinesEditorFor(row)}>查看明细</Button> : null}
     </Space> },
@@ -450,7 +452,7 @@ export function MaintenanceDemandsPage() {
             loading={demandsLoading}
             dataSource={demands}
             columns={demandColumns}
-            scroll={{ x: 1300 }}
+            scroll={{ x: 1365 }}
             rowClassName={(row) => (isVoided(row) ? "demand-row-voided" : "")}
             locale={{ emptyText: "没有符合条件的需求单；换个关键词，或打开「含已作废」再试" }}
             pagination={{

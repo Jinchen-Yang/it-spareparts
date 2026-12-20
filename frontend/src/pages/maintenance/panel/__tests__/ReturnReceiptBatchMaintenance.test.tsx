@@ -161,6 +161,21 @@ describe("editRowError / buildEditDiff（纯函数）", () => {
 describe("ReturnReceiptBatchMaintenance 批量修改", () => {
   beforeEach(() => { mocks.update.mockReset(); mocks.voidReceipt.mockReset(); });
 
+  it("批量修改可单独补录导入行的返还类型，不覆盖其余记录", async () => {
+    mocks.update.mockResolvedValue({ data: r1 });
+    const dialog = await openUpdate([{ ...r1, source: "rkd_import", return_type: null }, { ...r2, return_type: "replaced" }]);
+    expect(within(dialog).getByText("待核对")).toBeInTheDocument();
+    expect(within(dialog).getByText("换下来的旧件返还")).toBeInTheDocument();
+    fireEvent.mouseDown(within(dialog).getByRole("combobox", { name: "第 1 行返还类型" }));
+    fireEvent.click(await screen.findByText("未使用备件退回", { selector: ".ant-select-item-option-content" }));
+    setText(reasonArea(dialog), "复核历史返件");
+    fireEvent.click(screen.getByRole("button", { name: "修改 1 条" }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledWith("r1", {
+      version: 3, reason: "复核历史返件", return_type: "unused",
+    }));
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+  });
+
   it("两行各自改动带各自 version 和共同 reason；未改行不发", async () => {
     mocks.update.mockResolvedValue({ data: r1 });
     const dialog = await openUpdate();

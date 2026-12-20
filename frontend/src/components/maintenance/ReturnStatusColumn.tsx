@@ -1,5 +1,6 @@
 import { Space, Typography } from "antd";
 import type { DemandReturnSummary, DemandReturnSummaryError } from "../../api/maintenanceReturnRequestSummary";
+import MaintenanceQuantityProgress from "./MaintenanceQuantityProgress";
 
 const SCOPE = "所选需求单截至当前累计，包含全部有效明细与精确关联的有效收货";
 const REASONS: Record<string, string> = {
@@ -27,10 +28,13 @@ export default function ReturnStatusColumn({ summary, error }: {
   if (error) return <Typography.Text type="secondary">摘要暂不可用</Typography.Text>;
   const reasons = summary?.reason_codes.map((code) => REASONS[code] ?? "数据待核对") ?? [];
   const over = summary?.over_received_qty;
-  return <Space direction="vertical" size={0} title={SCOPE}>
+  return <Space direction="vertical" size={0} title={SCOPE} style={{ width: "100%" }}>
+    {summary?.quantity_summary && <MaintenanceQuantityProgress summary={summary.quantity_summary} />}
     {!summary || summary.basis_state !== "complete" ? <Typography.Text type="secondary">—（待核对）</Typography.Text> : null}
-    {summary ? <Typography.Text style={{ fontSize: 12 }}>已收 {quantity(summary.received_qty)} / 下单 {quantity(summary.demand_qty)}</Typography.Text> : null}
-    {summary ? <Typography.Text style={{ fontSize: 12 }}>差额 {quantity(summary.pending_qty)}</Typography.Text> : null}
+    {summary ? <Space size={8} wrap>
+      <Typography.Text style={{ fontSize: 12 }}>已收 {quantity(summary.received_qty)} / 下单 {quantity(summary.demand_qty)}</Typography.Text>
+      <Typography.Text style={{ fontSize: 12 }}>差额 {quantity(summary.pending_qty)}</Typography.Text>
+    </Space> : null}
     {over && /[1-9]/.test(over) ? <Typography.Text type="warning" style={{ fontSize: 12 }}>超额 {quantity(over)}</Typography.Text> : null}
     {reasons.length ? <Typography.Text type="secondary" style={{ fontSize: 12 }}>{[...new Set(reasons)].join("；")}</Typography.Text> : null}
     <Typography.Text type="secondary" style={{ fontSize: 11 }}>整单当前累计</Typography.Text>

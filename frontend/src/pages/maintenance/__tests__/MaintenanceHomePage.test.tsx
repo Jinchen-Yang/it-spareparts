@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../../test/antdRender";
 import { MemoryRouter } from "react-router-dom";
+import { quantities } from "../../../test/maintenanceQuantities";
+import { MAINTENANCE_CHANGED_STORAGE_KEY } from "../../../utils/maintenanceRefresh";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const getBoardProjects = vi.fn();
@@ -102,6 +104,19 @@ function renderPage() {
   );
 }
 
+function observeScroll() {
+  type Callback = (entries: Array<{ isIntersecting: boolean }>) => void;
+  const observers = new Set<Callback>();
+  (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver =
+    class {
+      constructor(private callback: Callback) {}
+      observe() { observers.add(this.callback); }
+      disconnect() { observers.delete(this.callback); }
+    };
+  // Typography 也使用 IntersectionObserver，向仍在观察的目标统一派发。
+  return () => [...observers].forEach((callback) => callback([{ isIntersecting: true }]));
+}
+
 describe("维保主页（项目卡墙）", () => {
   it("默认只看进行中项目（#37）", async () => {
     renderPage();
@@ -156,17 +171,32 @@ describe("维保主页（项目卡墙）", () => {
     expect(lastArg(getBoardProjects)).toMatchObject({ page: 1, lifecycle: "ended" });
   });
 
+  it("其他页面登记成功后重读已加载的各页和数量，保留搜索条件与输入草稿", async () => {
+    const intersect = observeScroll();
+    let updated = false;
+    searchBoardProjects.mockImplementation(({ page: current }) => Promise.resolve({
+      data: { ...page([]).data, page: current, total: 40, rows: [{
+        ...row(`p${current}`, `第${current}页项目`), quantity_summary: updated ? quantities : null,
+      }] },
+    }));
+    render(<MemoryRouter initialEntries={["/maintenance?q=committed"]}><MaintenanceHomePage /></MemoryRouter>);
+    expect(await screen.findByText("第1页项目")).toBeInTheDocument();
+    await act(async () => { intersect(); });
+    expect(await screen.findByText("第2页项目")).toBeInTheDocument();
+    const input = screen.getByLabelText("项目关键词");
+    fireEvent.change(input, { target: { value: "草稿" } });
+    updated = true;
+    window.dispatchEvent(new StorageEvent("storage", { key: MAINTENANCE_CHANGED_STORAGE_KEY, newValue: "123" }));
+    await waitFor(() => expect(screen.getAllByText("待返旧件 3")).toHaveLength(2));
+    expect(searchBoardProjects.mock.calls.map(([params]) => [params.q, params.page])).toEqual([
+      ["committed", 1], ["committed", 2], ["committed", 1], ["committed", 2],
+    ]);
+    expect(input).toHaveValue("草稿");
+    expect(getBoardProjects).not.toHaveBeenCalled();
+  });
+
   it("续页失败保留已加载卡片，重试同页后继续加载且不重复卡片", async () => {
-    type Callback = (entries: Array<{ isIntersecting: boolean }>) => void;
-    const observers = new Set<Callback>();
-    (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver =
-      class {
-        constructor(private callback: Callback) {}
-        observe() { observers.add(this.callback); }
-        disconnect() { observers.delete(this.callback); }
-      };
-    // Typography 也使用 IntersectionObserver；向当前仍在观察的目标统一派发。
-    const intersect = () => [...observers].forEach((callback) => callback([{ isIntersecting: true }]));
+    const intersect = observeScroll();
     let failed = false;
     getBoardProjects.mockImplementation((params: { page: number }) => {
       if (params.page === 2 && !failed) {

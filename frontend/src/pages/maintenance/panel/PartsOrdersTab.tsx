@@ -20,6 +20,7 @@ import { serializeRowFilters } from "../../../api/maintenanceRowFilters";
 import type { MaintenanceRowFilter } from "../../../api/maintenanceRowFilters";
 import SourceCancelImpactPanel from "../../../components/maintenance/SourceCancelImpactPanel";
 import { readPermissionMap } from "../../../nav";
+import { readBetaFeatures } from "../../../sessionPreferences";
 import DemandLineBatchCreate from "../DemandLineBatchCreate";
 import DemandLineCreate from "../DemandLineCreate";
 import PanelActionBar from "./PanelActionBar";
@@ -246,7 +247,7 @@ export function PartsOrdersTab({
     },
     { title: "数据状态", dataIndex: "data_status", render: raw },
     { title: "明细行", dataIndex: "line_count" },
-    { title: "数量核对（当前累计）", dataIndex: "return_summary", width: 215, render: (value, order) => <ReturnStatusColumn summary={value} error={order.return_summary_error} /> },
+    { title: "数量核对（当前累计）", dataIndex: "return_summary", width: 280, render: (value, order) => <ReturnStatusColumn summary={value} error={order.return_summary_error} /> },
     {
       title: "已知申请估算成本(含税)",
       render: (_: unknown, order) =>
@@ -282,8 +283,6 @@ export function PartsOrdersTab({
     { title: "维保单号", dataIndex: "order_no", width: 170, render: raw },
     { title: "需求数量", dataIndex: "qty", width: 90, render: raw },
     { title: "退货数量", dataIndex: "return_qty", width: 90, render: raw },
-    { title: "已返数量", dataIndex: "returned_qty", width: 90, render: raw },
-    { title: "待返数量", dataIndex: "pending_return_qty", width: 90, render: raw },
     {
       title: "未税单价",
       dataIndex: "unit_cost_ex_tax",
@@ -403,7 +402,7 @@ export function PartsOrdersTab({
           loading={ordersLoading}
           dataSource={orders}
           columns={orderColumns}
-          scroll={{ x: 1500 }}
+          scroll={{ x: 1565 }}
           pagination={{
             current: ordersPage,
             pageSize: ORDERS_PAGE_SIZE,
@@ -421,7 +420,7 @@ export function PartsOrdersTab({
           </Text>
         </Space>
         <Text type="secondary" style={{ display: "block", fontSize: 11.5 }}>
-          已返数量、待返数量是 WBDD 源表流转状态，仅作展示；净量和成本仍只按需求数量减退货数量。
+          未使用退回和旧件返还按整单核对，见上方需求单。明细的退货数量仅用于计算需求净量和成本。
         </Text>
         <ProjectMaintenanceRowFilters
           key={projectId}
@@ -444,7 +443,7 @@ export function PartsOrdersTab({
           loading={linesLoading}
           dataSource={lines}
           columns={lineColumns}
-          scroll={{ x: 1380 }}
+          scroll={{ x: 1200 }}
           pagination={{
             current: linesPage,
             pageSize: LINES_PAGE_SIZE,
@@ -455,12 +454,15 @@ export function PartsOrdersTab({
           locale={{ emptyText: linesError ? "查询失败，请重试" : "当前筛选没有备件行" }}
         />
       </Card>
-      <ProjectProcurementPanel
-        projectId={projectId}
-        sourceOrderId={selectedOrder?.source_order_id ?? null}
-        sourceOrderNo={selectedOrder?.order_no ?? null}
-        registerRefresh={registerProcurementRefresh}
-      />
+      {/* 采购关联接口受维保 Beta 开关约束，未开放时不参与登记后的统一刷新。 */}
+      {readBetaFeatures().maintenance === true && (
+        <ProjectProcurementPanel
+          projectId={projectId}
+          sourceOrderId={selectedOrder?.source_order_id ?? null}
+          sourceOrderNo={selectedOrder?.order_no ?? null}
+          registerRefresh={registerProcurementRefresh}
+        />
+      )}
     </Space>
   );
 }

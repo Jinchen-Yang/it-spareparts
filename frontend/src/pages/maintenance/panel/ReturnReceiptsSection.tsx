@@ -2,7 +2,7 @@ import { formatBusinessDateTime } from "../../../utils/date";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MaintenanceCategoryFilter from "../../../components/maintenance/MaintenanceCategoryFilter";
 import type { MaintenanceCategoryFilterInput } from "../../../api/maintenanceOperations";
-import { App, Alert, Button, Card, Col, Descriptions, Form, Input, InputNumber, Modal, Row, Select, Space, Table, Tag, Timeline, Tooltip, Typography } from "antd";
+import { App, Alert, Button, Card, Col, Descriptions, Form, Input, InputNumber, Modal, Radio, Row, Select, Space, Table, Tag, Timeline, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { DefaultOptionType } from "antd/es/select";
 import PartPicker from "../../../components/PartPicker";
@@ -20,6 +20,7 @@ import ReturnReceiptBatchMaintenance from "./ReturnReceiptBatchMaintenance";
 import ReceiptWorkbookEditor from "./ReceiptWorkbookEditor";
 import PanelActionBar from "./PanelActionBar";
 import { availableReceiptDemand, capacityQty, receiptCapacityError, receiptDemandOption } from "./returnReceiptCapacity";
+import { returnTypeLabel, returnTypeOptions } from "./returnReceiptType";
 
 const { Text } = Typography;
 
@@ -54,6 +55,7 @@ interface DemandOption {
 
 interface ReceiptFormValues {
   project_id: string;
+  return_type?: ReturnReceipt["return_type"];
   wbdd_no?: string | null;
   qty?: number;
   condition?: Condition | null;
@@ -76,6 +78,7 @@ function fmtQty(value: string | number | null | undefined): string {
 }
 
 const AUDIT_FIELD_LABEL: Record<string, string> = {
+  return_type: "返还类型",
   pn: "PN", description: "描述", qty: "数量", condition: "件况", project_id: "项目",
   source_order_id: "需求单身份", order_no: "需求单号", note: "备注", evidence_ref: "凭据",
   source: "来源", batch_id: "批次", head_no: "来源单号", head_row_id: "原始单据身份",
@@ -86,6 +89,7 @@ const AUDIT_FIELD_LABEL: Record<string, string> = {
   part_id: "型号身份", receipt_kind: "返件层级", review_required: "数量待审",
 };
 function auditValue(value: unknown, item?: { field?: string }): string {
+  if (item?.field === "return_type" && value !== undefined) return returnTypeLabel(value);
   if (item?.field === "source_evidence" && value && typeof value === "object") {
     const evidence = value as Record<string, unknown>;
     const metadata = evidence.source_metadata as Record<string, unknown> | undefined;
@@ -400,6 +404,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
       project_id: receipt.project_id,
       wbdd_no: receipt.order_no ?? undefined,
       qty: Number(receipt.qty),
+      return_type: receipt.return_type ?? undefined,
       condition: (receipt.condition as Condition | null) ?? undefined,
       note: receipt.note ?? undefined,
       evidence_ref: receipt.evidence_ref ?? undefined,
@@ -461,6 +466,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
           part_id: pickedPart.part_id,
           description: pickedPart.description,
           ...(values.qty !== Number(editing.qty) ? { qty: values.qty! } : {}),
+          ...(values.return_type && values.return_type !== editing.return_type ? { return_type: values.return_type } : {}),
           ...((values.condition ?? null) !== editing.condition ? { condition: values.condition ?? null } : {}),
           note: values.note?.trim() || null,
           evidence_ref: values.evidence_ref?.trim() || null,
@@ -474,6 +480,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
         const payload = {
           pn: pickedPart.pn,
           qty: values.qty!,
+          return_type: values.return_type,
           wbdd_no: values.wbdd_no ?? null,
           part_id: pickedPart.part_id,
           description: pickedPart.description,
@@ -578,6 +585,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
       ),
     },
     { title: "数量", dataIndex: "qty", width: 120, render: (v: string, item) => <>{fmtQty(v)} {item.review_required ? <Tag color="gold">待审</Tag> : null}{item.receipt_kind === "machine" ? <Tag>整机</Tag> : null}</> },
+    { title: "返还类型", dataIndex: "return_type", width: 148, render: returnTypeLabel },
     {
       title: "件况",
       dataIndex: "condition",
@@ -717,7 +725,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
       <Row gutter={12}>
         <Col xs={24} sm={8}>
           <Card size="small">
-            <div style={{ fontSize: 12, color: "rgba(0,0,0,.45)" }}>项目已返还（有效）</div>
+            <div style={{ fontSize: 12, color: "rgba(0,0,0,.45)" }}>项目累计实收（全部类型）</div>
             <div style={{ fontSize: 26, fontWeight: 600 }}>
               {summary ? fmtQty(summary.project_total_qty) : "—"}
             </div>
@@ -780,7 +788,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
           getCheckboxProps: (item) => ({ disabled: item.line_status !== "active" }),
           onChange: (keys) => setSelectedIds(keys as string[]),
         } : undefined}
-        scroll={{ x: 1320 }}
+        scroll={{ x: 1468 }}
         expandable={{ expandedRowRender: (item) => <Space direction="vertical" style={{ width: "100%" }}><Descriptions size="small" column={{ xs: 1, sm: 2 }}>
           <Descriptions.Item label="备注">{raw(item.note)}</Descriptions.Item>
           <Descriptions.Item label="来源单号">{raw(item.head_no)}</Descriptions.Item>
@@ -820,8 +828,8 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
           { key: "unassigned", label: "未关联需求单", qty: summary.unassigned_qty },
         ]}
         columns={[
-          { title: "按需求单核对返还", dataIndex: "label" },
-          { title: "已返还数量", dataIndex: "qty", render: fmtQty },
+          { title: "按需求单核对实收", dataIndex: "label" },
+          { title: "实收数量（全部类型）", dataIndex: "qty", render: fmtQty },
           { title: "操作", render: (_v, item) => <Button size="small" type="link" onClick={() => {
             setDemandFilter(item.key); setPage(1); setSelectedIds([]);
             filters.current = { ...filters.current, source_order_id: item.key === "unassigned" ? undefined : item.key, unassigned: item.key === "unassigned" };
@@ -894,7 +902,15 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
                 : null}
             />
           </Form.Item>
-          <Space size={12}>
+          <Form.Item
+            name="return_type"
+            label="返还类型"
+            extra={editing && !editing.return_type ? "原记录待核对，可补选类型或留空保留原状。" : undefined}
+            rules={editing ? [] : [{ required: true, message: "请选择返还类型" }]}
+          >
+            <Radio.Group options={returnTypeOptions} />
+          </Form.Item>
+          <Space size={12} wrap>
             <Form.Item
               name="qty"
               label="数量"

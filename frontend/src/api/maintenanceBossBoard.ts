@@ -1,6 +1,6 @@
 import { api } from "../api";
 import type { MaintenanceOrderContact } from "./maintenanceOrderContact";
-import type { DemandReturnSummary, DemandReturnSummaryError } from "./maintenanceReturnRequestSummary";
+import type { DemandReturnSummary, DemandReturnSummaryError, MaintenanceQuantities } from "./maintenanceReturnRequestSummary";
 
 /**
  * 维保展示板 API 客户端（plan v1.3 §4.4/§4.5）。
@@ -130,6 +130,7 @@ export const boardBusinessTypeParam = (codes: BoardBusinessTypeCode[]): string =
     : [...codes].sort().join(",");
 
 export interface BoardProjectRow {
+  quantity_summary?: MaintenanceQuantities | null;
   receipt_return_rate?: {
     returned_qty: string;
     issued_qty: string;

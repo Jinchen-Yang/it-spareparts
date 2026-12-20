@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Alert, Button, Input, Modal, Select, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { createReturnReceipt, getReturnReceiptDemands, type ReturnReceiptDemandCandidate } from "../../../api/maintenanceOperations";
+import { createReturnReceipt, getReturnReceiptDemands, type ReceiptReturnType, type ReturnReceiptDemandCandidate } from "../../../api/maintenanceOperations";
 import { raw, readError } from "./panelUtils";
 import { availableReceiptDemand, receiptCapacityError, receiptDemandOption } from "./returnReceiptCapacity";
+import { returnTypeLabel, returnTypeOptions } from "./returnReceiptType";
 
 const { Text } = Typography;
 
@@ -28,14 +29,16 @@ function uuid(): string {
 /** 行冻结 payload：首次提交时快照，重试原样复用；成功行的身份永不重算、永不复用到新内容 */
 interface LineFingerprint {
   wbddNo: string | null;
+  returnType: ReceiptReturnType;
   pn: string;
   serials: string[];
   qty: number;
 }
 
-function fingerprintOf(line: BatchLine, wbddNo: string | null): LineFingerprint {
+function fingerprintOf(line: BatchLine, wbddNo: string | null, returnType: ReceiptReturnType): LineFingerprint {
   return {
     wbddNo,
+    returnType,
     pn: line.pn,
     serials: line.serials,
     qty: line.serials.length || line.qty || 0,
@@ -189,6 +192,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
   const { message } = App.useApp();
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
+  const [returnTypes, setReturnTypes] = useState<Record<string, ReceiptReturnType>>({});
   const [phase, setPhase] = useState<"input" | "preview" | "results">("input");
   const [submitting, setSubmitting] = useState(false);
   const [results, setResults] = useState<ResultRow[]>([]);
@@ -234,10 +238,12 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
 
   const lines = useMemo(() => parseBatchText(text), [text]);
   const lineError = (line: BatchLine) => line.error || validateLineConstraints(line);
-  const errorCount = lines.reduce((count, line) => count + (lineError(line) ? 1 : 0), 0);
+  const validLines = lines.filter((line) => !lineError(line));
+  const errorCount = lines.length - validLines.length;
+  const missingTypes = validLines.filter((line) => !returnTypes[line.key]).length;
   /** 预览件数只累计实际可提交行（parse 与约束预检都通过），避免夸大 */
-  const totalQty = lines.reduce(
-    (sum, line) => sum + (lineError(line) ? 0 : (line.serials.length || line.qty || 0)),
+  const totalQty = validLines.reduce(
+    (sum, line) => sum + (line.serials.length || line.qty || 0),
     0,
   );
 
@@ -258,6 +264,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
     setDemandError(null);
     setDemandLoading(false);
     setText("");
+    setReturnTypes({});
     setResults([]);
     setPhase("input");
     setOpen(false);
@@ -284,6 +291,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
     sessionRef.current = null;
     setResults([]);
     setText("");
+    setReturnTypes({});
     setWbddNo(null);
     void loadDemands();
     setPhase("input");
@@ -307,12 +315,10 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
       ordered = results.map((r) =>
         failedKeys.has(r.idempotencyKey) ? { ...r, status: "pending" as const, detail: "" } : r);
     } else {
-      if (capacityError) return;
-      const targets = lines.filter((line) => !lineError(line));
-      if (!targets.length) return;
+      if (capacityError || !validLines.length || missingTypes) return;
       const batchId = uuid();
-      pendingRows = targets.map((line, i) => {
-        const fingerprint = fingerprintOf(line, wbddNo);
+      pendingRows = validLines.map((line, i) => {
+        const fingerprint = fingerprintOf(line, wbddNo, returnTypes[line.key]);
         return {
           idempotencyKey: `br-${batchId}-${i}`,
           fingerprint,
@@ -344,6 +350,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
         const response = await createReturnReceipt(mySession.projectId, {
           pn: row.fingerprint.pn,
           wbdd_no: row.fingerprint.wbddNo,
+          return_type: row.fingerprint.returnType,
           qty: row.fingerprint.qty,
           serial_numbers: row.fingerprint.serials.length ? row.fingerprint.serials : null,
           idempotency_key: row.idempotencyKey,
@@ -397,6 +404,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
 
   const resultColumns: ColumnsType<ResultRow> = [
     { title: "PN", dataIndex: "pn" },
+    { title: "提交时返还类型", dataIndex: ["fingerprint", "returnType"], width: 148, render: returnTypeLabel },
     { title: "数量", dataIndex: "qty", width: 80 },
     {
       title: "结果", dataIndex: "status", width: 110,
@@ -411,6 +419,19 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
 
   const previewColumns: ColumnsType<BatchLine> = [
     { title: "PN", dataIndex: "pn" },
+    {
+      title: "返还类型（必选）", width: 176,
+      render: (_v, line, index) => lineError(line) ? "—" : (
+        <Select<ReceiptReturnType>
+          aria-label={`第 ${index + 1} 行返还类型`}
+          placeholder="请选择返还类型"
+          style={{ width: "100%" }}
+          value={returnTypes[line.key]}
+          options={returnTypeOptions}
+          onChange={(value) => setReturnTypes((prev) => ({ ...prev, [line.key]: value }))}
+        />
+      ),
+    },
     {
       title: "SN", dataIndex: "serials", width: 300,
       render: (serials: string[]) => serials.length
@@ -432,7 +453,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
     },
   ];
 
-  const validCount = lines.length - errorCount;
+  const validCount = validLines.length;
   const footer =
     phase === "input" ? [
       <Button key="cancel" onClick={close}>取消</Button>,
@@ -442,7 +463,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
     : phase === "preview" ? [
       <Button key="back" onClick={() => setPhase("input")}>返回修改</Button>,
       <Button key="submit" type="primary"
-        disabled={validCount === 0 || !!capacityError}
+        disabled={validCount === 0 || !!capacityError || missingTypes > 0}
         onClick={() => { void submitAll(false); }}>
         {`登记 ${validCount} 条`}
       </Button>,
@@ -469,7 +490,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
       <Modal
         open={open}
         title="批量录入返还（每行一个 PN）"
-        width={760}
+        width={940}
         destroyOnHidden
         maskClosable={!submitting}
         keyboard={!submitting}
@@ -505,7 +526,10 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
             <Input.TextArea
               rows={10}
               value={text}
-              onChange={(event) => setText(event.target.value)}
+              onChange={(event) => {
+                setText(event.target.value);
+                setReturnTypes({});
+              }}
               placeholder={`PN-1001,SN-A001,SN-A002\nPN-1002,${QTY_PREFIX}3\n# 注释行`}
               autoFocus
             />
@@ -522,13 +546,23 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
             ) : (
               <Alert type="success" showIcon message={`共 ${lines.length} 行，合计 ${totalQty} 件`} />
             )}
+            {validCount > 0 && (
+              <Space wrap>
+                <Text>{missingTypes ? `还有 ${missingTypes} 行待选返还类型` : "返还类型已选齐"}</Text>
+                {returnTypeOptions.map(({ value, label }) => (
+                  <Button key={value} onClick={() => setReturnTypes(Object.fromEntries(validLines.map((line) => [line.key, value])))}>
+                    全部设为{label}
+                  </Button>
+                ))}
+              </Space>
+            )}
             <Table<BatchLine>
               size="small"
               rowKey="key"
               pagination={false}
               dataSource={lines}
               columns={previewColumns}
-              scroll={{ x: 720, y: 360 }}
+              scroll={{ x: 896, y: 360 }}
             />
           </Space>
         ) : (
@@ -551,7 +585,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
               pagination={false}
               dataSource={results}
               columns={resultColumns}
-              scroll={{ x: 640, y: 360 }}
+              scroll={{ x: 788, y: 360 }}
             />
           </Space>
         )}

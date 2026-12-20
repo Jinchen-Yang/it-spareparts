@@ -201,6 +201,8 @@ class MaintenanceRkdReturnLine(Base):
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
     test_result: Mapped[str | None] = mapped_column(String(64))
+    # D-0079：未使用备件退回 / 换下旧件返还。历史及导入记录待核对，不从件况推断。
+    return_type: Mapped[str | None] = mapped_column(String(16))
     note: Mapped[str | None] = mapped_column(String(512))
     # 来源单号/凭据：用户扫描多个 SN/快递单，v1.36 由 128 扩为 Text（16384 校验上限在 service）
     evidence_ref: Mapped[str | None] = mapped_column(Text)
@@ -234,6 +236,10 @@ class MaintenanceRkdReturnLine(Base):
 
     __table_args__ = (
         CheckConstraint("qty > 0", name="ck_maintenance_rkd_return_qty"),
+        CheckConstraint(
+            "return_type IN ('unused', 'replaced')",
+            name="ck_maintenance_rkd_return_type",
+        ),
         CheckConstraint(
             "char_length(btrim(pn)) > 0",
             name="ck_maintenance_rkd_return_pn",

@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../../test/antdRender";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MAINTENANCE_CHANGED_STORAGE_KEY } from "../../../utils/maintenanceRefresh";
+import { quantities } from "../../../test/maintenanceQuantities";
 
 const searchMaintenanceDemands = vi.fn();
 const voidFastMaintenanceDemands = vi.fn();
@@ -171,21 +173,24 @@ describe("需求单与数据同步页", () => {
     expect(within(dialog).queryByText(/已收|差额|无退回/)).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
   });
-  it("只读用户查看列表和详情的同一数量摘要，不出现返还状态或写入口", async () => {
+  it("只读用户在列表和详情看到同一组整单数量，需求剩余、待返旧件和收货差额分开显示", async () => {
     const returnSummary = { source_order_id: "RAW-9", order_no: "XQD-009", project_id: "p1", effective: true,
-      demand_qty: "5.000", received_qty: "2.000", pending_qty: "3.000", remaining_qty: "3.000", over_received_qty: "0.000",
+      demand_qty: "10.000", received_qty: "3.500", pending_qty: "6.500", remaining_qty: "6.500", over_received_qty: "0.000",
+      quantity_summary: quantities,
       basis_state: "complete", reason_codes: [], undated_receipt_qty: "0.000" };
     searchMaintenanceDemands.mockResolvedValue(demandPage([demandRow("RAW-9", "XQD-009", { return_summary: returnSummary })]));
     listDemandLines.mockResolvedValue({ data: { items: [], return_summary: returnSummary } });
     render(<MaintenanceDemandsPage />);
-    expect(await screen.findByText("已收 2 / 下单 5")).toBeInTheDocument();
-    expect(screen.getByText("差额 3")).toBeInTheDocument();
-    expect(screen.queryByText(/收齐|未收齐|已返|未返|无需核对/)).not.toBeInTheDocument();
+    expect(await screen.findByText("已收 3.5 / 下单 10")).toBeInTheDocument();
+    expect(screen.getByText("差额 6.5")).toBeInTheDocument();
+    expect(screen.getByText("剩余 2.5")).toBeInTheDocument();
+    expect(screen.getByText("待返旧件 3")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "查看明细" }));
     const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByText("已收 2 / 下单 5")).toBeInTheDocument();
-    expect(within(dialog).getByText("差额 3")).toBeInTheDocument();
-    expect(within(dialog).queryByText(/收齐|未收齐|已返|未返|无需核对/)).not.toBeInTheDocument();
+    expect(await within(dialog).findByText("已收 3.5 / 下单 10")).toBeInTheDocument();
+    expect(within(dialog).getByText("差额 6.5")).toBeInTheDocument();
+    expect(within(dialog).getByText("剩余 2.5")).toBeInTheDocument();
+    expect(within(dialog).getByText("待返旧件 3")).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: /批量修改/ })).not.toBeInTheDocument();
     expect(listDemandLines).toHaveBeenCalledWith("RAW-9");
   });
@@ -307,6 +312,7 @@ describe("需求单与数据同步页", () => {
     // 成功后差异清单与需求单列表都刷新
     await waitFor(() => expect(getWbddMissing).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(searchMaintenanceDemands).toHaveBeenCalledTimes(2));
+    expect(localStorage.getItem(MAINTENANCE_CHANGED_STORAGE_KEY)).toMatch(/^\d+$/);
   });
 
   it("差异清单支持全选后确认同步", async () => {

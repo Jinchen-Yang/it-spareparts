@@ -1,4 +1,5 @@
 import { COLORS } from "../../../theme";
+import { quantities } from "../../../test/maintenanceQuantities";
 import { cleanupAntd, renderWithoutMotion as render } from "../../../test/antdRender";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -672,6 +673,18 @@ describe("项目面板", () => {
     expect(screen.getByRole("link", { name: /返回项目墙/ })).toBeInTheDocument();
   });
 
+  it("项目顶部展示累计领用和旧件实收，和成本金额分开", async () => {
+    getBoardProject.mockResolvedValue({ data: { ...projectRow, quantity_summary: quantities } });
+    renderPanel();
+    const band = within(await screen.findByTestId("panel-health-band"));
+    expect(await band.findByText("已领用 6")).toBeVisible();
+    expect(band.getByText(/已领用即实际消耗/)).toBeVisible();
+    expect(band.getByText("未使用退回 1.5")).toBeVisible();
+    expect(band.getByText("应返旧件 5")).toBeVisible();
+    expect(band.getByText("待返旧件 3")).toBeVisible();
+    expect(band.getByText("已领用成本")).toBeVisible();
+  });
+
   it("健康带四格：合同额、累计已回款、回款进度、成本率", async () => {
     renderPanel();
     const band = await screen.findByTestId("panel-health-band");
@@ -1342,7 +1355,7 @@ describe("项目面板", () => {
       rows: [
         { line_id: 1, pn_std: "PN-1", order_no: "WBDD-1",
           description: "系统关联行", qty: "2", return_qty: "0",
-          returned_qty: "2", pending_return_qty: "1",
+          returned_qty: "98765", pending_return_qty: "76543",
           unit_cost_ex_tax: "88.50", unit_cost_inc_tax: "100.00",
           cost_amount_inc_tax: "200.00",
           cost_source: "direct", confidence: "high" },
@@ -1368,14 +1381,14 @@ describe("项目面板", () => {
     // PN 主列：加粗 PN + 描述副行
     expect(screen.getByText("PN-1")).toBeInTheDocument();
     expect(screen.getByText("系统关联行")).toBeInTheDocument();
-    expect(screen.getByRole("columnheader", { name: "已返数量" })).toBeInTheDocument();
-    expect(screen.getByRole("columnheader", { name: "待返数量" })).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "已返数量" })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "待返数量" })).toBeNull();
     const firstLine = screen.getByText("PN-1").closest("tr");
     expect(firstLine).not.toBeNull();
-    expect(within(firstLine!).getAllByText("2")).toHaveLength(2);
+    expect(within(firstLine!).getByText("2")).toBeInTheDocument();
     expect(within(firstLine!).getByText("0")).toBeInTheDocument();
-    expect(within(firstLine!).getByText("1")).toBeInTheDocument();
-    expect(screen.getByText(/已返数量、待返数量.*仅作展示/)).toBeInTheDocument();
+    expect(firstLine).not.toHaveTextContent(/98765|76543/);
+    expect(screen.getByText(/未使用退回.*整单/)).toBeInTheDocument();
     // 单价两档渲染
     expect(screen.getByText("88.50")).toBeInTheDocument();
     // 分类彩标：direct=绿标、manual=紫标、none=红标

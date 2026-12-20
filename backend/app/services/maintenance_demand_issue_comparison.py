@@ -3,7 +3,7 @@
 from collections import defaultdict
 from decimal import Decimal
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import ACTIVE_STATUS
@@ -41,34 +41,35 @@ def _uses_wbdd_line(source, line):
     return source != "site_issue_v2" and line.delivery_line_id is None and _has_reference(line.source_line_id)
 
 
-def _load_orders(db, project_id, source_ids, order_numbers):
+def project_order_candidates(project_ids):
+    """同号判定同时考虑本项目的删除快照，不能把已删单的领用转嫁到另一单。"""
     order = FMaintenanceOrder
     assignment = MaintenanceSourceOrderAssignment
     tombstone = MaintenanceDemandTombstone
-    intent_item = MaintenanceDemandDeleteIntentItem
-    active_assignments = select(1).where(
+    item = MaintenanceDemandDeleteIntentItem
+    snapshot_project = item.snapshot_json["active_project_assignment"]["project_id"].as_string()
+    project_id = func.coalesce(assignment.project_id, snapshot_project)
+    return select(
+        order.id, order.raw_order_id, order.order_no, order.data_status,
+        tombstone.source_order_id.is_not(None).label("voided"), project_id.label("project_id"),
+    ).select_from(order).outerjoin(assignment, and_(
         assignment.source_order_id == order.raw_order_id, assignment.is_active.is_(True),
-    )
-    same_project = active_assignments.where(assignment.project_id == project_id).exists()
-    other_project = active_assignments.where(assignment.project_id != project_id).exists()
-    voided = tombstone.source_order_id.is_not(None)
-    voided_in_project = and_(voided, select(1).where(
-        intent_item.intent_id == tombstone.delete_intent_id,
-        intent_item.source_order_id == order.raw_order_id,
-        intent_item.snapshot_json["active_project_assignment"]["project_id"].as_string() == project_id,
-    ).exists())
-    anchored_numbers = select(order.order_no).where(order.raw_order_id.in_(source_ids))
-    return db.execute(select(
-        order.id, order.raw_order_id, order.order_no, order.data_status, voided.label("voided"),
-    ).outerjoin(tombstone, and_(
+    )).outerjoin(tombstone, and_(
         tombstone.source_order_id == order.raw_order_id, tombstone.restored_at.is_(None),
-    )).where(
-        or_(order.raw_order_id.in_(source_ids), order.order_no.in_(order_numbers), order.order_no.in_(anchored_numbers)),
-        or_(same_project, voided_in_project), ~other_project,
-    )).all()
+    )).outerjoin(item, and_(
+        item.intent_id == tombstone.delete_intent_id, item.source_order_id == order.raw_order_id,
+    )).where(project_id.in_(project_ids))
 
 
-def _resolve(line, source, orders_by_id, orders_by_number, exact_lines):
+def _load_orders(db, project_id, source_ids, order_numbers):
+    order = FMaintenanceOrder
+    anchored_numbers = select(order.order_no).where(order.raw_order_id.in_(source_ids))
+    return db.execute(project_order_candidates([project_id]).where(or_(
+        order.raw_order_id.in_(source_ids), order.order_no.in_(order_numbers), order.order_no.in_(anchored_numbers),
+    ))).all()
+
+
+def resolve_issue_order(line, source, orders_by_id, orders_by_number, exact_lines):
     if _has_reference(line.source_order_id):
         order = orders_by_id.get(line.source_order_id)
         if order is None:
@@ -178,7 +179,7 @@ def compare_issue_lines(
     actual_groups = {}
     groups_with_unresolved_issues = set()
     for line in actual:
-        _, order, _ = _resolve(line, line.source, orders_by_id, orders_by_number, exact_lines)
+        _, order, _ = resolve_issue_order(line, line.source, orders_by_id, orders_by_number, exact_lines)
         if order is not None:
             group = (order.id, line.part_id)
             actual_groups[line.issue_line_id] = group
@@ -194,7 +195,7 @@ def compare_issue_lines(
 
     group_comparisons = {}
     for line, source in visible:
-        status, order, basis = _resolve(line, source, orders_by_id, orders_by_number, exact_lines)
+        status, order, basis = resolve_issue_order(line, source, orders_by_id, orders_by_number, exact_lines)
         if order is None:
             comparisons[line.issue_line_id] = _comparison(status)
             continue

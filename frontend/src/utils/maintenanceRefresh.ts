@@ -15,8 +15,11 @@ export function publishMaintenanceChange(): void {
   }
 }
 
-/** false 表示已有前台请求，稍后重试；请求失败由页面展示，返回 true 防止密集重试。 */
-export function useVisibleMaintenanceRefresh(refresh: () => Promise<boolean>): void {
+/** false 表示已有前台请求，稍后重试。changes 模式仅在收到业务变更时读回，适合无限滚动列表。 */
+export function useVisibleMaintenanceRefresh(
+  refresh: () => Promise<boolean>,
+  mode: "auto" | "changes" = "auto",
+): void {
   const latest = useRef(refresh);
   latest.current = refresh;
 
@@ -42,7 +45,8 @@ export function useVisibleMaintenanceRefresh(refresh: () => Promise<boolean>): v
       catch { /* 页面负责错误态；意外拒绝也不产生未处理 Promise。 */ }
       finally {
         running = false;
-        if (active) schedule(busy ? 1_000 : pending ? 0 : 30_000);
+        if (busy) pending = true;
+        if (active && (pending || mode === "auto")) schedule(busy ? 1_000 : pending ? 0 : 30_000);
       }
     };
     const request = () => {
@@ -50,17 +54,17 @@ export function useVisibleMaintenanceRefresh(refresh: () => Promise<boolean>): v
       if (!running) schedule(0); // 合并同一轮 focus、visibility 和 storage 通知。
     };
     const onVisibility = () => {
-      if (visible()) request();
-      else clearTimer();
+      if (!visible()) clearTimer();
+      else if (pending || mode === "auto") request();
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key === MAINTENANCE_CHANGED_STORAGE_KEY && event.newValue) request();
     };
-    window.addEventListener("focus", request);
+    if (mode === "auto") window.addEventListener("focus", request);
     window.addEventListener(MAINTENANCE_CHANGED_EVENT, request);
     window.addEventListener("storage", onStorage);
     document.addEventListener("visibilitychange", onVisibility);
-    schedule();
+    if (mode === "auto") schedule();
     return () => {
       active = false;
       clearTimer();
@@ -69,5 +73,5 @@ export function useVisibleMaintenanceRefresh(refresh: () => Promise<boolean>): v
       window.removeEventListener("storage", onStorage);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, []);
+  }, [mode]);
 }

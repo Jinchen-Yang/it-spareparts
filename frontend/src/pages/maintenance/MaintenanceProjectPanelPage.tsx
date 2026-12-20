@@ -24,6 +24,7 @@ import type { MaintenanceProjectOperationsSummary } from "../../api/maintenanceO
 import { searchMaintenanceManagerAccounts } from "../../api/maintenanceOperations";
 import type { MaintenanceManagerAccount } from "../../api/maintenanceOperations";
 import ProjectManagerAssignmentControl from "../../components/maintenance/ProjectManagerAssignmentControl";
+import MaintenanceQuantityProgress from "../../components/maintenance/MaintenanceQuantityProgress";
 import ProjectArchiveControl from "../../components/maintenance/ProjectArchiveControl";
 import WorkbookRoundTrip from "../../components/maintenance/WorkbookRoundTrip";
 import { readPermissionMap } from "../../nav";
@@ -117,6 +118,11 @@ function HealthBand({ row, metrics }: { row: BoardProjectRow | null; metrics: He
 
   return (
     <Card size="small" data-testid="panel-health-band">
+      {row && <>
+        <Text strong>备件数量（项目累计）</Text>
+        <Text type="secondary" style={{ fontSize: 12 }}>已领用即实际消耗，剩余 = 需求 − 已领用 − 未使用退回</Text>
+        <MaintenanceQuantityProgress summary={row.quantity_summary} />
+      </>}
       <Row gutter={16}>
         <Col xs={12} sm={6}>
           <Statistic title="合同总额（含税）" value={contractText} valueStyle={HEALTH_VALUE_STYLE} />

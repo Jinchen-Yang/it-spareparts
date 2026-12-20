@@ -773,7 +773,7 @@ export default function ManualSiteIssueSection({
           type="info"
           showIcon
           message="适用于无仓库发货单的现场领用：直接登记人工业务事实"
-          description="选择型号、填数量与领用信息，先预览实际消耗与成本再保存；没有价格时金额留空待补，不修改任何库存。已有明确发货单的领用请用上方的「从仓库发货领用」。"
+          description="实际使用后再登记。选择型号、填写数量与领用信息，预览消耗与成本后保存。没有价格时金额留空待补，不修改库存。已有明确发货单的领用请走仓库发货领用流程。"
         />
         {manualIssues.length === 0 ? (
           <Empty

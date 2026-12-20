@@ -51,6 +51,7 @@ ALLOWED_UPDATE_FIELDS = frozenset(
         "description",
         "qty",
         "condition",
+        "return_type",
         "note",
         "evidence_ref",
         "occurred_at",
@@ -220,6 +221,7 @@ def _receipt_dict(row: MaintenanceRkdReturnLine, order_no: str | None = None) ->
         "qty": _qty(Decimal(row.qty)),
         "serial_numbers": list(row.serial_numbers or []),
         "condition": row.test_result,
+        "return_type": row.return_type,
         "note": row.note,
         "evidence_ref": row.evidence_ref,
         "occurred_at": row.occurred_at.isoformat() if row.occurred_at else None,
@@ -333,6 +335,11 @@ def _occurred_at(value: object) -> datetime | None:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def _validate_return_type(value: str | None) -> None:
+    if value is not None and value not in ("unused", "replaced"):
+        raise ReturnReceiptValidation("返还类型仅支持未使用备件退回或换下来的旧件返还")
+
+
 def _validate_manual_fields(
     *,
     pn: str | None,
@@ -402,6 +409,7 @@ def register_receipt(
     part_id: int | None = None,
     description: str | None = None,
     condition: str | None = None,
+    return_type: str | None = None,
     note: str | None = None,
     evidence_ref: str | None = None,
     occurred_at: datetime | None = None,
@@ -414,6 +422,7 @@ def register_receipt(
     pn_clean, qty_clean = _validate_manual_fields(
         pn=pn, qty=qty, condition=condition
     )
+    _validate_return_type(return_type)
     serials_clean = _validate_serial_numbers(serial_numbers, qty=qty)
     source_order_id = (
         _resolve_source_order_id(db, wbdd_no.strip(), project_id)
@@ -431,6 +440,7 @@ def register_receipt(
         "pn": pn_clean, "part_id": resolved_part_id, "qty": _qty(qty_clean),
         "description": (description.strip() or None) if description else None,
         "condition": condition, "note": (note.strip() or None) if note else None,
+        "return_type": return_type,
         "evidence_ref": (evidence_ref.strip() or None) if evidence_ref else None,
         "serial_numbers": serials_clean,
     }
@@ -458,6 +468,9 @@ def register_receipt(
             # Persist the command separately from the resulting timestamp: an
             # omitted date is different from a later explicit date on retry.
             original_request = original.get("request") if original else None
+            if isinstance(original_request, dict):
+                # D-0079 之前的登记请求没有返还类型，兼容旧请求的原样重试。
+                original_request = {"return_type": None, **original_request}
             if original_request is None and original is not None:
                 original_request = {k: original.get(k) for k in request_values}
                 if occurred_at is None:
@@ -488,6 +501,7 @@ def register_receipt(
         qty=qty_clean,
         serial_numbers=serials_clean,
         test_result=condition,
+        return_type=return_type,
         note=(note.strip() or None) if note else None,
         evidence_ref=(evidence_ref.strip() or None) if evidence_ref else None,
         occurred_at=occurred_at or _now(),
@@ -782,6 +796,9 @@ def update_receipt(
         if condition is not None and condition not in MANUAL_CONDITIONS:
             raise ReturnReceiptValidation("件况仅支持 成品/坏品/废品，留空表示未填写")
         values["test_result"] = condition
+    if "return_type" in updates:
+        _validate_return_type(updates["return_type"])
+        values["return_type"] = updates["return_type"]
     if "wbdd_no" in updates:
         wbdd_no = _optional_text(updates["wbdd_no"], "需求单", 64)
         # D-31 §3 retains historical links for non-increasing maintenance.

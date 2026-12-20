@@ -1,6 +1,7 @@
 """统一返还收货台账 API（2026-09-11 口径）。
 
-页面登记入口：项目必选 → 需求单可选 → PN/数量必填 → 件况可选。
+页面登记入口：项目必选 → 需求单可选 → PN/数量/返还类型必填 → 件况可选。
+旧客户端可省略返还类型，保留为待核对。
 读走 page_maintenance + 项目范围；写走 action_maintenance_bad_return_manage。
 失败尝试（含依赖前拒绝、校验与版本冲突）独立事务落 sys_audit_log。
 """
@@ -101,6 +102,9 @@ router = APIRouter(
 )
 
 
+ReturnType = Literal["unused", "replaced"]
+
+
 class ReceiptCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -110,6 +114,7 @@ class ReceiptCreate(BaseModel):
     part_id: int | None = None
     description: str | None = Field(default=None, max_length=256)
     condition: Literal["成品", "坏品", "废品"] | None = None
+    return_type: ReturnType | None = None
     note: str | None = Field(default=None, max_length=512)
     evidence_ref: str | None = Field(default=None, max_length=16384)
     occurred_at: datetime | None = None
@@ -129,6 +134,7 @@ class ReceiptUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=256)
     qty: int | None = Field(default=None, gt=0, lt=10**11, strict=True)
     condition: Literal["成品", "坏品", "废品"] | None = None
+    return_type: ReturnType | None = None
     note: str | None = Field(default=None, max_length=512)
     evidence_ref: str | None = Field(default=None, max_length=16384)
     occurred_at: datetime | None = None
@@ -332,6 +338,7 @@ def create_receipt(
             part_id=body.part_id,
             description=body.description,
             condition=body.condition,
+            return_type=body.return_type,
             note=body.note,
             evidence_ref=body.evidence_ref,
             occurred_at=body.occurred_at,

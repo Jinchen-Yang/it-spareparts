@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import ReturnStatusColumn from "../ReturnStatusColumn";
+import { quantities } from "../../../test/maintenanceQuantities";
 import type { DemandReturnSummary } from "../../../api/maintenanceReturnRequestSummary";
 
 const summary: DemandReturnSummary = {
@@ -10,6 +11,16 @@ const summary: DemandReturnSummary = {
 };
 afterEach(cleanup);
 describe("整单数量展示（方案 A）", () => {
+  it("整单领用和旧件实收各有进度，另列下单与全部实收的差额", () => {
+    render(<ReturnStatusColumn summary={{ ...summary, demand_qty: "10", received_qty: "3.5",
+      pending_qty: "6.5", remaining_qty: "6.5", quantity_summary: quantities }} />);
+    expect(screen.getByText("已领用 6")).toBeVisible();
+    expect(screen.getByText("未使用退回 1.5")).toBeVisible();
+    expect(screen.getByText("剩余 2.5")).toBeVisible();
+    expect(screen.getByText("待返旧件 3")).toBeVisible();
+    expect(screen.getByText("已收 3.5 / 下单 10")).toBeVisible();
+    expect(screen.getByText("差额 6.5")).toBeVisible();
+  });
   it("摘要故障明确提示暂不可用，即使残留数量也不展示为当前结果", () => {
     const { container, rerender } = render(<ReturnStatusColumn summary={summary} error="summary_unavailable" />);
     expect(screen.getByText("摘要暂不可用")).toBeVisible();
