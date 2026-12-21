@@ -287,8 +287,8 @@ def parse(data: bytes, *, project_id: str) -> dict:
         wb.close()
 
 
-def _lock(db: Session, plan: dict, authorize: Callable[[], None]) -> None:
-    receipts.lock_receipt_context(db)
+def _lock_scope(db: Session, plan: dict, authorize: Callable[[], None]) -> None:
+    receipts.lock_receipt_context(db, blocking=False)
     ids = sorted(plan["baseline"])
     from app.services.maintenance_repair import lock_parts
 
@@ -309,6 +309,10 @@ def _lock(db: Session, plan: dict, authorize: Callable[[], None]) -> None:
     lock_parts(db, peeked_part_ids)
     receipts.lock_receipt_projects(db, {plan["project_id"]})
     authorize()
+
+
+def _lock_rows(db: Session, plan: dict) -> None:
+    ids = sorted(plan["baseline"])
     receipts._get_project(db, plan["project_id"], lock=True)
     rows = db.scalars(select(MaintenanceRkdReturnLine).where(
         MaintenanceRkdReturnLine.rkd_line_id.in_(ids),
@@ -363,15 +367,14 @@ def _replay(db: Session, plan: dict, operator: str):
 
 def preview(db: Session, *, data: bytes, project_id: str, operator: str, authorize: Callable[[], None]) -> dict:
     plan = parse(data, project_id=project_id)
-    receipts.lock_receipt_context(db)
-    receipts.lock_receipt_projects(db, {project_id})
-    authorize()
+    db.execute(text("SET LOCAL lock_timeout = '1000ms'"))
+    _lock_scope(db, plan, authorize)
     replay = _replay(db, plan, operator)
     if replay:
         return {**replay, "valid": True, "digest": _confirmation(plan, operator)}
     nested = db.begin_nested()
     try:
-        _lock(db, plan, authorize)
+        _lock_rows(db, plan)
         _execute(db, plan, operator)
     finally:
         nested.rollback()
@@ -387,16 +390,15 @@ def apply(db: Session, *, data: bytes, project_id: str, operator: str, digest: s
           authorize: Callable[[], None]) -> dict:
     plan = parse(data, project_id=project_id)
     _verify_confirmation(digest, plan, operator)
+    db.execute(text("SET LOCAL lock_timeout = '1000ms'"))
     # Serializes first receipts without a new table/unique index; held to commit.
     lock_key = int.from_bytes(hashlib.sha256(f"{ENTITY}:{project_id}:{operator}:{plan['file_hash']}".encode()).digest()[:8], "big", signed=True)
     db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
-    receipts.lock_receipt_context(db)
-    receipts.lock_receipt_projects(db, {project_id})
-    authorize()
+    _lock_scope(db, plan, authorize)
     replay = _replay(db, plan, operator)
     if replay:
         return replay
-    _lock(db, plan, authorize)
+    _lock_rows(db, plan)
     rows = _execute(db, plan, operator)
     result = {"replayed": False, "project_id": project_id,
               "updates": sum(op["action"] != "作废" for op in plan["operations"]),

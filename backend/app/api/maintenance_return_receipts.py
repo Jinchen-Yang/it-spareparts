@@ -15,12 +15,13 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, sta
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app import permissions
 from app.api.maintenance_bad_returns import _real_operator
 from app.api.maintenance_project_scope import enforce_maintenance_project_access
 from app.auth import current_identity, verify_token_db
@@ -186,10 +187,27 @@ def _raise_service_error(exc: Exception) -> None:
 
 def _lock_receipt_write_context(db: Session) -> None:
     try:
+        db.execute(text("SET LOCAL lock_timeout = '1000ms'"))
         receipts.lock_receipt_context(db, blocking=False)
     except receipts.ReturnReceiptDataBusy as exc:
         db.rollback()
         _raise_service_error(exc)
+
+
+def _locked_receipt_editor(db: Session, ident: dict, operator: str) -> UserContext:
+    """排队时登录或权限可能已变。锁后按实账号复核并保护到事务结束。"""
+    user = db.scalar(
+        select(SysUser).where(SysUser.username == operator, SysUser.deleted_at.is_(None))
+        .with_for_update(read=True, nowait=True).execution_options(populate_existing=True)
+    )
+    if user is None or not user.is_active or int(ident.get("tv", 0)) != int(user.token_version or 0):
+        raise HTTPException(401, "登录状态已失效，请重新登录")
+    fresh = UserContext(user_id=operator, role=user.role, salesperson_name=user.salesperson_name,
+                        permissions=permissions.runtime_safe(permissions.effective_for_user(user)),
+                        is_authenticated=True)
+    require_page("page_maintenance")(fresh)
+    require_action("action_maintenance_bad_return_manage")(fresh)
+    return fresh
 
 
 def _receipt_project(
@@ -338,10 +356,11 @@ def create_receipt(
     ctx: UserContext = Depends(get_current_user_context),
 ) -> dict:
     _lock_receipt_write_context(db)
-    receipts.lock_receipt_projects(db, {project_id})
-    enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
     operator = _real_operator(db, ident)
     try:
+        receipts.lock_receipt_projects(db, {project_id})
+        ctx = _locked_receipt_editor(db, ident, operator)
+        enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
         payload = receipts.register_receipt(
             db,
             project_id=project_id,
@@ -404,22 +423,17 @@ def update_receipt(
     )
     from app.services.maintenance_repair import lock_parts
 
-    lock_parts(db, receipts._repair_part_ids_for_update(db, peeked, updates))
+    operator = _real_operator(db, ident)
     try:
+        lock_parts(db, receipts._repair_part_ids_for_update(db, peeked, updates))
         row = receipts._load_receipt(
             db, receipt_id, lock=True, target_project_id=body.project_id
         )
-    except receipts.ReturnReceiptError as exc:
-        _raise_service_error(exc)
-        raise
-    project_id = row.project_id
-    enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
-    if body.project_id and body.project_id != project_id:
-        enforce_maintenance_project_access(
-            db, project_id=body.project_id, ctx=ctx
-        )
-    operator = _real_operator(db, ident)
-    try:
+        project_id = row.project_id
+        ctx = _locked_receipt_editor(db, ident, operator)
+        enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
+        if body.project_id and body.project_id != project_id:
+            enforce_maintenance_project_access(db, project_id=body.project_id, ctx=ctx)
         payload = receipts.update_receipt(
             db,
             receipt_id=receipt_id,
@@ -461,19 +475,16 @@ def void_receipt(
     peeked = db.get(receipts.MaintenanceRkdReturnLine, receipt_id)
     if peeked is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "返还记录不存在")
-    if peeked.part_id is not None:
-        from app.services.maintenance_repair import lock_parts
-
-        lock_parts(db, [peeked.part_id])
-    try:
-        row = receipts._load_receipt(db, receipt_id, lock=True)
-    except receipts.ReturnReceiptError as exc:
-        _raise_service_error(exc)
-        raise
-    project_id = row.project_id
-    enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
     operator = _real_operator(db, ident)
     try:
+        if peeked.part_id is not None:
+            from app.services.maintenance_repair import lock_parts
+
+            lock_parts(db, [peeked.part_id])
+        row = receipts._load_receipt(db, receipt_id, lock=True)
+        project_id = row.project_id
+        ctx = _locked_receipt_editor(db, ident, operator)
+        enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
         payload = receipts.void_receipt(
             db,
             receipt_id=receipt_id,

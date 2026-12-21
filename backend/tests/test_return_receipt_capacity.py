@@ -330,7 +330,8 @@ def test_stale_receipts_filter_as_unassigned_and_transfer_directly_with_capacity
     focused = client.get(url, params={'unassigned': True, 'receipt_id': row.rkd_line_id}).json()
     assert focused['total'] == 1 and focused['items'][0]['receipt_id'] == row.rkd_line_id
     assert focused['items'][0]['association_invalid'] and focused['items'][0]['order_no'] is None
-    assert _edit(client, row, note='仅修正备注').json()['order_no'] is None
+    saved = _edit(client, row, note='仅修正备注', wbdd_no=None).json()
+    assert saved['order_no'] is None and saved['source_order_id'] == order.raw_order_id
     db.refresh(row)
     query = {'receipt_id': row.rkd_line_id}
     assert client.get(f'{_base(source)}/return-receipt-demands', params=query).json()['rows'] == []
@@ -578,6 +579,81 @@ def test_nonfinite_historical_receipt_is_unknown_and_never_turns_into_capacity(d
     response = client.post(f'/api/maintenance/return-receipts/{row.rkd_line_id}/void',
                            json={'version':row.version, 'reason':'核实后作废'})
     assert response.status_code == 200
+
+
+@pytest.mark.parametrize('missing', ['inactive', 'unnumbered'])
+def test_legacy_hidden_demand_number_does_not_detach_the_original_order(db, missing):
+    project, order, client = _setup(db)
+    row = _historical(db, project, order, 2)
+    if missing == 'inactive':
+        order.data_status = '已取消'
+    else:
+        order.order_no = ''
+    db.commit()
+    response = _edit(client, row, wbdd_no=None, note='旧版仅改备注')
+    assert response.status_code == 200
+    db.refresh(row)
+    assert row.source_order_id == order.raw_order_id
+    assert _edit(client, row, source_order_id=None, wbdd_no=None).status_code == 200
+    db.refresh(row)
+    assert row.source_order_id is None
+
+
+@pytest.mark.parametrize("action", ["update", "void"])
+def test_busy_repair_part_returns_conflict_and_allows_retry(db, action):
+    from app.services.maintenance_repair import lock_parts
+
+    project, order, client = _setup(db)
+    part = db.query(DimPart).filter_by(pn_std='CAP-PN').one()
+    row = _historical(db, project, order, 2, part_id=part.id)
+
+    def submit():
+        if action == 'update':
+            return _edit(client, row, return_type='unused')
+        return client.post(f'/api/maintenance/return-receipts/{row.rkd_line_id}/void',
+                           json={'version': row.version, 'reason': '核实后作废'})
+
+    lock_parts(db, [part.id])
+    try:
+        busy = submit()
+        assert busy.status_code == 409, busy.text
+    finally:
+        db.rollback()
+    db.refresh(row)
+    assert row.version == 1 and row.return_type is None and row.line_status == 'active'
+    assert submit().status_code == 200
+
+
+@pytest.mark.parametrize('action', ['create', 'update', 'void'])
+def test_receipt_rechecks_login_after_project_lock(db, monkeypatch, action):
+    from app.db import SessionLocal
+    from app.models.system import SysUser
+    from app.services import maintenance_return_receipts as receipts
+
+    project, order, client = _setup(db)
+    row = _historical(db, project, order, 2)
+    original = receipts.lock_receipt_projects
+
+    def expire_login(session, project_ids):
+        original(session, project_ids)
+        monkeypatch.setattr(receipts, "lock_receipt_projects", original)
+        with SessionLocal() as updating:
+            user = updating.query(SysUser).filter_by(username='capacity-user').one()
+            user.token_version += 1
+            updating.commit()
+
+    monkeypatch.setattr(receipts, "lock_receipt_projects", expire_login)
+    if action == 'create':
+        result = _create(client, project, order, 1)
+    elif action == 'update':
+        result = _edit(client, row, return_type='unused')
+    else:
+        result = client.post(f'/api/maintenance/return-receipts/{row.rkd_line_id}/void',
+                             json={'version': 1, 'reason': '核实后作废'})
+    assert result.status_code == 401, result.text
+    db.refresh(row)
+    assert db.query(MaintenanceRkdReturnLine).count() == 1
+    assert row.version == 1 and row.return_type is None and row.line_status == 'active'
 
 
 def test_invalid_existing_link_allows_note_but_blocks_increase_and_relink(db):

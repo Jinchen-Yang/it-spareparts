@@ -1534,6 +1534,7 @@ def projects(
                 # 未归属桶不是项目，没有可发布的项目收货率；保留同构字段。
                 "receipt_return_rate": None,
                 "quantity_summary": None,
+                "can_review_quantities": False,
                 "has_activity_in_window": bool(u_orders),
                 "pre_delivery_order_count": 0,
                 "orders_ytd": ready(u_orders) if wbdd_ready else not_imported(),
