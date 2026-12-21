@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode, Ref } from "react";
-import { Alert, Button, Empty, Input, Space, Spin, Tag } from "antd";
+import { Button, Empty, Input, Space, Spin, Tag } from "antd";
 import type { InputProps, InputRef } from "antd";
-import { suggestParts } from "../../api/search";
+import { usePartSuggestions } from "./usePartSuggestions";
 import type { PartSuggestion } from "../../api/search";
 import { ApiErrorFeedback } from "../ApiErrorFeedback";
-import { parseApiError, type ApiErrorInfo } from "../../utils/apiError";
 import "./LivePartSearch.css";
+
+const noSuggestions: PartSuggestion[] = [];
 
 export interface LivePartSearchProps {
   mode?: "single" | "multiple";
@@ -79,39 +80,24 @@ export default function LivePartSearch({
   const [picked, setPicked] = useState<PartSuggestion[]>([]);
   const selected = value ?? picked;
   const query = inputValue ?? text;
-  const [items, setItems] = useState<PartSuggestion[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<ApiErrorInfo | null>(null);
-  const [searched, setSearched] = useState(false);
+  const { result, search, reset } = usePartSuggestions(limit, minChars);
+  const items = result.status === "ready" ? result.items : noSuggestions;
+  const searched = result.status === "ready";
+  const loading = result.status === "loading";
+  const error = result.status === "error" ? result.error : null;
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const listId = useId();
   const currentText = useRef(query);
   const composing = useRef(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const controller = useRef<AbortController | null>(null);
-  const generation = useRef(0);
-
-  const cancel = () => {
-    generation.current += 1;
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = null;
-    controller.current?.abort();
-    controller.current = null;
-  };
-
-  useEffect(() => () => { cancel(); }, []);
   // URL 前进/后退等外部改值不应自动弹出联想，也不能让旧请求覆盖新输入。
   useEffect(() => {
     if (query !== currentText.current) {
       currentText.current = query;
-      cancel();
-      setItems([]);
-      setSearched(false);
-      setLoading(false);
+      reset();
       setOpen(false);
     }
-  }, [query]);
+  }, [query, reset]);
 
   const updateText = (next: string) => {
     currentText.current = next;
@@ -120,36 +106,13 @@ export default function LivePartSearch({
   };
 
   const request = (next: string, immediate = false) => {
-    cancel();
-    setItems([]);
     setActive(-1);
-    setError(null);
-    setSearched(false);
-    setLoading(false);
-    const length = Array.from(next.trim()).length;
-    if (!length || length < minChars || composing.current) { setOpen(false); return; }
-    setOpen(true);
-    // 防抖期间就显示「搜索中」，避免清空后先闪一下「暂无匹配型号」。
-    setLoading(true);
-    const seq = generation.current;
-    const run = async () => {
-      timer.current = null;
-      const abort = new AbortController();
-      controller.current = abort;
-      setLoading(true);
-      try {
-        const data = await suggestParts(next, limit, abort.signal);
-        if (seq !== generation.current || abort.signal.aborted) return;
-        setItems(data);
-        setSearched(true);
-      } catch (error) {
-        if (seq === generation.current && !abort.signal.aborted) setError(parseApiError(error, "联想加载失败，请重试"));
-      } finally {
-        if (seq === generation.current) setLoading(false);
-      }
-    };
-    if (immediate) void run();
-    else timer.current = setTimeout(run, length === 1 ? 300 : 150);
+    if (composing.current) {
+      reset();
+      setOpen(false);
+      return;
+    }
+    setOpen(search(next, immediate));
   };
 
   const changeSelection = (next: PartSuggestion[]) => {
@@ -159,8 +122,7 @@ export default function LivePartSearch({
 
   const choose = (item: PartSuggestion) => {
     if (inputProps?.disabled) return;
-    cancel();
-    setLoading(false);
+    reset();
     setOpen(false);
     setActive(-1);
     updateText(mode === "multiple" ? "" : item.pn_std);
@@ -202,9 +164,8 @@ export default function LivePartSearch({
         }}
         onCompositionStart={() => {
           composing.current = true;
-          cancel();
+          reset();
           setOpen(false);
-          setLoading(false);
         }}
         onCompositionEnd={(event) => {
           composing.current = false;
@@ -223,8 +184,7 @@ export default function LivePartSearch({
               event.preventDefault();
               event.stopPropagation();
             }
-            cancel();
-            setLoading(false);
+            if (loading) reset();
             setOpen(false);
             setActive(-1);
           } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && items.length) {
@@ -273,10 +233,10 @@ export default function LivePartSearch({
         </div>
         {(onAddRaw || canCreate) && <div className="live-part-search-add">
           {canCreate && <Button type="link" block onMouseDown={(event) => event.preventDefault()} onClick={() => {
-            cancel(); setOpen(false); setLoading(false); onCreate(query.trim());
+            reset(); setOpen(false); onCreate(query.trim());
           }}>新建 PN「{query.trim()}」</Button>}
           {onAddRaw && <Button type="text" block onMouseDown={(event) => event.preventDefault()} onClick={() => {
-            cancel(); setOpen(false); setLoading(false); onAddRaw(query);
+            reset(); setOpen(false); onAddRaw(query);
           }}>没找到？按原文添加「{query}」（待建档）</Button>}
         </div>}
       </div>}

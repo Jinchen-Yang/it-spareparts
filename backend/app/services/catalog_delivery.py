@@ -122,35 +122,43 @@ class Receipt(BaseModel):
     status: Literal["applied", "unchanged", "conflict"]
 
 
-async def deliver(claim: Claim, settings: Settings, *, transport=None) -> str:
+def _delivery_client(*, transport=None) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(10, connect=3), follow_redirects=False,
+        trust_env=False, transport=transport,
+    )
+
+
+async def deliver(claim: Claim, settings: Settings, *, transport=None, client: httpx.AsyncClient | None = None) -> str:
     """Bound both response size and wall time, including a slow streaming peer."""
-    async def request() -> str:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(10, connect=3), follow_redirects=False,
-            trust_env=False, transport=transport,
-        ) as client:
-            async with client.stream(
-                "POST", settings.shop_catalog_sync_url,
-                headers={"Authorization": f"Bearer {settings.shop_catalog_sync_token.get_secret_value()}",
-                         "Accept-Encoding": "identity"},
-                json={"schemaVersion": 1, "deliveryId": str(claim.delivery_id), "partId": claim.part_id},
-            ) as response:
-                if response.status_code != 200:
-                    return "remote_http_error"
-                if response.headers.get("content-encoding", "identity").lower() != "identity":
+    async def request(client: httpx.AsyncClient) -> str:
+        # Deliveries authenticate independently, even when the TCP connection is reused.
+        client.cookies.clear()
+        async with client.stream(
+            "POST", settings.shop_catalog_sync_url,
+            headers={"Authorization": f"Bearer {settings.shop_catalog_sync_token.get_secret_value()}",
+                     "Accept-Encoding": "identity"},
+            json={"schemaVersion": 1, "deliveryId": str(claim.delivery_id), "partId": claim.part_id},
+        ) as response:
+            if response.status_code != 200:
+                return "remote_http_error"
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                return "invalid_receipt"
+            body = bytearray()
+            async for chunk in response.aiter_bytes(chunk_size=MAX_RECEIPT_BYTES + 1):
+                body.extend(chunk)
+                if len(body) > MAX_RECEIPT_BYTES:
                     return "invalid_receipt"
-                body = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=MAX_RECEIPT_BYTES + 1):
-                    body.extend(chunk)
-                    if len(body) > MAX_RECEIPT_BYTES:
-                        return "invalid_receipt"
-                receipt = Receipt.model_validate_json(bytes(body))
-                if receipt.deliveryId != str(claim.delivery_id) or receipt.partId != claim.part_id:
-                    return "invalid_receipt"
-                return receipt.status
+            receipt = Receipt.model_validate_json(bytes(body))
+            if receipt.deliveryId != str(claim.delivery_id) or receipt.partId != claim.part_id:
+                return "invalid_receipt"
+            return receipt.status
 
     try:
-        return await asyncio.wait_for(request(), timeout=HTTP_DEADLINE_SECONDS)
+        if client is not None:
+            return await asyncio.wait_for(request(client), timeout=HTTP_DEADLINE_SECONDS)
+        async with _delivery_client(transport=transport) as direct:
+            return await asyncio.wait_for(request(direct), timeout=HTTP_DEADLINE_SECONDS)
     except TimeoutError:
         return "deadline_exceeded"
     except (ValidationError, ValueError):
@@ -160,24 +168,25 @@ async def deliver(claim: Claim, settings: Settings, *, transport=None) -> str:
 
 
 async def run_worker(settings: Settings, stop: asyncio.Event, wake: asyncio.Event) -> None:
-    while not stop.is_set():
-        wake.clear()
-        try:
-            claim = await asyncio.to_thread(claim_one)
-            if claim is not None:
-                result = await deliver(claim, settings)
-                accepted = await asyncio.to_thread(acknowledge, claim, result)
-                log.info("catalog_delivery result=%s accepted=%s", result, accepted)
-                continue
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            # No traceback: SQL errors may contain statement parameters or business data.
-            log.warning("catalog_delivery worker_error")
-        try:
-            await asyncio.wait_for(wake.wait(), timeout=POLL_SECONDS)
-        except TimeoutError:
-            pass
+    async with _delivery_client() as client:
+        while not stop.is_set():
+            wake.clear()
+            try:
+                claim = await asyncio.to_thread(claim_one)
+                if claim is not None:
+                    result = await deliver(claim, settings, client=client)
+                    accepted = await asyncio.to_thread(acknowledge, claim, result)
+                    log.info("catalog_delivery result=%s accepted=%s", result, accepted)
+                    continue
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # No traceback: SQL errors may contain statement parameters or business data.
+                log.warning("catalog_delivery worker_error")
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=POLL_SECONDS)
+            except TimeoutError:
+                pass
 
 
 class DeliveryWorker:

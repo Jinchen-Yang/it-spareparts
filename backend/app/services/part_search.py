@@ -283,7 +283,14 @@ def search(db: Session, q: str, *, limit: int = 10, filters: dict | None = None)
         for condition, rank in ((f"{pn_exact} OR {alias_exact}", 0), (prefix, 1)):
             params.update(exclude=[r["part_id"] for r in rows], remaining=limit - len(rows))
             lane_from = fast_base
-            if _SHORT_TERM.fullmatch(q):
+            lane_where = extra + f" AND ({condition})"
+            if rank == 1 and re.fullmatch(r"[A-Z]{1,2}", q):
+                # 高频字母前缀先按 PN 排序，外层验证短词投影时即可在收齐结果后停止。
+                # 仍需逐候选验证：ST 不能跨 S-T 两个 token 命中。
+                lane_from = (" FROM (SELECT p.* FROM dim_part p WHERE p.status <> 'merged' "
+                             + f"AND ({prefix})" + extra + " ORDER BY p.pn_std OFFSET 0) p" + key_check)
+                lane_where = ""
+            elif _SHORT_TERM.fullmatch(q):
                 # 三种精确证据分别利用 compact、非 ASCII 子集和别名索引。
                 unicode_prefix = ("SELECT x.id FROM dim_part x WHERE x.pn_std ~ '[^ -~]' AND "
                                   + _contains("part_search_normalize(x.pn_std)", "prefix"))
@@ -293,7 +300,7 @@ def search(db: Session, q: str, *, limit: int = 10, filters: dict | None = None)
                 ids = exact_ids(alias_matches) if rank == 0 else prefix_ids
                 lane_from = " FROM (" + ids + ") hits JOIN dim_part p ON p.id=hits.id" + key_check
             stmt = text(f"SELECT {columns}, {rank} AS tier, {pn_exact} AS pn_exact "
-                        + lane_from + extra + f" AND ({condition}) "
+                        + lane_from + lane_where + " "
                         "AND NOT(p.id=ANY(CAST(:exclude AS integer[]))) ORDER BY p.pn_std LIMIT :remaining")
             rows.extend(dict(r) for r in db.execute(_short_statement(stmt, terms, q), params).mappings())
             if len(rows) >= limit:

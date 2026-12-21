@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -16,6 +15,7 @@ from app.models.system import (
     SysImportBatch,
     SysImportError,
     SysImportJob,
+    SysImportJobFile,
     SysRawFile,
     SysUser,
 )
@@ -112,6 +112,7 @@ def test_upload_batch_rejects_more_than_20_files_atomically_before_side_effects(
 ):
     models = (
         SysImportJob,
+        SysImportJobFile,
         SysImportBatch,
         SysRawFile,
         SysImportError,
@@ -123,10 +124,10 @@ def test_upload_batch_rejects_more_than_20_files_atomically_before_side_effects(
     }
     save = Mock(side_effect=AssertionError("save must not run"))
     audit = Mock()
-    thread = Mock()
+    wake = Mock()
     monkeypatch.setattr(imports_api, "_save_upload_to_temp", save)
     monkeypatch.setattr(imports_api, "record_access_log", audit)
-    monkeypatch.setattr(imports_api, "threading", SimpleNamespace(Thread=thread))
+    monkeypatch.setattr(imports_api, "notify_import_worker", wake)
 
     response = import_client.post(
         "/api/import/upload-batch",
@@ -138,7 +139,7 @@ def test_upload_batch_rejects_more_than_20_files_atomically_before_side_effects(
     assert response.json() == {"detail": _LIMIT_DETAIL}
     save.assert_not_called()
     audit.assert_not_called()
-    thread.assert_not_called()
+    wake.assert_not_called()
     db.expire_all()
     assert {
         model: db.scalar(select(func.count()).select_from(model)) for model in models
@@ -187,16 +188,12 @@ def test_precheck_allows_exactly_20_files_into_existing_flow(
 def test_upload_batch_allows_exactly_20_files_into_existing_flow(
     db, import_client, monkeypatch, mode
 ):
-    save = Mock(
-        side_effect=[
-            f"/tmp/nonexistent-{index}.xlsx" for index in range(_SPEC_MAX_IMPORT_FILES)
-        ]
-    )
+    save = Mock(wraps=imports_api._save_upload_to_temp)
     audit = Mock()
-    thread = Mock()
+    wake = Mock()
     monkeypatch.setattr(imports_api, "_save_upload_to_temp", save)
     monkeypatch.setattr(imports_api, "record_access_log", audit)
-    monkeypatch.setattr(imports_api, "threading", SimpleNamespace(Thread=thread))
+    monkeypatch.setattr(imports_api, "notify_import_worker", wake)
 
     response = import_client.post(
         "/api/import/upload-batch",
@@ -208,6 +205,6 @@ def test_upload_batch_allows_exactly_20_files_into_existing_flow(
     assert response.json()["total_files"] == _SPEC_MAX_IMPORT_FILES
     assert save.call_count == _SPEC_MAX_IMPORT_FILES
     audit.assert_called_once()
-    thread.assert_called_once()
-    thread.return_value.start.assert_called_once()
+    wake.assert_called_once()
+    assert db.scalar(select(func.count()).select_from(SysImportJobFile)) == _SPEC_MAX_IMPORT_FILES
     assert db.scalar(select(func.count()).select_from(SysImportJob)) == 1

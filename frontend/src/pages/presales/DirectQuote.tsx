@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import { AutoComplete, Button, InputNumber, Select, Space } from "antd";
+import { useRef, useState } from "react";
+import { Button, InputNumber, Select, Space } from "antd";
 import { presales, type Offer } from "../../api/presales";
-import { suggestParts, type PartSuggestion } from "../../api/search";
+import type { PartSuggestion } from "../../api/search";
+import LivePartSearch from "../../components/parts/LivePartSearch";
 import CreatePartModal from "../../components/parts/CreatePartModal";
 import { readPermissionMap } from "../../nav";
 import { existingOfferConflict } from "./ExistingOfferDialog";
@@ -13,7 +14,6 @@ import "./presales.css";
 export function DirectQuote({ onDone, onClose }: { onDone: (text: string) => void; onClose: () => void }) {
   const handleError = usePresalesError();
   const [text, setText] = useState("");
-  const [options, setOptions] = useState<PartSuggestion[]>([]);
   const [part, setPart] = useState<PartSuggestion>();
   const [price, setPrice] = useState<number | null>(null);
   const [tax, setTax] = useState<boolean | null>(true);
@@ -23,15 +23,6 @@ export function DirectQuote({ onDone, onClose }: { onDone: (text: string) => voi
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const canCreatePart = localStorage.getItem("role") === "admin" || readPermissionMap().page_master_data === true;
-  useEffect(() => {
-    const query = text.trim();
-    if (!query || part?.pn_std === text) { setOptions([]); return; }
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      suggestParts(query, 10, controller.signal).then((rows) => { if (!controller.signal.aborted) setOptions(rows); }).catch(() => undefined);
-    }, 200);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [text, part]);
   const save = async () => {
     if (!part || price == null) return;
     setBusy(true);
@@ -55,10 +46,19 @@ export function DirectQuote({ onDone, onClose }: { onDone: (text: string) => voi
   };
   return <div className="presales-direct">
     <p className="presales-wide presales-muted">不用等询价，直接给这个型号报价，保存后所有人可见。</p>
-    <label>PN<AutoComplete aria-label="主动报价 PN" value={text} placeholder="输入 PN 选择型号" style={{ width: "100%" }}
-      onChange={(value) => { setText(value); if (part && value !== part.pn_std) { setPart(undefined); taxChanged.current = false; basisChanged.current = false; setTax(true); setBasis("sale"); } }}
-      onSelect={(_, option) => { const picked = options.find((row) => String(row.part_id) === option.key); if (picked) { setPart(picked); setText(picked.pn_std); } }}
-      options={options.map((row) => ({ key: String(row.part_id), value: row.pn_std, label: <span>{row.pn_std} <span className="presales-muted">{row.summary || row.description}</span></span> }))} /></label>
+    <div className="presales-direct-pn">PN<LivePartSearch inputValue={text} value={part ? [part] : []}
+      inputProps={{ role: "combobox", "aria-label": "主动报价 PN", placeholder: "输入 PN 选择型号" }}
+      onInputChange={(value) => {
+        setText(value);
+        if (part && value !== part.pn_std) {
+          setPart(undefined);
+          taxChanged.current = false;
+          basisChanged.current = false;
+          setTax(true);
+          setBasis("sale");
+        }
+      }}
+      onChange={([picked]) => setPart(picked)} /></div>
     <label>单价（元）<InputNumber aria-label="主动报价单价" min={0} precision={2} style={{ width: "100%" }} value={price} onChange={(value) => setPrice(value)} /></label>
     <label>税<Select aria-label="主动报价含税" value={tax == null ? "unknown" : tax ? "inc" : "ex"} onSelect={(value) => { taxChanged.current = true; setTax(value === "unknown" ? null : value === "inc"); }} options={[{ value: "inc", label: "含税" }, { value: "ex", label: "不含税" }, ...(tax == null ? [{ value: "unknown", label: "未声明" }] : [])]} /></label>
     <label>价格性质<Select aria-label="主动报价价格性质" value={basis} onSelect={(value) => { basisChanged.current = true; setBasis(value); }} options={[{ value: "sale", label: "售价" }, { value: "cost", label: "成本价" }]} /></label>

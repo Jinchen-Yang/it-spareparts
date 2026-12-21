@@ -63,8 +63,11 @@ function DemandComparison({ comparison }: { comparison?: SiteIssueDemandComparis
       <Typography.Text type="secondary">
         同单同型号汇总{match_basis === "wbdd_line" ? " · 已校验原始明细" : " · 按需求单关联"}
       </Typography.Text>
-      <span>最新需求 {raw(demand_quantity)} · 已关联累计已领 {issued_quantity}</span>
-      {difference !== null ? <Typography.Text type={difference.startsWith("-") ? "danger" : undefined}>
+      <span>
+        {status !== "group_has_unresolved_issues" && <>最新需求 {raw(demand_quantity)} · </>}
+        已关联累计已领 {issued_quantity}
+      </span>
+      {status === "matched" && difference !== null ? <Typography.Text type={difference.startsWith("-") ? "danger" : undefined}>
         差量 {difference}{difference.startsWith("-") ? "（超领）" : ""}
       </Typography.Text> : null}
     </> : null}

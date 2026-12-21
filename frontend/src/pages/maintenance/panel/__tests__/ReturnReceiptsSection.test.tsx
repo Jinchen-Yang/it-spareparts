@@ -304,6 +304,61 @@ describe("登记返还按 PN 建议需求单", () => {
   };
   const openDemandSelect = (dialog: HTMLElement) => fireEvent.mouseDown(within(dialog).getByLabelText(/维保需求单（可选/));
 
+  it("按单显示收货地址，切换到无地址的需求单后不保留上一单地址", async () => {
+    const address = "合成市测试路 18 号 2 栋 301 室";
+    const rows = [
+      { ...fullList[0], receiver_address: address },
+      { ...fullList[1], receiver_address: null },
+    ];
+    mocks.demands.mockResolvedValue({ data: { rows, total: rows.length } });
+    render(<ReturnReceiptsSection projectId="p1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "登记返还" }));
+    const dialog = screen.getByRole("dialog");
+    openDemandSelect(dialog);
+    const first = await screen.findByText("WBDD-1 · 剩余可录 18", { selector: ".ant-select-item-option-content" });
+    expect(first).toHaveTextContent(address);
+    fireEvent.click(first);
+    expect(await within(dialog).findByText(/合成市测试路/)).toHaveTextContent(address);
+    openDemandSelect(dialog);
+    const second = await screen.findByText(/WBDD-2.*剩余可录 18/, { selector: ".ant-select-item-option-content" });
+    expect(second).not.toHaveTextContent("收货地址");
+    fireEvent.click(second);
+    await waitFor(() => expect(within(dialog).queryByText(/合成市测试路/)).not.toBeInTheDocument());
+  });
+
+  it("历史关联与新单同号时，编辑回显不借用新单地址", async () => {
+    const rows = [
+      { ...fullList[0], is_current: true, receiver_address: null, basis_state: "inactive" },
+      { ...fullList[0], source_order_id: "new", receiver_address: "新单测试路 2 号" },
+    ];
+    mocks.demands.mockResolvedValue({ data: { rows, total: rows.length } });
+    render(<ReturnReceiptsSection projectId="p1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "修改" }));
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByText(/已收 2 \/ 下单 20/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/新单测试路/)).not.toBeInTheDocument();
+  });
+
+  it("转移项目时，等待新 PN 建议期间不显示原项目地址", async () => {
+    const pending = deferred<{ data: { rows: unknown[]; total: number } }>();
+    const previous = { ...fullList[0], receiver_address: "原项目测试路 1 号" };
+    mocks.demands.mockImplementation((id, input) => {
+      if (id === "p2" && input.part_id) return pending.promise;
+      return Promise.resolve({ data: { rows: [id === "p1" ? previous : fullList[1]], total: 1 } });
+    });
+    render(<ReturnReceiptsSection projectId="p1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "修改" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByText("选择测试返件"));
+    await waitFor(() => expect(mocks.demands).toHaveBeenCalledWith("p1", expect.objectContaining({ part_id: 12 })));
+    fireEvent.mouseDown(within(dialog).getByLabelText(/项目（转移/));
+    fireEvent.click(await screen.findByText("目标项目 · P2"));
+    openDemandSelect(dialog);
+    expect(await screen.findByText(/WBDD-2.*剩余可录 18/)).toBeInTheDocument();
+    expect(screen.queryByText(/原项目测试路/)).not.toBeInTheDocument();
+    await act(async () => pending.resolve({ data: { rows: [], total: 0 } }));
+  });
+
   it("选 PN 后按 part_id 拉建议，下拉出现「含此 PN」与「其他需求单」分组", async () => {
     stubDemands(fullList.filter((row) => row.order_no === "WBDD-MATCH"));
     render(<ReturnReceiptsSection projectId="p1" />);

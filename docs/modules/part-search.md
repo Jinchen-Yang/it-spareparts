@@ -1,6 +1,6 @@
 # M1 实时型号检索契约
 
-调用链：`LivePartSearch` → `GET /parts/suggest` → `part_search.search` → PostgreSQL 检索投影。
+前端组件或表格编辑器通过 `usePartSuggestions` 调用 `GET /parts/suggest` → `part_search.search` → PostgreSQL 检索投影。
 旧 `/parts/search` 与 `PartPicker` 继续使用原契约。
 
 ## 服务
@@ -88,3 +88,23 @@ DATABASE_URL=<目标数据库> uv run --no-sync python scripts/rebuild_part_sear
 `LivePartSearch` 的 `minChars` 默认 1，以 trim 后的 Unicode codepoint 数判断输入门槛。普通输入为 1 字符时防抖 300ms，2 字符及以上为 150ms；IME 组合结束沿用立即检索，但仍受 `minChars` 限制。支持 AbortController、请求代次守卫、键盘选择、单选/多选和原文添加，保留两行候选布局与缩略图。
 `renderThumb`、`renderBadges` 为 M2/M3 留空插槽，默认不渲染。
 默认无激活候选，Enter 保留页面原搜索提交；上下键激活候选后 Enter 选择。搜索页选择已知候选后沿用 `part_id` 深链打开全景，同时按该 PN 发起原精确搜索并清空结构化筛选。
+
+### 其他页面接入
+
+普通输入框使用 `components/parts/LivePartSearch`。例如维修表单用 `inputValue` 和 `onInputChange` 保存 PN 原文；直接报价用 `onChange` 收到的候选保存 `part_id`。键盘选中与鼠标选中走相同回调。价格、表单校验和创建权限留在调用页。受控值的外部回填不会自动发起搜索。
+
+需要保留表格浮层、多行粘贴等自定义交互时，复用 `components/parts/usePartSuggestions`。调用 `search(query)` 由模块负责防抖、取消上一请求和丢弃过期结果。页面只为当前查询的候选加载扩展信息，在中文输入法组词期间暂停检索。询价单可对粘贴出的每行进行精确匹配；未知 PN 仍允许按原文登记。使用精确身份和相似分组的 `PartPicker` 继续使用 `/parts/search` 的独立契约。
+
+## 2026-12-02 字母前缀实测
+
+在 PostgreSQL 15 的独立开发库生成 20,001 个型号，对每种输入预热 6 对，再随机交替基线与候选各测 60 次。两者都以同一销售用户上下文执行真实处理函数，包含 SQL 和审计写入。每种输入所有响应的摘要相同。下表单位为毫秒，计时止于处理函数返回，浏览器与 HTTP 需另测。
+
+| 输入 | 返回条数 | 原 p95 | 优化后 p95 |
+|---|---:|---:|---:|
+| S | 10 | 70.64 | 46.67 |
+| ST | 10 | 83.59 | 68.70 |
+| Q | 0 | 145.26 | 112.20 |
+| ZZ | 0 | 121.34 | 100.75 |
+| VR | 1 | 99.38 | 96.03 |
+
+`ST` 的前缀查询原先检查 2,000 个型号的检索投影，按 PN 排序后收齐 10 个就能停止。零命中与唯一命中的前缀仍走索引。这一调整只作用于一至两个 ASCII 字母的 PN 前缀路径。

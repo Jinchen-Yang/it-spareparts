@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 from sqlalchemy import func, select
 
-from app.api.imports import _process_import_job
+from tests.import_job_helpers import run_job
 from app.etl import loader, pipeline, reader
 from app.models.system import SysAuditLog, SysImportBatch, SysImportJob, SysRawFile
 from tests import factories as f
@@ -53,7 +53,7 @@ def test_import_job_processes_multiple_files(db, tmp_path):
     f1 = _inv_xlsx(tmp_path, "a.xlsx", _inv_rows("INV1", "PN-A", 5))
     f2 = _inv_xlsx(tmp_path, "b.xlsx", _inv_rows("INV2", "PN-B", 3))
     jid = _new_job(db, total=2)
-    _process_import_job(jid, [(f1, "a.xlsx"), (f2, "b.xlsx")], "skip", "刘青青")
+    run_job(jid, [(f1, "a.xlsx"), (f2, "b.xlsx")])
     db.expire_all()
     j = db.get(SysImportJob, jid)
     assert j.status == "done" and j.done_files == 2 and j.error_files == 0 and j.finished_at is not None
@@ -74,7 +74,7 @@ def test_import_job_handles_duplicate(db, tmp_path):
     shutil.copy(f1, dup)                       # 同字节→同 hash→DuplicateFileError
     f2 = _inv_xlsx(tmp_path, "b.xlsx", _inv_rows("INV2", "PN-B", 3))
     jid = _new_job(db, total=2)
-    _process_import_job(jid, [(dup, "a.xlsx"), (f2, "b.xlsx")], "skip", None)
+    run_job(jid, [(dup, "a.xlsx"), (f2, "b.xlsx")])
     db.expire_all()
     j = db.get(SysImportJob, jid)
     assert j.status == "partial" and j.done_files == 1 and j.error_files == 1
@@ -165,7 +165,7 @@ def test_import_job_unrecognized_file_failed_batch(db, tmp_path):
     junk = tmp_path / "junk.xlsx"
     pd.DataFrame([{"随便": "x", "列名": "y"}]).to_excel(junk, index=False)
     jid = _new_job(db, total=1)
-    _process_import_job(jid, [(str(junk), "junk.xlsx")], "skip", None)
+    run_job(jid, [(str(junk), "junk.xlsx")])
     db.expire_all()
     j = db.get(SysImportJob, jid)
     assert j.status == "failed" and j.error_files == 1
@@ -329,7 +329,7 @@ def test_import_job_maps_xsdd_check_violation_to_chinese(db, tmp_path, monkeypat
 
     monkeypatch.setattr("app.api.imports.pipeline.run_import", _boom)
     job_id = _new_job(db, mode="upsert")
-    _process_import_job(job_id, [(str(path), "10.1-10.15需求单.xlsx")], "upsert", "xsdd")
+    run_job(job_id, [(str(path), "10.1-10.15需求单.xlsx")])
     note = db.get(SysImportJob, job_id).note or ""
     assert XSDD_SINGLE_OWNER_PUBLIC_MESSAGE in note
     assert "系统处理异常" not in note
@@ -343,6 +343,7 @@ def test_import_job_note_lists_xsdd_reassignments(db, tmp_path, monkeypatch):
     path.write_bytes(b"placeholder")
 
     class _Batch:
+        id = None
         file_type = "other"
         report_json = {
             "xsdd_reassignments": [{
@@ -357,7 +358,7 @@ def test_import_job_note_lists_xsdd_reassignments(db, tmp_path, monkeypatch):
 
     monkeypatch.setattr("app.api.imports.pipeline.run_import", lambda *_a, **_k: _Batch())
     job_id = _new_job(db, mode="upsert")
-    _process_import_job(job_id, [(str(path), "10.17-10.24需求单.xlsx")], "upsert", "xsdd")
+    run_job(job_id, [(str(path), "10.17-10.24需求单.xlsx")])
     job = db.get(SysImportJob, job_id)
     assert job.status == "done" and job.error_files == 0
     assert "WBDD-20261002-0010" in (job.note or "")

@@ -80,6 +80,17 @@ def test_short_ascii_does_not_match_across_token_boundaries(db):
     assert _ids(db, "AB") == {target.id}
 
 
+def test_bounded_prefix_skips_split_tokens_and_honors_filters_before_limit(db):
+    split = _part(db, "S-TX10", "")
+    _part(db, "ST-A10", "")
+    eligible = [_part(db, pn, "") for pn in ("ST-B10", "ST-C10", "ST-D10")]
+    allowed = [split.id, *(part.id for part in eligible)]
+    items = search(db, "ST", filters={"part_ids": allowed}, limit=2)
+
+    assert [item["part_id"] for item in items] == [part.id for part in eligible[:2]]
+    assert all(item["match_type"] == "prefix" for item in items)
+
+
 @pytest.mark.parametrize("query", ["*S", "?S", "%", "_", "\\", "É", "A硬"])
 def test_short_terms_without_index_keys_keep_previous_literal_and_wildcard_path(db, query):
     from app.services.part_search import _pattern

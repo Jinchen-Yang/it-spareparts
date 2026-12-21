@@ -136,3 +136,32 @@ def test_unreadable_file_previews_as_unreadable(db, tmp_path, client):
     p = tmp_path / "junk.xlsx"; p.write_bytes(b"not a workbook")
     r = _preview(client, p)
     assert r.status_code == 200 and r.json()["status"] == "unreadable"
+
+
+@pytest.mark.parametrize("change_after_enqueue", [False, True], ids=["apply-confirmed", "drift"])
+def test_resumed_batch_applies_only_the_confirmed_void_plan(db, client, tmp_path, change_after_enqueue):
+    from tests.import_job_helpers import drain_job
+
+    _seed(db, tmp_path)
+    page = _anchored(tmp_path, "batch.xlsx", [R1, R2])
+    preview = _preview(client, page).json()
+    with page.open("rb") as fh:
+        response = client.post("/api/import/upload-batch?mode=upsert",
+                               files=[("files", (page.name, fh, _XLSX))],
+                               data={"preview_tokens": [preview["preview_token"]]})
+    assert response.status_code == 200, response.text
+    job_id = response.json()["job_id"]
+    page.unlink()
+    if change_after_enqueue:
+        victim = db.scalar(select(FProjectExpense).where(FProjectExpense.reason == "租金"))
+        victim.amount = victim.amount_ex_tax = victim.amount + 1
+        victim.amount_inc_tax = (victim.amount * Decimal("1.13")).quantize(Decimal("0.01"))
+        db.commit()
+    drain_job(job_id)
+    detail = client.get(f"/api/import/jobs/{job_id}").json()
+    assert detail["status"] == ("failed" if change_after_enqueue else "done")
+    assert detail["files"][0]["batch_id"] == detail["batches"][0]["id"]
+    if change_after_enqueue:
+        assert "预演失效" in detail["files"][0]["note"]
+    db.expire_all()
+    assert _status(db, "租金") == ("已结束" if change_after_enqueue else "已作废")

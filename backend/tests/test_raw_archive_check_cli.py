@@ -2034,7 +2034,7 @@ def test_main_deduplicates_hashes_across_streamed_database_batches(
         "stream_results": True,
         "yield_per": 1000,
     }
-    assert str(selected_statement).endswith("ORDER BY sys_raw_file.id")
+    assert str(selected_statement).endswith("ORDER BY archive_refs.kind, archive_refs.entry, archive_refs.position")
     assert events[-4:] == ["select", "rollback", "session-exit-close", "check-file"]
 
 
@@ -2147,3 +2147,25 @@ def test_main_repeated_eio_is_safe_and_closes_every_archive_fd(
         with pytest.raises(OSError) as exc_info:
             os.fstat(fd)
         assert exc_info.value.errno == errno.EBADF
+
+
+def test_checker_covers_file_saved_before_first_batch(db, tmp_path):
+    from app.models.system import SysImportJob, SysImportJobFile
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    content = b"manifest-only-synthetic-data"
+    digest = hashlib.sha256(content).hexdigest()
+    job = SysImportJob(mode="skip", total_files=1, status="processing")
+    db.add(job)
+    db.flush()
+    db.add(SysImportJobFile(job_id=job.id, position=1, filename="pending.xlsx", file_hash=digest))
+    db.commit()
+
+    def check():
+        result = _run_archive_check(str(raw))
+        return json.loads(result.stdout)
+    assert check()["missing"] == 1
+    (raw / f"{digest}.xlsx").write_bytes(content)
+    result = check()
+    assert (result["references"], result["unique_files"], result["healthy"]) == (1, 1, 1)

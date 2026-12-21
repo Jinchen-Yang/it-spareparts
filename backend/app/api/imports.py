@@ -3,7 +3,6 @@ import csv
 import logging
 import os
 import tempfile
-import threading
 
 import time
 from pathlib import Path
@@ -32,12 +31,13 @@ from app.services.maintenance_project_identity import (
     is_xsdd_single_owner_violation,
 )
 from app.etl import expense_void, loader, pipeline, precheck as import_precheck
-from app.services import import_void_preview
+from app.services import import_job_queue, import_void_preview
+from app.services.import_job_queue import notify_import_worker
 from app.services import warehouse_analytics_import
 from app.services.import_safety import UploadSafetyError
 from app.etl.reader import ReaderError
 from app.etl.transform import SOFT_ERROR_TYPES
-from app.models.system import SysImportBatch, SysImportError, SysImportJob, SysUser
+from app.models.system import SysImportBatch, SysImportError, SysImportJob, SysImportJobFile, SysUser
 
 router = APIRouter(
     prefix="/import",
@@ -47,8 +47,6 @@ router = APIRouter(
 _log = logging.getLogger("imports")
 
 _PROFIT_REFRESH_ERROR = "利润重算失败，请到利润页手动重算"
-_INTERNAL_IMPORT_ERROR = "系统处理异常，请联系管理员查看服务端日志"
-_IMPORT_CONFLICT_ERROR = "导入期间数据归属发生并发变化，本次已整体回滚，请重试"
 _IMPORT_INTEGRITY_ERROR = "导入数据无法通过费用归属完整性校验，本次已整体回滚，请先修正数据"
 # Starlette 0.37.2 只有旧名称、新版又会对旧名称发弃用警告；数值 413 是稳定 HTTP 契约。
 _HTTP_REQUEST_ENTITY_TOO_LARGE = 413
@@ -119,7 +117,7 @@ def _post_import_refresh(
     """非原子派生刷新：利润、库存与主数据。
 
     维保成本不得在这里接回：它必须在源事实 commit 前由
-    ``_maintenance_recompute_in_import_transaction`` 完成。
+    ``import_job_queue.recompute_imported_maintenance`` 完成。
     """
     recompute_stats = None
     if did_purchase_sales:
@@ -141,13 +139,6 @@ def _post_import_refresh(
         _log.exception("post-import master data refresh failed")
         db.rollback()
     return recompute_stats
-
-
-def _maintenance_recompute_in_import_transaction(db: Session, file_type: str) -> dict | None:
-    """在源事实提交前完成维保成本派生，避免新事实/旧成本的可见窗口。"""
-    if file_type not in ("purchase", "sales", "maintenance"):
-        return None
-    return maintenance_cost.recompute(db, commit=False)
 
 
 def _prefer_maintenance_recompute_stats(
@@ -230,7 +221,7 @@ def upload(
                 require_void_preview=True,
             )
             try:
-                maintenance_recompute_stats = _maintenance_recompute_in_import_transaction(
+                maintenance_recompute_stats = import_job_queue.recompute_imported_maintenance(
                     db, batch.file_type,
                 )
                 if maintenance_recompute_stats is not None:
@@ -249,7 +240,7 @@ def upload(
                 db.rollback()
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
-                    _IMPORT_CONFLICT_ERROR,
+                    import_job_queue.IMPORT_CONFLICT_ERROR,
                     headers={
                         "Retry-After": "5",
                         "X-Error-Code": "import_concurrency_conflict",
@@ -271,7 +262,7 @@ def upload(
             db.rollback()
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
-                _IMPORT_CONFLICT_ERROR,
+                import_job_queue.IMPORT_CONFLICT_ERROR,
                 headers={
                     "Retry-After": "5",
                     "X-Error-Code": "import_concurrency_conflict",
@@ -291,7 +282,7 @@ def upload(
             db.rollback()
             _log.exception("raw archive failed")
             raise HTTPException(
-                status.HTTP_500_INTERNAL_SERVER_ERROR, _INTERNAL_IMPORT_ERROR
+                status.HTTP_500_INTERNAL_SERVER_ERROR, import_job_queue.INTERNAL_IMPORT_ERROR
             ) from exc
         except expense_void.VoidPlanDrift as exc:
             db.commit()  # failed batch 已记录（任何写入之前中止，只有留痕）
@@ -384,7 +375,6 @@ def precheck(
     return import_precheck.response([result for result, _ in results_with_hashes], mode)
 
 
-_NOTE_MAX = 4000          # 作业 note 总长上限：note 会整段渲染到导入页，绝不能无界
 _UNSAFE_LEGACY_NOTE_MARKERS = (
     "traceback (most recent call last)",
     "sqlalchemy.",
@@ -392,47 +382,6 @@ _UNSAFE_LEGACY_NOTE_MARKERS = (
     "[sql:",
     "[parameters:",
 )
-
-
-def _short_err(exc: Exception) -> str:
-    """作业 note 只存固定业务文案；完整异常仅进服务端日志。
-
-    psycopg/SQLAlchemy 的首行也可能包含表名、SQL 或参数，因此不能截断后返回客户端。
-    """
-    _ = exc
-    return _INTERNAL_IMPORT_ERROR
-
-
-def _xsdd_mount_job_note(filename: str, report: dict | None) -> str | None:
-    """上传人在作业说明里能看到改挂了哪些需求单，以及哪些行没导入。"""
-    report = report or {}
-    rows = list(report.get("xsdd_reassignments") or [])
-    conflicts = int(report.get("xsdd_project_conflicts") or 0)
-    write_failures = int(report.get("row_write_failures") or 0)
-    if not rows and not conflicts and not write_failures:
-        return None
-    parts: list[str] = []
-    if rows:
-        shown = []
-        for row in rows[:8]:
-            old_project = row.get("old_project_name") or row.get("old_project_id") or "未挂项目"
-            new_project = row.get("new_project_name") or row.get("new_project_id") or ""
-            shown.append(
-                f"{row.get('order_no') or row.get('raw_order_id')}："
-                f"销售单 {row.get('old_xsdd') or '（空）'}（{old_project}）"
-                f"改为 {row.get('new_xsdd') or '（空）'}（{new_project}）"
-            )
-        extra = f"；另有 {len(rows) - 8} 张" if len(rows) > 8 else ""
-        parts.append(
-            f"已按上传需求单改挂 {len(rows)} 张到销售单所属项目："
-            + "；".join(shown)
-            + extra
-        )
-    if conflicts:
-        parts.append(f"{conflicts} 行因销售单同时归属多个项目未导入，详见批次错误明细")
-    if write_failures:
-        parts.append(f"{write_failures} 行写入失败未导入，同文件其余行已继续处理，详见批次错误明细")
-    return f"{filename}：" + "。".join(parts)
 
 
 def _public_job_note(note: str | None) -> str | None:
@@ -446,111 +395,8 @@ def _public_job_note(note: str | None) -> str | None:
         return note
     lowered = note.casefold()
     if any(marker in lowered for marker in _UNSAFE_LEGACY_NOTE_MARKERS):
-        return _INTERNAL_IMPORT_ERROR
+        return import_job_queue.INTERNAL_IMPORT_ERROR
     return note
-
-
-def _process_import_job(job_id: int, files: list[tuple[str, str]], mode: str,
-                        created_by: str | None,
-                        fingerprints: dict[str, str] | None = None) -> None:
-    """后台 worker：逐文件 run_import（各自事务，复用全局导入锁串行），更新作业进度。
-
-    与对话流式 worker 同模式（独立 SessionLocal、daemon 线程），客户端只需轮询 /import/jobs/{id}。
-    成功/解析失败的批次都带 import_job_id 入库；重复文件不建批次，计入 note。
-    每个文件在源事实提交前完成维保成本重算；全部文件处理完后只做利润、库存与
-    主数据刷新，避免暴露「新源事实 + 旧维保成本」。
-    """
-    db = SessionLocal()
-    notes: list[str] = []
-    done = errored = 0
-    did_ps = did_pi = False
-    try:
-        for tmp, name in files:
-            try:
-                batch = pipeline.run_import(
-                    db,
-                    tmp,
-                    name,
-                    uploaded_by=created_by,
-                    mode=mode,
-                    import_job_id=job_id,
-                    auto_assign_maintenance_projects=True,
-                    expected_void_fingerprint=(fingerprints or {}).get(tmp),
-                    require_void_preview=True,
-                )
-                _maintenance_recompute_in_import_transaction(db, batch.file_type)
-                mount_note = _xsdd_mount_job_note(name, batch.report_json)
-                db.commit()
-                done += 1
-                if mount_note:
-                    notes.append(mount_note)
-                did_ps = did_ps or batch.file_type in ("purchase", "sales")
-                did_pi = did_pi or batch.file_type in ("purchase", "inventory")
-            except pipeline.DuplicateFileError as exc:
-                db.rollback()
-                errored += 1
-                notes.append(f"重复跳过：{name}（已导入 batch {exc.batch_id}）")
-            except expense_void.VoidPlanDrift as exc:
-                db.commit()  # 失败批次已建并带 job_id；任何写入之前中止
-                errored += 1
-                notes.append(f"预演失效：{name}（{str(exc)[:300]}）")
-            except ReaderError as exc:
-                db.commit()  # 失败批次已建并带 job_id，提交留痕
-                errored += 1
-                notes.append(f"解析失败：{name}（{str(exc)[:300]}）")
-            except loader.ImportConcurrencyConflict:
-                db.rollback()
-                errored += 1
-                notes.append(f"并发冲突：{name}（{_IMPORT_CONFLICT_ERROR}）")
-            except loader.ImportIntegrityError as exc:
-                db.rollback()
-                errored += 1
-                notes.append(f"完整性失败：{name}（{str(exc)[:300]}）")
-            except maintenance_cost.WorkbookInvalidationConflictError:
-                db.rollback()
-                errored += 1
-                notes.append(f"并发冲突：{name}（{_IMPORT_CONFLICT_ERROR}）")
-            except Exception as exc:  # noqa: BLE001
-                db.rollback()
-                errored += 1
-                _log.exception("import job=%s file=%s failed", job_id, name)
-                if is_xsdd_single_owner_violation(exc):
-                    notes.append(f"销售单归属冲突：{name}（{XSDD_SINGLE_OWNER_PUBLIC_MESSAGE}）")
-                else:
-                    notes.append(f"导入异常：{name}（{_short_err(exc)}）")
-            finally:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
-                # 实时进度：每文件后更新计数（独立小事务，前端轮询可见）
-                db.execute(update(SysImportJob).where(SysImportJob.id == job_id)
-                           .values(done_files=done, error_files=errored))
-                db.commit()
-        # 维保成本已逐文件与源事实同事务提交；这里只刷新利润/库存/主数据。
-        recompute_stats = _post_import_refresh(db, did_ps, did_pi)
-        if isinstance(recompute_stats, dict) and recompute_stats.get("error"):
-            notes.append(recompute_stats["error"])
-        job_status = "done" if errored == 0 else ("failed" if done == 0 else "partial")
-        db.execute(update(SysImportJob).where(SysImportJob.id == job_id).values(
-            status=job_status, finished_at=func.now(), done_files=done, error_files=errored,
-            note=("；".join(notes))[:_NOTE_MAX] if notes else None))
-        db.commit()
-    except Exception:  # noqa: BLE001 — worker 不能让异常逃逸（无人接），尽力标失败
-        db.rollback()
-        try:
-            db.execute(update(SysImportJob).where(SysImportJob.id == job_id)
-                       .values(status="failed", finished_at=func.now()))
-            db.commit()
-        except Exception:  # noqa: BLE001
-            pass
-    finally:
-        for tmp, _ in files:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-        db.close()
-
 
 
 @router.post("/expense-void-preview")
@@ -611,27 +457,30 @@ def upload_batch(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "修复模式一次只能导入一个会作废旧行的单合同报销页，请分批提交",
             headers={"X-Error-Code": "void_preview_multiple"})
-    # 落临时文件 + 建作业行：任一步失败都清掉已落临时文件（线程一旦启动则由线程负责清理）
     saved: list[tuple[str, str]] = []
-    fingerprints: dict[str, str] = {}
     try:
         for f in files:
-            name = f.filename or "upload.xlsx"
+            name = Path(f.filename or "upload.xlsx").name
+            if len(name) > 256:
+                raise HTTPException(400, "文件名过长，请缩短后再上传")
             saved.append((_save_upload_to_temp(f, name), name))
         fingerprints = _fingerprints_by_file(payloads, saved)
-        job = SysImportJob(created_by=ctx.user_id, mode=mode, total_files=len(saved),
-                           status="processing")
+        job = SysImportJob(created_by=ctx.user_id, mode=mode, total_files=len(saved), status="processing")
         db.add(job)
+        import_job_queue.stage_files(db, job, saved, fingerprints)
+        job_id = job.id
         db.commit()
-    except Exception:
-        for tmp, _ in saved:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        raise
-    job_id = job.id
-    threading.Thread(target=_process_import_job,
-                     args=(job_id, saved, mode, ctx.user_id, fingerprints),
-                     daemon=True, name=f"import-job-{job_id}").start()
+    except pipeline.ArchiveError as exc:
+        db.rollback()
+        _log.exception("unable to stage batch import originals")
+        raise HTTPException(500, "上传原件未能保存，请重试") from exc
+    finally:
+        for path, _ in saved:
+            try:
+                Path(path).unlink(missing_ok=True)
+            except OSError:
+                _log.warning("unable to remove temporary batch upload", exc_info=True)
+    notify_import_worker()
     return {"job_id": job_id, "total_files": len(saved), "status": "processing"}
 
 
@@ -748,7 +597,15 @@ def job_detail(job_id: int, db: Session = Depends(get_db)) -> dict:
         select(SysImportBatch).where(SysImportBatch.import_job_id == job_id)
         .order_by(SysImportBatch.id)
     ).scalars().all()
-    return {**_job_dict(j), "batches": [{
+    files = db.scalars(select(SysImportJobFile).where(SysImportJobFile.job_id == job_id)
+                       .order_by(SysImportJobFile.position)).all()
+    result = _job_dict(j)
+    if not files and j.mode in ("skip", "upsert") and j.status == "processing" and not result["note"]:
+        result["note"] = "旧作业没有逐文件清单，服务重启后无法自动续跑。请先核对已入库批次。"
+    return {**result, "files": [{
+        "position": f.position, "filename": f.filename, "status": f.status,
+        "batch_id": f.batch_id, "note": _public_job_note(f.note),
+    } for f in files], "batches": [{
         "id": b.id, "filename": b.filename, "file_type": b.file_type, "status": b.status,
         "rows_total": b.rows_total, "rows_inserted": b.rows_inserted,
         "rows_skipped": b.rows_skipped, "rows_error": b.rows_error,

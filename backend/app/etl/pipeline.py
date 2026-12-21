@@ -704,13 +704,18 @@ def run_import(session: Session, file_path: str, original_name: str,
                uploaded_by: str | None = None, mode: str = "skip",
                import_job_id: int | None = None,
                auto_assign_maintenance_projects: bool = False, expected_void_fingerprint: str | None = None,
-               require_void_preview: bool = False) -> SysImportBatch:
+               require_void_preview: bool = False, expected_file_hash: str | None = None) -> SysImportBatch:
     """对单个 .xlsx 执行完整导入。返回 batch（含 report_json）。
 
     校验在 API 层（扩展名/大小）；此处做 hash 去重 + 锁 + 入库。
     import_job_id：批量作业归组（单文件上传为 None）；成功/失败批次都带上，便于作业详情聚合。
     """
-    file_hash = sha256_file(file_path)
+    if expected_file_hash is None:
+        file_hash = sha256_file(file_path)
+    else:
+        # 已登记的批量原件必须与清单一致；提交前 _archive 也使用同一摘要复核原件。
+        verify_archive(file_path, expected_file_hash)
+        file_hash = expected_file_hash
 
     # 1) 应用级导入锁先行（同一时间仅一个导入；顺带消除"去重检查在加锁前"的并发竞态）
     session.execute(

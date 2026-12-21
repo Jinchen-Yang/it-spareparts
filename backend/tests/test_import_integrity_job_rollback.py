@@ -6,7 +6,7 @@ import pytest
 from openpyxl import Workbook
 from sqlalchemy import select
 
-from app.api.imports import _process_import_job
+from tests.import_job_helpers import run_job
 from app.etl import pipeline, reader
 from app.models.purchase import FPurchaseLine, FPurchaseOrder
 from app.models.system import SysImportBatch, SysImportJob, SysRawFile
@@ -100,7 +100,7 @@ def test_import_job_rolls_back_post_load_reader_error_and_continues(
         pipeline.data_quality_amount_mismatch, "detect_imported_lines", fail_after_real_load
     )
 
-    _process_import_job(job_id, files, "upsert", "完整性回归")
+    run_job(job_id, files)
 
     db.expire_all()
     job = db.get(SysImportJob, job_id)

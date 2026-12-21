@@ -12,7 +12,7 @@ import stat
 import sys
 from typing import Any, NoReturn
 
-from sqlalchemy import select, text
+from sqlalchemy import column, literal, select, table, text
 
 _HASH_RE = re.compile(r"[0-9a-f]{64}\Z")
 _CHUNK_SIZE = 1024 * 1024
@@ -143,9 +143,25 @@ def _check_file(dir_fd: int, file_hash: str) -> str:
 def _load_runtime_dependencies() -> tuple[Any, Any, Any]:
     from app.config import get_settings
     from app.db import SessionLocal
-    from app.models.system import SysRawFile
+    # 这个独立命令只读归档引用。使用 Core 列可避免启动时装载整套业务 ORM。
+    raw_files = table("sys_raw_file", column("id"), column("file_hash"), column("storage_path"))
+    return get_settings(), SessionLocal, raw_files.c
 
-    return get_settings(), SessionLocal, SysRawFile
+
+def _reference_query(raw_dir: str, raw_file_model):
+    manifest = table("sys_import_job_file", column("job_id"), column("position"), column("file_hash")).c
+    batches = select(
+        literal(0).label("kind"), raw_file_model.id.label("entry"), literal(0).label("position"),
+        raw_file_model.file_hash.label("file_hash"), raw_file_model.storage_path.label("storage_path"),
+    )
+    files = select(
+        literal(1), manifest.job_id, manifest.position, manifest.file_hash,
+        literal(os.path.join(raw_dir, "")) + manifest.file_hash + ".xlsx",
+    )
+    references = batches.union_all(files).subquery("archive_refs").c
+    return select(references.entry, references.file_hash, references.storage_path).order_by(
+        references.kind, references.entry, references.position,
+    )
 
 
 def _scan(
@@ -183,13 +199,7 @@ def _scan(
                 ):
                     raise RuntimeError("database transaction is not repeatable read")
                 rows = db.execute(
-                    select(
-                        raw_file_model.id,
-                        raw_file_model.file_hash,
-                        raw_file_model.storage_path,
-                    )
-                    .execution_options(stream_results=True, yield_per=1000)
-                    .order_by(raw_file_model.id)
+                    _reference_query(raw_dir, raw_file_model).execution_options(stream_results=True, yield_per=1000)
                 )
                 for _, file_hash, storage_path in rows:
                     result["references"] += 1

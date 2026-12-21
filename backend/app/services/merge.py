@@ -9,7 +9,7 @@
 - 事实行 pn_std/pn_raw 不改写（追溯与回滚归属的前提），只 repoint part_id；
 - merge_log 存源行全镜像 + 目标被补字段 before/after + 各表受影响行 id，
   支持人工 LIFO 回滚（不提供任意历史自动回滚）；
-- 合并提交后自动重算利润与库存成本（两者各自管理事务，绝不塞进合并事务）。
+- 合并与撤销在同一事务记录重算版本，后台刷新利润、库存与维保成本。
 """
 import logging
 from datetime import datetime, timezone
@@ -32,6 +32,7 @@ from app.models.master_data import (
 from app.models.purchase import FPurchaseLine
 from app.models.sales import FSalesLine
 from app.models.system import SysAuditLog
+from app.services import master_recompute
 
 _log = logging.getLogger("merge")
 
@@ -103,8 +104,8 @@ def _merge_substitutes(db: Session, source: DimPart, target: DimPart) -> dict:
 
 
 def merge_parts(db: Session, source_pn: str, target_pn: str, reason: str | None,
-                operated_by: str | None, *, commit: bool = True) -> dict:
-    """执行合并（单事务）。返回 merge_log 摘要；调用方负责随后触发重算。
+                operated_by: str | None, *, commit: bool = True, recompute: bool = True) -> dict:
+    """执行合并，返回合并日志摘要与同一事务登记的重算任务。
 
     commit=False 供需要把幂等回执/审计与业务写入放在同一事务的调用方使用；
     缺省仍自行提交，保持既有入口行为不变。
@@ -123,6 +124,7 @@ def merge_parts(db: Session, source_pn: str, target_pn: str, reason: str | None,
     for pid in sorted(by_pn.values()):
         locked[pid] = db.execute(
             select(DimPart).where(DimPart.id == pid).with_for_update()
+            .execution_options(populate_existing=True)
         ).scalar_one()
     source, target = locked[by_pn[source_pn]], locked[by_pn[target_pn]]
     if source.status != "active":
@@ -227,15 +229,17 @@ def merge_parts(db: Session, source_pn: str, target_pn: str, reason: str | None,
         after_json={"merged_into": target.pn_std, "target_part_id": target.id, **counts},
         reason=reason, operated_by=operated_by))
     db.flush()
+    merge_log_id = log_row.id
+    job = master_recompute.enqueue(db, merge_log_id, "merge", enabled=recompute)
     if commit:
         db.commit()
     _log.info("merged part %s -> %s (%s)", source_pn, target_pn, counts)
     return {"source_pn": source_pn, "target_pn": target_pn,
-            "merge_log_id": log_row.id, "affected_counts": counts}
+            "merge_log_id": merge_log_id, "affected_counts": counts, "recompute_job": job}
 
 
 def unmerge(db: Session, merge_log_id: int, operated_by: str | None, *,
-            commit: bool = True) -> dict:
+            commit: bool = True, recompute: bool = True) -> dict:
     """回滚一次合并（人工 LIFO，审核说明 §4.8 可回滚要求）。
 
     安全前提（防误回滚链式/已变更状态）：
@@ -255,7 +259,8 @@ def unmerge(db: Session, merge_log_id: int, operated_by: str | None, *,
     # 锁源/目标（升序）
     ids = sorted({log_row.source_part_id, log_row.target_part_id})
     locked = {pid: db.execute(
-        select(DimPart).where(DimPart.id == pid).with_for_update()).scalar_one_or_none()
+        select(DimPart).where(DimPart.id == pid).with_for_update()
+        .execution_options(populate_existing=True)).scalar_one_or_none()
         for pid in ids}
     source = locked.get(log_row.source_part_id)
     target = locked.get(log_row.target_part_id)
@@ -266,6 +271,10 @@ def unmerge(db: Session, merge_log_id: int, operated_by: str | None, *,
                          "可能已被回滚或状态已变更")
     if target.status != "active":
         raise MergeError(f"目标型号 {target.pn_std} 已非 active（可能被后续合并），不可回滚")
+
+    latest = db.scalar(select(func.max(ProductMergeLog.id)).where(ProductMergeLog.source_part_id == source.id))
+    if latest != merge_log_id:
+        raise MergeError("该型号已有更新的合并日志，无法按旧日志回滚")
 
     aff = log_row.affected_records or {}
 
@@ -367,11 +376,13 @@ def unmerge(db: Session, merge_log_id: int, operated_by: str | None, *,
                                         "f_maintenance_line_ids")}},
         reason=f"回滚合并 #{merge_log_id}", operated_by=operated_by))
     db.flush()
+    source_pn, target_pn = source.pn_std, target.pn_std
+    job = master_recompute.enqueue(db, merge_log_id, "unmerge", enabled=recompute)
     if commit:
         db.commit()
-    _log.info("unmerged %s <- %s (log #%s)", source.pn_std, target.pn_std, merge_log_id)
-    return {"source_pn": source.pn_std, "target_pn": target.pn_std,
-            "merge_log_id": merge_log_id, "restored_fields": list(restored)}
+    _log.info("unmerged %s <- %s (log #%s)", source_pn, target_pn, merge_log_id)
+    return {"source_pn": source_pn, "target_pn": target_pn,
+            "merge_log_id": merge_log_id, "restored_fields": list(restored), "recompute_job": job}
 
 
 def cost_source_distribution(db: Session, part_id: int) -> dict:

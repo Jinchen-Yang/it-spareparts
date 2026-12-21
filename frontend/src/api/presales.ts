@@ -299,8 +299,8 @@ export const presales = {
     return (await api.post<Inquiry>(`${root}/lines/${lineId}/create-part`, body)).data;
   },
   async revisions(offerId: number) { return (await api.get<OfferRevision[]>(`${root}/offers/${offerId}/revisions`)).data; },
-  async library(partIds: number[]) {
-    return (await api.get<Record<number, Offer[]>>(`${root}/library`, { params: { part_ids: partIds.join(",") } })).data;
+  async library(partIds: number[], signal?: AbortSignal) {
+    return (await api.get<Record<number, Offer[]>>(`${root}/library`, { params: { part_ids: partIds.join(",") }, signal })).data;
   },
   async searchLibrary(q: string, signal?: AbortSignal) {
     return (await api.get<LibraryPart[]>(`${root}/library/search`, { params: { q }, signal })).data;

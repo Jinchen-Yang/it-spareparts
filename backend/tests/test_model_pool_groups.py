@@ -12,6 +12,7 @@ from app.db import SessionLocal
 from app.models.dimensions import DimPart
 from app.models.model_parts import MachineModelMember
 from app.models.system import SysUser
+from app.services import master_recompute, merge
 from tests import test_model_parts as pool_cases
 from tests.test_model_parts import EXPORT, TOKEN, URL, command, headers, row, submit
 from tests.test_model_pool_management import item
@@ -464,9 +465,9 @@ def test_merged_identity_uses_no_arbitrary_group_and_assignment_updates_all_orig
             auth,
             command("group", revision, modelId=model, items=[part], groupName=name),
         )
-    first = db.get(DimPart, int(items[0]["partId"]))
-    first.status, first.merged_into_id = "merged", int(items[1]["partId"])
-    db.commit()
+    source, target = [db.get(DimPart, int(part["partId"])).pn_std for part in items]
+    result = merge.merge_parts(db, source, target, None, "catalog-editor")
+    assert result["recompute_job"]["status"] == "pending"
     (merged,) = master(client, auth)["members"]
     assert merged["groupName"] is None and len(merged["evidence"]) == 2
     stale = command("group", 4, modelId=model, items=items[1:], groupName="后部")
@@ -476,8 +477,10 @@ def test_merged_identity_uses_no_arbitrary_group_and_assignment_updates_all_orig
         auth,
         command("group", 4, modelId=model, items=[item(merged)], groupName="后部"),
     )
-    first.status, first.merged_into_id = "active", None
-    db.commit()
+    # 分组可在治理重算前提交。撤销合并并完成重算后，两个原始 PN 均保留新组。
+    undo = merge.unmerge(db, result["merge_log_id"], "catalog-editor")
+    finished = master_recompute.recompute_after_master_write(db, undo)
+    assert finished["recompute_job"]["status"] == "succeeded"
     assert [m["groupName"] for m in master(client, auth)["members"]] == ["后部", "后部"]
 
 

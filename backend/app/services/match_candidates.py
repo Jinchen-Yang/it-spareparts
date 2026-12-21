@@ -179,6 +179,13 @@ def review(db: Session, candidate_id: int, action: str, reason: str | None,
     cand = db.get(ProductMatchCandidate, candidate_id)
     if cand is None:
         raise CandidateError(f"候选不存在: {candidate_id}")
+    # 与手工合并相同的锁序（型号按 id、再候选），审核/作废并发时重新读取状态。
+    part_ids = [pid for pid in (cand.source_part_id, cand.candidate_part_id) if pid is not None]
+    db.execute(select(DimPart.id).where(DimPart.id.in_(part_ids)).order_by(DimPart.id).with_for_update()).all()
+    cand = db.scalar(select(ProductMatchCandidate).where(ProductMatchCandidate.id == candidate_id)
+                     .with_for_update().execution_options(populate_existing=True))
+    if cand is None:
+        raise CandidateError(f"候选不存在: {candidate_id}")
     if cand.status != "pending":
         raise CandidateError(f"候选已审核（{cand.status}），不可重复操作")
     if action not in ("merge", "reject", "independent"):
@@ -191,9 +198,8 @@ def review(db: Session, candidate_id: int, action: str, reason: str | None,
         if source is None or target is None:
             raise CandidateError("候选缺源/目标型号，无法合并")
         result = merge.merge_parts(db, source.pn_std, target.pn_std,
-                                   reason or f"接受候选#{candidate_id}", operated_by)
+                                   reason or f"接受候选#{candidate_id}", operated_by, commit=False)
         out["merge"] = result
-        cand = db.get(ProductMatchCandidate, candidate_id)  # merge 已 commit，重取
         cand.status, cand.review_action = "accepted", "merge"
     elif action == "reject":
         cand.status, cand.review_action = "rejected", "reject"
