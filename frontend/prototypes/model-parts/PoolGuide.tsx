@@ -33,6 +33,8 @@ export function PoolGuide({ images, canMaintain, onClose }: { images: GuideImage
       <nav aria-label="选择操作指南">{available.map(key => <button type="button" className="btn" key={key}
         aria-pressed={selected === key} data-dialog-focus={key === "find" || undefined} onClick={() => setSelected(key)}>{topics[key].name}</button>)}</nav>
       <section aria-label={topic.name}>
+        {selected === "find" && <p>在「清单分组」勾选多个组，可同时查看这些组的配件。点「全选展示」可查看所有分组，保留搜索词和部件类别。「全部机型」按大类汇总，每个 PN 只计一次。</p>}
+        {selected === "manage" && <p>勾选一个或多个 PN，点「设置分组」新建组、加入已有组或恢复自动分类。分组只对当前机型生效，同组的配件仍需逐项核对适用性。</p>}
         <ol>{topic.steps.map(step => <li key={step}>{step}</li>)}</ol>
         <figure><a href={images[selected]} target="_blank" rel="noopener noreferrer" aria-label={`打开${topic.name}标注原图（新窗口）`}>
           <img src={images[selected]} alt={`${topic.name}的浏览器实拍，图中编号对应上方步骤`} /></a>

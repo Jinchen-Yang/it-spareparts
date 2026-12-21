@@ -39,7 +39,7 @@ try {
 
   await cp(join(root, "guide"), join(staging, "guide"), { recursive: true });
   await writeFile(join(staging, "package.json"), JSON.stringify({
-    name: "@spareparts/model-parts-workbench", version: "3.2.0", private: true, type: "module",
+    name: "@spareparts/model-parts-workbench", version: "3.3.0", private: true, type: "module",
     exports: { ".": { types: "./types/EmbeddedPage.d.ts", import: "./index.js" }, "./guide/*.webp": "./guide/*.webp" },
     files: ["index.js", "types", "guide/*.webp"], peerDependencies: { react: "^18.3.0", "react-dom": "^18.3.0", "@ant-design/icons": "^5.6.0" },
   }, null, 2) + "\n");

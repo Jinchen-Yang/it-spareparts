@@ -54,9 +54,9 @@
 | GET | `/api/import-archives` | 管理员查询原始工作簿档案 | query: page, page_size | PageResult&lt;ImportArchive&gt; | 含业务校验失败但工作簿可读取的档案；只在管理员页面展示。 | 原始导入档案 |
 | GET | `/api/import-archives/{id}/raw-rows` | 管理员逐行查看原始工作簿 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 保留表头、无表头列、原始类型、格式、公式及缓存值。 | 原始导入档案 |
 | GET | `/api/imports/{id}/raw-rows` | 管理员查看批次原始单元格 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 原始业务字段不进入商品搜索或 AI 上下文。 | 库存导入、原始导入档案 |
-| GET | `/api/model-parts/master-catalog` | 读取机型、可选 PN 及逐条适用依据 | — | { catalog, canMaintain, maintenanceUrl } | 每个机型和 PN 保留部位、配置及来源。主库目录暂时不可用时返回 503。 | 机型备件池 |
+| GET | `/api/model-parts/master-catalog` | 读取机型、可选 PN 及逐条适用依据 | — | { catalog, canMaintain, maintenanceUrl } | 按主档大类或机型内的自定义组整理清单，保留部位、配置及来源。主库目录暂时不可用时返回 503。 | 机型备件池 |
 | POST | `/api/model-parts/images` | 批量读取备件主图 | { partIds } | { items } | — | 机型备件池 |
-| POST | `/api/model-parts/export` | 导出整机备件池 Excel | { modelIds, partIds?, pendingIds?, memberKeys?, includeImages, expectedRevision, composition? } | Excel 工作簿 | — | 机型备件池 |
+| POST | `/api/model-parts/export` | 导出整机备件池 Excel | { modelIds, partIds?, pendingIds?, memberKeys?, includeImages, expectedRevision, composition? } | Excel 工作簿 | 分组目录的筛选和勾选导出在 memberKeys 中附归属版本、组名、大类和分类。目录或范围已变更时返回 409，需刷新重选。 | 机型备件池 |
 | GET | `/api/cycle-sell/store-listings` | 管理员查看配置店铺的真实在售商品 | query: page, page_size | { items: XgjStoreListing[], total, shop } | — | 库存上架 |
 | GET | `/api/cycle-sell/inventory` | 管理员查看闲鱼上架库存与任务状态 | query: q, page, page_size | { items: XgjInventoryItem[]（含 publish_mode、listing_revision、listing_description）, total, enabled } | — | 库存上架 |
 | GET | `/api/cycle-sell/categories` | 管理员查看闲鱼可选类目 | — | { items: { id, name }[] } | — | 库存上架 |

@@ -11,6 +11,7 @@ export interface Part {
   name: string;
   aliases: string[];
   category: string;
+  majorCategory?: string;
   specs: string[];
 }
 
@@ -26,6 +27,7 @@ export interface Member {
   modelId: string;
   partId: string;
   membershipVersion?: string;
+  groupName?: string | null;
   quantity?: number | null;
   note?: string;
   evidence: Evidence[]; // 部位、配置、来源和原号属于同一份适用记录。

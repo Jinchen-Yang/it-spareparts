@@ -3,6 +3,7 @@ import { key } from "./search";
 
 export interface VersionedItem { partId: string; expectedMembershipVersion: string }
 export type ManagementAction =
+  | { action: "group"; modelId: string; groupName: string | null; items: VersionedItem[] }
   | { action: "rename"; modelId: string; name: string }
   | { action: "archive" | "restore"; modelId: string }
   | { action: "merge"; modelId: string; targetModelId: string }

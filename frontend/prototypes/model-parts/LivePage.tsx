@@ -79,8 +79,9 @@ export default function LivePage({ host }: { host: PoolHost }) {
     if (action.action === "remove" && !validMembershipVersion(action.expectedMembershipVersion)) throw new Error("缺少归属版本，请刷新清单后再移出。");
     const body = commandBody(action);
     const fingerprint = JSON.stringify(body);
-    // 结果未知时重试完全相同的指令，复用首次请求 ID 和版本以取得原回执。
-    const attempt = pending.current?.fingerprint === fingerprint ? pending.current : { fingerprint, id: requestId(), revision };
+    // 只有对原预览的重试才取旧回执。员工按新版本重新核对后，即使内容相同也是新操作。
+    const attempt = pending.current?.fingerprint === fingerprint && pending.current.revision === revision
+      ? pending.current : { fingerprint, id: requestId(), revision };
     pending.current = attempt;
     let receipt: Receipt;
     try {
@@ -88,7 +89,8 @@ export default function LivePage({ host }: { host: PoolHost }) {
     } catch (cause) {
       if (active.current === host) {
         const status = statusCode(cause);
-        if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) pending.current = null;
+        // 超时、锁竞争或限流也可能出现在追查上一笔回执时，继续沿用原请求号。
+        if (status && status >= 400 && status < 500 && ![408, 423, 429].includes(status)) pending.current = null;
         if (status === 409 || status === 401 || status === 403) await refresh();
       }
       throw cause;

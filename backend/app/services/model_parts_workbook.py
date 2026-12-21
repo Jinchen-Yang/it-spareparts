@@ -24,6 +24,14 @@ class MemberKey(BaseModel):
     partId: Identity
 
 
+class GroupedMemberKey(MemberKey):
+    membershipVersion: str = Field(pattern=r"^[0-9a-f]{64}$")
+    groupName: str | None = Field(min_length=1, max_length=64)
+    # 分类快照可以是空字符串。按原值核对，写入工作簿时再补展示名称。
+    majorCategory: str = Field(max_length=256)
+    category: str = Field(max_length=256)
+
+
 class CompositionLine(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     partId: Identity
@@ -38,7 +46,7 @@ class ExportRequest(BaseModel):
     modelIds: list[Identity] = Field(min_length=1, max_length=1000)
     partIds: list[Identity] | None = Field(default=None, max_length=50000)
     pendingIds: list[Identity] | None = Field(default=None, max_length=50000)
-    memberKeys: list[MemberKey] | None = Field(default=None, max_length=50000)
+    memberKeys: list[MemberKey | GroupedMemberKey] | None = Field(default=None, max_length=50000)
     includeImages: bool = False
     expectedRevision: int = Field(ge=0)
     composition: list[CompositionLine] | None = Field(
@@ -50,6 +58,17 @@ class ExportRequest(BaseModel):
         for ids in (self.modelIds, self.partIds, self.pendingIds):
             if ids and len(ids) != len(set(ids)):
                 raise ValueError("所选对象重复")
+        if self.memberKeys:
+            if len({(k.modelId, k.partId) for k in self.memberKeys}) != len(self.memberKeys):
+                raise ValueError("所选归属重复")
+            if len({type(k) for k in self.memberKeys}) > 1:
+                raise ValueError("分组核对字段不完整，请刷新清单")
+            if (
+                isinstance(self.memberKeys[0], GroupedMemberKey)
+                and self.partIds is not None
+                and {k.partId for k in self.memberKeys} != set(self.partIds)
+            ):
+                raise ValueError("所选 PN 和分组归属不一致，请刷新清单")
         if self.composition is not None:
             if len(self.modelIds) != 1 or any(
                 items is not None
@@ -91,12 +110,17 @@ def _sheet(book, name, columns):
     return ws
 
 
+def _excel_text(value: str) -> str:
+    # 历史主档文本可能含 XML 1.0 禁用字符，仅在生成文件时移除。
+    return ILLEGAL_CHARACTERS_RE.sub("", value).replace("\ufffe", "").replace("\uffff", "")
+
+
 def _row(ws, *values):
     # 字符串（含数字 PN、前导零、等号开头的原号）必须作为文本写入。
     cells = []
     for value in values:
         if isinstance(value, str):
-            cell = WriteOnlyCell(ws, value=ILLEGAL_CHARACTERS_RE.sub("", value))
+            cell = WriteOnlyCell(ws, value=_excel_text(value))
             cell.data_type = "s"
         else:
             cell = WriteOnlyCell(ws, value=value)
@@ -137,10 +161,25 @@ def _scope(catalog, body):
             raise ExportScopeChanged("部分勾选的备件已移出所选机型")
         members = [r for r in members if r["partId"] in selected]
     if body.memberKeys is not None:
-        keys = {(k.modelId, k.partId) for k in body.memberKeys}
-        if keys.difference((r["modelId"], r["partId"]) for r in members):
-            raise ExportScopeChanged("筛选结果中的归属已更新")
+        keys = {(k.modelId, k.partId): k for k in body.memberKeys}
         members = [r for r in members if (r["modelId"], r["partId"]) in keys]
+        if len(members) != len(keys):
+            raise ExportScopeChanged("筛选结果中的归属已更新")
+        # 主档合并、撤销和分类调整不递增机型目录版本。逐项核对员工看到的归属。
+        parts = {part["id"]: part for part in catalog["parts"]}
+        for row in members:
+            key = keys[row["modelId"], row["partId"]]
+            if not isinstance(key, GroupedMemberKey):
+                continue
+            part = parts[row["partId"]]
+            if (
+                row.get("membershipVersion") != key.membershipVersion
+                or "groupName" not in row
+                or row["groupName"] != key.groupName
+                or part.get("majorCategory") != key.majorCategory
+                or part["category"] != key.category
+            ):
+                raise ExportScopeChanged("备件归属或分组已更新，请刷新后重新选择导出范围")
     if body.pendingIds is not None:
         selected = set(body.pendingIds)
         if selected.difference(r["id"] for r in pending):
@@ -276,6 +315,17 @@ def make_workbook(catalog: dict, body: ExportRequest, load_images: Callable) -> 
     return output.getvalue()
 
 
+def _summary_group(entries, per_model):
+    if len(entries) == 1:
+        return entries[0].get("groupName")
+    # 同一 PN 的组名只在所属机型内有效。使用分表名区分同名机型。
+    return "\n".join(
+        f"{per_model[entry['modelId']].title} · {entry['groupName']}"
+        for entry in entries
+        if entry.get("groupName")
+    ) or None
+
+
 def _catalog_sheets(book, catalog, models, members, pending, body, load_images):
     grouped = defaultdict(list)
     for m in members:
@@ -283,6 +333,11 @@ def _catalog_sheets(book, catalog, models, members, pending, body, load_images):
     parts = {p["id"]: p for p in catalog["parts"] if p["id"] in grouped}
     if sum(len(r["evidence"]) for r in members) + len(pending) > 50000:
         raise ExportTooLarge("本次导出超过 50000 条明细，请分池导出")
+    # 保留旧版列序和缩略图锚点，未升级的 v3 快照仍导出原格式。
+    grouped_catalog = any("majorCategory" in p for p in parts.values()) or any(
+        "groupName" in member for member in members
+    )
+    extra_columns = [("大类", 18), ("自定义组", 36)] if grouped_catalog else []
     summary = _sheet(
         book,
         "备件清单",
@@ -293,9 +348,10 @@ def _catalog_sheets(book, catalog, models, members, pending, body, load_images):
             ("规格", 38),
             ("适用机型", 34),
             ("缩略图", 18),
+            *extra_columns,
         ],
     )
-    detail = _sheet(book, "适用明细", _DETAIL)
+    detail = _sheet(book, "适用明细", _DETAIL + extra_columns)
     review = _sheet(
         book,
         "待核对",
@@ -313,12 +369,14 @@ def _catalog_sheets(book, catalog, models, members, pending, body, load_images):
     if len(models) > 1:
         for mid, model in models.items():
             # 数字序号保证同名、非法字符或截断后的名称仍唯一。
-            name = re.sub(r"[\\/*?:\[\]\x00-\x1f]", "-", model["name"]).strip("'")
+            name = re.sub(r"[\\/*?:\[\]\x00-\x1f]", "-", _excel_text(model["name"])).strip("'")
             title = (f"{len(per_model) + 1}-" + name)[:31].rstrip("'")
-            per_model[mid] = _sheet(book, title, _DETAIL)
+            per_model[mid] = _sheet(book, title, _DETAIL + extra_columns)
     images = _load_images(parts, body, load_images)
     for row, (pid, part) in enumerate(parts.items(), start=2):
         entries = grouped[pid]
+        major = (part.get("majorCategory") or "").strip() or part["category"].strip() or "未分类"
+        extra = (None, major, _summary_group(entries, per_model)) if grouped_catalog else ()
         _row(
             summary,
             part["pn"],
@@ -326,6 +384,7 @@ def _catalog_sheets(book, catalog, models, members, pending, body, load_images):
             part["category"],
             "、".join(part["specs"]),
             "、".join(models[r["modelId"]]["name"] for r in entries),
+            *extra,
         )
         _thumbnail(summary, row, 6, images.get(pid), body.includeImages)
         for entry in entries:
@@ -343,6 +402,7 @@ def _catalog_sheets(book, catalog, models, members, pending, body, load_images):
                     "已确认" if evidence["status"] == "confirmed" else "待核对",
                     "待核实" if qty is None else qty,
                     entry.get("note", ""),
+                    *((major, entry.get("groupName")) if grouped_catalog else ()),
                 )
                 _row(detail, *values)
                 if model_id in per_model:

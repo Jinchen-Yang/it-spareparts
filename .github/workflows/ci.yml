@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: 验证持久回执、精确清理与数据库门禁
-        # 标准库隔离行为测试；不占用应用分片的 45 分钟预算，不操作 Docker。
+        # 标准库隔离行为测试；不占用应用分片的测试时间，不操作 Docker。
         env:
           SHOP_CI_PG_DRILL: '0'
         run: python3 .github/scripts/test_ci_postgres.py
@@ -30,7 +30,8 @@ jobs:
     # 私有仓库托管执行受账单门禁限制；已修复 jinchen-dev 运行器的 Actions 直连路由。
     # 单进程跑全量约 70 分钟，按文件大小轮转分 3 片并行，每片独立测试库。
     runs-on: [self-hosted, linux, jinchen-dev]
-    timeout-minutes: 45
+    # 与发布分支一致，为共用运行器上的数据库测试和清理留出时间。
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
