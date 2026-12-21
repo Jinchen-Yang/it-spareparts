@@ -130,6 +130,111 @@ def test_single_scope_and_selection_do_not_leak_unselected_pending_or_members():
     assert book["备件清单"].max_row == 1 and book["待核对"].max_row == 2
 
 
+def test_groups_follow_each_membership_across_models_and_filtered_exports():
+    data = sample()
+    data["parts"][0].update(category="DDR4", majorCategory="内存")
+    data["parts"][1].update(category="网卡", majorCategory="板卡")
+    data["members"][0]["groupName"] = "=A1+1"
+    data["members"][1]["groupName"] = "扩展套件"
+    data["members"][2]["groupName"] = "扩展套件"
+    data["members"][3]["groupName"] = None
+
+    book, _ = export(catalog=data)
+    summary = book["备件清单"]
+    assert [cell.value for cell in summary[1][-2:]] == ["大类", "自定义组"]
+    assert summary.max_row == 4
+    assert summary["C2"].value == "DDR4" and summary["G2"].value == "内存"
+    assert summary["H2"].value == "1-Rack-01 · =A1+1\n2-Rack-01 · 扩展套件"
+    assert summary["G3"].value == "板卡" and summary["H3"].value == "扩展套件"
+    assert summary["G4"].value == "内存" and summary["H4"].value is None
+    detail = book["适用明细"]
+    assert [cell.value for cell in detail[1][-2:]] == ["大类", "自定义组"]
+    assert detail["L2"].data_type == "s" and detail["L2"].value == "=A1+1"
+    assert detail["L3"].value == "=A1+1" and detail["L4"].value == "扩展套件"
+    assert detail["K6"].value == "板卡" and detail["L6"].value == "扩展套件"
+    assert book["1-Rack-01"]["L2"].data_type == "s"
+    assert book["2-Rack-01"]["L2"].value == "扩展套件"
+
+    filtered, _ = export(catalog=data, memberKeys=[{"modelId": "a", "partId": "1"}])
+    group = filtered["备件清单"]["H2"]
+    assert (group.data_type, group.value) == ("s", "=A1+1")
+    assert filtered["2-Rack-01"].max_row == 1
+
+
+@pytest.mark.parametrize(
+    ("major", "minor", "display"),
+    [("", "内存", "内存"), ("主机", "", "主机"), ("", "", "未分类")],
+)
+def test_grouped_export_compares_raw_categories_before_display_fallback(major, minor, display):
+    data = sample()
+    data["parts"][0].update(majorCategory=major, category=minor)
+    data["members"][0].update(groupName=None, membershipVersion="a" * 64)
+    key = {
+        "modelId": "a",
+        "partId": "1",
+        "membershipVersion": "a" * 64,
+        "majorCategory": major,
+        "category": minor,
+        "groupName": None,
+    }
+    book, _ = export(catalog=data, memberKeys=[key], partIds=["1"])
+    assert book["备件清单"]["G2"].value == display
+    for field in ("majorCategory", "category"):
+        with pytest.raises(ExportScopeChanged):
+            export(catalog=data, memberKeys=[{**key, field: "新分类"}])
+        with pytest.raises(ValidationError):
+            export(catalog=data, memberKeys=[{k: v for k, v in key.items() if k != field}])
+        with pytest.raises(ValidationError):
+            export(catalog=data, memberKeys=[{**key, field: "甲" * 257}])
+
+
+def test_filtered_export_validates_every_group_field_and_accepts_null():
+    data = sample()
+    data["parts"][0]["majorCategory"] = "主机"
+    data["members"][0].update(groupName=None, membershipVersion="a" * 64)
+    key = {
+        "modelId": "a",
+        "partId": "1",
+        "membershipVersion": "a" * 64,
+        "majorCategory": "主机",
+        "category": "内存",
+        "groupName": None,
+    }
+    book, _ = export(catalog=data, memberKeys=[key])
+    assert book["备件清单"].max_row == 2
+    with pytest.raises(ValidationError):
+        export(catalog=data, memberKeys=[key], partIds=["1", "2"])
+    with pytest.raises(ValidationError):
+        export(catalog=data, memberKeys=[key, {"modelId": "b", "partId": "1"}])
+    for name, old in [
+        ("membershipVersion", "b" * 64),
+        ("majorCategory", "外设"),
+        ("category", "显存"),
+        ("groupName", "自定义"),
+    ]:
+        with pytest.raises(ExportScopeChanged):
+            export(catalog=data, memberKeys=[{**key, name: old}])
+    # 字段丢失与显式 null 语义不同，不能在导出时将降级目录当成自动分类。
+    del data["members"][0]["groupName"]
+    with pytest.raises(ExportScopeChanged):
+        export(catalog=data, memberKeys=[key])
+    with pytest.raises(ValidationError):
+        partial = {k: v for k, v in key.items() if k != "groupName"}
+        export(catalog=data, memberKeys=[partial])
+    with pytest.raises(ValidationError):
+        export(catalog=data, memberKeys=[key, key])
+
+
+def test_legacy_text_with_illegal_xml_characters_keeps_readable_content():
+    data = sample()
+    data["models"][0]["name"] = "Rack\uffff"
+    data["parts"][0]["majorCategory"] = "主\ufffe机"
+    data["members"][0]["note"] = "备注\uffff"
+    book, _ = export(catalog=data)
+    assert book["1-Rack"]["J2"].value == "备注"
+    assert book["备件清单"]["G2"].value == "主机"
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [

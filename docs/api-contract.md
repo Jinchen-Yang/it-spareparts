@@ -61,9 +61,9 @@
 | PUT | `/api/warehouse/skus/{sku_id}/offer` | 管理员设置单档默认售价与首发选图 | { price_cents（分或 null）, image_ids（0–9 张）, expected_version } | WarehouseSku | 空选图按正式图库规则自动筛选，不改动已有挂牌。 | 库房管理 |
 | GET | `/api/xgj/orders` | 管理员核对闲管家订单的库存处理状态 | page, page_size=20, review_only | PageResult&lt;WarehouseOrder&gt; & { enabled, cursor } | — | 库房管理 |
 | POST | `/api/xgj/orders/{order_no}/retry` | 管理员重新同步待核对订单 | — | 202 { order_no, status: pending } | — | 库房管理 |
-| GET | `/api/model-parts/master-catalog` | 读取机型、可选 PN 及逐条适用依据 | — | { catalog, canMaintain, maintenanceUrl } | 每个机型和 PN 保留部位、配置及来源。主库目录暂时不可用时返回 503。 | 机型备件池 |
+| GET | `/api/model-parts/master-catalog` | 读取机型、可选 PN 及逐条适用依据 | — | { catalog, canMaintain, maintenanceUrl } | 按主档大类或机型内的自定义组整理清单，保留部位、配置及来源。主库目录暂时不可用时返回 503。 | 机型备件池 |
 | POST | `/api/model-parts/images` | 批量读取备件主图 | { partIds } | { items } | — | 机型备件池 |
-| POST | `/api/model-parts/export` | 导出整机备件池 Excel | { modelIds, partIds?, pendingIds?, memberKeys?, includeImages, expectedRevision, composition? } | Excel 工作簿 | — | 机型备件池 |
+| POST | `/api/model-parts/export` | 导出整机备件池 Excel | { modelIds, partIds?, pendingIds?, memberKeys?, includeImages, expectedRevision, composition? } | Excel 工作簿 | 分组目录的筛选和勾选导出在 memberKeys 中附归属版本、组名、大类和分类。目录或范围已变更时返回 409，需刷新重选。 | 机型备件池 |
 | GET | `/api/cycle-sell/store-listings` | 管理员查看配置店铺的真实在售商品 | query: page, page_size | { items: XgjStoreListing[], total, shop } | — | 库存上架 |
 | GET | `/api/cycle-sell/inventory` | 管理员查看闲鱼上架库存与任务状态 | query: q, page, page_size | { items: XgjInventoryItem[]（含 publish_mode、listing_revision、listing_description，独立库存下含可售量与 content_revision）, total, enabled, warehouse_enabled } | — | 库存上架 |
 | GET | `/api/cycle-sell/categories` | 管理员查看闲鱼可选类目 | — | { items: { id, name }[] } | — | 库存上架 |

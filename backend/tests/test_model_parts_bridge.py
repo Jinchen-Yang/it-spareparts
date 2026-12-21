@@ -1,8 +1,10 @@
 import hashlib
+import io
 from datetime import datetime
 
 import httpx
 import pytest
+from openpyxl import load_workbook
 from pydantic import SecretStr
 from sqlalchemy import event
 
@@ -103,6 +105,192 @@ def evidence_catalog():
         }
     ]
     return result
+
+
+def grouped_catalog():
+    payload = evidence_catalog()
+    payload["version"] = 3
+    for part in payload["parts"]:
+        part["majorCategory"] = "网络设备"
+    member = payload["members"][0]
+    member.update(quantity=2, note="合成料表", groupName="风道套件")
+    payload["members"].append(
+        {**member, "modelId": "m2", "membershipVersion": digest("membership-m2"), "groupName": None}
+    )
+    return payload
+
+
+def simulate_itsp(monkeypatch, handler):
+    import app.api.model_parts as api
+    from app.services.model_parts import fetch_master_catalog
+
+    monkeypatch.setattr(
+        api,
+        "fetch_master_catalog",
+        lambda settings, **kw: fetch_master_catalog(
+            settings, transport=httpx.MockTransport(handler), **kw
+        ),
+    )
+
+
+def test_master_catalog_opts_into_groups_only_for_machine_data(
+    login_client, test_app, monkeypatch
+):
+    staff = login_client("staff")
+    settings = configure(test_app)
+    settings.model_parts_itsp_catalog_url += "?site=demo&scope=a&scope=b"
+    requests = []
+
+    def master(request):
+        requests.append(request.url)
+        data = grouped_catalog()
+        if request.url.params.get("groups") != "true":
+            for part in data["parts"]:
+                part.pop("majorCategory")
+            for member in data["members"]:
+                member.pop("groupName")
+        return httpx.Response(200, json=data)
+
+    simulate_itsp(monkeypatch, master)
+    response = staff.get("/api/model-parts/master-catalog")
+    assert response.status_code == 200, response.text
+    catalog = response.json()["catalog"]
+    assert catalog["members"] == grouped_catalog()["members"]
+    part = catalog["parts"][0]
+    assert (part["category"], part["majorCategory"]) == ("板卡", "网络设备")
+    assert "good" not in part and "bad" not in part
+    download = staff.post(
+        "/api/model-parts/export", json={"modelIds": ["m1"], "expectedRevision": 2}
+    )
+    assert download.status_code == 200
+    sheet = load_workbook(io.BytesIO(download.content))["备件清单"]
+    assert (sheet["G2"].value, sheet["H2"].value) == ("网络设备", "风道套件")
+    legacy = staff.get(CATALOG_PATH, params={"v": 3}).json()["catalog"]
+    assert "majorCategory" not in legacy["parts"][0]
+    assert "groupName" not in legacy["members"][0]
+    assert [url.path for url in requests] == ["/api/integrations/model-parts/v3/catalog"] * 3
+    assert [url.query for url in requests] == [
+        b"site=demo&scope=a&scope=b&groups=true",
+        b"site=demo&scope=a&scope=b&groups=true",
+        b"site=demo&scope=a&scope=b",
+    ]
+
+
+def test_export_rechecks_group_revision_without_holding_a_shop_connection(
+    login_client, test_app, postgres_database, monkeypatch
+):
+    staff = login_client("staff")
+    configure(test_app)
+    data = grouped_catalog()
+
+    def master(request):
+        assert postgres_database.engine.pool.checkedout() == 0
+        return httpx.Response(200, json=data)
+
+    simulate_itsp(monkeypatch, master)
+    path = "/api/model-parts/master-catalog"
+    original = staff.get(path).json()["catalog"]
+    assert original["members"][0]["groupName"] == "风道套件"
+    row = original["members"][0]
+    key = {
+        "modelId": row["modelId"],
+        "partId": row["partId"],
+        "membershipVersion": row["membershipVersion"],
+        "groupName": row["groupName"],
+        "majorCategory": "网络设备",
+        "category": "板卡",
+    }
+    request = {"modelIds": ["m1"], "expectedRevision": original["revision"], "memberKeys": [key]}
+    export = "/api/model-parts/export"
+    assert staff.post(export, json=request).status_code == 200
+    data["members"][0]["membershipVersion"] = digest("merged-pn")
+    assert staff.post(export, json=request).status_code == 409
+    data["members"][0]["membershipVersion"] = row["membershipVersion"]
+    data["revision"] += 1
+    data["members"][0]["groupName"] = "新套件"
+    stale = staff.post(
+        "/api/model-parts/export",
+        json={"modelIds": ["m1"], "expectedRevision": original["revision"]},
+    )
+    assert stale.status_code == 409
+    fresh = staff.get(path)
+    assert fresh.headers["cache-control"] == "no-store"
+    assert fresh.json()["catalog"]["members"][0]["groupName"] == "新套件"
+
+    # 同一修订的残缺响应也不能退回缓存，或把未返回的组名当作已清空。
+    data["members"][0].pop("groupName")
+    for failed in (
+        staff.get(path),
+        staff.post(
+            "/api/model-parts/export",
+            json={"modelIds": ["m1"], "expectedRevision": data["revision"]},
+        ),
+    ):
+        assert failed.status_code == 503 and failed.headers["cache-control"] == "no-store"
+
+
+def fetch_v3(data, *, groups=True):
+    from app.config import Settings
+    from app.services.model_parts import fetch_master_catalog
+
+    settings = Settings(
+        model_parts_itsp_catalog_url="https://itsp.example.test/model-parts/v3/catalog",
+        model_parts_itsp_catalog_token=CATALOG_TOKEN,
+    )
+    return fetch_master_catalog(
+        settings,
+        version=3,
+        groups=groups,
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=data)),
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["unrequested", "long", "wrong_type", "private", "major", "missing_group", "missing_major"],
+)
+def test_group_fields_cannot_bypass_the_v3_contract(bad):
+    from app.services.model_parts import CatalogUnavailable
+
+    data = grouped_catalog()
+    if bad == "long":
+        data["members"][0]["groupName"] = "组" * 65
+    elif bad == "wrong_type":
+        data["members"][0]["groupName"] = 1
+    elif bad == "private":
+        data["members"][0]["groupOwner"] = "private"
+    elif bad == "major":
+        data["parts"][0]["majorCategory"] = None
+    elif bad == "missing_group":
+        data["members"][1].pop("groupName")
+    elif bad == "missing_major":
+        data["parts"][1].pop("majorCategory")
+    with pytest.raises(CatalogUnavailable):
+        fetch_v3(data, groups=bad != "unrequested")
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    [
+        "　 ", " 套件 ", "\u200b\u2060", "\u0301\ufe0f",
+        "首行\n次行", "套\t件", "套\ufffe", "\uffff件", "\ufeff首尾空白",
+    ],
+)
+def test_group_names_must_be_visible_and_safe_for_single_line_export(bad_name):
+    from app.services.model_parts import CatalogUnavailable
+
+    data = grouped_catalog()
+    data["members"][0]["groupName"] = bad_name
+    with pytest.raises(CatalogUnavailable):
+        fetch_v3(data)
+
+
+def test_group_names_preserve_emoji_and_the_64_character_limit():
+    data = grouped_catalog()
+    name = "👩‍🔧 " + "组" * 60
+    data["members"][0]["groupName"] = name
+    result = fetch_v3(data)
+    assert [m.groupName for m in result.members] == [name, None]
 
 
 def test_native_v2_catalog_preserves_groups_and_reads_one_stock(
@@ -290,7 +478,7 @@ def test_staff_catalog_uses_master_members_and_shop_quantities(
     monkeypatch.setattr(
         api,
         "fetch_master_catalog",
-        lambda _settings, *, version: MasterCatalog.model_validate(raw_catalog()),
+        lambda _settings, *, version, groups: MasterCatalog.model_validate(raw_catalog()),
     )
     response = staff.get(CATALOG_PATH)
     assert response.status_code == 200, response.text
@@ -427,10 +615,6 @@ def test_invalid_master_references_and_malformed_destinations_are_rejected():
 def test_staff_exports_master_catalog_and_configuration_without_stock(
     login_client, test_app, postgres_database, users, monkeypatch, client
 ):
-    import io
-
-    from openpyxl import load_workbook
-
     import app.api.model_parts as api
     from app.services.model_parts import fetch_master_catalog
 
@@ -451,7 +635,8 @@ def test_staff_exports_master_catalog_and_configuration_without_stock(
     path = '/api/model-parts/export'
     assert client.post(path, json=body).status_code == 401
     staff = login_client('staff')
-    assert staff.get(CATALOG_PATH, params={'v':3}).json()['catalog']['members'] == payload['members']
+    legacy = staff.get(CATALOG_PATH, params={"v": 3}).json()["catalog"]
+    assert legacy["members"] == payload["members"]
     monkeypatch.setattr(api, 'read_stock', lambda *_: pytest.fail('queried stock'))
     response = staff.post(path, json=body)
     assert response.status_code == 200 and response.headers['Cache-Control'] == 'no-store'
@@ -470,9 +655,10 @@ def test_staff_exports_master_catalog_and_configuration_without_stock(
     assert staff.post(path, json={**body, 'expectedRevision':1}).status_code == 409
 
 
-def test_master_catalog_returns_only_machine_data_without_counting_stock(client, test_app, login_client, monkeypatch):
+def test_master_catalog_returns_only_machine_data_without_counting_stock(
+    client, test_app, login_client, monkeypatch
+):
     from app.api import model_parts as api
-    from app.services.model_parts import MasterCatalogV3
 
     path = "/api/model-parts/master-catalog"
     configure(test_app)
@@ -481,16 +667,18 @@ def test_master_catalog_returns_only_machine_data_without_counting_stock(client,
     for member in data["members"]:
         member.update(quantity=2, note="合成料表")
 
-    def fetch(_settings, *, version):
-        assert version == 3
-        return MasterCatalogV3.model_validate(data)
+    def master(request):
+        # 旧 ITSP 忽略新查询参数，仍返回原 v3 快照。
+        assert request.url.query == b"groups=true"
+        return httpx.Response(200, json=data)
 
-    monkeypatch.setattr(api, "fetch_master_catalog", fetch)
+    simulate_itsp(monkeypatch, master)
     monkeypatch.setattr(api, "read_stock", lambda *_: pytest.fail("queried stock"))
     assert client.get(path).status_code == 401
     response = login_client("staff").get(path)
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
     view = response.json()
-    assert set(view) == {"catalog", "canMaintain", "maintenanceUrl"} and view["canMaintain"] is False
+    assert set(view) == {"catalog", "canMaintain", "maintenanceUrl"}
+    assert view["canMaintain"] is False
     assert view["catalog"]["members"] == data["members"]
     assert set(view["catalog"]["parts"][0]) == {"id", "pn", "name", "category", "specs", "aliases"}
