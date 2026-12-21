@@ -29,6 +29,64 @@ SCHEMA = "maintenance-site-line-return-requirement-v1"
 REFERENCE = "maintenance-site-line-requirements:"
 
 
+def line_return_requirement(
+    line: MaintenanceSiteIssueLine,
+    category: ProductCategory | None,
+    obligation: MaintenanceReturnObligation | None,
+    project_no_return_default: bool,
+) -> dict[str, Any]:
+    """Use the same frozen evidence and explicit overrides for detail and progress."""
+    from app.services.maintenance_bad_returns import classify_return_obligation
+
+    basis = classify_return_obligation(
+        category_id=category.id if category else None,
+        category_major=category.category_major if category else None,
+        category_minor=category.category_minor if category else None,
+        no_return_line=line.no_return,
+        project_no_return_default=project_no_return_default,
+    )
+    # Explicit 是/否 is itself sufficient evidence for the new line rule.
+    if line.no_return is False:
+        basis.update(
+            classification="required", exemption_source="line_return_required"
+        )
+    if obligation is not None:
+        basis.update(
+            classification=obligation.classification,
+            category_id_snapshot=obligation.category_id_snapshot,
+            category_major_snapshot=obligation.category_major_snapshot,
+            category_minor_snapshot=obligation.category_minor_snapshot,
+            exemption_source=obligation.exemption_source,
+            rule_version=obligation.rule_version,
+        )
+    state = basis["classification"]
+    quantity = (
+        Decimal(
+            obligation.source_quantity if obligation is not None else line.quantity
+        )
+        if line.is_active
+        else Decimal(0)
+    )
+    required_quantity = (
+        Decimal(obligation.required_quantity)
+        if obligation is not None and line.is_active
+        else quantity
+        if state == "required"
+        else Decimal(0)
+    )
+    return {
+        "requirement_status": state,
+        "required_quantity": format(required_quantity, ".3f"),
+        "exempt_quantity": format(
+            quantity if state == "exempt" else Decimal(0), ".3f"
+        ),
+        "pending_quantity": format(
+            quantity if state == "pending_category" else Decimal(0), ".3f"
+        ),
+        "basis": basis,
+    }
+
+
 def line_details(
     db: Session,
     lines: Iterable[MaintenanceSiteIssueLine],
@@ -36,8 +94,6 @@ def line_details(
     project: MaintenanceProject,
 ) -> dict[str, dict[str, Any]]:
     """Batch current master data; never claim it is an issue-time snapshot."""
-    from app.services.maintenance_bad_returns import classify_return_obligation
-
     rows = list(lines)
     obligations = (
         {
@@ -48,6 +104,7 @@ def line_details(
                         [line.issue_line_id for line in rows if line.delivery_line_id]
                     ),
                     MaintenanceReturnObligation.is_active.is_(True),
+                    MaintenanceReturnObligation.project_id == project.project_id,
                 )
             )
         }
@@ -66,46 +123,20 @@ def line_details(
         if rows
         else {}
     )
+    legacy_issues = {
+        line.issue_id for line in rows if line.delivery_line_id and line.issue_line_id not in obligations
+    }
+    pending_issues = set(db.scalars(select(MaintenanceSiteIssueReturnEvent.issue_id).where(
+        MaintenanceSiteIssueReturnEvent.issue_id.in_(legacy_issues),
+        MaintenanceSiteIssueReturnEvent.project_id == project.project_id,
+        MaintenanceSiteIssueReturnEvent.downstream_reference.is_(None),
+        MaintenanceSiteIssueReturnEvent.event_type.in_(("return_obligation_created", "return_obligation_corrected")),
+        MaintenanceSiteIssueReturnEvent.payload["schema_version"].astext == "maintenance-return-obligation-interface-v1",
+    ))) if legacy_issues else set()
     result = {}
     for line in rows:
         part, category = parts.get(line.part_id, (None, None))
-        basis = classify_return_obligation(
-            category_id=category.id if category else None,
-            category_major=category.category_major if category else None,
-            category_minor=category.category_minor if category else None,
-            no_return_line=line.no_return,
-            project_no_return_default=project.no_return_default,
-        )
-        # Explicit 是/否 is itself sufficient evidence for the new line rule.
-        if line.no_return is False:
-            basis.update(
-                classification="required", exemption_source="line_return_required"
-            )
         obligation = obligations.get(line.issue_line_id)
-        if obligation is not None:
-            basis.update(
-                classification=obligation.classification,
-                category_id_snapshot=obligation.category_id_snapshot,
-                category_major_snapshot=obligation.category_major_snapshot,
-                category_minor_snapshot=obligation.category_minor_snapshot,
-                exemption_source=obligation.exemption_source,
-                rule_version=obligation.rule_version,
-            )
-        state = basis["classification"]
-        quantity = (
-            Decimal(
-                obligation.source_quantity if obligation is not None else line.quantity
-            )
-            if line.is_active
-            else Decimal(0)
-        )
-        required_quantity = (
-            Decimal(obligation.required_quantity)
-            if obligation is not None and line.is_active
-            else quantity
-            if state == "required"
-            else Decimal(0)
-        )
         result[line.issue_line_id] = {
             **{
                 key: getattr(part, key, None)
@@ -118,18 +149,23 @@ def line_details(
                 )
             },
             "description_source": "current_master_data",
-            "return_requirement": {
-                "requirement_status": state,
-                "required_quantity": format(required_quantity, ".3f"),
-                "exempt_quantity": format(
-                    quantity if state == "exempt" else Decimal(0), ".3f"
-                ),
-                "pending_quantity": format(
-                    quantity if state == "pending_category" else Decimal(0), ".3f"
-                ),
-                "basis": basis,
-            },
+            "return_requirement": line_return_requirement(
+                line, category, obligation, project.no_return_default,
+            ),
         }
+        if (not obligation and line.delivery_line_id and line.issue_id in pending_issues
+                and result[line.issue_line_id]["return_requirement"]["requirement_status"] == "pending_category"):
+            result[line.issue_line_id]["needs_obligation_projection"] = True
+        if (obligation and obligation.issue_id == line.issue_id
+                and obligation.delivery_line_id == line.delivery_line_id):
+            if obligation.classification == "pending_category":
+                result[line.issue_line_id]["pending_obligation"] = {
+                    "obligation_id": obligation.obligation_id, "version": obligation.version,
+                }
+            if obligation.source_quantity != line.quantity:
+                result[line.issue_line_id]["obligation_mismatch"] = {
+                    "version": obligation.version, "source_quantity": str(obligation.source_quantity),
+                }
     return result
 
 

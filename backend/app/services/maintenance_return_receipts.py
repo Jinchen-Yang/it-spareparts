@@ -2,8 +2,7 @@
 
 页面手工登记与（后续）RKD 入库导入共用 maintenance_rkd_return_line 一张台账：
 - 归属：project 必填；source_order_id 可空（未关联需求单，补选只改归属不重复计数）。
-- 统计：项目总量 = Σ(active)，需求单量 = Σ(active AND source_order_id=X)，
-  未关联 = Σ(active AND source_order_id IS NULL)；三个数是同一批行的不同视角。
+- 统计：项目总量 = Σ(active)，按本项目有效需求单归集，空关联及失效关联计未关联。
 - 手工登记即视为已收到返件；数量限正整数（§5.2 拍板）；件况不影响数量。
 - 修改/作废走版本 CAS + maintenance_project_operation_audit 留痕（前后值、原因、操作人）。
 - 旧坏件口径按导入来源、坏品件况和有效状态筛选；修改导入事实会同步改变
@@ -46,11 +45,14 @@ ALLOWED_UPDATE_FIELDS = frozenset(
     {
         "project_id",
         "wbdd_no",
+        "source_order_id",
+        "confirm_qty",
         "pn",
         "part_id",
         "description",
         "qty",
         "condition",
+        "return_type",
         "note",
         "evidence_ref",
         "occurred_at",
@@ -125,6 +127,7 @@ def check_receipt_capacity(
     requested: Decimal, old_source_order_id: str | None = None,
     old_qty: Decimal = Decimal(0), old_project_id: str | None = None,
     additional_qty: Decimal = Decimal(0),
+    old_receipt_id: str | None = None,
 ) -> None:
     """Check a proposed row without mutation. Caller owns locks and transaction.
 
@@ -134,12 +137,21 @@ def check_receipt_capacity(
     """
     if source_order_id is None:
         return
+    if not requested.is_finite() or requested <= 0:
+        raise ReturnReceiptValidation("请先更正异常收货数量")
     same_owner = (source_order_id == old_source_order_id
                   and project_id == old_project_id)
     if same_owner and old_qty.is_finite() and requested <= old_qty:
         return
+    # A non-increasing transfer may repair one of several stale links. For an
+    # increase (or corrupt original qty) every *other* link must already agree.
+    transfer = (old_receipt_id and source_order_id == old_source_order_id
+                and old_project_id != project_id)
+    nonincreasing_transfer = transfer and old_qty.is_finite() and requested <= old_qty
     summary = summarize_demand_returns(
         db, source_order_ids=[source_order_id], allowed_project_ids=[project_id],
+        exclude_receipt_id=old_receipt_id if transfer or (same_owner and not old_qty.is_finite()) else None,
+        transfer_order_id=source_order_id if nonincreasing_transfer else None,
     ).get(source_order_id)
     details = {
         "demand_order_id": source_order_id,
@@ -153,7 +165,8 @@ def check_receipt_capacity(
             "return_capacity_unknown", "需求单数量基数不完整、已失效或归属异常，不能增加关联收货，请先核对",
             details,
         )
-    received = summary.received_qty + additional_qty - (old_qty if same_owner else Decimal(0))
+    prior = old_qty if same_owner and old_qty.is_finite() else Decimal(0)
+    received = summary.received_qty + additional_qty - prior
     remaining = max(summary.demand_qty - received, Decimal(0))
     details["R"] = _qty(received)
     details["remaining"] = _qty(remaining)
@@ -220,6 +233,7 @@ def _receipt_dict(row: MaintenanceRkdReturnLine, order_no: str | None = None) ->
         "qty": _qty(Decimal(row.qty)),
         "serial_numbers": list(row.serial_numbers or []),
         "condition": row.test_result,
+        "return_type": row.return_type,
         "note": row.note,
         "evidence_ref": row.evidence_ref,
         "occurred_at": row.occurred_at.isoformat() if row.occurred_at else None,
@@ -288,33 +302,36 @@ def _resolve_part_id(db: Session, pn: str, part_id: int | None) -> int | None:
     ).with_for_update(read=True))
 
 
-def _resolve_source_order_id(
-    db: Session, wbdd_no: str, project_id: str
-) -> str:
-    orders = db.scalars(active_beta_maintenance_orders(
-        select(FMaintenanceOrder).where(
-            FMaintenanceOrder.order_no == wbdd_no,
-            FMaintenanceOrder.data_status == "已生效",
-        ).with_for_update(read=True).execution_options(populate_existing=True),
+def _project_demands(project_id: str):
+    """同一项目有效需求单范围，供登记、改挂、台账及汇总共用。"""
+    return active_beta_maintenance_orders(
+        select(FMaintenanceOrder.raw_order_id, FMaintenanceOrder.order_no,
+               FMaintenanceOrder.order_date)
+        .join(MaintenanceSourceOrderAssignment,
+              MaintenanceSourceOrderAssignment.source_order_id == FMaintenanceOrder.raw_order_id)
+        .where(MaintenanceSourceOrderAssignment.project_id == project_id,
+               MaintenanceSourceOrderAssignment.is_active.is_(True),
+               FMaintenanceOrder.data_status == "已生效"),
         FMaintenanceOrder,
-    )).all()
-    if len(orders) != 1:
-        raise ReturnReceiptValidation("维保需求单不存在、已失效或单号不唯一")
-    order = orders[0]
-    assignment = db.execute(
-        select(MaintenanceSourceOrderAssignment)
-        .where(
-            MaintenanceSourceOrderAssignment.source_order_id == order.raw_order_id,
-            MaintenanceSourceOrderAssignment.is_active.is_(True),
-        ).with_for_update(read=True).execution_options(populate_existing=True)
-    ).scalar_one_or_none()
-    if assignment is None:
-        raise ReturnReceiptValidation(f"维保需求单尚未归属项目：{wbdd_no}")
-    if assignment.project_id != project_id:
-        raise ReturnReceiptValidation(
-            f"维保需求单 {wbdd_no} 已归属其他项目，与当前项目冲突"
-        )
-    return order.raw_order_id
+    )
+
+
+def _resolve_source_order_id(
+    db: Session, wbdd_no: str | None, project_id: str, source_order_id: str | None = None,
+) -> str | None:
+    if not wbdd_no and not source_order_id:
+        return None
+    stmt = _project_demands(project_id)
+    if source_order_id:
+        stmt = stmt.where(FMaintenanceOrder.raw_order_id == source_order_id)
+    if wbdd_no:
+        stmt = stmt.where(FMaintenanceOrder.order_no == wbdd_no)
+    ids = db.scalars(stmt.limit(2).with_for_update(read=True)).all()
+    if not ids:
+        raise ReturnReceiptValidation("维保需求单不存在、已失效或与当前项目、单号冲突")
+    if len(ids) != 1:
+        raise ReturnReceiptValidation("当前项目维保需求单号不唯一，请重新选择具体需求单")
+    return ids[0]
 
 
 def _optional_text(value: object, name: str, limit: int) -> str | None:
@@ -331,6 +348,11 @@ def _occurred_at(value: object) -> datetime | None:
     if not isinstance(value, datetime):
         raise ReturnReceiptValidation("收货时间格式不合法")
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _validate_return_type(value: str | None) -> None:
+    if value is not None and value not in ("unused", "replaced"):
+        raise ReturnReceiptValidation("返还类型仅支持未使用备件退回或换下来的旧件返还")
 
 
 def _validate_manual_fields(
@@ -356,7 +378,7 @@ _MAX_SERIALS = 1000
 def _validate_serial_numbers(
     serials: object,
     *,
-    qty: int,
+    qty: int | Decimal,
     label: str = "SN",
 ) -> list[str]:
     """Normalize and validate per-unit SN evidence for manual registration.
@@ -399,9 +421,11 @@ def register_receipt(
     pn: str,
     qty: int,
     wbdd_no: str | None = None,
+    source_order_id: str | None = None,
     part_id: int | None = None,
     description: str | None = None,
     condition: str | None = None,
+    return_type: str | None = None,
     note: str | None = None,
     evidence_ref: str | None = None,
     occurred_at: datetime | None = None,
@@ -414,11 +438,10 @@ def register_receipt(
     pn_clean, qty_clean = _validate_manual_fields(
         pn=pn, qty=qty, condition=condition
     )
+    _validate_return_type(return_type)
     serials_clean = _validate_serial_numbers(serial_numbers, qty=qty)
-    source_order_id = (
-        _resolve_source_order_id(db, wbdd_no.strip(), project_id)
-        if wbdd_no
-        else None
+    source_order_id = _resolve_source_order_id(
+        db, _optional_text(wbdd_no, "需求单", 64), project_id, source_order_id,
     )
     resolved_part_id = _resolve_part_id(db, pn_clean, part_id)
     description = _optional_text(description, "描述", 256)
@@ -431,6 +454,7 @@ def register_receipt(
         "pn": pn_clean, "part_id": resolved_part_id, "qty": _qty(qty_clean),
         "description": (description.strip() or None) if description else None,
         "condition": condition, "note": (note.strip() or None) if note else None,
+        "return_type": return_type,
         "evidence_ref": (evidence_ref.strip() or None) if evidence_ref else None,
         "serial_numbers": serials_clean,
     }
@@ -458,6 +482,9 @@ def register_receipt(
             # Persist the command separately from the resulting timestamp: an
             # omitted date is different from a later explicit date on retry.
             original_request = original.get("request") if original else None
+            if isinstance(original_request, dict):
+                # D-0079 之前的登记请求没有返还类型，兼容旧请求的原样重试。
+                original_request = {"return_type": None, **original_request}
             if original_request is None and original is not None:
                 original_request = {k: original.get(k) for k in request_values}
                 if occurred_at is None:
@@ -488,6 +515,7 @@ def register_receipt(
         qty=qty_clean,
         serial_numbers=serials_clean,
         test_result=condition,
+        return_type=return_type,
         note=(note.strip() or None) if note else None,
         evidence_ref=(evidence_ref.strip() or None) if evidence_ref else None,
         occurred_at=occurred_at or _now(),
@@ -587,9 +615,16 @@ def _guard_repair_deduction(db: Session, row, **changes) -> None:
         raise ReturnReceiptConflict(exc.detail) from exc
 
 
-def _order_no(db: Session, source_order_id: str | None) -> str | None:
+def _order_no(
+    db: Session, source_order_id: str | None, *, project_id: str | None = None,
+) -> str | None:
     if source_order_id is None:
         return None
+    if project_id is not None:
+        demands = _project_demands(project_id).subquery()
+        return db.scalar(select(demands.c.order_no).where(demands.c.raw_order_id == source_order_id))
+    # Compatibility check only: an old client may resend the historical
+    # display number after the order was archived. Never return it to callers.
     return db.scalar(
         select(FMaintenanceOrder.order_no).where(
             FMaintenanceOrder.raw_order_id == source_order_id
@@ -601,27 +636,21 @@ def demand_candidates(
     db: Session, *, project_id: str, page: int, page_size: int, q: str | None = None,
     part_id: int | None = None, capacity_only: bool = False,
     receipt_id: str | None = None,
+    transfer_from_project_id: str | None = None,
+    include_address: bool = False,
 ) -> dict:
     """Receipt selectors expose only effective WBDD identities in this project."""
     _get_project(db, project_id)
-    stmt = active_beta_maintenance_orders(
-        select(FMaintenanceOrder.raw_order_id, FMaintenanceOrder.order_no,
-               FMaintenanceOrder.order_date)
-        .join(MaintenanceSourceOrderAssignment,
-              MaintenanceSourceOrderAssignment.source_order_id == FMaintenanceOrder.raw_order_id)
-        .where(MaintenanceSourceOrderAssignment.project_id == project_id,
-               MaintenanceSourceOrderAssignment.is_active.is_(True),
-               FMaintenanceOrder.data_status == "已生效"),
-        FMaintenanceOrder,
-    )
+    stmt = _project_demands(project_id)
     if q and q.strip():
-        # 2026-10-13 口径：q 匹配「单号 或 单内任一活跃明细行的 PN 文本」——
+        # 完整原单 ID 可定位同号或未编号单。单号和单内有效明细 PN 继续支持模糊搜索。
         # 需求单候选框里直接输 PN 也要能搜出单（原话：输入 pn 自行匹配维保订单）。
         # PN 文本三路兜底：行 pn_std / 行 pn_raw / 型号主数据当前 pn_std（治理
         # 合并或改名后行内旧 PN 过期，按当前主数据仍可搜到）。仍用 EXISTS 不
         # join 外层，同单多行命中不重复，count/分页口径不变。
         text_q = q.strip()
         stmt = stmt.where(or_(
+            FMaintenanceOrder.raw_order_id == text_q,
             FMaintenanceOrder.order_no.icontains(text_q, autoescape=True),
             select(FMaintenanceLine.id)
             .join(DimPart, DimPart.id == FMaintenanceLine.part_id)
@@ -647,6 +676,8 @@ def demand_candidates(
             ).exists()
         )
     ordering = (FMaintenanceOrder.order_no, FMaintenanceOrder.raw_order_id)
+    if q and q.strip():
+        ordering = ((FMaintenanceOrder.raw_order_id == q.strip()).desc(), *ordering)
     if not capacity_only:
         total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
         rows = db.execute(stmt.order_by(*ordering)
@@ -657,22 +688,40 @@ def demand_candidates(
                 "total": total, "page": page, "page_size": page_size}
 
     current = None
+    transfer = None
     if receipt_id:
         current = db.scalar(select(MaintenanceRkdReturnLine).where(
             MaintenanceRkdReturnLine.rkd_line_id == receipt_id,
-            MaintenanceRkdReturnLine.project_id == project_id,
+            MaintenanceRkdReturnLine.project_id == (transfer_from_project_id or project_id),
             MaintenanceRkdReturnLine.line_status == "active",
         ))
         if current is None:
             raise ReturnReceiptNotFound("返还记录不存在")
-    rows = db.execute(stmt.order_by(*ordering)).all()
-    # Keep the historical identity even when inactive, reassigned or outside
-    # the search/PN filter. Only the receipt's authorized identity is exposed;
-    # the scoped summary below still withholds another project's quantities.
+        if current.project_id != project_id:
+            transfer = current
+            current = None  # The target has no existing capacity credit for this row.
+    # 同号是本项目全部有效单的属性。PN、关键词和剩余容量只能缩小候选范围，
+    # 不能让原本有歧义的单号变成可自动预选的唯一单。
+    effective = _project_demands(project_id).subquery()
+    duplicate = FMaintenanceOrder.order_no.in_(
+        select(effective.c.order_no).group_by(effective.c.order_no).having(func.count() > 1)
+    ).label("duplicate_order_no")
+    # 搜索过滤后补回的原单与普通候选共用字段和地址权限。
+    candidate_columns = [duplicate]
+    if include_address:
+        candidate_columns.append(FMaintenanceOrder.receiver_address)
+    rows = db.execute(stmt.add_columns(*candidate_columns).order_by(*ordering)).all()
+    # Preserve historical selections for a non-increasing edit, but never
+    # retrieve a demand now owned by another project as a local option.
     if current and current.source_order_id not in {row.raw_order_id for row in rows}:
         own_order = db.execute(select(FMaintenanceOrder.raw_order_id, FMaintenanceOrder.order_no,
-                                      FMaintenanceOrder.order_date)
-            .where(FMaintenanceOrder.raw_order_id == current.source_order_id)).first()
+                                      FMaintenanceOrder.order_date, *candidate_columns)
+            .where(FMaintenanceOrder.raw_order_id == current.source_order_id,
+                   ~select(1).where(
+                       MaintenanceSourceOrderAssignment.source_order_id == current.source_order_id,
+                       MaintenanceSourceOrderAssignment.is_active.is_(True),
+                       MaintenanceSourceOrderAssignment.project_id != project_id,
+                   ).exists())).first()
         if own_order:
             rows.append(own_order)
     summaries = {}
@@ -681,10 +730,23 @@ def demand_candidates(
         summaries.update(summarize_demand_returns(
             db, source_order_ids=ids[start:start + MAX_BATCH_SIZE],
             allowed_project_ids=[project_id],
+            exclude_receipt_id=receipt_id if transfer else None,
         ))
     candidates = []
     for row in rows:
         summary = summaries.get(row.raw_order_id)
+        # Match the locked check: only this exact row can move at or below
+        # its original quantity while another owner conflict remains.
+        transfer_limit = None
+        if (transfer and transfer.source_order_id == row.raw_order_id and summary
+                and summary.basis_state == "ownership_conflict"):
+            if not transfer.qty.is_finite() or transfer.qty <= 0:
+                continue
+            transfer_limit = transfer.qty
+            summary = summarize_demand_returns(
+                db, source_order_ids=[row.raw_order_id], allowed_project_ids=[project_id],
+                transfer_order_id=row.raw_order_id,
+            ).get(row.raw_order_id)
         is_current = bool(current and current.source_order_id == row.raw_order_id)
         if not is_current and (summary is None or summary.basis_state != "complete"
                                or summary.remaining_qty <= 0):
@@ -693,11 +755,16 @@ def demand_candidates(
         if summary and summary.basis_state == "complete":
             maximum = max(summary.demand_qty - summary.received_qty
                           + (current.qty if is_current else Decimal(0)), Decimal(0))
+            if transfer_limit is not None:
+                maximum = min(maximum, transfer_limit)
         if is_current:
             maximum = max(maximum or Decimal(0), current.qty) if current.qty.is_finite() else None
         candidates.append({
             "source_order_id": row.raw_order_id, "order_no": row.order_no,
+            "duplicate_order_no": row.duplicate_order_no,
             "order_date": row.order_date.isoformat() if row.order_date else None,
+            # 编辑时会补回历史单号，仅当前项目内仍生效的需求单可展示地址。
+            "receiver_address": row.receiver_address if include_address and summary and summary.effective else None,
             "demand_qty": _qty(summary.demand_qty) if summary and summary.demand_qty is not None else None,
             "received_qty": _qty(summary.received_qty) if summary and summary.received_qty is not None else None,
             "remaining_qty": _qty(summary.remaining_qty) if summary and summary.remaining_qty is not None else None,
@@ -764,6 +831,12 @@ def update_receipt(
     if "pn" in updates:
         pn, _ = _validate_manual_fields(pn=pn, qty=1, condition=None)
         values["pn"] = pn
+    if updates.get("confirm_qty"):
+        if (updates["confirm_qty"] is not True or "qty" in updates or not row.review_required
+                or not row.qty.is_finite() or row.qty <= 0
+                or (row.receipt_kind == "machine" and row.qty != 1)):
+            raise ReturnReceiptValidation("只能确认待审的有效原数量，修改数量时请勿同时确认")
+        values["review_required"] = False
     if "qty" in updates:
         _, qty = _validate_manual_fields(pn=pn, qty=updates["qty"], condition=None)
         if row.receipt_kind == "machine" and qty != 1:
@@ -782,17 +855,30 @@ def update_receipt(
         if condition is not None and condition not in MANUAL_CONDITIONS:
             raise ReturnReceiptValidation("件况仅支持 成品/坏品/废品，留空表示未填写")
         values["test_result"] = condition
-    if "wbdd_no" in updates:
-        wbdd_no = _optional_text(updates["wbdd_no"], "需求单", 64)
+    if "return_type" in updates:
+        _validate_return_type(updates["return_type"])
+        values["return_type"] = updates["return_type"]
+    if "wbdd_no" in updates or "source_order_id" in updates:
+        wbdd_no = _optional_text(updates.get("wbdd_no"), "需求单", 64)
+        selected_id = _optional_text(updates.get("source_order_id"), "需求单身份", 64)
+        if updates.get("source_order_id") is not None and not selected_id:
+            raise ReturnReceiptValidation("需求单身份不能为空白")
+        # 旧页面只回传单号。原单已失效、改挂或未编号时，回显空值不代表主动解绑。
+        # 新页面显式传 source_order_id=null 仍可清空关联。
+        if (new_project_id == old_project_id and row.source_order_id
+                and "source_order_id" not in updates and not wbdd_no
+                and not (_order_no(db, row.source_order_id, project_id=old_project_id) or "").strip()):
+            selected_id = row.source_order_id
         # D-31 §3 retains historical links for non-increasing maintenance.
         # An unchanged displayed link is not a new association; any increase
         # still validates its stable identity/ownership in the locked summary.
-        if (wbdd_no and new_project_id == old_project_id
-                and wbdd_no == _order_no(db, row.source_order_id)):
+        if (new_project_id == old_project_id and row.source_order_id
+                and (selected_id == row.source_order_id or (not selected_id and wbdd_no))
+                and (not wbdd_no or wbdd_no == _order_no(db, row.source_order_id))):
             values["source_order_id"] = row.source_order_id
         else:
-            values["source_order_id"] = (
-                _resolve_source_order_id(db, wbdd_no, new_project_id) if wbdd_no else None
+            values["source_order_id"] = _resolve_source_order_id(
+                db, wbdd_no, new_project_id, selected_id,
             )
     elif new_project_id != old_project_id and row.source_order_id is not None:
         raise ReturnReceiptValidation("转移项目时请重新选择或明确清空维保需求单")
@@ -810,7 +896,7 @@ def update_receipt(
         # SN evidence must stay consistent with the FINAL quantity of the row:
         # changing qty alone against an SN-bearing row must fail loudly, not
         # leave stale serials behind.
-        final_qty = int(values.get("qty", row.qty))
+        final_qty = values.get("qty", row.qty)
         proposed_serials = (
             updates["serial_numbers"] if "serial_numbers" in updates
             else list(row.serial_numbers or [])
@@ -824,7 +910,7 @@ def update_receipt(
         check_receipt_capacity(
             db, project_id=new_project_id, source_order_id=final_order_id,
             requested=values.get("qty", row.qty), old_source_order_id=row.source_order_id,
-            old_qty=row.qty, old_project_id=old_project_id,
+            old_qty=row.qty, old_project_id=old_project_id, old_receipt_id=row.rkd_line_id,
         )
     final_part_id = values.get("part_id", row.part_id)
     if final_part_id is not None and int(final_part_id) not in part_ids:
@@ -837,8 +923,8 @@ def update_receipt(
         new_test_result=values.get("test_result", row.test_result),
         new_line_status=row.line_status,
     )
-    before = _receipt_dict(row, _order_no(db, row.source_order_id))
-    after_order_no = _order_no(db, values.get("source_order_id", row.source_order_id))
+    before = _receipt_dict(row, _order_no(db, row.source_order_id, project_id=old_project_id))
+    after_order_no = _order_no(db, final_order_id, project_id=new_project_id)
     for key, value in values.items():
         setattr(row, key, value)
     row.version += 1
@@ -909,7 +995,7 @@ def void_receipt(
         new_test_result=row.test_result,
         new_line_status="voided",
     )
-    before = _receipt_dict(row, _order_no(db, row.source_order_id))
+    before = _receipt_dict(row, _order_no(db, row.source_order_id, project_id=row.project_id))
     lock_receipt_demands(db, {row.source_order_id} if row.source_order_id else set())
     row.line_status = "voided"
     row.version += 1
@@ -941,6 +1027,7 @@ def search_receipts(
     page_size: int = 50,
     line_status: str = "active",
     q: str | None = None,
+    receipt_id: str | None = None,
     source_order_id: str | None = None,
     source: str | None = None,
     unassigned: bool = False,
@@ -958,25 +1045,22 @@ def search_receipts(
         )
     except ValueError as exc:
         raise ReturnReceiptValidation(str(exc)) from exc
+    demands = _project_demands(project_id).subquery()
     stmt = (
-        select(MaintenanceRkdReturnLine, FMaintenanceOrder.order_no)
-        .outerjoin(
-            FMaintenanceOrder,
-            FMaintenanceOrder.raw_order_id
-            == MaintenanceRkdReturnLine.source_order_id,
-        )
+        select(MaintenanceRkdReturnLine, demands.c.order_no)
+        .outerjoin(demands, demands.c.raw_order_id == MaintenanceRkdReturnLine.source_order_id)
         .where(MaintenanceRkdReturnLine.project_id == project_id)
     )
+    if receipt_id is not None:
+        stmt = stmt.where(MaintenanceRkdReturnLine.rkd_line_id == receipt_id)
     if part_match is not None:
         stmt = stmt.where(part_match)
     if line_status in ("active", "voided"):
         stmt = stmt.where(MaintenanceRkdReturnLine.line_status == line_status)
     if source_order_id is not None:
-        stmt = stmt.where(
-            MaintenanceRkdReturnLine.source_order_id == source_order_id
-        )
+        stmt = stmt.where(demands.c.raw_order_id == source_order_id)
     if unassigned:
-        stmt = stmt.where(MaintenanceRkdReturnLine.source_order_id.is_(None))
+        stmt = stmt.where(demands.c.raw_order_id.is_(None))
     if source is not None:
         stmt = stmt.where(MaintenanceRkdReturnLine.source == source)
     if q:
@@ -1028,6 +1112,7 @@ def search_receipts(
     items = []
     for row, order_no in rows:
         item = _receipt_dict(row, order_no)
+        item["association_invalid"] = row.source_order_id is not None and order_no is None
         item["created_by_name"] = (creator_names.get(row.created_by) or "").strip() or None
         # Imported SN is source evidence, not the manually maintained per-item
         # serial list (whose length must equal qty). Do not merge the two.
@@ -1047,21 +1132,24 @@ def search_receipts(
 
 def receipt_summary(db: Session, *, project_id: str) -> dict:
     _get_project(db, project_id)
+    demands = _project_demands(project_id).subquery()
     rows = db.execute(
         select(
-            MaintenanceRkdReturnLine.source_order_id,
+            demands.c.raw_order_id, demands.c.order_no,
             func.sum(MaintenanceRkdReturnLine.qty),
         )
+        .select_from(MaintenanceRkdReturnLine)
+        .outerjoin(demands, demands.c.raw_order_id == MaintenanceRkdReturnLine.source_order_id)
         .where(
             MaintenanceRkdReturnLine.project_id == project_id,
             MaintenanceRkdReturnLine.line_status == "active",
         )
-        .group_by(MaintenanceRkdReturnLine.source_order_id)
+        .group_by(demands.c.raw_order_id, demands.c.order_no)
     ).all()
     project_total = Decimal("0")
     unassigned = Decimal("0")
     by_demand: list[dict] = []
-    for source_order_id, qty in rows:
+    for source_order_id, order_no, qty in rows:
         qty = Decimal(qty)
         project_total += qty
         if source_order_id is None:
@@ -1070,19 +1158,19 @@ def receipt_summary(db: Session, *, project_id: str) -> dict:
         by_demand.append(
             {
                 "source_order_id": source_order_id,
-                "order_no": _order_no(db, source_order_id),
-                "qty": _qty(qty),
+                "order_no": order_no,
+                "qty": _qty(qty) if qty.is_finite() else None,
             }
         )
     # 汇总不变式：Σ(需求单) + 未关联 = 项目总量（机器可查，防重复/漏计）。
-    demand_sum = sum(
-        (Decimal(item["qty"]) for item in by_demand), Decimal("0")
-    )
-    assert demand_sum + unassigned == project_total, "返还汇总不变式被破坏"
+    # A nonfinite historical value makes only its group and the total unknown.
+    if project_total.is_finite():
+        demand_sum = sum((Decimal(item["qty"]) for item in by_demand), Decimal("0"))
+        assert demand_sum + unassigned == project_total, "返还汇总不变式被破坏"
     return {
         "project_id": project_id,
-        "project_total_qty": _qty(project_total),
-        "unassigned_qty": _qty(unassigned),
+        "project_total_qty": _qty(project_total) if project_total.is_finite() else None,
+        "unassigned_qty": _qty(unassigned) if unassigned.is_finite() else None,
         "by_demand": by_demand,
     }
 

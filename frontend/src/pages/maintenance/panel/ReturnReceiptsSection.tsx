@@ -2,7 +2,7 @@ import { formatBusinessDateTime } from "../../../utils/date";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MaintenanceCategoryFilter from "../../../components/maintenance/MaintenanceCategoryFilter";
 import type { MaintenanceCategoryFilterInput } from "../../../api/maintenanceOperations";
-import { App, Alert, Button, Card, Col, Descriptions, Form, Input, InputNumber, Modal, Row, Select, Space, Table, Tag, Timeline, Tooltip, Typography } from "antd";
+import { App, Alert, Button, Card, Checkbox, Col, Descriptions, Form, Input, InputNumber, Modal, Radio, Row, Select, Space, Table, Tag, Timeline, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { DefaultOptionType } from "antd/es/select";
 import PartPicker from "../../../components/PartPicker";
@@ -19,7 +19,8 @@ import ReturnReceiptBatchEntry from "./ReturnReceiptBatchEntry";
 import ReturnReceiptBatchMaintenance from "./ReturnReceiptBatchMaintenance";
 import ReceiptWorkbookEditor from "./ReceiptWorkbookEditor";
 import PanelActionBar from "./PanelActionBar";
-import { availableReceiptDemand, capacityQty, receiptCapacityError, receiptDemandOption } from "./returnReceiptCapacity";
+import { availableReceiptDemand, capacityQty, receiptCapacityError, receiptDemandName, receiptDemandOption } from "./returnReceiptCapacity";
+import { returnTypeLabel, returnTypeOptions } from "./returnReceiptType";
 
 const { Text } = Typography;
 
@@ -47,14 +48,21 @@ const AUDIT_ACTION_LABEL: Record<string, string> = {
 };
 
 interface DemandOption {
-  value: string; // order_no（后端按 order_no 解析归属）
+  value: string; // source_order_id，单号可能重复
   label: string;
   capacity: import("../../../api/maintenanceOperations").ReturnReceiptDemandCandidate;
 }
 
+function demandAddress(demand?: DemandOption["capacity"]) {
+  const address = demand?.receiver_address?.trim();
+  return address ? <div className="receipt-demand-address">收货地址：{address}</div> : null;
+}
+
 interface ReceiptFormValues {
   project_id: string;
-  wbdd_no?: string | null;
+  return_type?: ReturnReceipt["return_type"];
+  source_order_id?: string | null;
+  confirm_qty?: boolean;
   qty?: number;
   condition?: Condition | null;
   note?: string;
@@ -71,11 +79,21 @@ interface PickedPart {
 
 function fmtQty(value: string | number | null | undefined): string {
   if (value == null) return "—";
+  if (!Number.isFinite(Number(value))) return "待核对";
   const text = String(value);
   return /^-?\d+(?:\.\d+)?$/.test(text) ? text.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1") : text;
 }
 
+function demandEditContext(receipt: ReturnReceipt | null, projectId: string) {
+  if (!receipt) return {};
+  return {
+    receipt_id: receipt.receipt_id,
+    ...(receipt.project_id === projectId ? {} : { transfer_from_project_id: receipt.project_id }),
+  };
+}
+
 const AUDIT_FIELD_LABEL: Record<string, string> = {
+  return_type: "返还类型",
   pn: "PN", description: "描述", qty: "数量", condition: "件况", project_id: "项目",
   source_order_id: "需求单身份", order_no: "需求单号", note: "备注", evidence_ref: "凭据",
   source: "来源", batch_id: "批次", head_no: "来源单号", head_row_id: "原始单据身份",
@@ -86,6 +104,7 @@ const AUDIT_FIELD_LABEL: Record<string, string> = {
   part_id: "型号身份", receipt_kind: "返件层级", review_required: "数量待审",
 };
 function auditValue(value: unknown, item?: { field?: string }): string {
+  if (item?.field === "return_type" && value !== undefined) return returnTypeLabel(value);
   if (item?.field === "source_evidence" && value && typeof value === "object") {
     const evidence = value as Record<string, unknown>;
     const metadata = evidence.source_metadata as Record<string, unknown> | undefined;
@@ -106,9 +125,11 @@ function auditValue(value: unknown, item?: { field?: string }): string {
  * 项目必选、需求单可选、PN 不限原领用、按数量统计；登记即视为已收到返件；
  * 修改/作废带版本 CAS 与审计。汇总满足恒等式 Σ(需求单) + 未关联 = 项目总量。
  */
-export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, registerRefresh }: {
+export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, registerRefresh, focusReceiptId, onClearFocus }: {
   projectId: string; canImport?: boolean; onChanged?: () => Promise<boolean>;
   registerRefresh?: RegisterPanelRefresh;
+  focusReceiptId?: string;
+  onClearFocus?: () => void;
 }) {
   const { message } = App.useApp();
   const [summary, setSummary] = useState<ReturnReceiptSummary | null>(null);
@@ -171,7 +192,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
       for (let p = 1; ; p += 1) {
         const response = await getReturnReceiptDemands(id, {
           page: p, page_size: 100, ...(q ? { q } : {}),
-          ...(editingContext.current?.project_id === id ? { receipt_id: editingContext.current.receipt_id } : {}),
+          ...demandEditContext(editingContext.current, id),
         });
         if (seq !== demandSeq.current) return;
         const rows = response.data.rows ?? [];
@@ -220,6 +241,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
           page: targetPage,
           page_size: 20,
           line_status: withVoided ? "all" : "active",
+          ...(focusReceiptId ? { receipt_id: focusReceiptId } : {}),
           ...filters.current,
         }),
       ]);
@@ -241,7 +263,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
-  }, [projectId]);
+  }, [projectId, focusReceiptId]);
 
   const refresh = useCallback(() => load(page, includeVoided), [load, page, includeVoided]);
   useEffect(() => {
@@ -296,7 +318,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
   const evidenceLength = evidenceValue?.length ?? 0;
   const serialsValue = Form.useWatch("serials_text", form);
   const qtyValue = Form.useWatch("qty", form);
-  const demandValue = Form.useWatch("wbdd_no", form);
+  const demandValue = Form.useWatch("source_order_id", form);
   const selectedCapacity = candidateCache.current.get(demandValue ?? "")?.capacity;
   const snPendingQty = qtyValue ?? 0;
   const snStats = useMemo(() => {
@@ -323,23 +345,21 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
   // 失败静默降级为全量列表，不打断填单。竞态沿用组件内既有序号守卫。
   const loadPnMatchedDemands = useCallback(async (project: string, partId: number | null) => {
     const seq = ++pnDemandSeq.current;
-    if (partId == null) {
-      setPnMatchedDemands(null);
-      return;
-    }
+    setPnMatchedDemands(null);
+    if (partId == null) return;
     try {
       const response = await getReturnReceiptDemands(project, {
         part_id: partId, page_size: 50,
-        ...(editingContext.current?.project_id === project ? { receipt_id: editingContext.current.receipt_id } : {}),
+        ...demandEditContext(editingContext.current, project),
       });
       if (seq !== pnDemandSeq.current) return;
       const options = (response.data.rows ?? []).filter(availableReceiptDemand).map(receiptDemandOption);
       options.forEach((option) => candidateCache.current.set(option.value, option));
       setPnMatchedDemands(options);
       // 恰好一张且用户尚未选择时预填建议；已有选择（含此刻正选的别的单）绝不覆盖
-      if (options.length === 1) {
-        const current = form.getFieldValue("wbdd_no");
-        if (current == null || current === "") form.setFieldValue("wbdd_no", options[0].value);
+      if (!editingContext.current && options.length === 1 && !options[0].capacity.duplicate_order_no) {
+        const current = form.getFieldValue("source_order_id");
+        if (current == null || current === "") form.setFieldValue("source_order_id", options[0].value);
       }
     } catch (err) {
       if (seq === pnDemandSeq.current) {
@@ -349,7 +369,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
     }
   }, [form]);
 
-  // 清空/重开表单时撤销建议：取消在途请求并回到全量单列表，不动用户已选的 wbdd_no
+  // 清空/重开表单时撤销建议：取消在途请求并回到全量单列表，不动用户已选的需求单
   const resetPnSuggestion = useCallback(() => {
     pnDemandSeq.current += 1;
     setPnMatchedDemands(null);
@@ -398,8 +418,10 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
     void loadProjects();
     form.setFieldsValue({
       project_id: receipt.project_id,
-      wbdd_no: receipt.order_no ?? undefined,
-      qty: Number(receipt.qty),
+      source_order_id: receipt.source_order_id ?? undefined,
+      qty: Number.isFinite(Number(receipt.qty)) ? Number(receipt.qty) : receipt.receipt_kind === "machine" ? 1 : undefined,
+      confirm_qty: false,
+      return_type: receipt.return_type ?? undefined,
       condition: (receipt.condition as Condition | null) ?? undefined,
       note: receipt.note ?? undefined,
       evidence_ref: receipt.evidence_ref ?? undefined,
@@ -429,12 +451,18 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
     // SN 凭证（v1.36）：非空时逐行 trim/去重，且数量必须等于 SN 行数（与后端一致）
     const serialsRaw = (values.serials_text ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     const finalQty = editing ? (values.qty ?? Number(editing.qty)) : values.qty!;
-    const keepsOccupancy = editing && values.project_id === editing.project_id
-      && values.wbdd_no === editing.order_no && finalQty <= Number(editing.qty);
-    if (values.wbdd_no && !keepsOccupancy) {
-      const capacityError = receiptCapacityError(candidateCache.current.get(values.wbdd_no)?.capacity, finalQty);
+    const demand = values.source_order_id ? candidateCache.current.get(values.source_order_id)?.capacity : undefined;
+    const sameDemand = editing && values.project_id === editing.project_id && values.source_order_id === editing.source_order_id;
+    // 原数量无效时没有可信的容量快照，由后端排除本行后在锁内复核。
+    const checkOnServer = sameDemand && (!Number.isFinite(Number(editing.qty)) || finalQty <= Number(editing.qty));
+    if (values.source_order_id && !checkOnServer) {
+      const capacityError = receiptCapacityError(demand, finalQty);
       if (capacityError) { setSubmitError(capacityError); return; }
     }
+    const association = {
+      source_order_id: values.source_order_id ?? null,
+      wbdd_no: demand?.order_no ?? (sameDemand ? editing.order_no : null),
+    };
     if (serialsRaw.length && serialsRaw.length !== finalQty) {
       setSubmitError(`带 SN 时数量必须等于 SN 个数（当前数量 ${finalQty}，SN ${serialsRaw.length} 个）`);
       return;
@@ -456,11 +484,13 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
           project_id: values.project_id,
           version: editing.version,
           reason: values.reason!.trim(),
-          wbdd_no: values.wbdd_no ?? null,
-          pn: pickedPart.pn,
-          part_id: pickedPart.part_id,
-          description: pickedPart.description,
+          ...association,
+          ...(values.confirm_qty && finalQty === Number(editing.qty) ? { confirm_qty: true } : {}),
+          // 历史型号可能已停用或改名。沿用原关联时不触发重新选型校验。
+          ...(pickedPart.part_id == null || pickedPart.pn !== editing.pn || pickedPart.part_id !== editing.part_id
+            ? pickedPart : {}),
           ...(values.qty !== Number(editing.qty) ? { qty: values.qty! } : {}),
+          ...(values.return_type && values.return_type !== editing.return_type ? { return_type: values.return_type } : {}),
           ...((values.condition ?? null) !== editing.condition ? { condition: values.condition ?? null } : {}),
           note: values.note?.trim() || null,
           evidence_ref: values.evidence_ref?.trim() || null,
@@ -474,7 +504,8 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
         const payload = {
           pn: pickedPart.pn,
           qty: values.qty!,
-          wbdd_no: values.wbdd_no ?? null,
+          return_type: values.return_type,
+          ...association,
           part_id: pickedPart.part_id,
           description: pickedPart.description,
           condition: values.condition ?? null,
@@ -547,14 +578,24 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
     () => {
       if (!summary) return "0";
       // Source quantities retain three decimal places; sum integer thousandths.
-      const total = summary.by_demand.reduce((acc, item) => {
+      let total = 0n;
+      for (const item of summary.by_demand) {
+        if (!item.qty || !/^\d+(?:\.\d{1,3})?$/.test(item.qty)) return "待核对";
         const [whole, fraction = ""] = item.qty.split(".");
-        return acc + BigInt(whole) * 1000n + BigInt(fraction.padEnd(3, "0"));
-      }, 0n);
+        total += BigInt(whole) * 1000n + BigInt(fraction.padEnd(3, "0"));
+      }
       return fmtQty(`${total / 1000n}.${String(total % 1000n).padStart(3, "0")}`);
     },
     [summary],
   );
+
+  const demandNames = useMemo(() => {
+    const items = summary?.by_demand ?? [];
+    const counts = new Map<string | null, number>();
+    for (const item of items) counts.set(item.order_no, (counts.get(item.order_no) ?? 0) + 1);
+    return new Map(items.map(({ source_order_id, order_no }) =>
+      [source_order_id, receiptDemandName(order_no, source_order_id, (counts.get(order_no) ?? 0) > 1)]));
+  }, [summary]);
 
   const columns: ColumnsType<ReturnReceipt> = [
     {
@@ -578,6 +619,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
       ),
     },
     { title: "数量", dataIndex: "qty", width: 120, render: (v: string, item) => <>{fmtQty(v)} {item.review_required ? <Tag color="gold">待审</Tag> : null}{item.receipt_kind === "machine" ? <Tag>整机</Tag> : null}</> },
+    { title: "返还类型", dataIndex: "return_type", width: 148, render: returnTypeLabel },
     {
       title: "件况",
       dataIndex: "condition",
@@ -590,8 +632,9 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
       title: "关联需求单",
       dataIndex: "order_no",
       width: 160,
-      render: (value: string | null) => value
-        ? <Text style={{ fontFamily: "monospace" }}>{value}</Text>
+      render: (value: string | null, item) => item.association_invalid
+        ? <Tag color="gold">未关联（原关联失效）</Tag> : item.source_order_id
+        ? <Text style={{ fontFamily: "monospace" }}>{demandNames.get(item.source_order_id) ?? receiptDemandName(value, item.source_order_id)}</Text>
         : <span style={{ color: "rgba(0,0,0,.35)" }}>未关联</span>,
     },
     { title: "备注", dataIndex: "note", width: 160, render: (v: string | null) => raw(v) },
@@ -610,7 +653,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
           </> : null}
           {evidence ? <div style={{ maxHeight: 96, overflowY: "auto", overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
             <Text type={sn ? "secondary" : undefined}>{sn ? `凭据/单号：${evidence}` : evidence}</Text>
-          </div> : !sn ? raw(null) : null}
+          </div> : !sn ? <Text type="secondary">返还记录 {item.receipt_id}</Text> : null}
         </Space>;
       },
     },
@@ -717,9 +760,9 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
       <Row gutter={12}>
         <Col xs={24} sm={8}>
           <Card size="small">
-            <div style={{ fontSize: 12, color: "rgba(0,0,0,.45)" }}>项目已返还（有效）</div>
+            <div style={{ fontSize: 12, color: "rgba(0,0,0,.45)" }}>项目累计实收（全部类型）</div>
             <div style={{ fontSize: 26, fontWeight: 600 }}>
-              {summary ? fmtQty(summary.project_total_qty) : "—"}
+              {summary ? fmtQty(summary.project_total_qty ?? "待核对") : "—"}
             </div>
           </Card>
         </Col>
@@ -727,13 +770,13 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
           <Card size="small">
             <div style={{ fontSize: 12, color: "rgba(0,0,0,.45)" }}>已关联需求单</div>
             <div style={{ fontSize: 26, fontWeight: 600 }}>
-              {summary ? fmtQty(String(demandTotal)) : "—"}
+              {summary ? demandTotal : "—"}
             </div>
             {summary?.by_demand.length ? (
               <div style={{ fontSize: 12, color: "rgba(0,0,0,.45)" }}>
                 {summary.by_demand
                   .slice(0, 3)
-                  .map((item) => `${item.order_no ?? item.source_order_id}: ${fmtQty(item.qty)}`)
+                  .map((item) => `${demandNames.get(item.source_order_id)}: ${fmtQty(item.qty ?? "待核对")}`)
                   .join("；")}
                 {summary.by_demand.length > 3 ? ` 等 ${summary.by_demand.length} 张需求单` : ""}
               </div>
@@ -744,29 +787,36 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
           <Card size="small">
             <div style={{ fontSize: 12, color: "rgba(0,0,0,.45)" }}>未关联需求单</div>
             <div style={{ fontSize: 26, fontWeight: 600 }}>
-              {summary ? fmtQty(summary.unassigned_qty) : "—"}
+              {summary ? fmtQty(summary.unassigned_qty ?? "待核对") : "—"}
             </div>
           </Card>
         </Col>
       </Row>
 
-      <Space wrap>
-        <Input.Search value={query} allowClear placeholder="搜索返件 PN、凭据或备注" onChange={(event) => setQuery(event.target.value)} onSearch={(value) => {
-          filters.current = { ...filters.current, q: value }; setPage(1); setSelectedIds([]); void load(1, includeVoided);
-        }} style={{ width: 280 }} />
-        {demandFilter ? <Button size="small" onClick={() => {
-          setDemandFilter(undefined); filters.current = { ...filters.current, source_order_id: undefined, unassigned: undefined }; setPage(1); setSelectedIds([]); void load(1, includeVoided);
-        }}>清除需求单筛选</Button> : null}
-      </Space>
+      {focusReceiptId ? (
+        <Alert showIcon type="info" message="当前仅显示指定的返还记录"
+          action={onClearFocus ? <Button size="small" onClick={onClearFocus}>查看全部返还</Button> : undefined} />
+      ) : (
+        <>
+          <Space wrap>
+            <Input.Search value={query} allowClear placeholder="搜索返件 PN、凭据或备注" onChange={(event) => setQuery(event.target.value)} onSearch={(value) => {
+              filters.current = { ...filters.current, q: value }; setPage(1); setSelectedIds([]); void load(1, includeVoided);
+            }} style={{ width: 280 }} />
+            {demandFilter ? <Button size="small" onClick={() => {
+              setDemandFilter(undefined); filters.current = { ...filters.current, source_order_id: undefined, unassigned: undefined }; setPage(1); setSelectedIds([]); void load(1, includeVoided);
+            }}>清除需求单筛选</Button> : null}
+          </Space>
 
-      <MaintenanceCategoryFilter labelPrefix="返还" value={categoryFilter} onChange={(next) => {
-        const { category_major: _major, category_minor: _minor, category_state: _state, ...otherFilters } = filters.current;
-        filters.current = { ...otherFilters, ...next };
-        setCategoryFilter(next);
-        setPage(1);
-        setSelectedIds([]);
-        void load(1, includeVoided);
-      }} />
+          <MaintenanceCategoryFilter labelPrefix="返还" value={categoryFilter} onChange={(next) => {
+            const { category_major: _major, category_minor: _minor, category_state: _state, ...otherFilters } = filters.current;
+            filters.current = { ...otherFilters, ...next };
+            setCategoryFilter(next);
+            setPage(1);
+            setSelectedIds([]);
+            void load(1, includeVoided);
+          }} />
+        </>
+      )}
 
       <Table<ReturnReceipt>
         rowKey="receipt_id"
@@ -780,7 +830,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
           getCheckboxProps: (item) => ({ disabled: item.line_status !== "active" }),
           onChange: (keys) => setSelectedIds(keys as string[]),
         } : undefined}
-        scroll={{ x: 1320 }}
+        scroll={{ x: 1468 }}
         expandable={{ expandedRowRender: (item) => <Space direction="vertical" style={{ width: "100%" }}><Descriptions size="small" column={{ xs: 1, sm: 2 }}>
           <Descriptions.Item label="备注">{raw(item.note)}</Descriptions.Item>
           <Descriptions.Item label="来源单号">{raw(item.head_no)}</Descriptions.Item>
@@ -811,17 +861,17 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
         locale={{ emptyText: loadError ? "记录读取失败，请重新加载" : includeVoided ? "暂无返还记录" : "暂无有效返还记录" }}
       />
 
-      {summary ? <Table
+      {summary && !focusReceiptId ? <Table
         size="small"
         rowKey="key"
         pagination={false}
         dataSource={[
-          ...summary.by_demand.map((item) => ({ key: item.source_order_id, label: item.order_no ?? item.source_order_id, qty: item.qty })),
+          ...summary.by_demand.map((item) => ({ key: item.source_order_id, label: demandNames.get(item.source_order_id), qty: item.qty })),
           { key: "unassigned", label: "未关联需求单", qty: summary.unassigned_qty },
         ]}
         columns={[
-          { title: "按需求单核对返还", dataIndex: "label" },
-          { title: "已返还数量", dataIndex: "qty", render: fmtQty },
+          { title: "按需求单核对实收", dataIndex: "label" },
+          { title: "实收数量（全部类型）", dataIndex: "qty", render: (value) => fmtQty(value ?? "待核对") },
           { title: "操作", render: (_v, item) => <Button size="small" type="link" onClick={() => {
             setDemandFilter(item.key); setPage(1); setSelectedIds([]);
             filters.current = { ...filters.current, source_order_id: item.key === "unassigned" ? undefined : item.key, unassigned: item.key === "unassigned" };
@@ -847,14 +897,22 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
         <Form form={form} layout="vertical" disabled={submitting}>
           <Form.Item name="project_id" label={editing ? "项目（转移需同时具备原项目和目标项目修改权限）" : "项目（当前项目）"} rules={[{ required: true, message: "请选择项目" }]}>
             <Select disabled={!editing} showSearch optionFilterProp="label" options={projects.some((item) => item.value === projectId) ? projects : [{ value: projectId, label: "当前项目" }, ...projects]} onChange={(value: string) => {
-              form.setFieldValue("wbdd_no", null); switchTargetProject(value); void loadDemands(value); void loadPnMatchedDemands(value, pickedPart?.part_id ?? null);
+              form.setFieldValue("source_order_id", null); resetPnSuggestion(); switchTargetProject(value); void loadDemands(value); void loadPnMatchedDemands(value, pickedPart?.part_id ?? null);
             }} />
           </Form.Item>
           {editing && projectError ? <Alert type="error" message={projectError} action={<Button size="small" onClick={() => { void loadProjects(); }}>重试加载项目</Button>} /> : null}
           {demandError ? <Alert type="warning" message={demandError} action={<Button size="small" onClick={() => { void loadDemands(targetProject); }}>重试加载需求单</Button>} /> : null}
+          {editing?.association_invalid && targetProject === editing.project_id ? (
+            <Alert type="warning" showIcon message="原需求单关联已失效，当前计入未关联。可清空关联、另选需求单，或转移到正确项目后重新选择。" />
+          ) : null}
           <Form.Item
-            name="wbdd_no"
-            extra={selectedCapacity ? `已收 ${capacityQty(selectedCapacity.received_qty)} / 下单 ${capacityQty(selectedCapacity.demand_qty)}；剩余可录 ${capacityQty(selectedCapacity.remaining_qty)}${editing ? `；本行最多可填 ${capacityQty(selectedCapacity.max_qty)}` : ""}` : undefined}
+            name="source_order_id"
+            extra={selectedCapacity ? (
+              <>
+                {demandAddress(selectedCapacity)}
+                {`已收 ${capacityQty(selectedCapacity.received_qty)} / 下单 ${capacityQty(selectedCapacity.demand_qty)}；剩余可录 ${capacityQty(selectedCapacity.remaining_qty)}${editing ? `；本行最多可填 ${capacityQty(selectedCapacity.max_qty)}` : ""}`}
+              </>
+            ) : undefined}
             label="维保需求单（可选——不选则计入项目「未关联需求单」）"
           >
             <Select
@@ -871,8 +929,13 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
                   void loadDemands(targetProjectRef.current, q || undefined);
                 }, 300);
               }}
-              placeholder={demands.length ? "选择或搜索需求单（可搜单号 / PN）" : "本项目暂无可选需求单"}
-              options={wbddOptions}
+              placeholder={demands.length ? "选择或搜索需求单（单号 / PN / 完整 ID）" : "本项目暂无可选需求单"}
+              options={editing?.association_invalid && targetProject === editing.project_id
+                && demandValue && demandValue === editing.source_order_id && !selectedCapacity
+                ? [{ value: demandValue, label: `原关联失效 · ID ${demandValue}`, disabled: true }, ...wbddOptions]
+                : wbddOptions}
+              classNames={{ popup: { root: "receipt-demand-popup" } }}
+              optionRender={({ label, data }) => <>{label}{demandAddress(data.capacity)}</>}
               loading={demandLoading}
             />
           </Form.Item>
@@ -884,7 +947,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
                 setPickedPart(item
                   ? { part_id: partId, pn: item.pn_std, description: item.description ?? null }
                   : null);
-                // 选/换 PN 拉建议；清空 PN 只撤建议分组，不撤销用户已选的 wbdd_no
+                // 选/换 PN 拉建议；清空 PN 只撤建议分组，不撤销用户已选的需求单
                 void loadPnMatchedDemands(targetProject, partId);
               }}
               key={editing?.receipt_id ?? "create"}
@@ -894,7 +957,15 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
                 : null}
             />
           </Form.Item>
-          <Space size={12}>
+          <Form.Item
+            name="return_type"
+            label="返还类型"
+            extra={editing && !editing.return_type ? "原记录待核对，可补选类型或留空保留原状。" : undefined}
+            rules={editing ? [] : [{ required: true, message: "请选择返还类型" }]}
+          >
+            <Radio.Group options={returnTypeOptions} />
+          </Form.Item>
+          <Space size={12} wrap>
             <Form.Item
               name="qty"
               label="数量"
@@ -903,7 +974,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
                 typeof value === "number" && ((!!editing && value === Number(editing.qty)) || (Number.isInteger(value) && value > 0 && value <= 99999999999))
                   ? Promise.resolve() : Promise.reject(new Error("数量须为正整数，且不超过 99999999999")) }]}
             >
-              <InputNumber disabled={editing?.receipt_kind === "machine" || submitting} min={1} max={99999999999} style={{ width: 120 }} placeholder="正整数" />
+              <InputNumber disabled={editing?.receipt_kind === "machine" || submitting} min={editing && Number(editing.qty) < 1 ? Number(editing.qty) : 1} max={99999999999} style={{ width: 120 }} placeholder="正整数" />
             </Form.Item>
             <Form.Item name="condition" label="件况（可选）" initialValue={null}>
               <Select
@@ -914,6 +985,13 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
               />
             </Form.Item>
           </Space>
+          {editing && !Number.isFinite(Number(editing.qty)) ? (
+            <Alert showIcon type="warning" message="原数量无效，请核实后更正数量或作废该记录。保存时将重新核对需求单容量。" />
+          ) : editing?.review_required && Number(editing.qty) > 0 && qtyValue === Number(editing.qty) ? (
+            <Form.Item name="confirm_qty" valuePropName="checked" preserve={false}>
+              <Checkbox>确认原数量 {fmtQty(editing.qty)} 无误，解除数量待审</Checkbox>
+            </Form.Item>
+          ) : null}
           <Form.Item
             name="evidence_ref"
             label="来源单号/凭据（可选）"

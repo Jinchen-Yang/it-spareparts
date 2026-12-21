@@ -95,6 +95,16 @@ describe("maintenance operations API", () => {
       params: { page: 1, page_size: 100, receipt_id: "r1", part_id: 12 },
     });
   });
+  it("台账精确定位返还，转移重新核对原行及目标项目", () => {
+    searchReturnReceipts("p1", { receipt_id: "r1" });
+    expect(get).toHaveBeenLastCalledWith("/maintenance/projects/stable/p1/return-receipts", {
+      params: { page: 1, page_size: 50, line_status: "active", receipt_id: "r1" },
+    });
+    getReturnReceiptDemands("p2", { receipt_id: "r1", transfer_from_project_id: "p1" });
+    expect(get).toHaveBeenLastCalledWith("/maintenance/projects/stable/p2/return-receipt-demands", {
+      params: { page: 1, page_size: 100, receipt_id: "r1", transfer_from_project_id: "p1" },
+    });
+  });
   it("台账清空与转移透传字段；未关联筛选独立编码", () => {
     updateReturnReceipt("receipt/id", { version: 3, reason: "转移", project_id: "p2", wbdd_no: null, condition: null, note: null, evidence_ref: null });
     expect(patch).toHaveBeenCalledWith("/maintenance/return-receipts/receipt%2Fid", { version: 3, reason: "转移", project_id: "p2", wbdd_no: null, condition: null, note: null, evidence_ref: null });

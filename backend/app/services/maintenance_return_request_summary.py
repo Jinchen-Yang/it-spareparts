@@ -158,8 +158,14 @@ def _summary(row) -> DemandReturnSummary:
 def summarize_demand_returns(
     db: Session, *, source_order_ids: Collection[str],
     allowed_project_ids: Collection[str] | None, as_of: date | None = None,
+    exclude_receipt_id: str | None = None, transfer_order_id: str | None = None,
 ) -> dict[str, DemandReturnSummary]:
-    """One aggregate SELECT per <=500 unique IDs; never flush, lock or commit."""
+    """One aggregate SELECT per <=500 unique IDs; never flush, lock or commit.
+
+    The receipt editor can evaluate a replacement for a nonfinite quantity
+    without the corrupt row, or a reassigned order against its current owner's
+    receipts. Normal reads and new registrations retain the conflict guard.
+    """
     if as_of is not None:
         raise ReturnSummaryError("historical_as_of_not_supported")
     ids = _ids(source_order_ids, max_length=64)
@@ -209,7 +215,15 @@ def summarize_demand_returns(
                         )).label("ownership_conflict"),
     ).join(orders, MaintenanceRkdReturnLine.source_order_id == orders.c.source_order_id).where(
         MaintenanceRkdReturnLine.line_status == "active",
-    ).group_by(MaintenanceRkdReturnLine.source_order_id).cte("return_summary_receipts")
+    )
+    if exclude_receipt_id is not None:
+        receipts = receipts.where(MaintenanceRkdReturnLine.rkd_line_id != exclude_receipt_id)
+    if transfer_order_id is not None:
+        receipts = receipts.where(or_(
+            MaintenanceRkdReturnLine.source_order_id != transfer_order_id,
+            MaintenanceRkdReturnLine.project_id == orders.c.project_id,
+        ))
+    receipts = receipts.group_by(MaintenanceRkdReturnLine.source_order_id).cte("return_summary_receipts")
     stmt = select(
         orders, demand.c.line_count, demand.c.negative_count, demand.c.demand_qty,
         receipts.c.received_qty, receipts.c.undated_qty, receipts.c.ownership_conflict,

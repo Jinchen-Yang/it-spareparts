@@ -26,8 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.dimensions import DimPart
-from app.models.maintenance import FMaintenanceOrder
-from app.models.maintenance_source_assignment import MaintenanceSourceOrderAssignment
+from app.services.maintenance_issue_order_links import active_identity, demand_candidates_by_number, retained_source_line
 from app.services import (
     maintenance_consumption_cost,
     maintenance_site_return_requirements as requirements,
@@ -83,32 +82,43 @@ def _resolve_part(db: Session, part_id: int) -> DimPart:
     return part
 
 
-def _resolve_demand_project(
-    db: Session,
-    *,
-    project_id: str,
-    demand_order_no: str,
-) -> None:
-    """关联需求单必须是本项目的活跃需求——按归属表判定，绝不按项目名猜。"""
+def _resolve_demand_identity(candidates, requested_id=None):
+    identity = active_identity(candidates, requested_id)
+    if not identity:
+        if not candidates:
+            raise MaintenanceOperationError("关联需求单不属于当前项目，请核对单号或留空")
+        if not requested_id and len(candidates) > 1:
+            raise MaintenanceOperationError("本项目有同号需求单，请从候选中明确选择")
+        raise MaintenanceOperationError("关联需求单不属于当前项目、未生效或单号已变化，请核对单号或留空")
+    return identity
 
-    row = db.execute(
-        select(FMaintenanceOrder.id)
-        .join(
-            MaintenanceSourceOrderAssignment,
-            (MaintenanceSourceOrderAssignment.source_order_id
-             == FMaintenanceOrder.raw_order_id)
-            & (MaintenanceSourceOrderAssignment.is_active.is_(True)),
+
+def _bind_manual_lines(db, project_id, lines, existing_lines=None):
+    for line in lines:
+        existing = (existing_lines or {}).get(line.get("issue_line_id"))
+        if existing:
+            for field in line["omitted"]:
+                if field != "demand_order_no" or not line.get("demand_order_id"):
+                    line[field] = getattr(existing, field)
+    candidates = demand_candidates_by_number(
+        db, project_id, (line["demand_order_no"] for line in lines),
+        unnumbered_ids=(line.get("demand_order_id") for line in lines if not line["demand_order_no"]),
+    )
+    for line in lines:
+        number = line["demand_order_no"]
+        requested_id = line.get("demand_order_id")
+        existing = (existing_lines or {}).get(line.get("issue_line_id"))
+        if existing and number == existing.demand_order_no and not requested_id and not line["detach_demand"]:
+            # 全量回传旧表单只改数量时，不根据已被复用的单号重新挂接。
+            line["source_order_id"] = existing.source_order_id
+            line["source_line_id"] = existing.source_line_id
+            line["demand_link_pending"] = existing.demand_link_pending
+            continue
+        line["source_order_id"] = (
+            _resolve_demand_identity(candidates[number], requested_id) if number or requested_id else None
         )
-        .where(
-            FMaintenanceOrder.order_no == demand_order_no,
-            MaintenanceSourceOrderAssignment.project_id == project_id,
-        )
-        .limit(1)
-    ).first()
-    if row is None:
-        raise MaintenanceOperationError(
-            "关联需求单不属于当前项目，请核对单号或留空"
-        )
+        line["source_line_id"] = retained_source_line(db, existing, line["source_order_id"], line["part_id"])
+        line["demand_link_pending"] = False
 
 
 def _clean_demand_no(value: str | None) -> str | None:
@@ -125,7 +135,6 @@ def _clean_demand_no(value: str | None) -> str | None:
 def _normalize_manual_lines(
     db: Session,
     *,
-    project_id: str,
     lines: list[dict],
 ) -> list[dict]:
     """Normalize page-entered lines: PN identity by part_id, honest demand ref."""
@@ -144,10 +153,6 @@ def _normalize_manual_lines(
         if no_return is not None and not isinstance(no_return, bool):
             raise MaintenanceOperationError("是否应返还只能填是/否或留空")
         demand_no = _clean_demand_no(raw_line.get("demand_order_no"))
-        if demand_no is not None:
-            _resolve_demand_project(
-                db, project_id=project_id, demand_order_no=demand_no
-            )
         quantity = raw_line.get("quantity")
         try:
             parsed = Decimal(str(quantity))
@@ -173,6 +178,8 @@ def _normalize_manual_lines(
                     if str(raw_line.get("issue_line_id") or "").strip()
                     else None
                 ),
+                "omitted": [key for key in ("no_return", "serial_number", "demand_order_no", "remark")
+                            if key not in raw_line and raw_line.get("issue_line_id")],
                 "part_id": part.id,
                 "pn": part.pn_std,
                 "quantity": quantized,
@@ -183,6 +190,9 @@ def _normalize_manual_lines(
                 ),
                 "no_return": no_return,
                 "demand_order_no": demand_no,
+                "demand_order_id": _clean_demand_no(raw_line.get("demand_order_id")),
+                # 旧表单回传 null 表示无显示单号。仅显式清空未编号关联时送空串。
+                "detach_demand": raw_line.get("demand_order_no") == "" and not raw_line.get("demand_order_id"),
                 "remark": (
                     str(raw_line["remark"]).strip()
                     if str(raw_line.get("remark") or "").strip()
@@ -213,12 +223,14 @@ def _manual_lines_fingerprint_payload(
             [
                 {
                     "issue_line_id": line.get("issue_line_id"),
+                    **({"omitted": line["omitted"]} if line.get("omitted") else {}),
                     "part_id": line["part_id"],
                     "pn": line["pn"],
                     "quantity": _qty(line["quantity"]),
                     "serial_number": line.get("serial_number"),
                     "no_return": line.get("no_return"),
-                    "demand_order_no": line.get("demand_order_no"),
+                    "demand_order_no": "" if line["detach_demand"] else line.get("demand_order_no"),
+                    **({"demand_order_id": line["demand_order_id"]} if line.get("demand_order_id") else {}),
                     "remark": line.get("remark"),
                 }
                 for line in lines
@@ -306,7 +318,7 @@ def preview_manual_site_issue(
     clean_receiver = _required(receiver, "接收人", 128)
     clean_issued_by = _required(issued_by, "发出人", 128)
     clean_location = _required(site_location, "现场位置", 256)
-    normalized = _normalize_manual_lines(db, project_id=project_id, lines=lines)
+    normalized = _normalize_manual_lines(db, lines=lines)
     from app.models.maintenance_project import MaintenanceProject
 
     project = db.get(MaintenanceProject, project_id)
@@ -340,6 +352,7 @@ def preview_manual_site_issue(
             "领用明细行不属于当前项目的有效人工登记单，请刷新后重试"
         )
 
+    _bind_manual_lines(db, project_id, normalized, existing_lines)
     preview_lines: list[MaintenanceSiteIssueLine] = []
     preview_issue_id = f"preview:{uuid4()}"
     for line_no, requested in enumerate(normalized, start=1):
@@ -356,6 +369,7 @@ def preview_manual_site_issue(
                 quantity=requested["quantity"],
                 serial_number=requested.get("serial_number"),
                 demand_order_no=requested.get("demand_order_no"),
+                source_order_id=requested["source_order_id"],
                 remark=requested.get("remark"),
                 no_return=requested.get("no_return"),
                 manual_unit_cost=existing.manual_unit_cost if same_part else None,
@@ -431,7 +445,7 @@ def create_manual_site_issue(
     clean_issue_no = (
         _required(issue_no, "领用单号", 64) if issue_no is not None else None
     )
-    normalized = _normalize_manual_lines(db, project_id=project_id, lines=lines)
+    normalized = _normalize_manual_lines(db, lines=lines)
 
     fingerprint_payload = _manual_lines_fingerprint_payload(
         issue_date=issue_date,
@@ -477,6 +491,7 @@ def create_manual_site_issue(
             "领用单号已被本项目使用，请换单号或留空自动生成"
         )
 
+    _bind_manual_lines(db, project_id, normalized)
     saved_lines: list[MaintenanceSiteIssueLine] = []
     for line_no, requested in enumerate(normalized, start=1):
         saved_lines.append(
@@ -489,6 +504,7 @@ def create_manual_site_issue(
                 quantity=requested["quantity"],
                 serial_number=requested.get("serial_number"),
                 demand_order_no=requested.get("demand_order_no"),
+                source_order_id=requested["source_order_id"],
                 remark=requested.get("remark"),
                 no_return=requested.get("no_return"),
                 is_active=True,
@@ -593,7 +609,7 @@ def patch_manual_site_issue(
         raise MaintenanceOperationError("幂等键至少需要 8 个字符")
     clean_reason = _required(reason, "操作原因", 1000)
     normalized_lines = (
-        _normalize_manual_lines(db, project_id=project_id, lines=lines)
+        _normalize_manual_lines(db, lines=lines)
         if lines is not None
         else None
     )
@@ -657,6 +673,8 @@ def patch_manual_site_issue(
             .with_for_update()
         )
     )
+    if any(line.delivery_line_id for line in old_lines):
+        raise MaintenanceOperationConflict("含发货关联明细的领用单不支持人工整单更正")
     requirement_before = {
         line.issue_line_id: requirements.snapshot(line) for line in old_lines
     }
@@ -702,6 +720,7 @@ def patch_manual_site_issue(
             raise MaintenanceOperationError(
                 "领用明细行不属于本单，请刷新后重试"
             )
+        _bind_manual_lines(db, project_id, normalized_lines, old_by_id)
         used_line_ids: set[str] = set()
         # 行号唯一约束覆盖本单全部历史行，软作废行的编号也不能复用。
         # 单头已加写锁，所有更正串行分配下一编号；身份校验仍仅接受有效行。
@@ -721,6 +740,7 @@ def patch_manual_site_issue(
                 surviving.append(existing)
                 patch = {key: requested.get(key) for key in (
                     "quantity", "no_return", "demand_order_no", "remark", "serial_number",
+                    "source_order_id", "source_line_id", "demand_link_pending",
                 )}
                 if existing.part_id != requested["part_id"]:
                     patch.update(part_id=requested["part_id"], pn=requested["pn"])
@@ -742,6 +762,7 @@ def patch_manual_site_issue(
                     quantity=requested["quantity"],
                     serial_number=requested.get("serial_number"),
                     demand_order_no=requested.get("demand_order_no"),
+                    source_order_id=requested["source_order_id"],
                     remark=requested.get("remark"),
                     no_return=requested.get("no_return"),
                     is_active=True,

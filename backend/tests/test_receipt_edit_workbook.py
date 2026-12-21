@@ -139,6 +139,39 @@ def test_fractional_quantity_is_not_rounded_into_equivalent_integer(db):
         workbook.parse(data, project_id=project.project_id)
 
 
+@pytest.mark.parametrize("value", [1.25, "1.25", 1])
+def test_imported_decimal_baseline_allows_other_edits_and_integer_corrections(db, value):
+    from tests.test_return_receipt_import import apply, preview, workbook as inbound
+
+    project = _project(db, project_id=str(uuid4()))
+    apply(db, preview(db, inbound(project=project.project_code, qty="1.250")))
+
+    def amend(wb):
+        change(wb, value=value)
+        change(wb, col=11, value="核对实物")
+
+    edited = edit(workbook.build(db, project_id=project.project_id), amend)
+    plan, result = apply_service(db, project, edited)
+    assert result["updates"] == 1
+    assert plan["rows"][0]["fields"] == (["qty", "note"] if value == 1 else ["note"])
+    row = receipts.search_receipts(db, project_id=project.project_id)["items"][0]
+    assert row["qty"] == ("1.000" if value == 1 else "1.250")
+    assert row["review_required"] == (value != 1)
+    assert row["note"] == "核对实物"
+
+
+def test_imported_fractional_quantity_cannot_be_truncated_to_match_serial_count(db):
+    from tests.test_return_receipt_import import apply, preview, workbook as inbound
+
+    project = _project(db, project_id=str(uuid4()))
+    apply(db, preview(db, inbound(project=project.project_code, qty="1.250")))
+    edited = edit(workbook.build(db, project_id=project.project_id), lambda wb: change(wb, col=10, value="SN-1"))
+    with pytest.raises(receipts.ReturnReceiptValidation, match="SN"):
+        workbook.preview(db, data=edited, project_id=project.project_id, operator="synthetic", authorize=lambda: None)
+    row = receipts.search_receipts(db, project_id=project.project_id)["items"][0]
+    assert row["serial_numbers"] == [] and row["qty"] == "1.250"
+
+
 @pytest.mark.parametrize("column", [3, 11])
 def test_numeric_coercion_does_not_apply_to_readonly_or_editable_text(db, column):
     project, receipt = seed(db, note="00123")
@@ -271,6 +304,42 @@ def test_invalid_later_row_rolls_back_preview_all_changes(db):
     db.commit()
     rows = db.scalars(select(MaintenanceRkdReturnLine)).all()
     assert all(r.qty == 2 and r.version == 1 for r in rows)
+
+
+@pytest.mark.parametrize("step", ["preview", "apply"])
+def test_workbook_does_not_hold_project_while_waiting_for_repair_part(db, monkeypatch, step):
+    from app.db import SessionLocal
+    from app.models.dimensions import DimPart
+    from app.models.maintenance_project import MaintenanceProject
+    from app.services import maintenance_repair
+
+    part = DimPart(pn_std="PN-TEST")
+    db.add(part)
+    db.flush()
+    project, _ = seed(db, part_id=part.id)
+    project_id = project.project_id
+    args = dict(data=edit(workbook.build(db, project_id=project_id), change),
+                project_id=project_id, operator="synthetic", authorize=lambda: None)
+    if step == "apply":
+        args["digest"] = workbook.preview(db, **args)["digest"]
+    db.rollback()
+    acquire_parts = maintenance_repair.lock_parts
+    checked = False
+
+    def check_lock_order(session, ids):
+        nonlocal checked
+        if not checked:
+            checked = True
+            # 另一事务按入库导入顺序持有型号锁，再锁项目。编辑不能先占住项目。
+            with SessionLocal() as importing:
+                acquire_parts(importing, ids)
+                importing.execute(select(MaintenanceProject.project_id).where(
+                    MaintenanceProject.project_id == project_id).with_for_update(nowait=True))
+        acquire_parts(session, ids)
+
+    monkeypatch.setattr(maintenance_repair, "lock_parts", check_lock_order)
+    getattr(workbook, step)(db, **args)
+    assert checked
 
 
 def test_replay_rechecks_current_authorization(db):
@@ -429,3 +498,24 @@ def test_lock_wait_rechecks_current_account_before_first_apply_or_replay(db, mon
     db.expire_all()
     row = db.get(MaintenanceRkdReturnLine, receipt["receipt_id"])
     assert row.version == (2 if replay else 1)
+
+
+def test_invalidated_receipt_links_show_unassigned_in_both_workbooks(db):
+    from openpyxl import Workbook
+    from app.services.maintenance_project_master_workbook import _v2_build_return_ledger, V2_SHEET_RETURN_LEDGER
+    project, row = seed(db)
+    order = _wbdd(db, project=project, demand_qty=10)
+    receipts.update_receipt(db, receipt_id=row["receipt_id"], expected_version=1,
+                            updates={"wbdd_no": order.order_no}, reason="补录", operated_by="test")
+    order.data_status = "已取消"
+    db.commit()
+    data = workbook.build(db, project_id=project.project_id)
+    edit_book = load_workbook(io.BytesIO(data))
+    assert not edit_book[workbook.SHEET].cell(2, 5).value
+    master = Workbook()
+    _v2_build_return_ledger(master, db, project.project_id)
+    sheet = master[V2_SHEET_RETURN_LEDGER]
+    assert Decimal(sheet.cell(3, 2).value) == 2
+    assert order.order_no not in str(list(sheet.values))
+    apply_service(db, project, edit(data, lambda wb: change(wb, col=11, value="只更正备注")))
+    assert db.get(MaintenanceRkdReturnLine, row["receipt_id"]).source_order_id == order.raw_order_id

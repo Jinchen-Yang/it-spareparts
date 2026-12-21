@@ -571,6 +571,81 @@ def test_recompute_bumps_only_on_actual_cost_change(db):
     assert _state(db, project.project_id).revision == 2
 
 
+def test_recompute_writes_costs_once_and_refreshes_loaded_lines_before_commit(db):
+    from sqlalchemy import event
+
+    _load_priced_maintenance(db, tag="RB", price="112.35")
+    line = db.scalar(select(FMaintenanceLine).where(FMaintenanceLine.raw_line_id == "ML-K3-RB1"))
+    assert line.cost_source is None and line.cost_bucket == 0
+    writes = []
+    connection = db.connection()
+
+    def capture(_conn, _cursor, sql, _params, _context, many):
+        if sql.lstrip().lower().startswith("update f_maintenance_line "):
+            writes.append(many)
+
+    event.listen(connection, "before_cursor_execute", capture)
+    try:
+        maintenance_cost.recompute(db, commit=False)
+        assert line.cost_source == "direct"
+        assert line.cost_amount == Decimal("224.70")
+        assert line.cost_bucket != 0
+        assert "no_cost" not in line.anomaly_flags
+        assert writes == [False]
+    finally:
+        event.remove(connection, "before_cursor_execute", capture)
+    db.rollback()
+    assert line.cost_source is None and line.cost_bucket == 0
+
+
+def test_recompute_clears_stale_costs_outside_scope_before_commit(db):
+    project = _load_priced_maintenance(db, tag="R0", price="112.35")
+    maintenance_cost.recompute(db)
+    revision = _state(db, project.project_id).revision
+    line = db.scalar(select(FMaintenanceLine).where(FMaintenanceLine.raw_line_id == "ML-K3-R01"))
+    assert line.cost_source == "direct" and line.cost_bucket != 0
+    db.get(FMaintenanceOrder, line.order_id).order_date = date(2000, 1, 1)
+    line.anomaly_flags = ["future_date", "cost_recompute_pending"]
+    db.flush()
+    maintenance_cost.recompute(db, commit=False)
+    assert all(getattr(line, name) is None for name in maintenance_cost._TRACKED_COST_FIELDS)
+    assert line.cost_bucket == 0
+    assert line.anomaly_flags == ["future_date"]
+    assert _state(db, project.project_id).revision == revision + 1
+
+
+def test_recompute_uses_verified_assignments_for_revisions(db, monkeypatch):
+    first = _load_priced_maintenance(db, tag="R1", price="100")
+    second = _load_priced_maintenance(db, tag="R2", price="110")
+    for project in (first, second):
+        ops.get_or_create_workbook_state(db, project_id=project.project_id)
+    db.commit()
+    maintenance_cost.recompute(db)
+    initial = {p.project_id: _state(db, p.project_id).revision for p in (first, second)}
+    price = db.scalar(select(FPurchaseLine).where(FPurchaseLine.raw_line_id == "PL-K3-R1"))
+    price.unit_price = Decimal("200")
+    price.line_amount = price.qty * price.unit_price
+    # 第二张单只恢复派生标记，不应使它的工作簿过期。
+    other = db.scalar(select(FMaintenanceLine).where(FMaintenanceLine.raw_line_id == "ML-K3-R21"))
+    other.anomaly_flags = [*(other.anomaly_flags or []), "no_cost"]
+    db.commit()
+    snapshots = []
+    probe = maintenance_cost._probe_assigned_projects
+
+    def capture(session, ids):
+        snapshots.append(set(ids))
+        return probe(session, ids)
+
+    monkeypatch.setattr(maintenance_cost, "_probe_assigned_projects", capture)
+    stats = maintenance_cost.recompute(db)
+    assert snapshots == [{"M-K3-R1", "M-K3-R2"}] * 2
+    assert stats["projects_workbook_bumped"] == 1
+    assert _state(db, first.project_id).revision == initial[first.project_id] + 1
+    assert _state(db, second.project_id).revision == initial[second.project_id]
+    db.refresh(other)
+    assert "no_cost" not in (other.anomaly_flags or [])
+
+
 def test_recompute_fails_closed_when_unprobed_project_appears(db, monkeypatch):
     """recompute 写后复核发现预锁集合外项目 → 整体回滚，已算出的新成本不落库。"""
     project = _load_priced_maintenance(db, tag="RF", price="100")
@@ -578,16 +653,16 @@ def test_recompute_fails_closed_when_unprobed_project_appears(db, monkeypatch):
     db.commit()
 
     calls = {"n": 0}
-    real_probe = maintenance_cost._probe_assigned_project_ids
+    real_probe = maintenance_cost._probe_assigned_projects
 
     def spy(session, source_order_ids):
         calls["n"] += 1
         out = real_probe(session, source_order_ids)
         if calls["n"] == 2:  # 第二次 = 写后复核
-            return set(out) | {"ghost-project"}
+            return {**out, "M-K3-RF": "ghost-project"}
         return out
 
-    monkeypatch.setattr(maintenance_cost, "_probe_assigned_project_ids", spy)
+    monkeypatch.setattr(maintenance_cost, "_probe_assigned_projects", spy)
     with pytest.raises(maintenance_cost.WorkbookInvalidationConflictError):
         maintenance_cost.recompute(db)
     # recompute 内核参加调用方事务；生产边界捕获冲突后负责整体回滚。

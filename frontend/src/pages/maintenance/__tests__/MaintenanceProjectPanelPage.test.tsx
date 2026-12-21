@@ -1,4 +1,5 @@
 import { COLORS } from "../../../theme";
+import { quantities } from "../../../test/maintenanceQuantities";
 import { cleanupAntd, renderWithoutMotion as render } from "../../../test/antdRender";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -6,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MAINTENANCE_CHANGED_STORAGE_KEY } from "../../../utils/maintenanceRefresh";
 
+const getQuantityReview = vi.fn();
 const getBoardProject = vi.fn();
 const searchBoardProjects = vi.fn();
 const getBoardProjectOrders = vi.fn();
@@ -39,6 +41,7 @@ vi.mock("../../../api/maintenanceBossBoard", async () => {
   );
   return {
     ...actual,
+    getQuantityReview: (...a: unknown[]) => getQuantityReview(...a),
     getBoardProject: (...a: unknown[]) => getBoardProject(...a),
     searchBoardProjects: (...a: unknown[]) => searchBoardProjects(...a),
     getBoardProjectOrders: (...a: unknown[]) => getBoardProjectOrders(...a),
@@ -670,6 +673,50 @@ describe("项目面板", () => {
     expect(screen.getAllByText("进行中").length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: /下载本项目总表/ })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /返回项目墙/ })).toBeInTheDocument();
+  });
+
+  it("点击待审数量，定位到对应返还行，不能把别的记录一起带出", async () => {
+    getBoardProject.mockResolvedValue({ data: { ...projectRow, quantity_summary: {
+      ...quantities, needs_review: true, review_required_count: 1,
+    } } });
+    getQuantityReview.mockResolvedValue({ data: { rows: [
+      { kind: "receipt", id: "r1", reasons: ["quantity"], number: "RKD-1", qty: "1.250", pn: "RAM1" },
+      { kind: "issue", id: "i2", reasons: ["requirement"], number: "LY-2", qty: "2", pn: "RAM2" },
+    ] } });
+    renderPanel();
+    fireEvent.click(await screen.findByText("实收数量待审 1 条"));
+    expect(await screen.findByText("RKD-1")).toBeVisible();
+    expect(screen.queryByText("LY-2")).toBeNull();
+    expect(screen.getByRole("link", { name: "查看返还" })).toHaveAttribute("href", expect.stringContaining("receipt=r1"));
+  });
+
+  it("归属冲突和需求基数同时异常时保留两个入口，仓库行提示管理员核对", async () => {
+    getBoardProject.mockResolvedValue({ data: { ...projectRow, quantity_summary: {
+      ...quantities, needs_review: true, ownership_conflicts: 1, requirement_mismatch_count: 1,
+    } } });
+    getQuantityReview.mockResolvedValue({ data: { can_view_demands: true, rows: [
+      { kind: "demand", id: "o1", order_id: "o1", reasons: ["ownership", "demand_basis"], number: "WBDD-1", order_no: "WBDD-1", duplicate_order_no: true },
+      { kind: "issue", id: "i1", warehouse: true, reasons: ["requirement_mismatch"], number: "LY-1" },
+    ] } });
+    renderPanel();
+    fireEvent.click(await screen.findByText("查看全部待核对记录"));
+    expect(await screen.findByText("由同时有两边权限的人员更正原实收归属")).toBeVisible();
+    expect(screen.getByText("需求单 ID o1")).toBeVisible();
+    expect(screen.getByRole("button", { name: /需求明细/ })).toBeVisible();
+    expect(screen.getByRole("link", { name: "需求单与同步" })).toHaveAttribute("href", "/maintenance/demands#wbdd-sync");
+    expect(screen.getByText("请由管理员核对发货行")).toBeVisible();
+  });
+
+  it("项目顶部展示累计领用和旧件实收，和成本金额分开", async () => {
+    getBoardProject.mockResolvedValue({ data: { ...projectRow, quantity_summary: quantities } });
+    renderPanel();
+    const band = within(await screen.findByTestId("panel-health-band"));
+    expect(await band.findByText("已领用 6")).toBeVisible();
+    expect(band.getByText(/已领用即实际消耗/)).toBeVisible();
+    expect(band.getByText("未使用退回 1.5")).toBeVisible();
+    expect(band.getByText("应返旧件 5")).toBeVisible();
+    expect(band.getByText("待返旧件 3")).toBeVisible();
+    expect(band.getByText("已领用成本")).toBeVisible();
   });
 
   it("健康带四格：合同额、累计已回款、回款进度、成本率", async () => {
@@ -1342,7 +1389,7 @@ describe("项目面板", () => {
       rows: [
         { line_id: 1, pn_std: "PN-1", order_no: "WBDD-1",
           description: "系统关联行", qty: "2", return_qty: "0",
-          returned_qty: "2", pending_return_qty: "1",
+          returned_qty: "98765", pending_return_qty: "76543",
           unit_cost_ex_tax: "88.50", unit_cost_inc_tax: "100.00",
           cost_amount_inc_tax: "200.00",
           cost_source: "direct", confidence: "high" },
@@ -1368,14 +1415,14 @@ describe("项目面板", () => {
     // PN 主列：加粗 PN + 描述副行
     expect(screen.getByText("PN-1")).toBeInTheDocument();
     expect(screen.getByText("系统关联行")).toBeInTheDocument();
-    expect(screen.getByRole("columnheader", { name: "已返数量" })).toBeInTheDocument();
-    expect(screen.getByRole("columnheader", { name: "待返数量" })).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "已返数量" })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "待返数量" })).toBeNull();
     const firstLine = screen.getByText("PN-1").closest("tr");
     expect(firstLine).not.toBeNull();
-    expect(within(firstLine!).getAllByText("2")).toHaveLength(2);
+    expect(within(firstLine!).getByText("2")).toBeInTheDocument();
     expect(within(firstLine!).getByText("0")).toBeInTheDocument();
-    expect(within(firstLine!).getByText("1")).toBeInTheDocument();
-    expect(screen.getByText(/已返数量、待返数量.*仅作展示/)).toBeInTheDocument();
+    expect(firstLine).not.toHaveTextContent(/98765|76543/);
+    expect(screen.getByText(/未使用退回.*整单/)).toBeInTheDocument();
     // 单价两档渲染
     expect(screen.getByText("88.50")).toBeInTheDocument();
     // 分类彩标：direct=绿标、manual=紫标、none=红标

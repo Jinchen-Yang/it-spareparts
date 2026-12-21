@@ -1,3 +1,4 @@
+import { siteIssueDemandOptions, siteIssueDemandText } from "./siteIssueDemandOptions";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Alert, AutoComplete, Button, Card, Empty, Input, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -73,6 +74,10 @@ interface EditorLine {
   serialNumber: string;
   noReturn: "" | "yes" | "no";
   demandOrderNo: string;
+  demandOrderId?: string;
+  originalDemandId?: string;
+  detachDemand?: boolean;
+  autoDemand?: boolean;
   remark: string;
 }
 
@@ -146,12 +151,15 @@ const buildRequest = (
       return { ok: false, error: "每一行的领用数量都必须大于 0" };
     }
     clean.push({
-      ...(line.issueLineId ? { issue_line_id: line.issueLineId } : {}),
+      ...(line.issueLineId ? {
+        issue_line_id: line.issueLineId, serial_number: null, demand_order_no: line.detachDemand ? "" : null, remark: null,
+      } : {}),
       part_id: line.partId,
       quantity: line.quantity,
       ...(line.serialNumber.trim() ? { serial_number: line.serialNumber.trim() } : {}),
       no_return: line.noReturn === "" ? null : line.noReturn === "yes",
       ...(line.demandOrderNo.trim() ? { demand_order_no: line.demandOrderNo.trim() } : {}),
+      ...(line.demandOrderId ? { demand_order_id: line.demandOrderId } : {}),
       ...(line.remark.trim() ? { remark: line.remark.trim() } : {}),
     });
   }
@@ -180,22 +188,19 @@ const previewColumns: ColumnsType<ManualSiteIssuePreviewLine> = [
   },
 ];
 
-/** 候选行在行内下拉里的展示文本：单号（日期）；order_date 可空，缺日期不带括号。 */
-const demandOptionLabel = (row: SiteIssueDemandCandidate) =>
-  row.order_date ? `${row.order_no}（${row.order_date}）` : row.order_no;
-
 /**
  * 行内「关联需求单」自动完成（按 PN 建议需求单，2026-10-12 方案 §3.3）：
  * - 行内已选 PN → 按 part_id 拉本项目含该 PN 的活跃需求单候选；手输时 300ms
  *   防抖叠加 q 参数（与 PartPicker 同范式：代次守卫防慢响应竞态）。
  * - 未选 PN → 不拉数据（placeholder 提示先选 PN）；仍允许手输任意值，
- *   服务端 _resolve_demand_project 校验兜底，手输不在候选内也能提交。
+ *   服务端 _resolve_demand_identity 校验兜底，手输不在候选内也能提交。
  * - 选定候选（或手输值恰好等于某候选单号）时向头级上报该候选（含脱敏收货地址），
  *   供领用地址建议预填使用；restricted 候选三字段为 null，前端不显示脱敏数据。
  */
 function DemandOrderAutoComplete({
   projectId,
   lineKey,
+  demandId,
   partId,
   ariaLabel,
   value,
@@ -207,6 +212,7 @@ function DemandOrderAutoComplete({
   projectId: string;
   /** 行 key：候选信息按行上报，行删除后父级记录自然失联。 */
   lineKey: string;
+  demandId?: string;
   partId: number | null;
   ariaLabel: string;
   value: string;
@@ -214,7 +220,7 @@ function DemandOrderAutoComplete({
   /** 唯一候选自动关联只允许新建（2026-10-13 裁定范围）；编辑既有单时不自动写入，
    *  避免无关更正悄悄改动历史关联。 */
   autoLink?: boolean;
-  onValueChange: (next: string) => void;
+  onValueChange: (next: string, id?: string, automatic?: boolean) => void;
   onCandidateChange: (lineKey: string, candidate: SiteIssueDemandCandidate | null) => void;
 }) {
   const [options, setOptions] = useState<SiteIssueDemandCandidate[]>([]);
@@ -270,11 +276,11 @@ function DemandOrderAutoComplete({
   // 值或候选集变化后重算本行命中：选中、清空、手输恰好等于候选单号都同步上报。
   useEffect(() => {
     const key = value.trim();
-    onCandidateChange(
-      lineKey,
-      key ? options.find((row) => row.order_no === key) ?? null : null,
-    );
-  }, [options, value, lineKey, onCandidateChange]);
+    const matched = options.filter((row) => demandId
+      ? demandId === row.source_order_id && (row.order_no?.trim() || "") === key
+      : !!key && row.order_no === key);
+    onCandidateChange(lineKey, matched.length === 1 ? matched[0] : null);
+  }, [options, value, demandId, lineKey, onCandidateChange]);
 
   // 2026-10-13 口径（领用地址=需求单联系地址）：含该 PN 的候选恰好一张且本行
   // 还没关联任何单时自动选上——仅限新建（autoLink），编辑既有单不自动写入。
@@ -282,23 +288,24 @@ function DemandOrderAutoComplete({
   const autoSelectedRef = useRef(false);
   useEffect(() => {
     if (!autoLink || partId == null || autoSelectedRef.current) return;
-    if (value.trim() || options.length !== 1) return;
+    if (value.trim() || demandId || options.length !== 1) return;
     autoSelectedRef.current = true;
-    onValueChange(options[0].order_no);
-  }, [options, value, partId, autoLink, onValueChange]);
+    onValueChange(options[0].order_no?.trim() ?? "", options[0].source_order_id, true);
+  }, [options, value, demandId, partId, autoLink, onValueChange]);
 
   return (
     <AutoComplete
       aria-label={ariaLabel}
-      value={value}
+      value={value || siteIssueDemandText(value, demandId)}
       disabled={disabled}
       allowClear
       style={{ width: 240 }}
-      placeholder={partId == null ? "先选择 PN 后可按需求单候选" : "可搜需求单号或 PN"}
+      placeholder={partId == null ? "先选择 PN 后可按需求单候选" : "可搜需求单号、PN 或完整 ID"}
       notFoundContent={partId == null ? "先选择 PN 后可按需求单候选" : "无匹配需求单，可手输单号"}
-      options={options.map((row) => ({ value: row.order_no, label: demandOptionLabel(row) }))}
+      options={siteIssueDemandOptions(options)}
       onSearch={onSearch}
       onChange={(next) => onValueChange(typeof next === "string" ? next : "")}
+      onSelect={(_, option) => onValueChange(option.candidate.order_no?.trim() ?? "", option.candidate.source_order_id)}
     />
   );
 }
@@ -434,21 +441,13 @@ export default function ManualSiteIssueSection({
   );
 
   // 恰好所有已选需求单的行指向同一张单（非空单号集合 size == 1）才认定「唯一」。
-  const uniqueSelectedDemandNo = useMemo(() => {
-    const nos = Array.from(new Set(
-      lines.map((line) => line.demandOrderNo.trim()).filter(Boolean),
-    ));
-    return nos.length === 1 ? nos[0] : null;
-  }, [lines]);
-
   const uniqueDemandCandidate = useMemo(() => {
-    if (uniqueSelectedDemandNo == null) return null;
-    for (const line of lines) {
-      const candidate = demandCandidates[line.key];
-      if (candidate?.order_no === uniqueSelectedDemandNo) return candidate;
-    }
-    return null;
-  }, [lines, demandCandidates, uniqueSelectedDemandNo]);
+    const selected = lines.filter((line) => line.demandOrderNo.trim() || line.demandOrderId)
+      .map((line) => demandCandidates[line.key]);
+    const candidate = selected[0];
+    return candidate && selected.every((item) => item?.source_order_id === candidate.source_order_id)
+      ? candidate : null;
+  }, [lines, demandCandidates]);
 
   // 有客户信息权限且地址非空才构成建议；restricted 时三字段为 null（fail-closed）。
   const suggestedAddress = uniqueDemandCandidate != null
@@ -457,7 +456,7 @@ export default function ManualSiteIssueSection({
     ? uniqueDemandCandidate.receiver_address.trim()
     : null;
   const suggestedOrderNo = suggestedAddress != null && uniqueDemandCandidate != null
-    ? uniqueDemandCandidate.order_no
+    ? siteIssueDemandText(uniqueDemandCandidate.order_no, uniqueDemandCandidate.source_order_id)
     : null;
 
   // 地址建议预填（D-26：只建议、不覆盖）：仅新建、未手动编辑过时把空地址填为
@@ -530,6 +529,7 @@ export default function ManualSiteIssueSection({
       serialNumber: line.serial_number ?? "",
       noReturn: line.no_return == null ? "" : line.no_return ? "yes" : "no",
       demandOrderNo: line.demand_order_no ?? "",
+      originalDemandId: !line.demand_order_no ? line.source_order_id ?? undefined : undefined,
       remark: line.remark ?? "",
     })));
     // 编辑回填：既有地址不算 dirty，但编辑态不做地址建议预填；痕迹一并清零。
@@ -569,10 +569,20 @@ export default function ManualSiteIssueSection({
         || generation !== previewGenerationRef.current
       ) return;
       // 冻结本次预览对应的完整 payload 与幂等键：confirm 只消费这份。
+      const confirmedLines = built.lines.map((line, index) => {
+        if (!line.demand_order_no || line.demand_order_id) return line;
+        const original = editing?.lines.find((item) => item.issue_line_id === line.issue_line_id);
+        if (original?.demand_order_no === line.demand_order_no) return line;
+        const resolved = data.lines[index];
+        if (resolved?.demand_order_no !== line.demand_order_no || resolved.part_id !== line.part_id || !resolved.source_order_id) {
+          throw new Error("预览未核实需求单身份");
+        }
+        return { ...line, demand_order_id: resolved.source_order_id };
+      });
       frozenRef.current = {
         epoch,
         header: built.header,
-        lines: built.lines,
+        lines: confirmedLines,
         key: commandKey(editing ? "manual-site-patch" : "manual-site-create"),
       };
       setPreview(data);
@@ -773,7 +783,7 @@ export default function ManualSiteIssueSection({
           type="info"
           showIcon
           message="适用于无仓库发货单的现场领用：直接登记人工业务事实"
-          description="选择型号、填数量与领用信息，先预览实际消耗与成本再保存；没有价格时金额留空待补，不修改任何库存。已有明确发货单的领用请用上方的「从仓库发货领用」。"
+          description="实际使用后再登记。选择型号、填写数量与领用信息，预览消耗与成本后保存。没有价格时金额留空待补，不修改库存。已有明确发货单的领用请走仓库发货领用流程。"
         />
         {manualIssues.length === 0 ? (
           <Empty
@@ -796,14 +806,14 @@ export default function ManualSiteIssueSection({
                     {issue.receiver} 接收 · {issue.issued_by} 发出 · {issue.lines.length} 行
                   </Text>
                   <Space wrap>
-                    <Button
+                    {!issue.lines.some((line) => !!line.delivery_line_id) && <Button
                       aria-label={`更正 ${issue.issue_no}`}
                       size="small"
                       disabled={editingLocked}
                       onClick={() => openEdit(issue)}
                     >
                       更正
-                    </Button>
+                    </Button>}
                     <Button
                       aria-label={`作废 ${issue.issue_no}`}
                       size="small"
@@ -892,7 +902,13 @@ export default function ManualSiteIssueSection({
                     <Text type="secondary">第 {index + 1} 行</Text>
                     <PartPicker
                       value={line.partId}
-                      onChange={(partId) => updateLine(line.key, { partId })}
+                      onChange={(partId) => {
+                        if (partId === line.partId) return;
+                        recordDemandCandidate(line.key, null);
+                        updateLine(line.key, {
+                          partId, ...(line.autoDemand ? { demandOrderNo: "", demandOrderId: undefined, autoDemand: false } : {}),
+                        });
+                      }}
                       size="small"
                       disabled={formLocked}
                     />
@@ -942,14 +958,19 @@ export default function ManualSiteIssueSection({
                     <label>
                       关联需求单（选填）
                       <DemandOrderAutoComplete
+                        key={line.partId ?? "no-part"}
                         projectId={projectId}
                         lineKey={line.key}
                         partId={line.partId}
                         ariaLabel={`第 ${index + 1} 行关联需求单`}
                         value={line.demandOrderNo}
+                        demandId={line.demandOrderId ?? line.originalDemandId}
                         disabled={formLocked}
                         autoLink={editing == null}
-                        onValueChange={(next) => updateLine(line.key, { demandOrderNo: next })}
+                        onValueChange={(next, id, automatic) => updateLine(line.key, {
+                          demandOrderNo: next, demandOrderId: id, originalDemandId: undefined, autoDemand: !!automatic,
+                          detachDemand: !next.trim() && !id,
+                        })}
                         onCandidateChange={recordDemandCandidate}
                       />
                     </label>

@@ -1074,3 +1074,13 @@ def test_real_flush_integrity_errors_are_4xx_and_rollback_every_write(
         assert target in message
     assert any(record.levelname == "WARNING" and record.exc_info for record in caplog.records)
     assert _snapshot(db, project_id) == before
+
+
+def test_single_native_issue_rejects_workbook_line_without_delivery_identity(db):
+    project, part, [(issue, _)], *_ = _seed(db, ("ISS-NATIVE",))
+    issue.source = "site_issue_v2"
+    db.commit()
+    book, sheet, *_ = _export(db, project)
+    _append_new(sheet, part, number=issue.issue_no)
+    with pytest.raises(master.WorkbookError, match="发货身份"):
+        _validate(db, project, book)

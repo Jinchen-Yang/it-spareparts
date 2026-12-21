@@ -318,6 +318,11 @@ export interface SiteIssueLine {
   remark?: string | null;
   demand_order_no?: string | null;
   demand_comparison?: SiteIssueDemandComparison;
+  demand_link_pending?: boolean;
+  pending_obligation?: { obligation_id: string; version: number };
+  needs_obligation_projection?: boolean;
+  warehouse_demand_order_id?: string | null;
+  obligation_mismatch?: { source_quantity: string; version: number };
   return_requirement?: {
     requirement_status: "required" | "exempt" | "pending_category";
     required_quantity: string;
@@ -426,6 +431,7 @@ export interface ManualSiteIssueLineInput {
   serial_number?: string | null;
   no_return?: boolean | null;
   demand_order_no?: string | null;
+  demand_order_id?: string;
   remark?: string | null;
 }
 
@@ -445,6 +451,7 @@ export interface ManualSiteIssueCreateInput extends ManualSiteIssueBaseInput {
 
 /** 预览返回：每行带成本证据（缺价时金额为 null，绝不编造）。 */
 export interface ManualSiteIssuePreviewLine {
+  source_order_id?: string | null;
   part_id: number;
   pn: string;
   quantity: string;
@@ -1523,10 +1530,23 @@ function categoryFilterParams(input: MaintenanceCategoryFilterInput): Maintenanc
   };
 }
 
+export const listSiteIssueReturnCategories = () => api.get<{
+  categories: MaintenanceReturnCategory[];
+}>("/maintenance/site-issues/return-categories");
+
+export const resolveSiteIssueReturnCategory = (
+  obligationId: string,
+  input: { project_id: string; version: number; category_id: number; idempotency_key: string; reason: string },
+) => api.post<MaintenanceReturnObligation>(
+  `/maintenance/site-issues/return-obligations/${encodeURIComponent(obligationId)}/resolve-category`,
+  input,
+);
+
 export const searchSiteIssues = (
   input: {
     project_id: string;
     issue_id?: string;
+    issue_line_id?: string;
     q?: string;
     workflow_statuses?: SiteIssueWorkflowStatus[];
     page?: number;
@@ -1535,6 +1555,7 @@ export const searchSiteIssues = (
 ) => api.post<SiteIssueDirectory>("/maintenance/site-issues/search", {
   project_id: input.project_id,
   ...(input.issue_id ? { issue_id: input.issue_id } : {}),
+  ...(input.issue_line_id ? { issue_line_id: input.issue_line_id } : {}),
   ...categoryFilterParams(input),
   ...(input.q?.trim() ? { q: input.q.trim() } : {}),
   workflow_statuses: input.workflow_statuses
@@ -1564,6 +1585,7 @@ export interface SiteIssueLineCorrectionInput {
     serial_number?: string;
     remark?: string;
     demand_order_no?: string;
+    demand_order_id?: string;
     pn?: string;
     part_id?: number;
   };
@@ -1583,6 +1605,25 @@ export interface SiteIssueLineCorrectionReceipt {
 }
 
 /** 局部行更正：未提交的行和字段保持原值，不使用整单 lines 替换接口。 */
+export const reviewSiteIssueDelivery = (
+  issueId: string,
+  lineId: string,
+  input: {
+    project_id: string;
+    expected_issue_version: number;
+    expected_line_version: number;
+    idempotency_key: string;
+    reason: string;
+  } & (
+    | { action: "link"; demand_order_id: string; demand_order_no: string }
+    | { action: "restore" }
+    | { action: "project_category"; category_id: number }
+    | { action: "sync_quantity"; expected_obligation_version: number }
+  ),
+) => api.post<SiteIssueLineCorrectionReceipt>(
+  `${siteIssueBase(issueId)}/lines/${encodeURIComponent(lineId)}/delivery-review`, input,
+);
+
 export const correctSiteIssueLine = (
   issueId: string,
   issueLineId: string,
@@ -1965,11 +2006,14 @@ export const getMaintenanceExpenseReconcile = (
 // 按数量统计 / 可修改作废 + 审计；登记即视为已收到返件）
 // ---------------------------------------------------------------------------
 
+export type ReceiptReturnType = "unused" | "replaced";
+
 export interface ReturnReceipt {
   receipt_id: string;
   project_id: string;
   source: "rkd_import" | "manual" | string;
   source_order_id: string | null;
+  association_invalid?: boolean;
   order_no: string | null;
   batch_id: string | null;
   head_no: string;
@@ -1980,6 +2024,7 @@ export interface ReturnReceipt {
   description: string | null;
   components?: { row_id: string; pn: string; description: string | null; qty: string | number; condition: string | null }[];
   receipt_kind?: "part" | "machine" | "component";
+  return_type?: ReceiptReturnType | null;
   review_required?: boolean;
   /**三位小数字符串（后端 _qty 约定）；手工登记恒为整数。 */
   qty: string;
@@ -2007,13 +2052,13 @@ export interface ReturnReceipt {
 export interface ReturnReceiptDemandTotal {
   source_order_id: string;
   order_no: string | null;
-  qty: string;
+  qty: string | null;
 }
 
 export interface ReturnReceiptSummary {
   project_id: string;
-  project_total_qty: string;
-  unassigned_qty: string;
+  project_total_qty: string | null;
+  unassigned_qty: string | null;
   by_demand: ReturnReceiptDemandTotal[];
 }
 
@@ -2027,7 +2072,9 @@ export interface ReturnReceiptSearchResult {
 export interface ReturnReceiptCreateInput {
   pn: string;
   qty: number;
+  return_type?: ReceiptReturnType | null;
   wbdd_no?: string | null;
+  source_order_id?: string | null;
   part_id?: number | null;
   description?: string | null;
   condition?: "成品" | "坏品" | "废品" | null;
@@ -2038,11 +2085,14 @@ export interface ReturnReceiptCreateInput {
 }
 
 export interface ReturnReceiptUpdateInput {
+  return_type?: ReceiptReturnType | null;
   project_id?: string;
   description?: string | null;
   version: number;
   reason: string;
   wbdd_no?: string | null;
+  source_order_id?: string | null;
+  confirm_qty?: boolean;
   pn?: string;
   part_id?: number | null;
   qty?: number;
@@ -2070,7 +2120,9 @@ const returnReceiptBase = (projectId: string) =>
 export interface ReturnReceiptDemandCandidate {
   source_order_id: string;
   order_no: string;
+  duplicate_order_no?: boolean;
   order_date: string | null;
+  receiver_address?: string | null;
   demand_qty: string | null;
   received_qty: string | null;
   remaining_qty: string | null;
@@ -2082,11 +2134,17 @@ export interface ReturnReceiptDemandCandidate {
 
 export const getReturnReceiptDemands = (
   projectId: string,
-  input: { page?: number; page_size?: number; q?: string; part_id?: number; receipt_id?: string } = {},
+  input: { page?: number; page_size?: number; q?: string; part_id?: number; receipt_id?: string; transfer_from_project_id?: string } = {},
 ) =>
   api.get<{ rows: ReturnReceiptDemandCandidate[]; total: number; page: number; page_size: number }>(
     `/maintenance/projects/stable/${encodeURIComponent(projectId)}/return-receipt-demands`,
-    { params: { page: input.page ?? 1, page_size: input.page_size ?? 100, ...(input.q?.trim() ? { q: input.q.trim() } : {}), ...(input.part_id ? { part_id: input.part_id } : {}), ...(input.receipt_id ? { receipt_id: input.receipt_id } : {}) } },
+    { params: {
+      page: input.page ?? 1, page_size: input.page_size ?? 100,
+      ...(input.q?.trim() ? { q: input.q.trim() } : {}),
+      ...(input.part_id ? { part_id: input.part_id } : {}),
+      ...(input.receipt_id ? { receipt_id: input.receipt_id } : {}),
+      ...(input.transfer_from_project_id ? { transfer_from_project_id: input.transfer_from_project_id } : {}),
+    } },
   );
 
 export const getReturnReceiptSummary = (projectId: string) =>
@@ -2099,6 +2157,7 @@ export const searchReturnReceipts = (
     page_size?: number;
     line_status?: "active" | "voided" | "all";
     q?: string;
+    receipt_id?: string;
     source_order_id?: string;
     source?: "rkd_import" | "manual";
     unassigned?: boolean;
@@ -2109,6 +2168,7 @@ export const searchReturnReceipts = (
     page: input.page ?? 1,
     page_size: input.page_size ?? 50,
     line_status: input.line_status ?? "active",
+    ...(input.receipt_id ? { receipt_id: input.receipt_id } : {}),
     ...(input.q?.trim() ? { q: input.q.trim() } : {}),
     ...(input.source_order_id ? { source_order_id: input.source_order_id } : {}),
     ...(input.source ? { source: input.source } : {}),

@@ -1,6 +1,7 @@
 """统一返还收货台账 API（2026-09-11 口径）。
 
-页面登记入口：项目必选 → 需求单可选 → PN/数量必填 → 件况可选。
+页面登记入口：项目必选 → 需求单可选 → PN/数量/返还类型必填 → 件况可选。
+旧客户端可省略返还类型，保留为待核对。
 读走 page_maintenance + 项目范围；写走 action_maintenance_bad_return_manage。
 失败尝试（含依赖前拒绝、校验与版本冲突）独立事务落 sys_audit_log。
 """
@@ -14,12 +15,13 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, sta
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app import permissions
 from app.api.maintenance_bad_returns import _real_operator
 from app.api.maintenance_project_scope import enforce_maintenance_project_access
 from app.auth import current_identity, verify_token_db
@@ -34,6 +36,7 @@ from app.security import (
     require_page,
 )
 from app.services import maintenance_return_receipts as receipts
+from app.services.maintenance_order_contact import can_view_order_contact
 from app.services.maintenance_project_assignments import can_access_project
 
 
@@ -101,15 +104,20 @@ router = APIRouter(
 )
 
 
+ReturnType = Literal["unused", "replaced"]
+
+
 class ReceiptCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     pn: str = Field(min_length=1, max_length=128)
     qty: int = Field(gt=0, lt=10**11, strict=True)
     wbdd_no: str | None = Field(default=None, max_length=64)
+    source_order_id: str | None = Field(default=None, min_length=1, max_length=64)
     part_id: int | None = None
     description: str | None = Field(default=None, max_length=256)
     condition: Literal["成品", "坏品", "废品"] | None = None
+    return_type: ReturnType | None = None
     note: str | None = Field(default=None, max_length=512)
     evidence_ref: str | None = Field(default=None, max_length=16384)
     occurred_at: datetime | None = None
@@ -124,11 +132,14 @@ class ReceiptUpdate(BaseModel):
     reason: str = Field(min_length=1, max_length=256)
     project_id: str | None = None
     wbdd_no: str | None = Field(default=None, max_length=64)
+    source_order_id: str | None = Field(default=None, min_length=1, max_length=64)
+    confirm_qty: bool = Field(default=False, strict=True)
     pn: str | None = Field(default=None, min_length=1, max_length=128)
     part_id: int | None = None
     description: str | None = Field(default=None, max_length=256)
     qty: int | None = Field(default=None, gt=0, lt=10**11, strict=True)
     condition: Literal["成品", "坏品", "废品"] | None = None
+    return_type: ReturnType | None = None
     note: str | None = Field(default=None, max_length=512)
     evidence_ref: str | None = Field(default=None, max_length=16384)
     occurred_at: datetime | None = None
@@ -176,10 +187,27 @@ def _raise_service_error(exc: Exception) -> None:
 
 def _lock_receipt_write_context(db: Session) -> None:
     try:
+        db.execute(text("SET LOCAL lock_timeout = '1000ms'"))
         receipts.lock_receipt_context(db, blocking=False)
     except receipts.ReturnReceiptDataBusy as exc:
         db.rollback()
         _raise_service_error(exc)
+
+
+def _locked_receipt_editor(db: Session, ident: dict, operator: str) -> UserContext:
+    """排队时登录或权限可能已变。锁后按实账号复核并保护到事务结束。"""
+    user = db.scalar(
+        select(SysUser).where(SysUser.username == operator, SysUser.deleted_at.is_(None))
+        .with_for_update(read=True, nowait=True).execution_options(populate_existing=True)
+    )
+    if user is None or not user.is_active or int(ident.get("tv", 0)) != int(user.token_version or 0):
+        raise HTTPException(401, "登录状态已失效，请重新登录")
+    fresh = UserContext(user_id=operator, role=user.role, salesperson_name=user.salesperson_name,
+                        permissions=permissions.runtime_safe(permissions.effective_for_user(user)),
+                        is_authenticated=True)
+    require_page("page_maintenance")(fresh)
+    require_action("action_maintenance_bad_return_manage")(fresh)
+    return fresh
 
 
 def _receipt_project(
@@ -216,16 +244,23 @@ def receipt_demand_candidates(
     q: str | None = Query(default=None, max_length=128),
     part_id: int | None = Query(default=None, ge=1),
     receipt_id: str | None = Query(default=None, max_length=36),
+    transfer_from_project_id: str | None = Query(default=None, min_length=1, max_length=36),
     db: Session = Depends(get_db),
     _page: None = Depends(require_page("page_maintenance")),
     ctx: UserContext = Depends(get_current_user_context),
 ) -> dict:
     enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
+    if transfer_from_project_id:
+        if not receipt_id:
+            raise HTTPException(422, "转移项目时请指定返还记录")
+        enforce_maintenance_project_access(db, project_id=transfer_from_project_id, ctx=ctx)
     try:
         # 容量过滤仅限返还录入；领用候选保持原查询口径。
         return receipts.demand_candidates(
             db, project_id=project_id, page=page, page_size=page_size, q=q,
             part_id=part_id, capacity_only=True, receipt_id=receipt_id,
+            include_address=can_view_order_contact(ctx),
+            transfer_from_project_id=transfer_from_project_id,
         )
     except (receipts.ReturnReceiptError, receipts.ReturnSummaryError) as exc:
         _raise_service_error(exc)
@@ -265,6 +300,7 @@ def search_receipts(
     page_size: int = 50,
     line_status: str = "active",
     q: str | None = None,
+    receipt_id: str | None = Query(default=None, min_length=1, max_length=36),
     source_order_id: str | None = None,
     source: str | None = None,
     unassigned: bool = False,
@@ -284,6 +320,7 @@ def search_receipts(
             page_size=min(max(page_size, 1), 100),
             line_status=line_status,
             q=q,
+            receipt_id=receipt_id,
             source_order_id=source_order_id,
             source=source,
             unassigned=unassigned,
@@ -319,19 +356,22 @@ def create_receipt(
     ctx: UserContext = Depends(get_current_user_context),
 ) -> dict:
     _lock_receipt_write_context(db)
-    receipts.lock_receipt_projects(db, {project_id})
-    enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
     operator = _real_operator(db, ident)
     try:
+        receipts.lock_receipt_projects(db, {project_id})
+        ctx = _locked_receipt_editor(db, ident, operator)
+        enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
         payload = receipts.register_receipt(
             db,
             project_id=project_id,
             pn=body.pn,
             qty=body.qty,
             wbdd_no=body.wbdd_no,
+            source_order_id=body.source_order_id,
             part_id=body.part_id,
             description=body.description,
             condition=body.condition,
+            return_type=body.return_type,
             note=body.note,
             evidence_ref=body.evidence_ref,
             occurred_at=body.occurred_at,
@@ -383,22 +423,17 @@ def update_receipt(
     )
     from app.services.maintenance_repair import lock_parts
 
-    lock_parts(db, receipts._repair_part_ids_for_update(db, peeked, updates))
+    operator = _real_operator(db, ident)
     try:
+        lock_parts(db, receipts._repair_part_ids_for_update(db, peeked, updates))
         row = receipts._load_receipt(
             db, receipt_id, lock=True, target_project_id=body.project_id
         )
-    except receipts.ReturnReceiptError as exc:
-        _raise_service_error(exc)
-        raise
-    project_id = row.project_id
-    enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
-    if body.project_id and body.project_id != project_id:
-        enforce_maintenance_project_access(
-            db, project_id=body.project_id, ctx=ctx
-        )
-    operator = _real_operator(db, ident)
-    try:
+        project_id = row.project_id
+        ctx = _locked_receipt_editor(db, ident, operator)
+        enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
+        if body.project_id and body.project_id != project_id:
+            enforce_maintenance_project_access(db, project_id=body.project_id, ctx=ctx)
         payload = receipts.update_receipt(
             db,
             receipt_id=receipt_id,
@@ -440,19 +475,16 @@ def void_receipt(
     peeked = db.get(receipts.MaintenanceRkdReturnLine, receipt_id)
     if peeked is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "返还记录不存在")
-    if peeked.part_id is not None:
-        from app.services.maintenance_repair import lock_parts
-
-        lock_parts(db, [peeked.part_id])
-    try:
-        row = receipts._load_receipt(db, receipt_id, lock=True)
-    except receipts.ReturnReceiptError as exc:
-        _raise_service_error(exc)
-        raise
-    project_id = row.project_id
-    enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
     operator = _real_operator(db, ident)
     try:
+        if peeked.part_id is not None:
+            from app.services.maintenance_repair import lock_parts
+
+            lock_parts(db, [peeked.part_id])
+        row = receipts._load_receipt(db, receipt_id, lock=True)
+        project_id = row.project_id
+        ctx = _locked_receipt_editor(db, ident, operator)
+        enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
         payload = receipts.void_receipt(
             db,
             receipt_id=receipt_id,
@@ -479,6 +511,28 @@ def void_receipt(
     return payload
 
 
+def _audit_project_ids(item: dict) -> set[str] | None:
+    """An import may preserve the edited owner while retaining the original source."""
+    projects = {item["project_id"]}
+    for snapshot in (item["before_json"], item["after_json"]):
+        if not snapshot:
+            continue
+        if snapshot.get("project_id"):
+            projects.add(snapshot["project_id"])
+        evidence = snapshot.get("source_evidence")
+        if evidence is None:
+            continue
+        if not isinstance(evidence, dict):
+            return None
+        if "canonical" in evidence:
+            source = evidence["canonical"]
+            owner = source.get("project_id") if isinstance(source, dict) else None
+            if not isinstance(owner, str) or not owner.strip():
+                return None
+            projects.add(owner)
+    return projects
+
+
 @router.get("/return-receipts/{receipt_id}/audit")
 def receipt_audit(
     receipt_id: str = Path(min_length=1),
@@ -495,10 +549,9 @@ def receipt_audit(
         access = {project_id: True}
         visible_items = []
         for item in items:
-            project_ids = {item["project_id"]}
-            for snapshot in (item["before_json"], item["after_json"]):
-                if snapshot and snapshot.get("project_id"):
-                    project_ids.add(snapshot["project_id"])
+            project_ids = _audit_project_ids(item)
+            if project_ids is None:
+                continue
             for historical_project in project_ids - access.keys():
                 access[historical_project] = can_access_project(
                     db, project_id=historical_project, user_ctx=ctx

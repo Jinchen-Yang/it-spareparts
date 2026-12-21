@@ -9,9 +9,10 @@ import signal
 import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from typing import BinaryIO
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, make_url
@@ -105,6 +106,7 @@ class RawRun:
     marker_path: Path
     marker_dev: int
     marker_ino: int
+    marker_pin: BinaryIO = field(repr=False, compare=False)
 
 
 class LifecycleState(Enum):
@@ -1014,6 +1016,9 @@ def create_raw_run(
                     marker_stat = os.fstat(marker_fd)
                     if stat.S_IMODE(marker_stat.st_mode) != 0o600:
                         raise RuntimeError("pytest RAW marker mode mismatch")
+                    # Keep this inode allocated until cleanup. After unlink an identical
+                    # 0600 replacement can otherwise immediately reuse its inode number.
+                    marker_pin = os.fdopen(os.dup(marker_fd), "wb")
                 finally:
                     os.close(marker_fd)
             finally:
@@ -1029,6 +1034,7 @@ def create_raw_run(
                 marker_path=run_dir / _MARKER_NAME,
                 marker_dev=marker_stat.st_dev,
                 marker_ino=marker_stat.st_ino,
+                marker_pin=marker_pin,
             )
             if on_owned is not None:
                 try:
@@ -1097,6 +1103,8 @@ def cleanup_raw_run(
         except OSError:
             raise RuntimeError("pytest RAW run identity mismatch") from None
         try:
+            if handle.marker_pin.closed:
+                raise RuntimeError("pytest RAW marker identity mismatch")
             run_stat = os.fstat(run_fd)
             if (run_stat.st_dev, run_stat.st_ino) != (handle.run_dev, handle.run_ino):
                 raise RuntimeError("pytest RAW run identity mismatch")
@@ -1137,6 +1145,7 @@ def cleanup_raw_run(
                 handle,
             ),
         )
+        handle.marker_pin.close()
         return True
     finally:
         os.close(root_fd)

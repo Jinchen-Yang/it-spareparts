@@ -59,12 +59,16 @@ def plan_merges(db, project_id, headers, flags, *, intents=(), issue_rows=None):
     rows_by_issue = defaultdict(set)
     for issue_id, rows in (issue_rows or {}).items():
         rows_by_issue[issue_id].update(rows)
+    new_numbers = {flag.issue_no for flag in flags if flag.is_create and not flag.is_void}
     for flag in flags:
         if flag.issue_id and flag.row_no is not None:
             rows_by_issue[flag.issue_id].add(flag.row_no)
     result = []
     for number, participants in sorted(by_number.items()):
         if len(participants) < 2:
+            issue = participants[0]
+            if issue.source == "site_issue_v2" and number in new_numbers:
+                raise conflict(number, rows_by_issue[issue.issue_id], "原生领用单不能通过工作簿新增无发货身份的明细")
             continue
         participants.sort(key=lambda issue: (issue.created_at, issue.issue_id))
         ids = [issue.issue_id for issue in participants]
@@ -80,9 +84,7 @@ def plan_merges(db, project_id, headers, flags, *, intents=(), issue_rows=None):
         survivor = next((issue for issue in participants if issue.issue_no == number), participants[0])
         if survivor.source == "site_issue_v2" and any(issue.source != "site_issue_v2" for issue in participants):
             raise conflict(number, rows, "原生领用单的发货身份流程不能接收其他来源的明细")
-        if survivor.source == "site_issue_v2" and any(
-            flag.is_create and flag.issue_no == number for flag in flags
-        ):
+        if survivor.source == "site_issue_v2" and number in new_numbers:
             raise conflict(number, rows, "原生领用单不能通过工作簿合单新增无发货身份的明细")
         if survivor.source == "site_issue_v2" and db.scalar(select(MaintenanceSiteIssue.issue_id).where(
             MaintenanceSiteIssue.source == "site_issue_v2", MaintenanceSiteIssue.issue_no == number,

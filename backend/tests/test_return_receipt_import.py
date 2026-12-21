@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from app.models.dimensions import DimPart
 from app.models.maintenance import FMaintenanceOrder
 from app.models.maintenance_doc_import import (
     MaintenanceDocImportBatch as Batch,
@@ -32,6 +33,8 @@ from tests.test_site_issue_v2_api import _project
 def workbook(
     *,
     qty="2",
+    pn="MEMORY",
+    note=None,
     condition="成品",
     status="已生效",
     project="TEST-PROJECT",
@@ -59,7 +62,8 @@ def workbook(
         "整机PN": "SERVER",
         "整机描述": "Server",
         "整机测试结果": condition,
-        "备件明细.备件PN": "MEMORY",
+        "备件明细.备件PN": pn,
+        "备件明细.备注": note,
         "备件明细.备件描述": "Memory",
         "备件明细.入库数量": qty,
         "备件明细.测试结果": condition,
@@ -153,6 +157,26 @@ def test_machine_parent_counts_one_components_preserved(db, project):
     assert db.scalar(select(func.sum(Receipt.qty))) == Decimal(1)
 
 
+@pytest.mark.parametrize("machine_first", [True, False])
+def test_switching_receipt_kind_requires_explicit_void_of_other_kind(db, project, machine_first):
+    apply(db, preview(db, workbook(machine=machine_first, qty="3")))
+    changed = workbook(machine=not machine_first, qty="3")
+    blocked = preview(db, changed)
+    assert blocked.report_json["summary"]["blocking_errors"] == 1
+    with pytest.raises(imports.ImportError, match="整批拒绝"):
+        apply(db, blocked, confirm_changes=True, reason="更正层级")
+    db.rollback()
+    original = db.scalar(select(Receipt))
+    ledger.void_receipt(db, receipt_id=original.rkd_line_id, expected_version=1,
+                        reason="原层级录错", operated_by="tester")
+    db.commit()
+    corrected = preview(db, changed)
+    assert apply(db, corrected)["applied_lines"] == 1
+    active = ledger.search_receipts(db, project_id=project.project_id)
+    assert active["total"] == 1
+    assert active["items"][0]["qty"] == ("3.000" if machine_first else "1.000")
+
+
 def test_machine_component_correction_updates_evidence_without_extra_count(db, project):
     first = preview(db, workbook(machine=True))
     apply(db, first)
@@ -199,6 +223,23 @@ def test_wbdd_assignment_and_conflicting_source_project(db, project):
         apply(db, conflict)
 
 
+def test_same_number_needs_a_unique_project_and_unique_order_in_that_project(db, project):
+    other = _project(db, project_id=str(uuid4()))
+    _wbdd(db, project=other, demand_qty=10)
+    target = _wbdd(db, project=project, demand_qty=10)
+    for label in ("", "无证据"):
+        unresolved = preview(db, workbook(project=label, wbdd=target.order_no))
+        assert unresolved.report_json["summary"]["pending"] == 1
+    batch = preview(db, workbook(wbdd=target.order_no))
+    assert batch.report_json["summary"]["create"] == 1
+    apply(db, batch)
+    row = ledger.search_receipts(db, project_id=project.project_id)["items"][0]
+    assert row["source_order_id"] == target.raw_order_id
+    _wbdd(db, project=project, demand_qty=10)
+    ambiguous = preview(db, workbook(wbdd=target.order_no, line_id="OTHER"))
+    assert ambiguous.report_json["summary"]["pending"] == 1
+
+
 def test_changed_source_requires_explicit_correction_with_history(db, project):
     apply(db, preview(db, workbook()))
     batch = preview(db, workbook(qty="3"))
@@ -242,6 +283,153 @@ def test_old_workbook_preserves_manual_edit_and_void_cannot_revive(db, project):
     db.commit()
     blocked = preview(db, data)
     assert blocked.report_json["summary"]["invalid"] == 1
+
+
+def test_correcting_source_condition_preserves_manual_link_type_and_decimal_approval(db, project):
+    order = _wbdd(db, project=project, demand_qty=10)
+    apply(db, preview(db, workbook(qty="1.25")))
+    row = db.scalar(select(Receipt))
+    ledger.update_receipt(
+        db, receipt_id=row.rkd_line_id, expected_version=1,
+        updates={"wbdd_no": order.order_no, "return_type": "unused", "confirm_qty": True, "occurred_at": None},
+        reason="已核对实物及关联", operated_by="reviewer",
+    )
+    db.commit()
+    for condition in ("废品", "坏品"):
+        changed = workbook(qty="1.25", condition=condition)
+        correction = preview(db, changed)
+        proposed = correction.report_json["rows"][0]["after"]
+        assert proposed["source_order_id"] == order.raw_order_id
+        assert not proposed["review_required"]
+        assert imports.public_job(db, correction)["rows"][0]["wbdd_no"] == order.order_no
+        assert apply(db, correction, confirm_changes=True, reason="复测")["applied_lines"] == 1
+        current = ledger.search_receipts(db, project_id=project.project_id)["items"][0]
+        assert current["source_order_id"] == order.raw_order_id
+        assert current["return_type"] == "unused"
+        assert current["occurred_at"] is None
+        assert current["condition"] == condition and not current["review_required"]
+        assert apply(db, preview(db, changed))["applied_lines"] == 0
+    quantity_change = preview(db, workbook(qty="1.5", condition="坏品"))
+    assert quantity_change.report_json["rows"][0]["after"]["review_required"]
+    apply(db, quantity_change, confirm_changes=True, reason="复核数量")
+    db.refresh(row)
+    assert row.source_order_id == order.raw_order_id and row.review_required
+
+
+def test_conflicting_manual_and_source_links_require_reconciliation(db, project):
+    first = _wbdd(db, project=project, demand_qty=10)
+    second = _wbdd(db, project=project, order_no="WBDD-20260911-0002", demand_qty=10)
+    apply(db, preview(db, workbook()))
+    row = db.scalar(select(Receipt))
+    ledger.update_receipt(
+        db, receipt_id=row.rkd_line_id, expected_version=1,
+        updates={"wbdd_no": first.order_no}, reason="人工关联", operated_by="reviewer",
+    )
+    db.commit()
+    blocked = preview(db, workbook(wbdd=second.order_no))
+    assert blocked.report_json["summary"]["blocking_errors"] == 1
+    assert "人工" in blocked.report_json["rows"][0]["reason"]
+    with pytest.raises(imports.ImportError, match="整批拒绝"):
+        apply(db, blocked, confirm_changes=True, reason="不得覆盖")
+    db.rollback()
+    assert db.get(Receipt, row.rkd_line_id).source_order_id == first.raw_order_id
+
+
+def test_source_quantity_change_cannot_invalidate_manual_serial_evidence(db, project):
+    apply(db, preview(db, workbook(qty="2")))
+    row = db.scalar(select(Receipt))
+    ledger.update_receipt(
+        db, receipt_id=row.rkd_line_id, expected_version=1,
+        updates={"serial_numbers": ["SN-1", "SN-2"]}, reason="补逐件凭证", operated_by="reviewer",
+    )
+    db.commit()
+    for qty in ("1", "2.5"):
+        blocked = preview(db, workbook(qty=qty))
+        assert blocked.report_json["summary"]["blocking_errors"] == 1
+        assert "SN" in blocked.report_json["rows"][0]["reason"]
+        with pytest.raises(imports.ImportError, match="整批拒绝"):
+            apply(db, blocked, confirm_changes=True, reason="清点")
+        db.rollback()
+    current = ledger.search_receipts(db, project_id=project.project_id)["items"][0]
+    assert current["qty"] == "2.000" and current["serial_numbers"] == ["SN-1", "SN-2"]
+
+
+def test_reimport_after_manual_transfer_requires_both_scopes_and_keeps_approved_quantity(db, project):
+    target = _project(db, project_id=str(uuid4()))
+    apply(db, preview(db, workbook(qty="1.25")))
+    row = db.scalar(select(Receipt))
+    ledger.update_receipt(
+        db, receipt_id=row.rkd_line_id, expected_version=1,
+        updates={"project_id": target.project_id, "qty": 2, "return_type": "replaced"},
+        reason="核实归属和收货量", operated_by="reviewer",
+    )
+    db.commit()
+    changed = preview(db, workbook(qty="1.25", condition="坏品"))
+    for allowed in ({project.project_id}, {target.project_id}):
+        with pytest.raises(imports.ImportError, match="无权"):
+            imports.public_job(db, changed, allowed_project_ids=allowed)
+    visible = {project.project_id, target.project_id}
+    proposal = imports.public_job(db, changed, allowed_project_ids=visible)["rows"][0]
+    assert proposal["after"]["project_id"] == target.project_id
+    assert proposal["project_id"] == target.project_id and proposal["project_name"] == target.display_name
+    assert proposal["qty"] == "2.000" and not proposal["review_required"]
+    assert "source_canonical" not in proposal
+    apply(db, changed, allowed_project_ids=visible, confirm_changes=True, reason="复测")
+    db.refresh(row)
+    assert row.project_id == target.project_id and row.qty == 2 and not row.review_required
+    assert row.test_result == "坏品" and row.return_type == "replaced"
+    audit = db.scalar(select(Audit).where(Audit.action == "import_correct"))
+    assert audit.project_id == target.project_id
+    assert audit.before_json["qty"] == audit.after_json["qty"] == "2.000"
+    assert audit.after_json["source_evidence"]["canonical"]["qty"] == "1.250"
+    target.is_active = False
+    db.commit()
+    archived = preview(db, workbook(qty="1.25", condition="废品"))
+    assert archived.report_json["summary"]["blocking_errors"] == 1
+    assert "停用" in archived.report_json["rows"][0]["reason"]
+
+
+@pytest.mark.parametrize("reuse_pn", [False, True])
+@pytest.mark.parametrize("deducted", [False, True])
+def test_note_only_reimport_keeps_stable_part_after_rename(db, project, reuse_pn, deducted):
+    from tests.test_return_receipt_cycle_interlock import _deduct
+
+    original = DimPart(pn_std="MEMORY")
+    db.add(original)
+    db.commit()
+    apply(db, preview(db, workbook(condition="坏品")))
+    receipt = db.scalar(select(Receipt))
+    assert receipt.part_id == original.id
+    if deducted:
+        _deduct(db, receipt, original, 1)
+    original.pn_std = "RENAMED"
+    db.flush()
+    if reuse_pn:
+        db.add(DimPart(pn_std="MEMORY"))
+    other = DimPart(pn_std="OTHER")
+    db.add(other)
+    db.commit()
+
+    note_only = preview(db, workbook(condition="坏品", note="核对备注"))
+    assert apply(db, note_only, confirm_changes=True, reason="备注更正")["applied_lines"] == 1
+    db.refresh(receipt)
+    assert receipt.note == "核对备注" and receipt.pn == "MEMORY"
+    assert receipt.part_id == original.id
+    audit = db.scalar(select(Audit).where(Audit.action == "import_correct"))
+    assert audit.before_json["part_id"] == audit.after_json["part_id"] == original.id
+
+    change_pn = preview(db, workbook(condition="坏品", note="核对备注", pn="OTHER"))
+    if deducted:
+        with pytest.raises(imports.ImportError) as error:
+            apply(db, change_pn, confirm_changes=True, reason="改型号")
+        assert error.value.code == "repair_deduction_exceeds_receipt"
+        db.rollback()
+        db.refresh(receipt)
+        assert receipt.part_id == original.id
+    else:
+        apply(db, change_pn, confirm_changes=True, reason="改型号")
+        db.refresh(receipt)
+        assert receipt.part_id == other.id
 
 
 def test_stale_preview_after_manual_edit_is_zero_write(db, project):
@@ -461,3 +649,73 @@ def test_optional_real_standard_workbook_isolated_parse_and_apply(db, monkeypatc
             "archive_bytes_unchanged": True,
         }
     )
+
+
+def test_reusing_printed_order_number_never_relinks_a_reimport(db, project):
+    original = _wbdd(db, project=project, demand_qty=10)
+    printed = original.order_no
+    apply(db, preview(db, workbook(wbdd=printed)))
+    original.order_no = "WBDD-20261219-0099"
+    db.commit()
+    new = _wbdd(db, project=project, order_no=printed, demand_qty=10)
+    changed = workbook(wbdd=printed, condition="坏品")
+    blocked = preview(db, changed)
+    assert blocked.report_json["summary"]["pending"] == 1
+    row = db.scalar(select(Receipt))
+    assert row.source_order_id == original.raw_order_id
+    ledger.update_receipt(db, receipt_id=row.rkd_line_id, expected_version=row.version,
+                          updates={"source_order_id": new.raw_order_id, "wbdd_no": printed},
+                          reason="已核实新单", operated_by="reviewer")
+    db.commit()
+    apply(db, preview(db, changed), confirm_changes=True, reason="人工确认后更新件况")
+    assert db.scalar(select(Receipt)).source_order_id == new.raw_order_id
+
+
+def test_multiple_order_numbers_in_source_remain_unresolved(db, project):
+    first = _wbdd(db, project=project, demand_qty=10)
+    batch = preview(db, workbook(wbdd=f"{first.order_no}、WBDD-20261020-0002"))
+    assert batch.report_json["summary"]["pending"] == 1
+
+
+def test_reimport_does_not_disclose_moved_demand_number(db, project):
+    order = _wbdd(db, project=project, demand_qty=10)
+    apply(db, preview(db, workbook()))
+    row = db.scalar(select(Receipt))
+    ledger.update_receipt(db, receipt_id=row.rkd_line_id, expected_version=1,
+                          updates={"wbdd_no": order.order_no}, reason="补单", operated_by="reviewer")
+    db.commit()
+    order.data_status = "已取消"
+    db.commit()
+    batch = preview(db, workbook(condition="坏品"))
+    assert imports.public_job(db, batch)["rows"][0]["wbdd_no"] is None
+
+
+def test_old_component_number_cannot_bypass_machine_guard(db, project):
+    from tests.test_maintenance_return_metrics import _receipt
+
+    old = _receipt(db, project, None, "3", pn="MEMORY", source="rkd_import")
+    old.head_no = "RKD-20260912-0001"
+    old.source_payload = None
+    db.commit()
+    batch = preview(db, workbook(machine=True))
+    assert batch.report_json["summary"]["invalid"] == 1
+
+
+def test_retest_without_sn_column_preserves_original_sn(db, project):
+    from openpyxl import load_workbook
+
+    def source(condition, include_sn):
+        book = load_workbook(io.BytesIO(workbook(condition=condition)))
+        sheet = book.active
+        index = next(cell.column for cell in sheet[2] if cell.value == "备件明细.备件SN")
+        if include_sn:
+            sheet.cell(3, index, "SN-TEST")
+        else:
+            sheet.delete_cols(index)
+        out = io.BytesIO()
+        book.save(out)
+        return out.getvalue()
+
+    apply(db, preview(db, source("成品", True)))
+    apply(db, preview(db, source("废品", False)), confirm_changes=True, reason="只复测件况")
+    assert db.scalar(select(Receipt)).source_payload["source_metadata"]["sn"] == "SN-TEST"

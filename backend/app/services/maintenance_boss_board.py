@@ -42,6 +42,8 @@ from app.services.maintenance_expense_integrity import (
     normalize_contract_no,
     normalized_contract_no_sql,
 )
+from app.services.maintenance_quantity_review import quantity_review_scope
+from app.services.maintenance_quantity_summary import project_quantities, serialize_with_quantities
 from app.services.maintenance_return_request_summary import (
     ReturnSummaryError,
     summarize_demand_returns,
@@ -644,10 +646,10 @@ def _card_receipt_rates(
         issued = facts.get("issued_qty", Decimal("0"))
         returned = facts.get("returned_qty", Decimal("0"))
         result[pid] = {
-            "returned_qty": format(returned, ".3f"),
+            "returned_qty": format(returned, ".3f") if returned.is_finite() else None,
             "issued_qty": format(issued, ".3f"),
-            "rate_pct": rate_pct(returned, issued),
-            "state": "ready" if issued > 0 else "basis_incomplete",
+            "rate_pct": rate_pct(returned, issued) if returned.is_finite() else None,
+            "state": "ready" if returned.is_finite() and issued > 0 else "basis_incomplete",
         }
     return result
 
@@ -1399,7 +1401,9 @@ def projects(
     # 一次性取本页项目的窗口计数、成本五件套与三源事实（M3-4：查询数与页大小无关）
     counts = _project_window_counts(db, window, project_ids)
     # WBDD 未导入时，需求单/明细/成本一律 not_imported——不得用 0 冒充「没有申请」
-    wbdd_ready = wbdd_imported(db)
+    source_states = maintenance_source_health.source_health(db)["sources"]
+    wbdd_ready = source_states["wbdd"]["readiness"] != "not_imported"
+    quantities = project_quantities(db, project_ids, wbdd_ready=wbdd_ready)
     cost_bundles = _cost_bundles_by_project(
         db, window=window, project_ids=project_ids, can_cost=can_cost
     )
@@ -1409,7 +1413,6 @@ def projects(
         else {}
     )
     pre_delivery = _pre_delivery_counts(db, project_ids)
-    source_states = maintenance_source_health.source_health(db)["sources"]
     # 项目卡墙补充数据（REQUIREMENTS #34/#35/#41），逐项一次分组查询，与页大小无关
     contracts = _card_contracts(db, project_ids)
     procured = _card_procured_qty(db, window, project_ids)
@@ -1424,6 +1427,7 @@ def projects(
     aliases = maintenance_project_identity.aliases_by_project(db, project_ids)
     peer_names = maintenance_project_identity.peer_names_by_project(db, project_ids)
 
+    review_projects = quantity_review_scope(db, user_ctx)
     out_rows = []
     for proj in rows:
         orders_n, lines_n = counts.get(proj.project_id, (0, 0))
@@ -1431,6 +1435,8 @@ def projects(
             {
                 "project_id": proj.project_id,
                 "receipt_return_rate": receipt_rates[proj.project_id],
+                "quantity_summary": quantities[proj.project_id],
+                "can_review_quantities": review_projects is None or proj.project_id in review_projects,
                 "project_code": proj.project_code,
                 "display_name": proj.display_name,
                 # 原值 + 档位一起给：用户要能自证「这张卡为什么在 / 为什么不在」。
@@ -1527,6 +1533,8 @@ def projects(
                 "is_archived": False,  # 键集与项目行保持一致
                 # 未归属桶不是项目，没有可发布的项目收货率；保留同构字段。
                 "receipt_return_rate": None,
+                "quantity_summary": None,
+                "can_review_quantities": False,
                 "has_activity_in_window": bool(u_orders),
                 "pre_delivery_order_count": 0,
                 "orders_ytd": ready(u_orders) if wbdd_ready else not_imported(),
@@ -2410,10 +2418,11 @@ def project_orders(
     try:
         # Connection savepoint 隔离数据库错误，不隐式 flush 或回滚主体事务。
         with db.no_autoflush, db.connection().begin_nested():
-            return_summaries = summarize_demand_returns(
+            summaries = summarize_demand_returns(
                 db, source_order_ids=[order.raw_order_id for order in rows],
                 allowed_project_ids=None if unassigned else {project_id},
             )
+            return_summaries = serialize_with_quantities(db, summaries)
     except ReturnSummaryError:
         logger.exception(
             "project orders return summary unavailable",
@@ -2438,10 +2447,7 @@ def project_orders(
                 "is_pre_delivery": project_names.is_pre_delivery(order.project_raw),
                 "line_count": line_count,
                 "known_apply_cost_inc_tax": bundle,
-                "return_summary": (
-                    return_summaries[order.raw_order_id].to_dict()
-                    if order.raw_order_id in return_summaries else None
-                ),
+                "return_summary": return_summaries.get(order.raw_order_id),
                 **({"return_summary_error": return_summary_error}
                    if return_summary_error else {}),
                 # 自报四列原样返回；与事实**无判定并排**（M4-4，不产出 mismatch）

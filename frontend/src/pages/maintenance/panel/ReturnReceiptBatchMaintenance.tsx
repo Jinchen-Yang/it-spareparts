@@ -7,7 +7,8 @@ import {
   updateReturnReceipt, voidReturnReceipt,
 } from "../../../api/maintenanceOperations";
 import { readError } from "./panelUtils";
-import { capacityQty, receiptCapacityError } from "./returnReceiptCapacity";
+import { capacityQty, receiptCapacityError, receiptDemandName } from "./returnReceiptCapacity";
+import { returnTypeLabel, returnTypeOptions } from "./returnReceiptType";
 
 const { Text } = Typography;
 
@@ -21,6 +22,7 @@ const QTY_MAX = 99999999999;
 interface EditRow {
   sourceOrderId?: string | null;
   orderNo?: string | null;
+  associationInvalid?: boolean;
   capacity?: ReturnReceiptDemandCandidate;
   capacityLoading?: boolean;
   capacityLoadError?: string;
@@ -33,6 +35,8 @@ interface EditRow {
   qtyOriginal: number;
   qty: number | null;
   qtyTouched: boolean;
+  returnType?: ReturnReceipt["return_type"];
+  returnTypeOriginal?: ReturnReceipt["return_type"];
   condition: string | null;
   conditionOriginal: string | null;
   conditionTouched: boolean;
@@ -73,16 +77,19 @@ const parseSerials = (text: string): string[] =>
 const toEditRow = (receipt: ReturnReceipt): EditRow => ({
   sourceOrderId: receipt.source_order_id,
   orderNo: receipt.order_no,
+  associationInvalid: receipt.association_invalid,
   capacityLoading: !!receipt.source_order_id,
   receiptId: receipt.receipt_id,
   pn: receipt.pn,
   version: receipt.version,
   kind: receipt.receipt_kind,
   hasSerials: !!receipt.serial_numbers?.length,
-  qtyText: receipt.qty,
+  qtyText: Number.isFinite(Number(receipt.qty)) ? receipt.qty : "待核对",
   qtyOriginal: Number(receipt.qty),
-  qty: Number(receipt.qty),
+  qty: Number.isFinite(Number(receipt.qty)) ? Number(receipt.qty) : null,
   qtyTouched: false,
+  returnType: receipt.return_type,
+  returnTypeOriginal: receipt.return_type,
   condition: receipt.condition ?? null,
   conditionOriginal: receipt.condition ?? null,
   conditionTouched: false,
@@ -144,6 +151,7 @@ export function editRowError(row: EditRow): string | null {
 export function buildEditDiff(row: EditRow): Partial<ReturnReceiptUpdateInput> {
   const diff: Partial<ReturnReceiptUpdateInput> = {};
   if (row.qtyTouched && row.qty != null && row.qty !== row.qtyOriginal) diff.qty = row.qty;
+  if (row.returnType && row.returnType !== row.returnTypeOriginal) diff.return_type = row.returnType;
   if (row.conditionTouched && row.condition !== row.conditionOriginal) {
     diff.condition = row.condition as ReturnReceiptUpdateInput["condition"];
   }
@@ -424,7 +432,7 @@ export default function ReturnReceiptBatchMaintenance({ mode, receipts, onDone }
     {
       title: "需求单容量", width: 210,
       render: (_v, row) => row.sourceOrderId ? <Space direction="vertical" size={0}>
-        <Text>{row.orderNo ?? "当前关联需求单"}</Text>
+        <Text>{row.associationInvalid ? "未关联（原关联失效）" : receiptDemandName(row.orderNo ?? null, row.sourceOrderId, row.capacity?.duplicate_order_no)}</Text>
         {row.capacityLoading ? <Text type="secondary">容量加载中</Text> : row.capacity ? <>
           <Text>已收 {capacityQty(row.capacity.received_qty)} / 下单 {capacityQty(row.capacity.demand_qty)}</Text>
           <Text>剩余可录 {capacityQty(row.capacity.remaining_qty)}；本行最多可填 {capacityQty(row.capacity.max_qty)}</Text>
@@ -440,12 +448,25 @@ export default function ReturnReceiptBatchMaintenance({ mode, receipts, onDone }
       title: "数量", width: 100,
       render: (_v, row) => (
         <InputNumber
-          min={1}
+          min={Number.isFinite(row.qtyOriginal) && row.qtyOriginal < 1 ? row.qtyOriginal : 1}
           max={QTY_MAX}
           style={{ width: "100%" }}
           value={row.kind === "machine" ? 1 : row.qty}
           disabled={row.kind === "machine"}
-          onChange={(value) => patchRow(row.receiptId, { qty: value, qtyTouched: true })}
+          onChange={(value) => patchRow(row.receiptId, { qty: value, qtyTouched: value !== row.qtyOriginal })}
+        />
+      ),
+    },
+    {
+      title: "返还类型", width: 176,
+      render: (_v, row, index) => (
+        <Select
+          aria-label={`第 ${index + 1} 行返还类型`}
+          style={{ width: "100%" }}
+          placeholder="待核对"
+          value={row.returnType ?? undefined}
+          options={returnTypeOptions}
+          onChange={(returnType) => patchRow(row.receiptId, { returnType })}
         />
       ),
     },
@@ -576,7 +597,7 @@ export default function ReturnReceiptBatchMaintenance({ mode, receipts, onDone }
                   rowKey="receiptId"
                   pagination={false}
                   dataSource={rows}
-                  scroll={{ y: 320 }}
+                  scroll={{ x: 640, y: 320 }}
                   columns={[
                     { title: "返件 PN", dataIndex: "pn", render: (v: string, row) => (
                       <Space direction="vertical" size={0}>
@@ -585,6 +606,7 @@ export default function ReturnReceiptBatchMaintenance({ mode, receipts, onDone }
                       </Space>
                     ) },
                     { title: "数量", dataIndex: "qtyText", width: 80 },
+                    { title: "返还类型", dataIndex: "returnType", width: 148, render: returnTypeLabel },
                     { title: "件况", dataIndex: "condition", width: 90, render: (v: string | null) => v ?? "未填写" },
                     { title: "备注", dataIndex: "note", render: (v: string) => v || "—" },
                   ]}
@@ -596,7 +618,7 @@ export default function ReturnReceiptBatchMaintenance({ mode, receipts, onDone }
                   pagination={false}
                   dataSource={rows}
                   columns={editColumns}
-                  scroll={{ x: 1250, y: 380 }}
+                  scroll={{ x: 1426, y: 380 }}
                 />
               )}
               <Alert

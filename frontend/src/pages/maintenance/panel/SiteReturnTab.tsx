@@ -24,7 +24,8 @@ import WorkbookRoundTrip from "../../../components/maintenance/WorkbookRoundTrip
 import PanelActionBar from "./PanelActionBar";
 import ReturnReceiptsSection from "./ReturnReceiptsSection";
 import SiteIssueReturnBatch from "./SiteIssueReturnBatch";
-import SiteIssueEditDrawer from "./SiteIssueEditDrawer";
+import SiteIssueEditDrawer, { canEditSiteIssueLine } from "./SiteIssueEditDrawer";
+import SiteIssueDeliveryDialog, { type DeliveryReview } from "./SiteIssueDeliveryDialog";
 import { readPermissionMap } from "../../../nav";
 import {
   ISSUE_STATUS,
@@ -42,7 +43,7 @@ function idempotencyKey(): string {
 
 const DEMAND_COMPARISON_REASON: Record<Exclude<SiteIssueDemandComparison["status"], "matched" | "not_actual">, string> = {
   missing_order_reference: "缺少可验证的原需求单头或单号",
-  ambiguous_order_reference: "本项目内需求单号不唯一",
+  ambiguous_order_reference: "历史关联未确认或需求单号不唯一，请重选需求单",
   demand_not_found: "本项目需求单或关联明细缺失，或无法确认归属",
   conflicting_reference: "需求单头、单号或明细型号存在冲突",
   group_has_unresolved_issues: "同组有领用关联待确认，已领数量不完整，暂不计算差量",
@@ -131,12 +132,18 @@ export function SiteReturnTab({
   canUpload,
   onChanged,
   registerRefresh,
+  focusIssueLineId,
+  focusReceiptId,
+  onClearFocus,
 }: {
   projectId: string;
   exportBase: string;
   canUpload: boolean;
   onChanged: () => Promise<boolean>;
   registerRefresh: RegisterPanelRefresh;
+  focusIssueLineId?: string;
+  focusReceiptId?: string;
+  onClearFocus?: () => void;
 }) {
   const { message } = App.useApp();
   const [rows, setRows] = useState<SiteReturnRow[]>([]);
@@ -147,6 +154,9 @@ export function SiteReturnTab({
   const [editTarget, setEditTarget] = useState<SiteReturnRow | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [editingPending, setEditingPending] = useState(false);
+  const [review, setReview] = useState<DeliveryReview | null>(null);
+  const issueSection = useRef<HTMLElement>(null);
+  const receiptSection = useRef<HTMLElement>(null);
   const requestSeq = useRef(0);
   const [categoryFilter, setCategoryFilter] = useState<MaintenanceCategoryFilterInput>({});
   const categoryFilterRef = useRef<MaintenanceCategoryFilterInput>({});
@@ -154,7 +164,7 @@ export function SiteReturnTab({
   const load = useCallback(async () => {
     const seq = ++requestSeq.current;
     setLoading(true);
-    const appliedFilter = { ...categoryFilterRef.current };
+    const appliedFilter = focusIssueLineId ? { issue_line_id: focusIssueLineId } : categoryFilterRef.current;
     try {
       setLoadError(null);
       const issues = await fetchAllRows<SiteIssueDocument>((page) => searchSiteIssues({
@@ -189,13 +199,21 @@ export function SiteReturnTab({
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
-  }, [projectId]);
+  }, [projectId, focusIssueLineId]);
+
+  useEffect(() => {
+    const section = focusIssueLineId ? issueSection : focusReceiptId ? receiptSection : null;
+    section?.current?.scrollIntoView?.({ block: "start" });
+  }, [projectId, focusIssueLineId, focusReceiptId]);
 
   useEffect(() => {
     categoryFilterRef.current = {};
     setCategoryFilter({});
     setLinesPage(1);
     setSelectedLineIds([]);
+    setRows([]);
+    setReview(null);
+    setVoidTarget(null);
     setEditTarget(null);
     setEditOpen(false);
     setEditingPending(false);
@@ -213,11 +231,10 @@ export function SiteReturnTab({
   const canManageIssues = !!perms.action_maintenance_site_issue_manage
     && !!perms.data_purchase_cost;
   const canVoidIssues = canManageIssues;
+  const canResolveCategory = localStorage.getItem("role") === "admin";
   const canCorrectLine = (row: SiteReturnRow) => !!row.line
     && row.issue.project_id === projectId
-    && ["legacy", "workbook", "page_manual"].includes(row.issue.source ?? "")
-    && ["confirmed", "corrected"].includes(row.issue.workflow_status)
-    && !row.line.delivery_line_id;
+    && canEditSiteIssueLine(row.issue, row.line);
   const selectedLines = rows.filter((row) => selectedLineIds.includes(row.issueLineId) && canCorrectLine(row))
     .map((row) => ({
       issueId: row.issue.issue_id, issueNo: row.issue.display_no || row.issue.issue_no,
@@ -269,13 +286,15 @@ export function SiteReturnTab({
 
   return (
     <Space direction="vertical" size={12} style={{ width: "100%" }}>
-      <section aria-labelledby="return-receipts-heading">
+      <section ref={receiptSection} aria-labelledby="return-receipts-heading">
         <Space direction="vertical" size={8} style={{ width: "100%" }}>
           <Typography.Title id="return-receipts-heading" level={4} style={{ margin: 0 }}>
             返还登记与台账
           </Typography.Title>
           <ReturnReceiptsSection
             key={`receipts-${projectId}`}
+            focusReceiptId={focusReceiptId}
+            onClearFocus={onClearFocus}
             projectId={projectId}
             onChanged={onChanged}
             registerRefresh={registerRefresh}
@@ -300,7 +319,7 @@ export function SiteReturnTab({
         </Space>
       </section>
 
-      <section aria-labelledby="site-issue-details-heading">
+      <section ref={issueSection} aria-labelledby="site-issue-details-heading">
         <Space direction="vertical" size={8} style={{ width: "100%" }}>
           <Typography.Title id="site-issue-details-heading" level={5} style={{ margin: "12px 0 0" }}>
             领用明细与批量维护
@@ -320,13 +339,15 @@ export function SiteReturnTab({
             )}
             hint="Excel 批量维护：下载后回填领用事实、领用地址和是否应返还，再在此上传；地址留空保留原值，清空请在地址操作列填写“清空”"
           />
-          <MaintenanceCategoryFilter labelPrefix="领用" value={categoryFilter} onChange={(next) => {
+          {focusIssueLineId ? <Alert type="info" showIcon message="当前仅显示待核对的领用行"
+            action={onClearFocus ? <Button size="small" onClick={onClearFocus}>查看全部领用</Button> : undefined} />
+            : <MaintenanceCategoryFilter labelPrefix="领用" value={categoryFilter} onChange={(next) => {
             setSelectedLineIds([]);
             categoryFilterRef.current = next;
             setCategoryFilter(next);
             setLinesPage(1);
             void load();
-          }} />
+          }} />}
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             按当前主数据库品类筛选领用明细；作废操作仍影响整张领用单。
           </Typography.Text>
@@ -367,7 +388,7 @@ export function SiteReturnTab({
           </Descriptions>,
         }}
         pagination={{ current: linesPage, onChange: setLinesPage, pageSize: 10, showSizeChanger: false }}
-        locale={{ emptyText: loadError ? "领用记录读取失败，请重新加载" : "本项目暂无维保领用记录" }}
+        locale={{ emptyText: loadError ? "领用记录读取失败，请重新加载" : focusIssueLineId ? "未找到该领用行，请刷新核对" : "本项目暂无维保领用记录" }}
         columns={[
           { title: "领用单号", render: (_value, item) => raw(item.issue.display_no || item.issue.issue_no) },
           { title: "领用日期", render: (_value, item) => raw(item.issue.issue_date) },
@@ -401,7 +422,18 @@ export function SiteReturnTab({
             title: "是否应返还",
             render: (_value, item) => {
               const status = returnRequirement(item);
-              return <Tag color={status.color}>{status.label}</Tag>;
+              return <Space direction="vertical" size={2}>
+                <Tag color={status.color}>{status.label}</Tag>
+                {item.line?.obligation_mismatch && <Typography.Text type="warning">
+                  冻结数量 {item.line.obligation_mismatch.source_quantity}，与领用量不一致
+                </Typography.Text>}
+                {(item.line?.pending_obligation || (item.line?.needs_obligation_projection && canManageIssues))
+                  && item.issue.project_id === projectId && canResolveCategory
+                  && item.line.delivery_line_id && item.line.return_requirement?.requirement_status === "pending_category"
+                  && ["confirmed", "corrected"].includes(item.issue.workflow_status)
+                  ? <Button size="small" disabled={editingPending || loading}
+                    onClick={() => setReview({ action: "category", issue: item.issue, line: item.line! })}>补判品类</Button> : null}
+              </Space>;
             },
           },
           { title: "现场备注", width: 200, render: (_value, item) => raw(item.line?.remark) },
@@ -414,7 +446,14 @@ export function SiteReturnTab({
                   item.issue.workflow_status === "void" ? (
                     <Tag>已作废</Tag>
                   ) : (
-                    <Space>
+                    <Space wrap>
+                    {item.line?.delivery_line_id && item.issue.project_id === projectId && canResolveCategory
+                      && ["confirmed", "corrected"].includes(item.issue.workflow_status) && <>
+                      <Button size="small" disabled={editingPending || loading}
+                        onClick={() => setReview({ action: "link", issue: item.issue, line: item.line! })}>核对需求单</Button>
+                      {item.line.obligation_mismatch && <Button size="small" disabled={editingPending || loading}
+                        onClick={() => setReview({ action: "sync_quantity", issue: item.issue, line: item.line! })}>同步冻结数量</Button>}
+                    </>}
                     {canCorrectLine(item) ? <Button size="small" aria-label="编辑领用行"
                       disabled={loading || editingPending}
                       onClick={() => { setEditTarget(item); setEditOpen(true); }}>编辑</Button> : null}
@@ -434,6 +473,8 @@ export function SiteReturnTab({
           />
         </Space>
       </section>
+      {canResolveCategory && review && review.issue.project_id === projectId && <SiteIssueDeliveryDialog
+        key={review.line.issue_line_id} review={review} onClose={() => setReview(null)} onChanged={onChanged} />}
       {canManageIssues && editTarget?.line ? <SiteIssueEditDrawer key={`${projectId}-${editTarget.issueLineId}`}
         issue={editTarget.issue} line={editTarget.line} open={editOpen}
         onClose={() => setEditOpen(false)} onChanged={onChanged} onPendingChange={setEditingPending} /> : null}

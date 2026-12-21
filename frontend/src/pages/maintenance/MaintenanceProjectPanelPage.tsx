@@ -24,11 +24,12 @@ import type { MaintenanceProjectOperationsSummary } from "../../api/maintenanceO
 import { searchMaintenanceManagerAccounts } from "../../api/maintenanceOperations";
 import type { MaintenanceManagerAccount } from "../../api/maintenanceOperations";
 import ProjectManagerAssignmentControl from "../../components/maintenance/ProjectManagerAssignmentControl";
+import MaintenanceQuantityProgress from "../../components/maintenance/MaintenanceQuantityProgress";
 import ProjectArchiveControl from "../../components/maintenance/ProjectArchiveControl";
 import WorkbookRoundTrip from "../../components/maintenance/WorkbookRoundTrip";
 import { readPermissionMap } from "../../nav";
 import { maintenanceAnalyticsReturnPath, readProjectPanelTab } from "./analysisNavigation";
-import { publishMaintenanceChange } from "../../utils/maintenanceRefresh";
+import { publishMaintenanceChange, useVisibleMaintenanceRefresh } from "../../utils/maintenanceRefresh";
 import { readMaintenanceCapabilities } from "../../components/maintenance/maintenancePermissions";
 import {
   LIFECYCLE_LABEL,
@@ -41,6 +42,7 @@ import {
 } from "./panel/panelUtils";
 
 const { Text } = Typography;
+const QuantityReviewDrawer = lazy(() => import("./panel/QuantityReviewDrawer"));
 const OverviewTab = lazy(() => import("./panel/OverviewTab"));
 const PartsOrdersTab = lazy(() => import("./panel/PartsOrdersTab"));
 const ExpenseTab = lazy(() => import("./panel/ExpenseTab"));
@@ -68,7 +70,9 @@ const HEALTH_VALUE_STYLE = { fontSize: 18, fontWeight: 600 } as const;
  * 合同额、累计已回款、回款进度、成本率。任何一格算不出来就说人话，绝不落 0（铁律 5）；
  * 聚合行缺失（撞名/未入板）整格「聚合数据暂缺」，不影响下方明细。
  */
-function HealthBand({ row, metrics }: { row: BoardProjectRow | null; metrics: HealthMetrics }) {
+function HealthBand({ row, metrics, onReview }: {
+  row: BoardProjectRow | null; metrics: HealthMetrics; onReview: (reason: string) => void;
+}) {
   const contractStat = row?.contract_amount_inc_tax;
   const contractText = !row
     ? "聚合数据暂缺"
@@ -117,6 +121,11 @@ function HealthBand({ row, metrics }: { row: BoardProjectRow | null; metrics: He
 
   return (
     <Card size="small" data-testid="panel-health-band">
+      {row && <>
+        <Text strong>备件数量（项目累计）</Text>
+        <Text type="secondary" style={{ fontSize: 12 }}>已领用即实际消耗，剩余 = 需求 − 已领用 − 未使用退回</Text>
+        <MaintenanceQuantityProgress summary={row.quantity_summary} onReview={onReview} />
+      </>}
       <Row gutter={16}>
         <Col xs={12} sm={6}>
           <Statistic title="合同总额（含税）" value={contractText} valueStyle={HEALTH_VALUE_STYLE} />
@@ -386,9 +395,7 @@ function MaintenanceProjectPanelContent({ projectId }: { projectId: string }) {
     else tabRefreshers.current.delete(key);
   }, []);
 
-  const refreshProject = useCallback(async () => {
-    // 初始取数走独立 loader；此入口由业务成功后的 onChanged/onAfterApply 调用。
-    publishMaintenanceChange();
+  const reloadProject = useCallback(async () => {
     // 快照在调用开始时固定：父级两个读回 + 当前已挂载 tab 的读回都结束，才允许
     // WorkbookRoundTrip 报“已覆盖并刷新”。某个 tab 失败时它负责清空自己的旧值。
     const refreshers: PanelRefresh[] = [
@@ -400,6 +407,31 @@ function MaintenanceProjectPanelContent({ projectId }: { projectId: string }) {
     return results.every((result) =>
       result.status === "fulfilled" && result.value !== false);
   }, [loadProject, loadWorkspace]);
+
+  const refreshProject = useCallback(async () => {
+    publishMaintenanceChange();
+    return reloadProject();
+  }, [reloadProject]);
+
+  useVisibleMaintenanceRefresh(async () => {
+    if (projectLoading || collectionLoading) return false;
+    await reloadProject();
+    return true;
+  }, "external");
+
+  const changeReview = (reason?: string) => {
+    const params = new URLSearchParams(searchParams);
+    params.delete("order");
+    if (reason) params.set("review", reason);
+    else params.delete("review");
+    setSearchParams(params, { replace: true });
+  };
+  const clearFocus = () => {
+    const params = new URLSearchParams(searchParams);
+    params.delete("issue");
+    params.delete("receipt");
+    setSearchParams(params, { replace: true });
+  };
 
   useEffect(() => {
     void loadProject();
@@ -480,7 +512,11 @@ function MaintenanceProjectPanelContent({ projectId }: { projectId: string }) {
           action={<Button size="small" loading={collectionLoading} onClick={() => void loadWorkspace()}>重试</Button>} />
       ) : null}
 
-      <HealthBand row={row} metrics={metrics} />
+      <HealthBand row={row} metrics={metrics} onReview={changeReview} />
+      {project && searchParams.has("review") && <Suspense fallback={<Spin />}>
+        <QuantityReviewDrawer projectId={projectId} initialReason={searchParams.get("review") || "all"}
+          initialOrder={searchParams.get("order")} onChanged={refreshProject} onClose={() => changeReview()} />
+      </Suspense>}
 
       <Tabs
         activeKey={activeTab}
@@ -567,6 +603,9 @@ function MaintenanceProjectPanelContent({ projectId }: { projectId: string }) {
             label: "领用与返还",
             children: (
               <SiteReturnTab
+                focusIssueLineId={searchParams.get("issue") || undefined}
+                focusReceiptId={searchParams.get("receipt") || undefined}
+                onClearFocus={clearFocus}
                 projectId={projectId}
                 exportBase={exportBase}
                 canUpload={canUpload}

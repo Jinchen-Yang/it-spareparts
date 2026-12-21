@@ -3,6 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import ProjectCard from "../ProjectCard";
+import { quantities } from "../../../test/maintenanceQuantities";
 import type { BoardProjectRow, Stat } from "../../../api/maintenanceBossBoard";
 
 afterEach(cleanup);
@@ -63,7 +64,7 @@ describe("项目卡（#34/#35/#43）", () => {
     expect(screen.getByText("备件成本 79100.00 元")).toHaveStyle({ color: COLORS.accent });
     expect(screen.getByText("报销成本 113.00 元")).toHaveStyle({ color: COLORS.warning });
     expect(screen.getByText("已领用成本 260.00 元")).toHaveStyle({ color: COLORS.accentStrong });
-    expect(screen.getByText("维保备件发货数 12 个")).toHaveStyle({ color: COLORS.success });
+    expect(screen.queryByText(/维保备件发货数/)).not.toBeInTheDocument();
     expect(screen.getByText("正常")).toHaveStyle({ backgroundColor: COLORS.success });
     expect(container.querySelector(".ant-progress-bg")).toHaveStyle({ backgroundColor: COLORS.accent });
   });
@@ -99,7 +100,7 @@ describe("项目卡（#34/#35/#43）", () => {
       .toHaveClass("ant-typography-secondary");
   });
 
-  it("成本彩色上卡：备件/报销/领用/发货数 + 回款进度条（2026-08-22）", () => {
+  it("成本彩色上卡，保留回款进度条，隐藏导入自报发货数", () => {
     const { container } = renderCard(makeRow());
     const text = container.textContent ?? "";
     expect(text).toContain("备件成本");          // 蓝色备件成本
@@ -107,7 +108,7 @@ describe("项目卡（#34/#35/#43）", () => {
     expect(text).toContain("2 行无参照价");
     expect(text).toContain("报销成本 113.00 元"); // 橙色
     expect(text).toContain("已领用成本 260.00 元"); // 强调蓝
-    expect(text).toContain("维保备件发货数 12 个"); // 柔绿（千分位+个，不显示 .000）
+    expect(text).not.toContain("维保备件发货数");
     expect(text).not.toContain("12.000");
     // 回款进度条：已回款 / 合同额（千分位）+ 百分比
     expect(text).toContain("¥30,000 / ¥100,000（30%）");
@@ -263,9 +264,65 @@ describe("项目卡（#34/#35/#43）", () => {
     expect(container.textContent).toContain("85%（已知下限）");
   });
 
-  it("三源事实未导入时显示「尚未导入」而不是 0", () => {
-    const { container } = renderCard(makeRow({ procured_qty: notImported() }));
+  it("来源未导入时显示「尚未导入」而不是 0", () => {
+    const { container } = renderCard(makeRow({ requisition_cost_inc_tax: notImported() }));
     expect(container.textContent).toContain("尚未导入");
+  });
+
+  it("项目卡按实际领用、未使用退回和旧件实收分别展示进度", () => {
+    renderCard(makeRow({ quantity_summary: quantities }));
+    expect(screen.getByText("累计需求 10")).toBeVisible();
+    expect(screen.getByText("已领用 6")).toBeVisible();
+    expect(screen.getByText("未使用退回 1.5")).toBeVisible();
+    expect(screen.getByText("剩余 2.5")).toBeVisible();
+    expect(screen.getByRole("progressbar", { name: "需求进度" })).toHaveAttribute("aria-valuenow", "75");
+    expect(screen.getByText("应返旧件 5")).toBeVisible();
+    expect(screen.getByText("免返 1")).toBeVisible();
+    expect(screen.getByText("已返旧件 2")).toBeVisible();
+    expect(screen.getByText("待返旧件 3")).toBeVisible();
+    expect(screen.getByRole("progressbar", { name: "旧件返还进度" })).toHaveAttribute("aria-valuenow", "40");
+  });
+
+  it("待核对时显示未关联和未分类的数量，未知不绘制进度", () => {
+    renderCard(makeRow({ quantity_summary: {
+      ...quantities, remaining_demand_qty: null, pending_return_qty: null, needs_review: true,
+      unclassified_qty: "3", pending_requirement_qty: "4", unlinked_issue_qty: "1", unlinked_receipt_qty: "2",
+    } }));
+    expect(screen.getByText("剩余 —")).toBeVisible();
+    expect(screen.getByText("待返旧件 —")).toBeVisible();
+    expect(screen.getByText(/未关联需求单.*领用 1.*实收 2/)).toBeVisible();
+    expect(screen.getByText("实收类型待核对 3")).toBeVisible();
+    expect(screen.getByText("返还要求待判定 4")).toBeVisible();
+    expect(screen.queryByRole("progressbar", { name: "需求进度" })).toBeNull();
+    expect(screen.queryByRole("progressbar", { name: "旧件返还进度" })).toBeNull();
+  });
+
+  it("全部免返时不把旧件进度显示为零或百分之百", () => {
+    renderCard(makeRow({ quantity_summary: {
+      ...quantities, required_qty: "0", exempt_qty: "6", replaced_qty: "0", pending_return_qty: "0",
+    } }));
+    expect(screen.getByText("无应返旧件")).toBeVisible();
+    expect(screen.getByText("免返 6")).toBeVisible();
+    expect(screen.queryByRole("progressbar", { name: "旧件返还进度" })).toBeNull();
+  });
+
+  it("需求尚有零星剩余时不将进度四舍五入成 100%，旧件要求不确定只影响旧件进度", () => {
+    renderCard(makeRow({ quantity_summary: {
+      ...quantities, unused_qty: "3.999", remaining_demand_qty: "0.001", required_qty: "4",
+      pending_requirement_qty: "1", pending_return_qty: null, needs_review: true,
+    } }));
+    expect(screen.getByText("剩余 0.001")).toBeVisible();
+    expect(screen.getByRole("progressbar", { name: "需求进度" })).toHaveAttribute("aria-valuetext", ">99.9%");
+    expect(screen.queryByRole("progressbar", { name: "旧件返还进度" })).toBeNull();
+    expect(screen.getByText("返还要求待判定 1")).toBeVisible();
+  });
+
+  it("已领用和未使用退回都是小数且需求已结清时显示 100%", () => {
+    renderCard(makeRow({ quantity_summary: {
+      ...quantities, demand_qty: "0.900", issued_qty: "0.700", unused_qty: "0.200", remaining_demand_qty: "0",
+      required_qty: "0.700", exempt_qty: "0", replaced_qty: "0", pending_return_qty: "0.700",
+    } }));
+    expect(screen.getByRole("progressbar", { name: "需求进度" })).toHaveAttribute("aria-valuetext", "100%");
   });
 
   it("归档徽标保留，预交付不作为项目级次徽标", () => {
@@ -301,14 +358,22 @@ describe("实际收货返还率", () => {
     renderCard(makeRow({ receipt_return_rate: {
       returned_qty: "12.000", issued_qty: "10.000", rate_pct: 120, state: "ready",
     } }));
-    expect(screen.getByText("返还率：120%")).toBeInTheDocument();
-    expect(screen.getByText(/已返还 12/)).toHaveTextContent("实际领用 10");
+    expect(screen.getByText("同期返还率：120%")).toBeInTheDocument();
+    expect(screen.getByText(/同期实收 12/)).toHaveTextContent("实际领用 10");
   });
   it("分母不完整时不显示0%", () => {
     renderCard(makeRow({ receipt_return_rate: {
       returned_qty: "2.000", issued_qty: "0.000", rate_pct: null, state: "basis_incomplete",
     } }));
-    expect(screen.getByText("返还率：暂不可计算")).toBeInTheDocument();
-    expect(screen.getByText(/已返还 2/)).toHaveTextContent("实际领用 0");
+    expect(screen.getByText("同期返还率：暂不可计算")).toBeInTheDocument();
+    expect(screen.getByText(/同期实收 2/)).toHaveTextContent("实际领用 0");
   });
+});
+
+it("项目墙可见但无权查看原单时提示转交，不展示无效的核对入口", () => {
+  renderCard(makeRow({ quantity_summary: { ...quantities, needs_review: true,
+    pending_return_qty: null, requirement_mismatch_count: 2 }, can_review_quantities: false }));
+  expect(screen.getByText("冻结数量不符 2 条")).toBeVisible();
+  expect(screen.getByText("请交由有项目明细权限的经办人核对")).toBeVisible();
+  expect(screen.queryByText("查看全部待核对记录")).toBeNull();
 });

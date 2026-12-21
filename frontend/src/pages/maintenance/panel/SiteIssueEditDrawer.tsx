@@ -1,3 +1,4 @@
+import { siteIssueDemandOptions, siteIssueDemandText } from "../../../components/maintenance/siteIssueDemandOptions";
 import { useEffect, useRef, useState } from "react";
 import { App, Alert, AutoComplete, Button, Descriptions, Divider, Drawer, Form, Input, Select, Space, Typography } from "antd";
 import {
@@ -22,6 +23,8 @@ type LineDraft = {
   serial_number: string;
   remark: string;
   demand_order_no: string;
+  demand_order_id?: string;
+  detach?: boolean;
   no_return: boolean | null;
 };
 type HeaderDraft = Required<SiteIssueHeaderCorrectionInput["changes"]>;
@@ -52,7 +55,10 @@ function lineChanges(draft: LineDraft, line: SiteIssueLine): SiteIssueLineCorrec
   for (const key of ["serial_number", "remark"] as const) {
     if (draft[key] !== before[key]) changes[key] = draft[key];
   }
-  if (draft.demand_order_no.trim() !== before.demand_order_no.trim()) changes.demand_order_no = draft.demand_order_no.trim();
+  if (draft.demand_order_id || draft.detach || draft.demand_order_no.trim() !== before.demand_order_no.trim()) {
+    changes.demand_order_no = draft.demand_order_no.trim();
+    if (draft.demand_order_id) changes.demand_order_id = draft.demand_order_id;
+  }
   if (draft.no_return !== before.no_return) changes.no_return = draft.no_return;
   return changes;
 }
@@ -67,8 +73,9 @@ function headerChanges(draft: HeaderDraft, issue: SiteIssueDocument): SiteIssueH
   return changes;
 }
 
-function editable(issue: SiteIssueDocument, line: SiteIssueLine) {
-  return ["legacy", "workbook", "page_manual"].includes(issue.source ?? "")
+export function canEditSiteIssueLine(issue: SiteIssueDocument, line: SiteIssueLine) {
+  const oldWorkbookRow = issue.source === "site_issue_v2" && /^manual-site:[0-9a-f]{40}$/.test(line.issue_line_id);
+  return (oldWorkbookRow || ["legacy", "workbook", "page_manual", "direct_api"].includes(issue.source ?? ""))
     && ["confirmed", "corrected"].includes(issue.workflow_status) && !line.delivery_line_id;
 }
 
@@ -97,10 +104,10 @@ export default function SiteIssueEditDrawer({ issue, line, open, onClose, onChan
   const [attempt, setAttempt] = useState<Attempt | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [refreshFailed, setRefreshFailed] = useState(false);
-  const [demandOptions, setDemandOptions] = useState<{ value: string }[]>([]);
+  const [demandOptions, setDemandOptions] = useState<ReturnType<typeof siteIssueDemandOptions>>([]);
   const changes = lineChanges(draft, baseline.line);
   const headChanges = headerChanges(header, baseline.issue);
-  const canEditHeader = baseline.issue.lines.every((item) => !item.delivery_line_id)
+  const canEditHeader = baseline.issue.source !== "site_issue_v2" && baseline.issue.lines.every((item) => !item.delivery_line_id)
     && (baseline.issue.total_line_count ?? baseline.issue.lines.length) === baseline.issue.lines.length;
   const frozen = busy || !loaded || status !== "ready";
   const hasChanges = Object.keys(changes).length > 0;
@@ -128,7 +135,7 @@ export default function SiteIssueEditDrawer({ issue, line, open, onClose, onChan
       if (generation.current !== run || !sessionCurrent()) return;
       const freshIssue = data.rows.find((row) => row.issue_id === issue.issue_id);
       const freshLine = freshIssue?.lines.find((row) => row.issue_line_id === line.issue_line_id);
-      if (!freshIssue || freshIssue.project_id !== issue.project_id || !freshLine || !editable(freshIssue, freshLine)) {
+      if (!freshIssue || freshIssue.project_id !== issue.project_id || !freshLine || !canEditSiteIssueLine(freshIssue, freshLine)) {
         setStatus("unavailable");
         throw new Error("领用单或明细已不可编辑，请重新进入项目核对");
       }
@@ -148,12 +155,12 @@ export default function SiteIssueEditDrawer({ issue, line, open, onClose, onChan
   useEffect(() => {
     let current = true;
     const timer = setTimeout(() => {
-      getSiteIssueDemandCandidates(issue.project_id, { partId: draft.part_id, q: draft.demand_order_no, pageSize: 50 })
-        .then(({ data }) => { if (current) setDemandOptions(data.rows.map((item) => ({ value: item.order_no }))); })
+      getSiteIssueDemandCandidates(issue.project_id, { q: draft.demand_order_no, pageSize: 50 })
+        .then(({ data }) => { if (current) setDemandOptions(siteIssueDemandOptions(data.rows)); })
         .catch(() => { if (current) setDemandOptions([]); });
     }, 300);
     return () => { current = false; clearTimeout(timer); };
-  }, [issue.project_id, draft.part_id, draft.demand_order_no]);
+  }, [issue.project_id, draft.demand_order_no]);
 
   const send = async (command: Attempt, recheck = false) => {
     if (busyRef.current || !sessionCurrent()) return;
@@ -249,9 +256,24 @@ export default function SiteIssueEditDrawer({ issue, line, open, onClose, onChan
             options={[{ value: "rule", label: "按规则判断" }, { value: "required", label: "是（应返）" }, { value: "exempt", label: "否（免返）" }]}
             onChange={(value) => setDraft((current) => ({ ...current, no_return: value === "rule" ? null : value === "exempt" }))} />
         </Form.Item>
-        <Form.Item label="关联需求单" extra="可选同项目需求单或输入完整单号；清空表示解除关联，不会修改返还收货关联。">
-          <AutoComplete aria-label="关联需求单" value={draft.demand_order_no} disabled={frozen} options={demandOptions}
-            style={{ width: "100%" }} onChange={(demand_order_no) => setDraft((value) => ({ ...value, demand_order_no }))} />
+        <Form.Item label="关联需求单" extra="按单号、PN 或完整 ID 搜索后选择本项目需求单。清空只解除领用关联。">
+          <AutoComplete aria-label="关联需求单" disabled={frozen} options={demandOptions}
+            value={draft.demand_order_no || siteIssueDemandText(null, draft.demand_order_id
+              ?? (!draft.detach && !baseline.line.demand_order_no ? baseline.line.source_order_id : null))}
+            style={{ width: "100%" }} allowClear
+            onChange={(next) => setDraft((value) => ({
+              ...value, demand_order_no: next ?? "", demand_order_id: undefined,
+              detach: !next && !baseline.line.demand_order_no && !!baseline.line.source_order_id,
+            }))}
+            onSelect={(_, option) => setDraft((value) => ({
+              ...value, demand_order_no: option.candidate.order_no?.trim() ?? "", demand_order_id: option.candidate.source_order_id, detach: false,
+            }))} />
+          {draft.demand_order_id && draft.demand_order_no && <Typography.Text type="secondary">已选需求单 ID {draft.demand_order_id}</Typography.Text>}
+          {!baseline.line.demand_order_no && baseline.line.source_order_id && !draft.demand_order_no && !draft.demand_order_id && (
+            <Button type="link" disabled={frozen || draft.detach} onClick={() => setDraft((value) => ({ ...value, detach: true }))}>
+              {draft.detach ? "保存后解除关联" : "解除原需求单关联"}
+            </Button>
+          )}
         </Form.Item>
         {textField("现场备注", draft.remark, (remark) => setDraft((value) => ({ ...value, remark })), true)}
         <Descriptions size="small" column={1} title="成本结果（只读）">

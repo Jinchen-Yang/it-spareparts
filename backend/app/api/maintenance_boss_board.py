@@ -444,3 +444,28 @@ def board_order_lines(
             raise HTTPException(status.HTTP_404_NOT_FOUND, "单据不存在")
     return board.order_lines(db, user_ctx=ctx, source_order_id=source_order_id,
                              page=page, page_size=page_size)
+
+
+@router.get("/projects/{project_id}/quantity-review")
+def board_quantity_review(
+    response: Response,
+    project_id: str = Path(..., min_length=1, max_length=36),
+    db: Session = Depends(get_db),
+    _auth: str = Depends(current_role),
+    _page: None = Depends(require_page("page_maintenance")),
+    ctx: UserContext = Depends(require_board_view),
+) -> dict:
+    from app.security import is_field_hidden
+    from app.api.maintenance_project_scope import resolve_visible_project_ids
+    from app.services.maintenance_quantity_review import project_quantity_review, quantity_review_scope
+
+    response.headers["Cache-Control"] = "no-store"
+    allowed = quantity_review_scope(db, ctx)
+    if (allowed is not None and project_id not in allowed) or not board.project_exists(db, project_id=project_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "项目不存在或无权查看")
+    demands = resolve_visible_project_ids(db, ctx)
+    result = project_quantity_review(
+        db, project_id, allowed=allowed, can_view_issues=not is_field_hidden(ctx, "unit_cost"),
+    )
+    result["can_view_demands"] = demands is None or project_id in demands
+    return result

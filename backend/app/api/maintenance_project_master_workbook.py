@@ -649,7 +649,9 @@ def list_master_rows(
     project_id: str = Path(..., min_length=1, max_length=36),
     sheet: str = Query(..., description="sheet 名，当前支持 03_备件订单"),
     order_no: str | None = Query(
-        None, min_length=1, max_length=64, description="只看这张需求单（WBDD 单号精确相等）"),
+        None, min_length=1, max_length=64, description="WBDD 单号精确相等，可能有多张同号单"),
+    source_order_id: str | None = Query(
+        None, min_length=1, max_length=64, description="按 WBDD 原单 ID 精确筛选"),
     contract_no: str | None = Depends(contract_no_filter),
     page: int | None = Query(None, ge=1, description="省略＝全量返回（旧协议）"),
     page_size: int | None = Query(
@@ -670,7 +672,7 @@ def list_master_rows(
             and sheet in {master.V2_SHEET_PARTS, master.SHEET_PARTS}):
         rows, total, page_size = row_workbench.project_page(
             db, ctx, project_id=project_id, filters=row_filters,
-            order_no=order_no, contract_no=contract_no,
+            order_no=order_no, source_order_id=source_order_id, contract_no=contract_no,
             page=page, page_size=page_size)
         line_ids = [line.id for line, _order, _pid in rows]
         overrides = {
@@ -760,7 +762,7 @@ def list_master_rows(
         )
     rows, total, page_size = row_workbench.project_page(
         db, ctx, project_id=project_id, filters=row_filters,
-        order_no=order_no, contract_no=contract_no,
+        order_no=order_no, source_order_id=source_order_id, contract_no=contract_no,
         page=page, page_size=page_size)
     line_ids = [line.id for line, _order, _pid in rows]
     overrides: dict[int, MaintenanceManualCostOverride] = {}

@@ -11,13 +11,13 @@ import io
 import json
 import secrets
 import zipfile
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import delete, insert, or_, select, text
+from sqlalchemy import and_, delete, insert, or_, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -149,6 +149,9 @@ def parse_standard(data: bytes) -> dict:
 
         h = {name: cell(name) for name in _HEAD_FIELDS}
         l = {name: cell(name) for name in _LINE_FIELDS}
+        for name, record in (("整机SN", h), ("备件明细.备件SN", l)):
+            if name not in indexes:
+                record.pop(name)
         is_start = bool(h["数据ID(不可修改)"] or h["入库单号"])
         has_line = any(l.values())
         if is_start:
@@ -371,6 +374,50 @@ def _canonical(row: Receipt) -> dict:
     }
 
 
+def _plan_correction(row: dict, old: Receipt) -> None:
+    """对照上次原件和当前台账，只替换本次复核的来源字段。"""
+    before, incoming = row["before"], row["after"]
+    baseline = (old.source_payload or {}).get("canonical")
+    if incoming["line_status"] == "voided":
+        # 取消只改状态，不能用作废原件里可能不完整的值覆盖台账。
+        row["after"] = {**before, "line_status": "voided"}
+    elif old.line_status == "voided":
+        row.update(action="invalid", reason="返件已作废，重复上传不得复活")
+        return
+    elif baseline == incoming:
+        reason = "来源内容无变化" if before == incoming else "原文件无变化，保留页面人工修改"
+        row.update(action="unchanged", after=before, reason=reason)
+        return
+    elif baseline:
+        after = incoming.copy()
+        # 项目和单据是一组证据。两边都改过且结论不同，不能靠确认复测覆盖人工关联。
+        ownership = ("project_id", "source_order_id")
+        if any(before[key] != baseline[key] for key in ownership):
+            if all(incoming[key] == baseline[key] for key in ownership):
+                for key in ownership:
+                    after[key] = before[key]
+            elif any(incoming[key] != before[key] for key in ownership):
+                row.update(action="pending", reason="来源与人工修改的项目或需求单关联冲突，请先核对返还台账")
+                return
+        for key in ("pn", "description", "qty", "condition", "note", "occurred_at"):
+            if incoming[key] == baseline[key]:
+                after[key] = before[key]
+        if after["qty"] == before["qty"]:
+            after["review_required"] = before["review_required"]
+        if after != incoming:
+            # 保留真正的原件基线，下一次重导仍能识别人工调整。
+            row.update(source_canonical=incoming, after=after)
+
+    after = row["after"]
+    if before == after:
+        row.update(action="unchanged", reason="来源内容无变化")
+    elif (after["line_status"] == "active" and old.serial_numbers
+          and Decimal(after["qty"]) != len(old.serial_numbers)):
+        row.update(action="invalid", reason="更正后数量与台账逐件 SN 数不一致，请先在网页核对数量和 SN")
+    else:
+        row.update(action="change", reason="来源内容变化，需明确确认更正并说明原因")
+
+
 def _check_plan_capacity(db: Session, rows: list[dict], *, locked: bool) -> None:
     """Validate the atomic plan with the ledger's shared N/R capacity guard.
 
@@ -437,6 +484,36 @@ def _check_plan_capacity(db: Session, rows: list[dict], *, locked: bool) -> None
             adjustments[new_id] = adjustments.get(new_id, Decimal(0)) + increase
 
 
+def _check_receipt_kinds(rows: list[dict], existing: dict[str, Receipt]) -> None:
+    """同一主单只能按整机或备件入账。先作废旧层级，再导入新层级。"""
+    kinds = defaultdict(set)
+    legacy_heads = set()
+    for receipt in existing.values():
+        head_id = (receipt.source_payload or {}).get("identity", {}).get("head_id")
+        if head_id and receipt.line_status == "active":
+            kinds[head_id].add(receipt.receipt_kind)
+        elif not head_id and receipt.line_status == "active" and receipt.source == "rkd_import":
+            legacy_heads.add(receipt.head_no)
+    for row in rows:
+        head_id = row["identity"]["head_id"]
+        if row["kind"] == "machine" and row["head_no"] in legacy_heads:
+            # 历史入口的明细键可以是行号，不能假定它与新文件中的稳定明细 ID 等价。
+            kinds[head_id].add("part")
+        if row["kind"] == "component":
+            # 旧入口没有主单 ID，保留原来按组成件明细身份核对的路径。
+            legacy = existing.get(row["legacy_ref"])
+            if legacy and legacy.line_status == "active":
+                kinds[head_id].add(legacy.receipt_kind)
+        elif row["action"] == "create":
+            kinds[head_id].add(row["kind"])
+    for row in rows:
+        if row["action"] == "create" and len(kinds[row["identity"]["head_id"]]) > 1:
+            row.update(
+                action="invalid",
+                reason="同一入库单不能同时按整机和备件计数，请核对来源并先作废录错的返件",
+            )
+
+
 def build_plan(
     db: Session, batch: Batch, *, locked=False, allowed_project_ids=None
 ) -> dict:
@@ -499,8 +576,17 @@ def build_plan(
         project = matches[0] if len(matches) == 1 else None
         source_order_id = None
         relation_error = None
-        if head.wbdd_no:
+        if len(set(_WBDD_RE.findall(raw.get("维保需求单") or ""))) > 1:
+            relation_error = "原件含多个需求单号，请核对唯一关联"
+        elif head.wbdd_no:
             found = order_map.get(head.wbdd_no, [])
+            if len(found) > 1 and project is not None:
+                # 只能以原件明确且唯一的项目消歧。权限范围不能作为选择单据的证据。
+                found = [
+                    order for order in found
+                    if (owner := assignment_map.get(order.raw_order_id))
+                    and owner.project_id == project.project_id
+                ]
             order = found[0] if len(found) == 1 else None
             assignment = assignment_map.get(order.raw_order_id) if order else None
             if not order or order.data_status != "已生效" or not assignment:
@@ -695,6 +781,9 @@ def build_plan(
         .where(
             or_(
                 Receipt.source_ref.in_(refs),
+                and_(Receipt.head_no.in_({r["head_no"] for r in rows if r["kind"] == "machine"}),
+                     Receipt.source == "rkd_import", Receipt.line_status == "active",
+                     Receipt.source_payload["identity"]["head_id"].astext.is_(None)),
                 Receipt.source_payload["identity"]["head_id"].astext.in_(native_heads),
             )
         )
@@ -707,29 +796,14 @@ def build_plan(
         r.project_id not in allowed_project_ids for r in existing.values()
     ):
         raise ImportError("permission_denied", "既有返件属于当前无权访问的项目", 403)
+    old_heads = dict(db.execute(select(Head.row_id, Head.wbdd_no).where(
+        Head.row_id.in_({old.head_row_id for old in existing.values() if old.head_row_id})
+    )).all()) if existing else {}
+    sn_supplied = {h.row_id for h in heads if "整机SN" in h.raw_json}
+    part_sn_supplied = {line.head_row_id for line in details if "备件明细.备件SN" in line.raw_json}
+    _check_receipt_kinds(rows, existing)
     receipt_snapshot = []
-    for row in rows:
-        if row["kind"] == "machine":
-            related = [
-                r
-                for r in existing.values()
-                if r.receipt_kind == "part"
-                and (
-                    (r.source_payload or {}).get("identity", {}).get("head_id")
-                    == row["identity"]["head_id"]
-                    or r.source_ref
-                    in {
-                        c["legacy_ref"]
-                        for c in rows
-                        if c["parent_row_key"] == row["row_key"]
-                    }
-                )
-            ]
-            if related:
-                row.update(
-                    action="invalid",
-                    reason="整机组成件已由其他入口入账，须先明确核对更正，避免重复计数",
-                )
+    retained_links = []
     for row in rows:
         if (
             row["kind"] == "component"
@@ -760,25 +834,47 @@ def build_plan(
             row.update(
                 receipt_id=old.rkd_line_id, before=before, expected_version=old.version
             )
-            if row["after"]["line_status"] == "voided":
-                # Cancellation is an explicit status correction, not a rewrite
-                # from potentially incomplete fields in a cancelled export.
-                row["after"] = {**before, "line_status": "voided"}
-            if old.line_status == "voided" and row["after"]["line_status"] == "active":
-                row.update(action="invalid", reason="返件已作废，重复上传不得复活")
-            elif before == row["after"]:
-                row.update(action="unchanged", reason="来源内容无变化")
-            elif (
-                old.source_payload
-                and old.source_payload.get("canonical") == row["after"]
-            ):
-                row.update(action="unchanged", reason="原文件无变化，保留页面人工修改")
-            else:
-                row.update(
-                    action="change", reason="来源内容变化，需明确确认更正并说明原因"
-                )
+            incoming = row["after"]
+            original = (old.source_payload or {}).get("canonical") or {}
+            if (incoming["line_status"] == "active" and row["wbdd_no"]
+                    and old_heads.get(old.head_row_id) == row["wbdd_no"]
+                    and original.get("source_order_id") != incoming["source_order_id"]
+                    and before["source_order_id"] != incoming["source_order_id"]):
+                row.update(action="pending", reason="原件单号未变但需求单身份已变化，请在返还台账核对并确认关联")
+                continue
+            supplied = sn_supplied if row["kind"] == "machine" else part_sn_supplied
+            if row["head_row_id"] not in supplied:
+                incoming["source_metadata"]["sn"] = (before["source_metadata"] or {}).get("sn")
+            _plan_correction(row, old)
+            after = row["after"]
+            if after != incoming:
+                # 主表预览和展开后的拟入账值必须一致，保留原件归属用于范围校验与锁。
+                row.update({key: after[key] for key in ("qty", "pn", "condition", "review_required")})
+                if after["project_id"] != incoming["project_id"]:
+                    owner = project_map.get(after["project_id"])
+                    if owner is None and row["action"] == "change" and after["line_status"] == "active":
+                        row.update(action="pending", reason="人工转入的项目已停用，请先核对返还记录归属")
+                    row.update(
+                        source_project_id=incoming["project_id"],
+                        project_id=after["project_id"],
+                        project_name=owner.display_name if owner else None,
+                    )
+                if after["source_order_id"] != incoming["source_order_id"]:
+                    retained_links.append(row)
         else:
             receipt_snapshot.append([row["source_ref"], None])
+    if retained_links:
+        ids = {r["after"]["source_order_id"] for r in retained_links} - {None}
+        order_nos = {(pid, key): number for pid, key, number in db.execute(
+            ledger.active_beta_maintenance_orders(
+                select(Assignment.project_id, FMaintenanceOrder.raw_order_id, FMaintenanceOrder.order_no)
+                .join(Assignment, Assignment.source_order_id == FMaintenanceOrder.raw_order_id)
+                .where(Assignment.is_active.is_(True), FMaintenanceOrder.raw_order_id.in_(ids),
+                       FMaintenanceOrder.data_status == "已生效"), FMaintenanceOrder,
+            )
+        )}
+        for row in retained_links:
+            row["wbdd_no"] = order_nos.get((row["project_id"], row["after"]["source_order_id"]))
     creates = [row for row in rows if row["action"] == "create"]
     if creates:
         manual_query = (
@@ -912,6 +1008,7 @@ def public_job(
             for r in report.get("rows", [])
             for project_id in (
                 r.get("project_id"),
+                r.get("source_project_id"),
                 (r.get("before") or {}).get("project_id"),
             )
         ):
@@ -957,7 +1054,7 @@ def public_job(
         {
             k: v
             for k, v in row.items()
-            if k not in {"identity", "source_ref", "legacy_ref", "head_row_id"}
+            if k not in {"identity", "source_ref", "legacy_ref", "head_row_id", "source_canonical", "source_project_id"}
         }
         for row in rows[offset : offset + limit]
     ]
@@ -1002,7 +1099,9 @@ def _lock_repair_parts_before_receipt_rows(db: Session, report: dict) -> None:
     lock_parts(db, part_ids)
 
 
-def _guard_repair_deductions(db: Session, plan: dict, part_map: dict) -> None:
+def _guard_repair_deductions(
+    db: Session, writes: list[tuple[dict, Receipt | None, int | None]]
+) -> None:
     from app.services.maintenance_repair import (
         RepairDeductionExceeded,
         assert_receipt_change,
@@ -1010,32 +1109,29 @@ def _guard_repair_deductions(db: Session, plan: dict, part_map: dict) -> None:
         try_lock_part,
     )
 
-    changes = []
-    for item in plan["rows"]:
-        if item.get("action") != "change" or not item.get("receipt_id"):
-            continue
-        row = db.get(Receipt, item["receipt_id"])
-        if row is None:
-            continue
-        changes.append((row, item["after"]))
+    changes = [
+        (row, item["after"], part_id)
+        for item, row, part_id in writes
+        if row is not None
+    ]
     if not changes:
         return
-    for row, canonical in changes:
-        for part_id in (row.part_id, part_map.get(canonical["pn"])):
+    for row, _, new_part_id in changes:
+        for part_id in (row.part_id, new_part_id):
             if part_id is not None and not try_lock_part(db, int(part_id)):
                 raise ImportError(
                     "repair_part_busy",
                     "该型号正在被其他操作处理，请稍后重试",
                     409,
                 )
-    lock_sources_and_intents(db, [row.rkd_line_id for row, _canonical in changes])
-    for row, canonical in changes:
+    lock_sources_and_intents(db, [row.rkd_line_id for row, _, _ in changes])
+    for row, canonical, new_part_id in changes:
         try:
             assert_receipt_change(
                 db,
                 row,
                 new_qty=Decimal(canonical["qty"]),
-                new_part_id=part_map.get(canonical["pn"]),
+                new_part_id=new_part_id,
                 new_test_result=canonical.get("condition"),
                 new_line_status=canonical["line_status"],
             )
@@ -1092,6 +1188,7 @@ def apply(
             for row in report.get("rows", []) + current["rows"]
             for project_id in (
                 row.get("project_id"),
+                row.get("source_project_id"),
                 (row.get("before") or {}).get("project_id"),
             )
             if project_id
@@ -1151,20 +1248,29 @@ def apply(
             .with_for_update(read=True)
         )
     }
-    now = datetime.now(UTC)
-    _guard_repair_deductions(db, plan, part_map)
-    applied = 0
+    writes = []
     for item in plan["rows"]:
         if item["action"] not in ("create", "change"):
             continue
-        canonical = item["after"]
         row = db.get(Receipt, item["receipt_id"]) if item.get("receipt_id") else None
+        # 台账 PN 未变时沿用已绑定的型号，防止更名或旧号复用导致误挂。
+        pn = item["after"]["pn"]
+        part_id = (
+            row.part_id
+            if row is not None and row.part_id is not None and row.pn == pn
+            else part_map.get(pn)
+        )
+        writes.append((item, row, part_id))
+    _guard_repair_deductions(db, writes)
+    now = datetime.now(UTC)
+    applied = 0
+    for item, row, part_id in writes:
+        canonical = item["after"]
         before = (
             {**ledger._receipt_dict(row), "source_evidence": row.source_payload}
             if row
             else None
         )
-        part_id = part_map.get(canonical["pn"])
         if row is None:
             row = Receipt(
                 rkd_line_id=str(uuid4()),
@@ -1196,7 +1302,7 @@ def apply(
             setattr(row, key, canonical[key])
         row.qty = Decimal(canonical["qty"])
         row.test_result = canonical["condition"]
-        row.occurred_at = datetime.fromisoformat(canonical["occurred_at"])
+        row.occurred_at = datetime.fromisoformat(canonical["occurred_at"]) if canonical["occurred_at"] else None
         row.part_id = part_id
         if row.line_status == "voided":
             row.voided_at, row.voided_by, row.void_reason = (
@@ -1208,7 +1314,7 @@ def apply(
         source_head.project_id = row.project_id
         row.source_payload = {
             "identity": item["identity"],
-            "canonical": canonical,
+            "canonical": item.get("source_canonical", canonical),
             "source_metadata": canonical["source_metadata"],
             "category": source_head.category,
             "file_hash": batch.file_hash,

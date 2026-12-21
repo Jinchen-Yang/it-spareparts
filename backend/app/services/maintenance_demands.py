@@ -32,6 +32,7 @@ from app.models.maintenance_source_assignment import MaintenanceSourceOrderAssig
 from app.services import maintenance_cost_invalidation
 from app.security import UserContext
 from app.services.maintenance_order_contact import order_contact
+from app.services.maintenance_quantity_summary import serialize_with_quantities
 from app.services.maintenance_return_request_summary import (
     ReturnSummaryError,
     summarize_demand_returns,
@@ -389,9 +390,10 @@ def search_demands(
         # Connection savepoint 不会像 Session.begin_nested() 那样 flush 草稿。
         # 真实数据库错误仅回滚此查询，后续联系人/墓碑读取仍使用原事务。
         with db.no_autoflush, db.connection().begin_nested():
-            return_summaries = summarize_demand_returns(
+            summaries = summarize_demand_returns(
                 db, source_order_ids=source_ids, allowed_project_ids=allowed_project_ids,
             )
+            return_summaries = serialize_with_quantities(db, summaries)
     except ReturnSummaryError:
         logger.exception("demand search return summary unavailable",
                          extra={"order_count": len(source_ids)})
@@ -431,8 +433,7 @@ def search_demands(
     return {
         "items": [
             {**snapshots[source_id], **contacts.get(source_id, {}),
-             "return_summary": (return_summaries[source_id].to_dict()
-                                if source_id in return_summaries else None),
+             "return_summary": return_summaries.get(source_id),
              **({"return_summary_error": return_summary_error}
                 if return_summary_error else {})}
             for source_id in source_ids

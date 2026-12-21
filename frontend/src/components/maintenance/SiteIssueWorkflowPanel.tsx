@@ -17,6 +17,7 @@ import {
   type SiteIssuePreview,
 } from "../../api/maintenanceOperations";
 import ManualSiteIssueSection from "./ManualSiteIssueSection";
+import { readBetaFeatures } from "../../sessionPreferences";
 import SiteIssueAddress from "./SiteIssueAddress";
 import type { RegisterPanelRefresh } from "../../pages/maintenance/panel/panelUtils";
 
@@ -75,6 +76,8 @@ export default function SiteIssueWorkflowPanel({
   registerRefresh?: RegisterPanelRefresh;
 }) {
   const { message } = App.useApp();
+  // 发货候选和仓库领用命令单独受 Beta 限制，人工登记及领用查询在正式版可用。
+  const warehouseEnabled = readBetaFeatures().maintenance === true;
   const [issues, setIssues] = useState<SiteIssueDocument[]>([]);
   const [candidates, setCandidates] = useState<SiteIssueCandidate[]>([]);
   const [issueTotal, setIssueTotal] = useState(0);
@@ -206,10 +209,10 @@ export default function SiteIssueWorkflowPanel({
     if (!canManage) return true;
     const results = await Promise.allSettled([
       loadIssues(issueSearch.current, issuePage, false, true),
-      loadCandidates(candidateSearch.current, candidatePage, false, true),
+      warehouseEnabled ? loadCandidates(candidateSearch.current, candidatePage, false, true) : true,
     ]);
     return results.every((result) => result.status === "fulfilled" && result.value);
-  }, [canManage, loadIssues, loadCandidates, issuePage, candidatePage]);
+  }, [canManage, warehouseEnabled, loadIssues, loadCandidates, issuePage, candidatePage]);
 
   useEffect(() => {
     if (!canManage) return;
@@ -236,6 +239,8 @@ export default function SiteIssueWorkflowPanel({
     setIssuePage(1);
     setCandidatePage(1);
     setAdapter(null);
+    setCandidateError(false);
+    setCandidateLoading(false);
     setIssueQuery("");
     setCandidateQuery("");
     setPreview(null);
@@ -243,7 +248,7 @@ export default function SiteIssueWorkflowPanel({
     setVoidTarget(null);
     if (!canManage || !projectId) return undefined;
     void loadIssues("");
-    void loadCandidates("");
+    if (warehouseEnabled) void loadCandidates("");
     return () => {
       activeProject.current = "";
       issueGeneration.current += 1;
@@ -251,7 +256,7 @@ export default function SiteIssueWorkflowPanel({
     };
     // The project and permission are the complete loading identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, canManage]);
+  }, [projectId, canManage, warehouseEnabled]);
 
   if (!canManage) return null;
 
@@ -439,7 +444,7 @@ export default function SiteIssueWorkflowPanel({
     <Card
       data-testid="site-issue-workflow"
       title="现场备件领用单"
-      extra={<Button onClick={() => openEditor(null)}>从仓库发货领用</Button>}
+      extra={warehouseEnabled && <Button onClick={() => openEditor(null)}>从仓库发货领用</Button>}
     >
       <Space direction="vertical" size={14} style={{ width: "100%" }}>
         <Alert
@@ -513,10 +518,10 @@ export default function SiteIssueWorkflowPanel({
                           ? <Tag color="orange">{missing} 行暂无价格成本，数量仍完整展示</Tag>
                           : <Tag color="green">价格成本已完整</Tag>}
                         <Space wrap>
-                          {issue.source === "site_issue_v2" && issue.workflow_status === "draft" && (
+                          {warehouseEnabled && issue.source === "site_issue_v2" && issue.workflow_status === "draft" && (
                             <Button aria-label="编辑草稿" size="small" onClick={() => openEditor(issue)}>编辑草稿</Button>
                           )}
-                          {issue.source === "site_issue_v2" && issue.workflow_status === "draft" && (
+                          {warehouseEnabled && issue.source === "site_issue_v2" && issue.workflow_status === "draft" && (
                             <Button
                               size="small"
                               type="primary"
@@ -527,7 +532,7 @@ export default function SiteIssueWorkflowPanel({
                               预览并确认
                             </Button>
                           )}
-                          {issue.source === "site_issue_v2" && ["confirmed", "corrected"].includes(issue.workflow_status) && (
+                          {warehouseEnabled && issue.source === "site_issue_v2" && ["confirmed", "corrected"].includes(issue.workflow_status) && (
                             <Button aria-label="更正" size="small" onClick={() => openEditor(issue)}>更正</Button>
                           )}
                           {issue.workflow_status !== "void" && (
