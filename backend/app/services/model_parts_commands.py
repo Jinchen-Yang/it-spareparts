@@ -249,11 +249,16 @@ def resolve_pending(db, body: Resolve):
     if allowed != {int(pid) for pid in body.expectedCandidateIds}:
         raise HTTPException(409, "待核原号的档案候选已变更，请刷新后重新核对")
     part_id = int(body.partId)
-    part = db.get(DimPart, part_id)
-    if part is None or part.status != "active":
-        raise HTTPException(409, "所选备件档案已变更，请重新核对")
     if allowed and part_id not in allowed:
         raise HTTPException(409, "请从当前匹配的备件档案中核对")
+    # 无候选时，人工指定的 PN 不在匹配查询的锁定范围内。核实身份并持锁到归属提交。
+    status = db.scalar(
+        select(DimPart.status)
+        .where(DimPart.id == part_id)
+        .with_for_update(read=True, nowait=True)
+    )
+    if status != "active":
+        raise HTTPException(409, "所选备件档案已变更，请重新核对")
     before = {"pending": catalog.pending_view(row, row.candidate_ids)}
     # 人工核对明确指向所选规范身份。即使另一条旧归属已合并到它，新增证据
     # 也要挂当前 ID；将来撤销主库合并时，两次独立确认各自保留。

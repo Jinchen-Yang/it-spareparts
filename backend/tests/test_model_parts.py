@@ -354,6 +354,44 @@ def test_pending_returns_current_candidates_and_rechecks_before_confirming(setup
     )
 
 
+@pytest.mark.parametrize("commit_merge", [False, True])
+def test_manual_resolution_locks_selected_pn_even_without_candidates(
+    setup, db, commit_merge
+):
+    client, h, (a, b) = setup
+    mid = submit(client, h, command("create", 0, brand="A", name="T"))["modelId"]
+    submit(client, h, command("import", 1, modelId=mid, rows=[row(1, "FIELD", [])]))
+    pending = client.get(URL + "/catalog", headers=h).json()["catalog"]["pending"][0]
+    resolve = command(
+        "resolve",
+        2,
+        pendingId=pending["id"],
+        partId=a,
+        expectedCandidateIds=[],
+        source="现场核实",
+    )
+    # 另一事务正在改变手动选择的 PN。此时自动候选和已有归属都没有锁住它。
+    source = db.get(DimPart, int(a))
+    source.status, source.merged_into_id = "merged", int(b)
+    db.flush()
+    busy = client.post(URL + "/commands", headers=h, json=resolve)
+    assert busy.status_code == 423
+    if commit_merge:
+        db.commit()
+        stale = client.post(URL + "/commands", headers=h, json=resolve)
+        assert stale.status_code == 409
+    else:
+        db.rollback()
+    unchanged = client.get(URL + "/catalog", headers=h).json()["catalog"]
+    assert (
+        unchanged["revision"] == 2
+        and unchanged["pending"] == [pending]
+        and not unchanged["members"]
+    )
+    if not commit_merge:
+        assert submit(client, h, resolve)["revision"] == 3
+
+
 def test_confirmation_during_master_merge_stays_with_selected_identity_on_undo(setup, db):
     client, h, (a, b) = setup
     mid = submit(client, h, command("create", 0, brand="A", name="T"))["modelId"]
