@@ -7,21 +7,28 @@ import type { Catalog, Machine, Part, Pending, SearchResult } from "./types.ts";
 
 import { PartThumbnail, usePartImages } from "./PartImages";
 import type { PoolServices } from "./poolServices";
+import type { groupPage } from "./partGroups";
 
 export function shortModel(model: Machine) {
   return model.name.replace(/^H3C\s+UniServer\s+/i, "").replace(/^UniServer\s+/i, "");
 }
 
-export function ResultTable({ rows, catalog, modelId, queried, open, checked, selectable, toggle, images, edit }: {
+export function ResultTable({ groups, catalog, modelId, queried, open, checked, selectable, toggle, images, edit }: {
   edit?: (row: SearchResult) => void; checked?: Set<string>; selectable?: Map<string, string>; toggle?: (id: string, add: boolean) => void; images?: PoolServices["images"];
-  rows: SearchResult[]; catalog: Catalog; modelId: string; queried: boolean; open: (part: Part) => void;
+  groups: ReturnType<typeof groupPage>; catalog: Catalog; modelId: string; queried: boolean; open: (part: Part) => void;
 }) {
-  const media = usePartImages(rows.map(r => r.part.id), images);
+  const media = usePartImages(groups.flatMap(g => g.rows.map(r => r.part.id)), images);
   const models = new Map(catalog.models.map(m => [m.id, m]));
   return <table className="result-table" aria-label="备件查询结果">
     <thead><tr><th>备件 / PN</th><th>部件 / 规格</th><th>适用配置</th>
       <th>{modelId ? "安装位置" : "匹配机型"}</th><th aria-label="查看档案" /></tr></thead>
-    <tbody>{rows.map(row => {
+    {groups.map(group => <tbody key={group.key} aria-label={(group.custom ? "自定义组 " : "自动分类 ") + group.name}>
+      <tr className="part-group"><th colSpan={5} scope="rowgroup">
+        <div><strong>{group.name}</strong>{group.custom && <span>自定义组</span>}
+          <small>{group.total} 个 PN{group.continued && " · 续"}</small>
+        </div>
+      </th></tr>
+      {group.rows.map(row => {
       const { part, members, reasons } = row;
       const modelNames = members.map(m => models.get(m.modelId)).filter((m): m is Machine => Boolean(m)).map(shortModel);
       const positions = [...new Set(members.flatMap(m => m.evidence.filter(e => e.status === "confirmed").map(e => e.position)).filter(Boolean))];
@@ -39,7 +46,7 @@ export function ResultTable({ rows, catalog, modelId, queried, open, checked, se
           {modelId ? positions.join("、") || "待补位置" : modelNames.join("、")}</td>
         <td className="open-cell">{edit && <button className="bare small" aria-label={"编辑 " + part.pn + " 归属"} onClick={() => edit(row)}>编辑</button>}<button className="icon-button" aria-label={"查看 " + part.pn + " 详情"} onClick={() => open(part)}><RightOutlined aria-hidden="true" /></button></td>
       </tr>;
-    })}</tbody>
+    })}</tbody>)}
   </table>;
 }
 
@@ -85,7 +92,9 @@ export function PartDetail({ part, catalog, result, onClose, onModel, commit, re
               setRemoving({ model: model.id, revision: catalog.revision, membershipVersion: member.membershipVersion }); saving.setError("");
             }}>移出此机型</button>}</div>
           {commit && missingVersion && <p className="list-secondary">缺少归属版本，请刷新清单后再移出。</p>}
-          {catalog.version === 3 && <dl className="relation-fields"><dt>标准用量</dt><dd>{member.quantity ?? "未填写"}</dd><dt>备注</dt><dd>{member.note || "未填写"}</dd></dl>}
+          {catalog.version === 3 && <dl className="relation-fields">
+            <dt>{member.groupName ? "自定义组" : "自动分类"}</dt><dd>{member.groupName || part.majorCategory || part.category || "未分类"}</dd>
+            <dt>标准用量</dt><dd>{member.quantity ?? "未填写"}</dd><dt>备注</dt><dd>{member.note || "未填写"}</dd></dl>}
           {member.evidence.map((detail, index) => <div className="relation-evidence" key={index}>
             {detail.status === "needs_review" && <strong className="pending-status">历史资料待核</strong>}
             <dl className="relation-fields"><dt>部位</dt><dd>{detail.position || "待补充"}</dd>

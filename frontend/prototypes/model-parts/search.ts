@@ -86,14 +86,20 @@ function queryTerms(query: string, state: Catalog): string[] {
   const dictionary = new Set([
     ...synonyms.flat(),
     ...state.models.map((model) => key(model.brand)),
-    ...state.parts.map((part) => key(part.category)),
+    ...state.parts.flatMap(part => [key(part.category), key(part.majorCategory ?? "")]),
   ]);
   const chinese = [...dictionary].filter((word) => /^\p{Script=Han}+$/u.test(word)).sort((a, b) => b.length - a.length);
   const phrase = searchable(query).replace(/\bpower\s+supply\b/g, "psu");
-  const runs = phrase.match(/[\p{Script=Han}]+|[a-z0-9][a-z0-9._/+\-]*/gu) ?? [];
+  const runs = phrase.split(/\s+/u).flatMap(token => {
+    if (!/[^\p{C}\p{Z}\p{M}]/u.test(token)) return [];
+    // 只忽略常用分隔符。其他文字、组合 emoji 和 A&B 等字面词不能拆掉或漏掉。
+    const pattern = /\p{Script=Han}+|[a-z0-9][a-z0-9._/+\-]*/gu;
+    if (/[^,;:、。]/u.test(token.replace(pattern, ""))) return [token];
+    return token.match(pattern) ?? [token];
+  });
   const terms: string[] = [];
   for (const run of runs) {
-    if (!/^\p{Script=Han}/u.test(run)) {
+    if (!/^\p{Script=Han}+$/u.test(run)) {
       terms.push(run);
       continue;
     }
@@ -132,7 +138,7 @@ function evidenceIdentity(term: string, detail?: Evidence): Match | undefined {
 
 type RequiresEvidence = (pn: string) => boolean;
 
-function matchTerm(term: string, part: Part, model: Machine, detail: Evidence | undefined, requiresEvidence: RequiresEvidence): Match | undefined {
+function matchTerm(term: string, part: Part, model: Machine, detail: Evidence | undefined, requiresEvidence: RequiresEvidence, groupName?: string | null): Match | undefined {
   const pn = key(part.pn);
   if (pn === term) return { rank: 4, reason: "标准 PN 精确匹配" };
   const alias = part.aliases.find((item) => key(item) === term);
@@ -140,6 +146,10 @@ function matchTerm(term: string, part: Part, model: Machine, detail: Evidence | 
   const local = evidenceIdentity(term, detail);
   if (local || requiresEvidence(term)) return local;
   if (pn.startsWith(term)) return { rank: 2, reason: "标准 PN 前缀" };
+  // 单独的符号可作为组名，不能让 “+” 误中 SFP+ 等规格。
+  if (!/[\p{L}\p{N}]/u.test(term)) {
+    return groupName && textMatches(groupName, term) ? { rank: 1, reason: "自定义组 · " + groupName } : undefined;
+  }
 
   const variations = synonyms.find((group) => group.includes(term)) ?? [term];
   const matches = (value: string) => variations.some((word) => textMatches(value, word));
@@ -147,7 +157,8 @@ function matchTerm(term: string, part: Part, model: Machine, detail: Evidence | 
     ["品牌", [model.brand]],
     ["机型", [model.name]],
     ["机型别名", model.aliases],
-    ["部件", [part.category]],
+    ["部件", [part.category, part.majorCategory ?? ""]],
+    ["自定义组", [groupName ?? ""]],
     ["规格", part.specs],
     ["描述", [part.name]],
   ];
@@ -161,13 +172,13 @@ function matchTerm(term: string, part: Part, model: Machine, detail: Evidence | 
 
 type QueryGroup = { literal: string; constraints: Set<string>[]; terms: string[] };
 
-function matchGroup(group: QueryGroup, part: Part, model: Machine, detail: Evidence | undefined, requiresEvidence: RequiresEvidence): Match[] | undefined {
+function matchGroup(group: QueryGroup, part: Part, model: Machine, detail: Evidence | undefined, requiresEvidence: RequiresEvidence, groupName?: string | null): Match[] | undefined {
   if (group.literal && !group.terms.length && !group.constraints.length) return undefined;
   if (group.constraints.some((ids) => !ids.has(model.id))) return undefined;
   const evidence: Match[] = [];
   if (group.constraints.length) evidence.push({ rank: 1, reason: "机型 · " + model.name });
   for (const term of group.terms) {
-    const match = matchTerm(term, part, model, detail, requiresEvidence);
+    const match = matchTerm(term, part, model, detail, requiresEvidence, groupName);
     if (!match) return undefined;
     evidence.push(match);
   }
@@ -202,7 +213,7 @@ export function searchCatalog(state: Catalog, filters: SearchFilters): SearchRes
     const memberPns = new Set(confirmed.flatMap(detail => detail.rawPns.map(key)));
     const requiresEvidence = (pn: string) => identities.get(pn) === "evidence" || memberPns.has(pn);
     const matched = (confirmed.length ? confirmed : [undefined]).flatMap(detail => {
-      const groupsMatched = groups.map(group => matchGroup(group, part, model, detail, requiresEvidence))
+      const groupsMatched = groups.map(group => matchGroup(group, part, model, detail, requiresEvidence, member.groupName))
         .filter(result => result !== undefined);
       return groupsMatched.length ? [{ detail, reasons: groupsMatched.flat() }] : [];
     });

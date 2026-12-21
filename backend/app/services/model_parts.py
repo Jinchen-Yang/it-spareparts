@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import re
+import unicodedata
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -136,6 +137,42 @@ class MasterCatalogV3(Catalog[ManagedMember]):
     version: Literal[3]
 
 
+# 仅新版整机工作台请求扩展。旧 ITSP 会忽略 groups 参数，仍返回原 v3 字段。
+class GroupedPart(Part):
+    majorCategory: str = ""
+
+
+def _group_name(value: str) -> str:
+    # 与 ITSP 写入口一致，允许含连接符的 emoji，但不能整组只有不可见字符。
+    if (
+        value != value.strip() or value.startswith("\ufeff") or value.endswith("\ufeff")
+        or re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ufffe\uffff]", value)
+        or not any(unicodedata.category(ch)[0] in "LNPS" for ch in value)
+    ):
+        raise ValueError("自定义组名无效")
+    return value
+
+
+class GroupedMember(ManagedMember):
+    groupName: Annotated[
+        str, Field(min_length=1, max_length=64), AfterValidator(_group_name)
+    ] | None = None
+
+
+class GroupedCatalog(Catalog[GroupedMember]):
+    version: Literal[3]
+    parts: list[GroupedPart]
+
+    @model_validator(mode="after")
+    def complete_group_snapshot(self):
+        # 旧目录整体缺少扩展字段。新目录中只有显式 null 才表示自动分类。
+        present = sum("majorCategory" in p.model_fields_set for p in self.parts)
+        present += sum("groupName" in m.model_fields_set for m in self.members)
+        if present not in (0, len(self.parts) + len(self.members)):
+            raise ValueError("机型分组目录字段不完整")
+        return self
+
+
 class StockQuery(DTO):
     partIds: Annotated[list[PartId], Field(max_length=MAX_STOCK_BATCH)]
 
@@ -225,16 +262,21 @@ def fetch_master_catalog(
     settings: Settings,
     *,
     version: int = 1,
+    groups: bool = False,
     transport=None,
-) -> MasterCatalog | MasterCatalogV2 | MasterCatalogV3:
+) -> MasterCatalog | MasterCatalogV2 | MasterCatalogV3 | GroupedCatalog:
     token, _ = dedicated_credentials(settings)
     if not settings.model_parts_itsp_catalog_url or not token:
         raise CatalogUnavailable("主库机型目录未配置")
     url = urlsplit(str(settings.model_parts_itsp_catalog_url))
     path = re.sub(r"/v[123]/catalog$", f"/v{version}/catalog", url.path)
+    schema = {1: MasterCatalog, 2: MasterCatalogV2, 3: MasterCatalogV3}[version]
+    if version == 3 and groups:
+        query = f"{url.query}&groups=true" if url.query else "groups=true"
+        url = url._replace(query=query)
+        schema = GroupedCatalog
     try:
         raw = asyncio.run(_raw_catalog(url._replace(path=path).geturl(), token, transport))
-        schema = {1: MasterCatalog, 2: MasterCatalogV2, 3: MasterCatalogV3}[version]
         return schema.model_validate_json(raw)
     except (TimeoutError, httpx.HTTPError, ValueError):
         raise CatalogUnavailable("主库机型目录暂不可用") from None

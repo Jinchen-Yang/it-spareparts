@@ -64,6 +64,50 @@ test("竖线并列整组查询，每组内部求交；品类约束所有组，�
   assert.deepEqual(ids(state, { q: "|R6900G3 1600W|" }), [power]);
 });
 
+test("自定义组检索保留可见的其他文字、组合 emoji 和标点，查询仍按宽窄与大小写归一", () => {
+  const state = seedCatalog();
+  const member = state.members.find(m => m.modelId === g3 && m.partId === power)!;
+  for (const [name, query] of [
+    ["🧑🏽‍🔧", "🧑🏽‍🔧"], ["⚡备用", "⚡"], ["キット", "キット"], ["부품", "부품"],
+    ["СЕРВИС", "сервис"], ["مُعَدّات", "مُعَدّات"], ["Café", "Cafe\u0301"],
+    ["＋＋", "++"], ["【？！】", "?!"], ["[α]+(A&B)", "[Α]+(a&b)"],
+  ]) {
+    member.groupName = name;
+    const hits = searchCatalog(state, { ...all, q: query });
+    assert.deepEqual(hits.map(hit => hit.part.id), [power], name);
+    assert.deepEqual(hits[0].members.map(m => m.modelId), [g3], name);
+    assert.ok(hits[0].reasons.includes("自定义组 · " + name), name);
+  }
+  assert.deepEqual(ids(state, { q: "\u200d" }), []);
+});
+
+test("符号组名按字面匹配，保留多个查询条件之间的常用分隔符", () => {
+  const state = seedCatalog();
+  state.members.find(m => m.modelId === g3 && m.partId === power)!.groupName = "A&B";
+  state.members.find(m => m.partId === "DEMO-FAN-A")!.groupName = "AB";
+  state.members.find(m => m.partId === "DEMO-FAN-B")!.groupName = "+";
+  assert.deepEqual(ids(state, { q: "A&B" }), [power]);
+  assert.deepEqual(ids(state, { q: "+" }), ["DEMO-FAN-B"]);
+  assert.deepEqual(ids(state, { q: "电源，1600W" }), [power]);
+});
+
+test("融合查询不丢组名中的特殊字符，词间求交、竖线求并，PN 和机型约束仍生效", () => {
+  const state = seedCatalog();
+  state.members.find(m => m.modelId === g3 && m.partId === power)!.groupName = "⚡急件";
+  state.members.find(m => m.modelId === g5 && m.partId === power)!.groupName = "🧊急件";
+  state.members.find(m => m.partId === "DEMO-FAN-A")!.groupName = "キット";
+  assert.deepEqual(ids(state, { q: "⚡ 电源" }), [power]);
+  assert.deepEqual(ids(state, { q: "⚡ 急件 高密配置" }), []);
+  assert.deepEqual(ids(state, { q: "⚡急件", modelId: g5 }), []);
+  assert.deepEqual(ids(state, { q: "R6900G5 ⚡急件" }), []);
+  assert.deepEqual(ids(state, { q: "⚡急件 电源 ｜ キット 风扇" }), ["DEMO-FAN-A", power]);
+  assert.deepEqual(ids(state, { q: "⚡急件 | キット", category: "风扇" }), ["DEMO-FAN-A"]);
+  const found = searchCatalog(state, { ...all, q: power + " ⚡ | キット" });
+  assert.deepEqual(found.map(hit => hit.part.id), [power, "DEMO-FAN-A"]);
+  assert.deepEqual(found[0].members.map(m => m.modelId), [g3]);
+  assert.ok(found[0].reasons.includes("标准 PN 精确匹配"));
+});
+
 test("标准 PN 和后缀完整比较，多个召回渠道按标准整值、别名、前缀、描述排序", () => {
   const state = seedCatalog();
   const base = state.parts[0];

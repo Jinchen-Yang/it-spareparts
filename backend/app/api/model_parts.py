@@ -106,13 +106,15 @@ def integration_stock(
     )
 
 
-def _read_catalog(request: Request, response: Response, database, version: int):
+def _read_catalog(
+    request: Request, response: Response, database, version: int, *, groups: bool = False
+):
     settings = request.app.state.settings
     response.headers.update(NO_STORE)
     # 完成账号校验后释放连接，再等待主库目录。
     database.close()
     try:
-        result = fetch_master_catalog(settings, version=version)
+        result = fetch_master_catalog(settings, version=version, groups=groups)
     except CatalogUnavailable as exc:
         raise HTTPException(503, str(exc), headers=NO_STORE) from None
     origin = settings.model_parts_itsp_web_origin
@@ -120,10 +122,14 @@ def _read_catalog(request: Request, response: Response, database, version: int):
 
 
 @router.get("/model-parts/master-catalog")
-def master_catalog(request: Request, response: Response, auth: AuthDep, database: SessionDep) -> dict:
-    result, maintenance_url = _read_catalog(request, response, database, 3)
+def master_catalog(
+    request: Request, response: Response, auth: AuthDep, database: SessionDep
+) -> dict:
+    result, maintenance_url = _read_catalog(request, response, database, 3, groups=True)
     return {
-        "catalog": result.model_dump(exclude={"parts": {"__all__": {"good", "bad"}}}),
+        "catalog": result.model_dump(
+            exclude_unset=True, exclude={"parts": {"__all__": {"good", "bad"}}}
+        ),
         "canMaintain": False,
         "maintenanceUrl": maintenance_url,
     }
