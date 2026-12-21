@@ -9,7 +9,7 @@ import ProductDetailPage from "../pages/ProductDetailPage";
 import { onUnauthorized, setCsrfToken, type Pn } from "../api";
 import { listCatalogTasks } from "../api/catalogTasks";
 
-vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ user: { id: "staff", display_name: "员工甲" } }) }));
+vi.mock("../auth/AuthContext", () => ({ useWarehouseRole: () => null, useAuth: () => ({ user: { id: "staff", display_name: "员工甲" } }) }));
 const aiPanel = vi.hoisted(() => ({ update: undefined as undefined | ((pn: Pn) => boolean) }));
 vi.mock("../components/PnAiPanel", () => ({ default: ({ onPnChange }: { onPnChange: (pn: Pn) => boolean }) => { aiPanel.update = onPnChange; return null; } }));
 vi.mock("../components/PnGallery", () => ({ default: () => null }));

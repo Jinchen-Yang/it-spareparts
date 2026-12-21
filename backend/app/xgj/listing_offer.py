@@ -12,7 +12,12 @@ from app.cycle_sell_models import CycleSellListing
 from app.models import SKU, Image, now_utc
 from app.services import warehouse
 from app.warehouse_models import WarehouseBinding, WarehouseOffer, WarehouseSku
-from app.xgj.listing_description import stored_listing_description, validate_listing_description
+from app.xgj.listing_description import (
+    copy_blocked,
+    listing_draft,
+    relist_copy_blocked,
+    standard_listing_copy,
+)
 from app.xgj.order_inbox import shortage_ids
 from app.xianguanjia_models import XgjPublishJob
 
@@ -30,6 +35,7 @@ def balances_for_publication(session, settings, sku_ids):
             .where(
                 WarehouseSku.sku_id.in_(sku_ids),
                 WarehouseBinding.completed.is_(True),
+                WarehouseBinding.local_stock.is_(settings.inventree_backend == "shop"),
                 WarehouseBinding.tracked == WarehouseSku.tracked,
             )
         )
@@ -37,7 +43,8 @@ def balances_for_publication(session, settings, sku_ids):
     if not bound:
         return {}
     try:
-        remote = warehouse.read_balances(settings, list(bound))
+        source = session if settings.inventree_backend == "shop" else settings
+        remote = warehouse.read_balances(source, list(bound))
     except warehouse.WarehouseError:
         return {}
 
@@ -169,6 +176,24 @@ class ListingOffer:
         return [image.oss_key for image in self.images]
 
 
+def legacy_copy_revision(pn, sku) -> str:
+    """未接管库存仍需防止从预览到排队、发布期间资料被替换。"""
+    draft = listing_draft(pn, sku, standard_listing_copy(pn))
+    fingerprint = [
+        str(sku.id),
+        str(pn.id),
+        sku.grade,
+        sku.desc_status,
+        draft.title,
+        draft.description,
+        draft.structured,
+        pn.gallery_revision,
+        pn.catalog_revision,
+        sku.qty_on_hand,
+    ]
+    return sha256(json.dumps(fingerprint).encode()).hexdigest()
+
+
 def listing_offer(
     session, pn, sku, balance, mode: str, saved: dict, *, source: ListingSource | None = None
 ) -> ListingOffer:
@@ -176,8 +201,8 @@ def listing_offer(
     offer = source.offer
     price = offer.price_cents if offer else None
     images = source.images
-    title = sku.title.strip()
-    description = sku.description.strip()
+    draft = listing_draft(pn, sku, standard_listing_copy(pn))
+    title, description = draft.title, draft.description
     blocked = None
     if source.shortage:
         blocked = "该商品有未解决的缺货订单，暂停销售"
@@ -185,23 +210,16 @@ def listing_offer(
         blocked = "可售量未知，请先核对仓库绑定与连接"
     elif balance.available <= 0:
         blocked = "没有可售库存"
-    elif mode in {"create", "relist"} and (
-        not title or not description or sku.desc_status != "confirmed"
-    ):
-        blocked = "请先确认该件况的商品标题和描述"
-    elif mode == "create":
-        if not images:
-            blocked = "请先核对该件况的上架图片，选图为空或已失效"
-        else:
-            try:
-                description = validate_listing_description(description)
-            except ValueError as error:
-                blocked = str(error)
-    elif mode == "relist":
+    elif mode in {"create", "relist"}:
+        blocked = copy_blocked(draft, sku)
+    if not blocked and mode == "create" and not images:
+        blocked = "请先核对该件况的上架图片，选图为空或已失效"
+    elif not blocked and mode == "relist":
         # 重上沿用原商品。已撤图或被改为瑕疵图时不能继续使用原图。
-        if not saved.get("title") or not stored_listing_description(saved):
-            blocked = "原挂牌标题或简介缺失，请先核对店铺资料"
-        elif not images or saved.get("image_keys") != [image.oss_key for image in images]:
+        blocked = relist_copy_blocked(saved)
+        if not blocked and (
+            not images or saved.get("image_keys") != [image.oss_key for image in images]
+        ):
             blocked = "原挂牌选图已变化，请先核对店铺图片再重新上架"
     fingerprint = [
         str(sku.id),

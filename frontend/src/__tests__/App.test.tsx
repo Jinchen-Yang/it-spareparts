@@ -169,6 +169,19 @@ describe("登录与 PN 商品", () => {
     expect(screen.queryByText("合并 PN 别名")).toBeNull();
   }, 30_000);
 
+  it.each([true, false])("单库只允许未接管 PN 使用旧盘点，绑定状态 %s", async (bound) => {
+    window.history.replaceState({}, "", "/pn/pn-1");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (input === "/api/auth/me") return json({ user: { ...user, role: "admin", inventree_enabled: true, inventree_backend: "shop" }, csrf_token: "offline-csrf" });
+      if (input === "/api/pn/pn-1") return json({ ...product, warehouse_bound: bound });
+      throw new Error(String(input));
+    }));
+    renderApp();
+    await screen.findByRole("heading", { name: "PN-001" });
+    expect(screen.queryAllByText("盘点改数").length > 0).toBe(!bound);
+    expect(screen.queryByText("合并 PN 别名")).toBeNull();
+  }, 30_000);
+
   it("编辑简介、参数和好坏件描述，保留已有复杂参数的值与类型", async () => {
     window.history.replaceState({}, "", "/pn/pn-1");
     let savedBody: Record<string, unknown> | undefined;

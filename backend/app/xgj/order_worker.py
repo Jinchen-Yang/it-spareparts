@@ -4,6 +4,7 @@ import argparse
 import logging
 import time
 from datetime import timedelta
+from typing import Annotated
 from uuid import UUID, uuid4
 
 import httpx
@@ -18,16 +19,21 @@ from app.db import Database
 from app.models import now_utc
 from app.services.warehouse import WarehouseError, execute_command, read_balances
 from app.xgj.open_api import OpenApi, OpenApiError
-from app.xgj.order_inbox import Notice, enabled, enqueue, receipt_id
+from app.xgj.order_inbox import Notice, enabled, enqueue, receipt_id, reservation_id
 from app.xgj.order_models import OrderCursor, StockOrder
+from app.xgj.shops import available_shops
 
 logger = logging.getLogger(__name__)
 RETRIES = 6
 
 
 # 闲管家 order/detail 当前契约为单 goods。只接受本系统独立挂牌的实物。
+Amount = Annotated[int, Field(ge=0, le=2**53 - 1)]
+
+
 class Goods(BaseModel):
     model_config = ConfigDict(strict=True)
+    price: Amount | None = None
     product_id: int = Field(gt=0)
     item_id: int = Field(gt=0)
     outer_id: str = Field(max_length=64)
@@ -37,7 +43,7 @@ class Goods(BaseModel):
 class Detail(BaseModel):
     model_config = ConfigDict(strict=True)
     order_no: str
-    seller_name: str
+    seller_name: str = Field(min_length=1, max_length=128, pattern=r"^[^\x00-\x1f]+$")
     order_type: int
     order_status: int
     refund_status: int
@@ -45,19 +51,24 @@ class Detail(BaseModel):
     update_time: int = Field(gt=0, le=2**63 - 1)
     consign_time: int | None = Field(default=None, ge=0)
     goods: Goods
+    pay_amount: Amount | None = None
+    total_amount: Amount | None = None
+    express_fee: Amount | None = None
+    refund_amount: Amount | None = None
+    pay_time: Amount | None = None
 
 
 class Review(Exception):
     """仅使用本地安全文案。"""
 
 
-def _claim(sessions: sessionmaker, shop: str) -> StockOrder | None:
+def _claim(sessions: sessionmaker, settings: Settings) -> StockOrder | None:
     with sessions.begin() as session:
         now = now_utc()
         row = session.scalar(
             select(StockOrder)
             .where(
-                StockOrder.shop == shop,
+                StockOrder.shop.in_(available_shops(session, settings, for_orders=True)),
                 StockOrder.sync_status == "pending",
                 StockOrder.wake_at <= now,
             )
@@ -207,6 +218,24 @@ def _prepare(sessions, settings, api, job) -> bool:
         if d.seller_name != job.shop or d.order_time < settings.xgj_order_sync_since:
             if row.sku_id is not None:
                 raise Review("已关联订单的店铺或接管时间不一致")
+            if (
+                job.shop == settings.xgj_open_api_shop.strip()
+                and d.order_time >= settings.xgj_order_sync_since
+            ):
+                # 未添加的店只保留通知，_claim 的店铺白名单会等到管理员添加后再查详情。
+                # 同一应用跨店共用补查游标，不能让旧通知去重吞掉新店在途订单。
+                enqueue(
+                    session,
+                    d.seller_name,
+                    Notice(
+                        order_no=job.order_no,
+                        order_status=d.order_status,
+                        refund_status=d.refund_status,
+                        modify_time=d.update_time,
+                    ),
+                )
+                _finish(row, "ignored", "已转交所属店铺")
+                return False
             _finish(row, "ignored", "非当前店铺或接管前订单，未自动扣量")
             return False
         if d.order_type != 1:
@@ -222,14 +251,36 @@ def _prepare(sessions, settings, api, job) -> bool:
             8,
         ):
             raise Review("未知订单或退款状态")
-        sku_id = _check_identity(session, row, d)
+        if d.update_time > row.notice_time:
+            # 补查可能直接返回更新的已付款或已完成状态，升级收件水位，挡住迟到通知。
+            row.notice_time = job.notice_time = d.update_time
+            row.notice_status = job.notice_status = d.order_status
+            row.notice_refund = job.notice_refund = d.refund_status
+        row.unit_price_cents = d.goods.price
+        row.paid_cents = d.pay_amount
+        row.total_cents = d.total_amount
+        row.express_cents = d.express_fee
+        row.refund_cents = d.refund_amount
+        row.paid_at = d.pay_time
+        row.remote_time = d.update_time
+        row.order_status = d.order_status
+        row.refund_status = d.refund_status
+        try:
+            sku_id = _check_identity(session, row, d)
+        except Review as exc:
+            # 本店平台订单可以展示实付；未匹配实物时禁止记库存和推荐价格。
+            if row.sku_id is None:
+                row.quantity = d.goods.quantity
+            else:
+                # 保留原实物身份用于追溯，不能把变更后的金额展示在原 SKU 下。
+                row.unit_price_cents = row.paid_cents = row.total_cents = None
+                row.express_cents = row.refund_cents = row.paid_at = None
+            _finish(row, "review", str(exc))
+            return False
         row.sku_id = sku_id
         row.product_id = str(d.goods.product_id)
         row.item_id = str(d.goods.item_id)
         row.quantity = d.goods.quantity
-        row.remote_time = d.update_time
-        row.order_status = d.order_status
-        row.refund_status = d.refund_status
         try:
             action = _plan(row, d)
         except Review as exc:
@@ -240,7 +291,8 @@ def _prepare(sessions, settings, api, job) -> bool:
                 row.shortage = False
             _finish(row, "done")
             return False
-    balance = read_balances(settings, [sku_id]).get(sku_id)
+    source = sessions if settings.inventree_backend == "shop" else settings
+    balance = read_balances(source, [sku_id]).get(sku_id)
     if balance is None:
         raise Review("订单 SKU 尚未映射仓库")
     with sessions.begin() as session:
@@ -270,8 +322,12 @@ def _dispatch(sessions, settings, job):
         location="",
         quantity=job.quantity,
         expected_version=job.expected_version,
-        notes=f"闲管家订单 {job.order_no}",
-        reservation_id=f"xgj:{job.order_no}",
+        notes=(
+            f"闲管家订单 {job.order_no}"
+            if job.legacy_receipt_key
+            else f"闲管家订单 {job.order_no} · 店铺 {job.shop}"
+        ),
+        reservation_id=reservation_id(job),
     )
     with sessions.begin() as session:
         row = _locked(session, job)
@@ -292,7 +348,7 @@ def _dispatch(sessions, settings, job):
 def process_one(sessions: sessionmaker, api: OpenApi, settings: Settings) -> bool:
     if not enabled(settings):
         return False
-    job = _claim(sessions, settings.xgj_open_api_shop.strip())
+    job = _claim(sessions, settings)
     if not job:
         return False
     try:

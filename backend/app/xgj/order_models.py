@@ -1,9 +1,9 @@
-"""闲管家订单收件箱。不保存买家资料、金额、原始回调或签名。"""
+"""闲管家订单收件箱。不保存买家资料、原始回调或签名。"""
 
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -26,12 +26,14 @@ class StockOrder(Base):
             "AND expected_version IS NOT NULL AND sku_id IS NOT NULL AND quantity IS NOT NULL)",
             name="order_intent",
         ),
+        Index("ix_xgj_sold_sku", "sku_id", "paid_at"),
         Index("ix_xgj_order_shortage", "shortage", "sku_id"),
         Index("ix_xgj_order_ready", "shop", "sync_status", "wake_at"),
         Index("ix_xgj_order_updated", "shop", "updated_at", "order_no"),
     )
     shop: Mapped[str] = mapped_column(String(128), primary_key=True)
     order_no: Mapped[str] = mapped_column(String(64), primary_key=True)
+    legacy_receipt_key: Mapped[bool] = mapped_column(server_default=false())
     # 通知只决定是否要重新取详情，不能作为库存变更依据。
     notice_time: Mapped[int] = mapped_column(BigInteger)
     notice_status: Mapped[int]
@@ -43,6 +45,12 @@ class StockOrder(Base):
     product_id: Mapped[str | None] = mapped_column(String(64))
     item_id: Mapped[str | None] = mapped_column(String(64))
     quantity: Mapped[int | None]
+    unit_price_cents: Mapped[int | None] = mapped_column(BigInteger)
+    paid_cents: Mapped[int | None] = mapped_column(BigInteger)
+    total_cents: Mapped[int | None] = mapped_column(BigInteger)
+    refund_cents: Mapped[int | None] = mapped_column(BigInteger)
+    express_cents: Mapped[int | None] = mapped_column(BigInteger)
+    paid_at: Mapped[int | None] = mapped_column(BigInteger)
     stock_status: Mapped[str] = mapped_column(String(16), default="none")
     sync_status: Mapped[str] = mapped_column(String(16), default="pending")
     shortage: Mapped[bool] = mapped_column(default=False)

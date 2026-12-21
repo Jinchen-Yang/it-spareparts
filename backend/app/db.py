@@ -39,7 +39,12 @@ class Database:
         self.configure_inventory(settings)
 
     def configure_inventory(self, settings: Settings) -> None:
-        self.sessions.configure(info={"inventree_enabled": settings.inventree_enabled})
+        self.sessions.configure(
+            info={
+                "inventree_enabled": settings.inventree_enabled,
+                "inventree_backend": settings.inventree_backend,
+            }
+        )
 
     def ping(self) -> None:
         with self.engine.connect() as connection:

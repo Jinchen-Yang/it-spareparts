@@ -91,8 +91,9 @@ class Settings(BaseSettings):
     catalog_sync_token_sha256: SecretStr = SecretStr("")
     # 维修循环投递凭据的 SHA-256。空则接口 404。默认不连接闲管家。
     cycle_sell_token_sha256: SecretStr = SecretStr("")
-    # 独立库存服务在单独的内网中运行。
+    # 默认用现有商城库。仅原先已经接入独立仓的环境显式使用 external。
     inventree_enabled: bool = False
+    inventree_backend: Literal["shop", "external"] = "shop"
     inventree_url: AnyHttpUrl = AnyHttpUrl("http://inventree:8000")
     inventree_token: SecretStr = SecretStr("")
     inventree_timeout_seconds: float = Field(default=12, ge=1, le=60)

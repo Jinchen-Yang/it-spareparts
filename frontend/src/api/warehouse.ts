@@ -56,6 +56,19 @@ export interface WarehouseBind {
   opening: StockOpening[];
 }
 
+export interface WarehouseReceipt {
+  request_id: string;
+  notes: string;
+  lines: { pn: string; grade: Grade; location: string; quantity: number; serials: string[] }[];
+}
+
+interface ReceiptResult {
+  request_id: string;
+  replayed: boolean;
+  lines: number;
+  quantity: number;
+}
+
 export type StockAction = "receive" | "issue" | "transfer" | "count" | "regrade";
 export interface WarehouseCommand extends StockOpening {
   request_id: string;
@@ -66,6 +79,7 @@ export interface WarehouseCommand extends StockOpening {
 }
 
 export interface StockHistory extends StockOpening {
+  movement_id?: string | null;
   before: number | null;
   after: number | null;
   from_sku_id?: string | null;
@@ -85,6 +99,15 @@ export interface WarehouseOffer {
 }
 
 export interface WarehouseOrder {
+  shop?: string;
+  pn?: string | null;
+  grade?: "good" | "bad" | null;
+  unit_price_cents?: number | null;
+  total_cents?: number | null;
+  paid_cents?: number | null;
+  express_cents?: number | null;
+  refund_cents?: number | null;
+  paid_at?: number | null;
   order_no: string;
   sku_id: string | null;
   quantity: number | null;
@@ -100,11 +123,16 @@ const pages = ["库房管理"];
 const api = "/api/warehouse";
 
 export const listWarehouse = endpoint(
-  { method: "GET", path: api + "/skus", summary: "管理员按 PN 查询好坏件及库位余额", pages, request: "search, page, page_size=20", response: "PageResult<WarehousePn> & { enabled }", notes: "每档 preview_images 按首发顺序返回 0–9 张图片的 id 和预览 url，独立于手选 image_ids。未绑定或余额未知时不允许登记库存变动。" },
+  { method: "GET", path: api + "/skus", summary: "管理员按 PN 查询好坏件及库位余额", pages, request: "search, page, page_size=20", response: "PageResult<WarehousePn> & { enabled, backend: shop 或 external }", notes: "每档 preview_images 按首发顺序返回 0–9 张图片的 id 和预览 url，独立于手选 image_ids。商城库房批量入库可自动绑定两档零库存的 PN。" },
   (search: string, page: number, signal?: AbortSignal) => {
     const query = new URLSearchParams({ search, page: String(page), page_size: "20" });
-    return request<PageResult<WarehousePn> & { enabled: boolean }>(`${api}/skus?${query}`, { signal, timeoutMs: 30_000 });
+    return request<PageResult<WarehousePn> & { enabled: boolean; backend?: "shop" | "external" }>(`${api}/skus?${query}`, { signal, timeoutMs: 30_000 });
   },
+);
+
+export const receiveWarehouse = endpoint(
+  { method: "POST", path: api + "/receipts", summary: "管理员向商城库房批量入库", pages, request: "{ request_id, notes, lines: [{ pn, grade, location, quantity, serials? }] }", response: "{ request_id, replayed, lines, quantity }", notes: "按主 PN 追加库存，每批 1–100 行，每行最多 500 个 SN，整批最多 2000 个。整批成功或回滚，超时使用相同单号与内容重试。" },
+  (body: WarehouseReceipt) => request<ReceiptResult>(api + "/receipts", { method: "POST", body, timeoutMs: 60_000 }),
 );
 
 export const bindWarehouse = endpoint(
@@ -128,14 +156,15 @@ export const updateWarehouseOffer = endpoint(
 );
 
 export const listWarehouseOrders = endpoint(
-  { method: "GET", path: "/api/xgj/orders", summary: "管理员核对闲管家订单的库存处理状态", pages, request: "page, page_size=20, review_only", response: "PageResult<WarehouseOrder> & { enabled, cursor }" },
-  (page: number, review: boolean, signal?: AbortSignal) => {
+  { method: "GET", path: "/api/xgj/orders", summary: "管理员核对闲管家订单的库存处理状态", pages, request: "page, page_size=20, review_only, sold_only", response: "PageResult<WarehouseOrder> & { enabled, cursor }" },
+  (page: number, review: boolean, signal?: AbortSignal, sold?: boolean) => {
     const params = new URLSearchParams({ page: String(page), page_size: "20", review_only: String(review) });
+    if (sold) params.set("sold_only", "true");
     return request<PageResult<WarehouseOrder> & { enabled: boolean; cursor: number | null }>(`/api/xgj/orders?${params}`, { signal });
   },
 );
 
 export const retryWarehouseOrder = endpoint(
-  { method: "POST", path: "/api/xgj/orders/{order_no}/retry", summary: "管理员重新同步待核对订单", pages, response: "202 { order_no, status: pending }" },
-  (order: string) => request<{ order_no: string; status: string }>(`/api/xgj/orders/${encodeURIComponent(order)}/retry`, { method: "POST" }),
+  { method: "POST", path: "/api/xgj/orders/{order_no}/retry", summary: "管理员重新同步待核对订单", pages, request: "query: shop?", response: "202 { order_no, status: pending }" },
+  (order: string, shop?: string) => request<{ order_no: string; status: string }>(`/api/xgj/orders/${encodeURIComponent(order)}/retry${shop ? "?shop=" + encodeURIComponent(shop) : ""}`, { method: "POST" }),
 );

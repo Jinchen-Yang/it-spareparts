@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.catalog_import_models import CatalogPartLink
 from app.cycle_sell_models import CycleSellListing
-from app.models import Image, PN, SKU, now_utc
+from app.models import PN, SKU, Image, now_utc
 from app.services.xianguanjia import HeldPublisher, ListingPublisher, ListingResult
 from app.xianguanjia_models import PnListingCategory, XianguanjiaAuthorization, XianguanjiaCategory
 
@@ -95,10 +95,14 @@ def _product(database, users, name="SNAP-1", part_id=51, *, gallery=1, category=
 
 
 def _login_and_set_operator(client, users):
-    login = client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    login = client.post(
+        "/api/auth/login", json={"username": "admin", "password": "test-password-123"}
+    )
     assert login.status_code == 200, login.text
     client.headers["X-CSRF-Token"] = login.json()["csrf_token"]
-    saved = client.put("/api/cycle-sell/settings", json={"operator_user_id": str(users["admin"].id)})
+    saved = client.put(
+        "/api/cycle-sell/settings", json={"operator_user_id": str(users["admin"].id)}
+    )
     assert saved.status_code == 200, saved.text
 
 
@@ -125,7 +129,7 @@ def test_held_snapshot_records_gallery_and_category(client, test_app, postgres_d
 
     call = test_app.state.listing_publisher.calls[0]
     assert call.pn_id == pn_id
-    assert call.description == "库存好件描述"
+    assert call.description == "SNAP-1\n细节详聊。"
     assert call.image_keys == ("gallery/SNAP-1/1.png", "gallery/SNAP-1/2.png")
     assert call.category_id == 50025387
     assert call.channel_cat_id == "40fd0c064430d5dd1921b9e373cead75"
@@ -183,7 +187,7 @@ def test_without_images_or_mapping_fields_stay_empty(client, test_app, postgres_
     assert call.image_keys == ()
     assert call.category_id is None
     assert call.channel_cat_id is None
-    assert call.description == "库存好件描述"
+    assert call.description == "BARE-1\n细节详聊。"
     with postgres_database.sessions() as session:
         listing = session.query(CycleSellListing).one()
         assert listing.publish_detail["request"]["image_keys"] == []
@@ -202,13 +206,19 @@ def test_authorization_unique_status_and_ownerless_rows(postgres_database, users
     with pytest.raises(IntegrityError):
         with postgres_database.sessions.begin() as session:
             session.add(
-                XianguanjiaAuthorization(user_id=users["staff"].id, authorize_id=1002, status="ghost")
+                XianguanjiaAuthorization(
+                    user_id=users["staff"].id, authorize_id=1002, status="ghost"
+                )
             )
     # 公司主体号多人代管：归属留空的授权行也合法（归属政策未拍板）
     with postgres_database.sessions.begin() as session:
         session.add(XianguanjiaAuthorization(user_id=None, authorize_id=2001, shop_name="公司号"))
     with postgres_database.sessions() as session:
-        rows = session.query(XianguanjiaAuthorization).order_by(XianguanjiaAuthorization.authorize_id).all()
+        rows = (
+            session.query(XianguanjiaAuthorization)
+            .order_by(XianguanjiaAuthorization.authorize_id)
+            .all()
+        )
         assert [(row.authorize_id, row.user_id, row.status) for row in rows] == [
             (1001, users["admin"].id, "active"),
             (2001, None, "active"),
@@ -216,7 +226,9 @@ def test_authorization_unique_status_and_ownerless_rows(postgres_database, users
         assert rows[0].shop_name == "员工甲的闲鱼号"
 
 
-def test_deliveries_api_does_not_expose_new_listing_fields(client, test_app, postgres_database, users):
+def test_deliveries_api_does_not_expose_new_listing_fields(
+    client, test_app, postgres_database, users
+):
     _enable(test_app)
     _product(postgres_database, users, name="VIS-1", part_id=54, gallery=0, category=False)
     _login_and_set_operator(client, users)
@@ -232,7 +244,7 @@ def test_deliveries_api_does_not_expose_new_listing_fields(client, test_app, pos
 def test_second_delivery_overwrites_publish_detail_snapshot(
     client, test_app, postgres_database, users
 ):
-    """publish_detail 是最后一次快照而非审计日志：同 listing 第二笔投递覆盖（docs/09 §0 2026-11-16）。"""
+    """同一挂牌的第二笔投递会更新 publish_detail 快照（docs/09 §0 2026-11-16）。"""
     _enable(test_app)
     _product(postgres_database, users, name="OVER-1", part_id=55, gallery=0, category=False)
     _login_and_set_operator(client, users)

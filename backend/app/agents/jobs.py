@@ -17,6 +17,7 @@ from app.services.catalog import (
     research_context,
 )
 from app.services.cloud_service import is_paused
+from app.xgj.listing_description import COPY_REJECTION, customer_copy_excluded
 
 LEASE_SECONDS = 180
 FIELDS = (*CATALOG_FIELDS, "specs")
@@ -419,6 +420,21 @@ def _catalog_changed_during_run(pn: PN, run: AgentRun) -> bool:
     return False
 
 
+def _recheck_copy(item: dict) -> dict:
+    # 暂停在图片导入阶段的老任务不会重跑评分。仅降级不合规候选，保留原断点与来源。
+    if (
+        item["field"] in FIELDS
+        or not item["eligible"]
+        or not customer_copy_excluded(str(item["value"]))
+    ):
+        return item
+    return {
+        **item,
+        "eligible": False,
+        "adjustments": [*item.get("adjustments", []), COPY_REJECTION],
+    }
+
+
 def apply_fields(session: Session, claim: ResearchClaim, result: dict, *, complete: bool = True):
     owned = owned_research(session, claim)
     if owned is None:
@@ -433,7 +449,8 @@ def apply_fields(session: Session, claim: ResearchClaim, result: dict, *, comple
     confidences = []
     skus = {sku.grade: sku for sku in pn.skus}
     changed_catalog = _catalog_changed_during_run(pn, run)
-    for item in result.get("fields", []):
+    result = {**result, "fields": [_recheck_copy(item) for item in result.get("fields", [])]}
+    for item in result["fields"]:
         name = item["field"]
         if "text" not in capabilities:
             skipped.append(name)

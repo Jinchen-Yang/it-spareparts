@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 95 个接口，涉及 19 个页面。
+共 100 个接口，涉及 19 个页面。
 
 ## 按接口
 
@@ -54,26 +54,31 @@
 | GET | `/api/import-archives` | 管理员查询原始工作簿档案 | query: page, page_size | PageResult&lt;ImportArchive&gt; | 含业务校验失败但工作簿可读取的档案；只在管理员页面展示。 | 原始导入档案 |
 | GET | `/api/import-archives/{id}/raw-rows` | 管理员逐行查看原始工作簿 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 保留表头、无表头列、原始类型、格式、公式及缓存值。 | 原始导入档案 |
 | GET | `/api/imports/{id}/raw-rows` | 管理员查看批次原始单元格 | query: sheet_name?, page, page_size | RawImportRows { archive, items, total, page, page_size } | 原始业务字段不进入商品搜索或 AI 上下文。 | 库存导入、原始导入档案 |
-| GET | `/api/warehouse/skus` | 管理员按 PN 查询好坏件及库位余额 | search, page, page_size=20 | PageResult&lt;WarehousePn&gt; & { enabled } | 每档 preview_images 按首发顺序返回 0–9 张图片的 id 和预览 url，独立于手选 image_ids。未绑定或余额未知时不允许登记库存变动。 | 库房管理 |
+| GET | `/api/warehouse/skus` | 管理员按 PN 查询好坏件及库位余额 | search, page, page_size=20 | PageResult&lt;WarehousePn&gt; & { enabled, backend: shop 或 external } | 每档 preview_images 按首发顺序返回 0–9 张图片的 id 和预览 url，独立于手选 image_ids。商城库房批量入库可自动绑定两档零库存的 PN。 | 库房管理 |
+| POST | `/api/warehouse/receipts` | 管理员向商城库房批量入库 | { request_id, notes, lines: [{ pn, grade, location, quantity, serials? }] } | { request_id, replayed, lines, quantity } | 按主 PN 追加库存，每批 1–100 行，每行最多 500 个 SN，整批最多 2000 个。整批成功或回滚，超时使用相同单号与内容重试。 | 库房管理 |
 | POST | `/api/warehouse/bind` | 管理员绑定 PN 和两档 SKU，核对原库存并建立期初 | { request_id, pn_id, tracked, opening: StockOpening[] } | WarehousePn | — | 库房管理 |
 | POST | `/api/warehouse/commands` | 管理员按库位收货、出库、调拨、盘点或改判 | WarehouseCommand，含 request_id、expected_version、件数、原因及追踪件序列号 | { request_id, balances: StockBalance[], replayed } | 盘点数量为该库位实数。超时用同一请求号和原内容重试。 | 库房管理 |
 | GET | `/api/warehouse/skus/{sku_id}/history` | 管理员核查库存凭证 | — | { items: StockHistory[] } | — | 库房管理 |
 | PUT | `/api/warehouse/skus/{sku_id}/offer` | 管理员设置单档默认售价与首发选图 | { price_cents（分或 null）, image_ids（0–9 张）, expected_version } | WarehouseSku | 空选图按正式图库规则自动筛选，不改动已有挂牌。 | 库房管理 |
-| GET | `/api/xgj/orders` | 管理员核对闲管家订单的库存处理状态 | page, page_size=20, review_only | PageResult&lt;WarehouseOrder&gt; & { enabled, cursor } | — | 库房管理 |
-| POST | `/api/xgj/orders/{order_no}/retry` | 管理员重新同步待核对订单 | — | 202 { order_no, status: pending } | — | 库房管理 |
+| GET | `/api/xgj/orders` | 管理员核对闲管家订单的库存处理状态 | page, page_size=20, review_only, sold_only | PageResult&lt;WarehouseOrder&gt; & { enabled, cursor } | — | 库房管理 |
+| POST | `/api/xgj/orders/{order_no}/retry` | 管理员重新同步待核对订单 | query: shop? | 202 { order_no, status: pending } | — | 库房管理 |
 | GET | `/api/model-parts/master-catalog` | 读取机型、可选 PN 及逐条适用依据 | — | { catalog, canMaintain, maintenanceUrl } | 按主档大类或机型内的自定义组整理清单，保留部位、配置及来源。主库目录暂时不可用时返回 503。 | 机型备件池 |
 | POST | `/api/model-parts/images` | 批量读取备件主图 | { partIds } | { items } | — | 机型备件池 |
 | POST | `/api/model-parts/export` | 导出整机备件池 Excel | { modelIds, partIds?, pendingIds?, memberKeys?, includeImages, expectedRevision, composition? } | Excel 工作簿 | 分组目录的筛选和勾选导出在 memberKeys 中附归属版本、组名、大类和分类。目录或范围已变更时返回 409，需刷新重选。 | 机型备件池 |
-| GET | `/api/cycle-sell/store-listings` | 管理员查看配置店铺的真实在售商品 | query: page, page_size | { items: XgjStoreListing[], total, shop } | — | 库存上架 |
-| GET | `/api/cycle-sell/inventory` | 管理员查看闲鱼上架库存与任务状态 | query: q, page, page_size | { items: XgjInventoryItem[]（含 publish_mode、listing_revision、listing_description，独立库存下含可售量与 content_revision）, total, enabled, warehouse_enabled } | — | 库存上架 |
+| GET | `/api/cycle-sell/store-listings` | 管理员查看配置店铺的真实在售商品 | query: page, page_size, shop? | { items: XgjStoreListing[], total, shop } | — | 库存上架 |
+| GET | `/api/cycle-sell/inventory` | 管理员查看闲鱼上架库存与任务状态 | query: q, page, page_size | { items: XgjInventoryItem[]（含 publish_mode、listing_revision、listing_description，独立库存下含可售量与 content_revision）, total, enabled, warehouse_enabled, shops } | — | 库存上架 |
 | GET | `/api/cycle-sell/categories` | 管理员查看闲鱼可选类目 | — | { items: { id, name }[] } | — | 库存上架 |
-| POST | `/api/cycle-sell/inventory/{sku_id}/publish` | 提交闲鱼上架或更新任务 | { quantity, price（分）, category_id, mode, expected_revision, description?（仅首次创建时）, content_revision?（独立库存时必填） } | 202 { job_id, status } | — | 库存上架 |
+| POST | `/api/cycle-sell/inventory/{sku_id}/publish` | 提交闲鱼上架或更新任务 | { quantity, price（分）, shop?, category_id?（省略时自动匹配）, mode, expected_revision, description?（仅首次创建时）, content_revision?（独立库存时必填） } | 202 { job_id, status } | — | 库存上架 |
 | POST | `/api/cycle-sell/inventory/batches` | 管理员按请求号提交批量上架或下架 | { request_id, items: [{ sku_id, action, payload }]（1–200 条） } | 202 XgjBatch（逐项任务及拒绝原因） | — | 库存上架 |
 | GET | `/api/cycle-sell/inventory/batches` | 查看本人最近提交的库存上架批次 | query: limit | { items: XgjBatch[] } | — | 库存上架 |
 | GET | `/api/cycle-sell/inventory/batches/{request_id}` | 按请求号回查上架批次中每项任务的执行结果 | — | XgjBatch | — | 库存上架 |
-| POST | `/api/cycle-sell/inventory/{sku_id}/delist` | 提交闲鱼下架任务 | { expected_revision } | 202 { job_id, status } | — | 库存上架 |
-| POST | `/api/cycle-sell/inventory/{sku_id}/description` | 提交已有闲鱼挂牌的商品简介编辑任务 | { description, expected_revision } | 202 { job_id, status } | — | 库存上架 |
+| POST | `/api/cycle-sell/inventory/{sku_id}/delist` | 提交闲鱼下架任务 | { expected_revision, shop? } | 202 { job_id, status } | — | 库存上架 |
+| POST | `/api/cycle-sell/inventory/{sku_id}/description` | 提交已有闲鱼挂牌的商品简介编辑任务 | { description, title?, expected_revision, shop? } | 202 { job_id, status } | — | 库存上架 |
 | GET | `/api/cycle-sell/inventory/images/{image_id}` | 管理员通过短时签名查看库存图库图片 | — | 302 跳转至 OSS | — | 库存上架、库房管理 |
+| GET | `/api/cycle-sell/shops` | 查看已同步的闲管家店铺与 ERP 权益 | — | ShopRegistry | — | 库存上架 |
+| POST | `/api/cycle-sell/shops/sync` | 同步当前自研应用的店铺授权列表 | — | ShopRegistry | — | 库存上架 |
+| POST | `/api/cycle-sell/shops/{authorize_id}/enable` | 添加有效授权的店铺到本地管理 | — | ShopRegistry | — | 库存上架 |
+| POST | `/api/cycle-sell/categories/sync` | 从闲管家刷新可发布的闲鱼类目 | — | { count } | — | 库存上架 |
 | POST | `/api/alias-merges/preview` | 预览两个 PN 合并后的数量及图片处理 | { source_pn_id, target_pn_id } | MergePreview { source, target, quantities, images, version_token } | 主 PN 的商品资料保留；预览不变更库存。前台不展示 SN。 | PN 别名合并 |
 | POST | `/api/alias-merges` | 确认预览并创建 PN 别名合并任务 | { source_pn_id, target_pn_id, version_token, idempotency_key } | 202，AliasMerge | 同一次确认重试沿用 UUID；409 时重新预览并确认。云端完成图片复制后一次性发布数量与图库。 | PN 别名合并 |
 | GET | `/api/alias-merges` | 读取 PN 合并任务记录 | query: page=1, page_size=20 | PageResult&lt;AliasMerge&gt; | — | PN 别名合并 |
@@ -254,6 +259,7 @@
 ### 库房管理
 
 - `GET /api/warehouse/skus` — 管理员按 PN 查询好坏件及库位余额
+- `POST /api/warehouse/receipts` — 管理员向商城库房批量入库
 - `POST /api/warehouse/bind` — 管理员绑定 PN 和两档 SKU，核对原库存并建立期初
 - `POST /api/warehouse/commands` — 管理员按库位收货、出库、调拨、盘点或改判
 - `GET /api/warehouse/skus/{sku_id}/history` — 管理员核查库存凭证
@@ -282,6 +288,10 @@
 - `POST /api/cycle-sell/inventory/{sku_id}/delist` — 提交闲鱼下架任务
 - `POST /api/cycle-sell/inventory/{sku_id}/description` — 提交已有闲鱼挂牌的商品简介编辑任务
 - `GET /api/cycle-sell/inventory/images/{image_id}` — 管理员通过短时签名查看库存图库图片
+- `GET /api/cycle-sell/shops` — 查看已同步的闲管家店铺与 ERP 权益
+- `POST /api/cycle-sell/shops/sync` — 同步当前自研应用的店铺授权列表
+- `POST /api/cycle-sell/shops/{authorize_id}/enable` — 添加有效授权的店铺到本地管理
+- `POST /api/cycle-sell/categories/sync` — 从闲管家刷新可发布的闲鱼类目
 
 ### 登录
 

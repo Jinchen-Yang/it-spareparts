@@ -6,10 +6,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import load_only, selectinload
 
 from app.models import PN, Image
-from app.schemas import PnDetail, PnResponse
+from app.schemas import ListingText, PnDetail, PnResponse
 from app.services.catalog_display import display_summary
 from app.services.gallery import serialize_image
 from app.services.storage import Storage
+from app.xgj.listing_description import (
+    standard_listing_copy,
+    validate_listing_description,
+    validate_listing_title,
+)
 
 # 搜索仍返回完整 PnResponse，只读取这份契约和两项展示计算真正需要的列。
 # 原 Excel 描述、AI 原始资料、完整上游响应不应随每次联想进入应用进程。
@@ -77,8 +82,18 @@ def serialize_pn(
     base.main_image = serialize_image(main, storage) if main else None
     if not detail:
         return base
+    standard = standard_listing_copy(pn)
+    # 手机复制和库房编辑共用对客模板，保留原 SKU 历史描述供管理员核对。
+    try:
+        listing_copy = ListingText(
+            title=validate_listing_title(standard.title),
+            description=validate_listing_description(standard.description),
+        )
+    except ValueError:
+        listing_copy = ListingText(title="", description="")
     return PnDetail(
         **base.model_dump(),
+        listing_copy=listing_copy,
         images=[serialize_image(image, storage) for image in gallery],
         candidates=[
             serialize_image(image, storage) for image in pn.images if image.status == "candidate"

@@ -1,4 +1,4 @@
-import { useWarehouseRole } from "../auth/AuthContext";
+import { useLocalStock, useWarehouseRole } from "../auth/AuthContext";
 import { Link } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Collapse, Form, Input, Modal, Space, Steps, Table, Tag, Typography } from "antd";
@@ -12,7 +12,9 @@ const batchStatus = (batch: ImportBatch) => batch.status === "previewed" && batc
 const counts = (batch: ImportBatch) => `非空明细 ${batch.total_rows ?? batch.rows} 行 · 可入库 ${batch.rows} 件 · 跳过 ${batch.skipped_count ?? 0} 行`;
 
 export default function ImportPage({ admin = false }: { admin?: boolean }) {
-  const warehouse = useWarehouseRole();
+  const local = useLocalStock();
+  const role = useWarehouseRole();
+  const warehouse = local ? null : role;
   const [config, setConfig] = useState<ImportConfiguration | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const [batches, setBatches] = useState<PageResult<ImportBatch> | null>(null);
@@ -90,6 +92,7 @@ export default function ImportPage({ admin = false }: { admin?: boolean }) {
   return <section className="stack" aria-labelledby="inventory-heading">
     <div className="page-header"><div><h1 id="inventory-heading">{warehouse ? "导入记录与导出" : "库存导入与导出"}</h1>{!warehouse && <p className="sub">按实收 PN 汇总数量，下单 PN 保留作辅助查找，一行实物明细入库一件。</p>}</div><Space>{admin && <Link to="/import-archives">原始工作簿档案</Link>}<Button onClick={() => setAttempt((value) => value + 1)} disabled={busy}>刷新</Button></Space></div>
     {notice && <Alert message={notice} type="info" showIcon closable onClose={() => setNotice(null)} />}
+    {local && <Alert type="info" showIcon message="这里只能导入未由库房接管的 PN。混合批次会整批停止，请把已接管的 PN 放到库房批量入库。" action={admin && <Link to="/warehouse">库房管理</Link>} />}
     {warehouse ? <Alert type="info" showIcon message="已启用独立库房，原入库批次仅供核对。导出数量为商城最近一次同步的在手数。" action={admin && <Link to="/warehouse">库房管理</Link>} /> : <Card title="Excel 导入"><div className="stack">
       <div role="group" aria-label={`库存导入流程：${stepNames[importStep]}${selected?.status === "applied" ? "（已完成）" : ""}`}><Steps size="small" current={importStep} status={selected?.status === "applied" ? "finish" : "process"} items={stepNames.map((title) => ({ title }))} /></div>
       {configError && <Alert message={configError} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}

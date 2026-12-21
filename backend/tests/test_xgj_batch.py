@@ -40,12 +40,14 @@ def stock(request, postgres_settings, postgres_database, users, monkeypatch):
     monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", SHOP)
     monkeypatch.setattr(postgres_settings, "xgj_open_api_image_base", "https://gallery.example")
     monkeypatch.setattr(postgres_settings, "inventree_enabled", True)
+    monkeypatch.setattr(postgres_settings, "inventree_backend", "external")
     postgres_database.configure_inventory(postgres_settings)
     admin_id = users["admin"].id
     current = {}
     with postgres_database.sessions.begin() as session:
         pn = PN(
-            pn_norm="BATCH", pn_display="BATCH", summary="绝不能代用的 PN 简介", created_by=admin_id
+            pn_norm="BATCH", pn_display="BATCH", summary="绝不能代用的 PN 简介",
+            brand="IBM", category_minor="内存", specs={"容量": "16GB"}, created_by=admin_id,
         )
         session.add(pn)
         session.flush()
@@ -141,11 +143,11 @@ def test_batch_idempotency_partial_acceptance_and_owner(
     good, bad = page(1), page(2)
     assert (good["quality"], good["price"], good["stock"], good["on_hand"]) == ("good", 1200, 2, 4)
     assert (bad["title"], bad["listing_description"], bad["price"]) == (
-        "坏件标题",
-        "坏件专用简介",
+        "BATCH IBM 内存 16GB",
+        "BATCH IBM 内存 16GB\n细节详聊。",
         300,
     )
-    assert good["listing_description"] == "好件专用简介"
+    assert good["listing_description"] == bad["listing_description"]
     assert len(good["images"]) == 2 and len(bad["images"]) == 1
     batch = {"request_id": str(uuid4()), "items": [publish(good), publish(bad, price=-1)]}
     assert login_client("staff").post(BATCHES, json=batch).status_code == 403
@@ -207,6 +209,11 @@ def test_publication_requires_local_binding_latest_stock_and_confirmed_grade(
     assert admin.post(path, json=payload).status_code == 409
     with postgres_database.sessions.begin() as session:
         session.get(SKU, sku).desc_status = "ai_filled"
+    assert not good()["publish_blocked"]
+    assert good()["listing_description"] == "BATCH IBM 内存 16GB\n细节详聊。"
+    with postgres_database.sessions.begin() as session:
+        pn = session.get(PN, UUID(original["pn_id"]))
+        pn.category_minor, pn.specs = "", {}
     assert good()["publish_blocked"]
     assert (
         admin.post(
@@ -217,6 +224,7 @@ def test_publication_requires_local_binding_latest_stock_and_confirmed_grade(
     with postgres_database.sessions.begin() as session:
         item = session.get(SKU, sku)
         item.desc_status = "confirmed"
+        session.get(PN, item.pn_id).category_minor = "内存"
         item.description = ""
     assert good()["listing_description"] == "" and good()["publish_blocked"]
     with postgres_database.sessions.begin() as session:
@@ -301,8 +309,8 @@ def test_batch_rechecks_before_create_and_clamps_after_publish(
     assert created["price"] == 300 and created["stock"] == 2
     shop = created["publish_shop"][0]
     assert (shop["title"], shop["content"], shop["images"]) == (
-        "坏件标题",
-        "坏件专用简介",
+        "BATCH IBM 内存 16GB",
+        "BATCH IBM 内存 16GB\n细节详聊。",
         ["https://gallery.example/3.jpg"],
     )
     pending = admin.get(f"{BATCHES}/{batch['request_id']}").json()["items"][1]

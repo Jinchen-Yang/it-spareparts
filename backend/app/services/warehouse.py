@@ -1,4 +1,4 @@
-"""InvenTree 的内部接口。严格校验权威库存，绝不以本地缓存代替可售数。"""
+"""商城库房和原独立仓适配入口。严格校验权威库存，绝不以本地缓存代替可售数。"""
 
 import hashlib
 import json
@@ -19,7 +19,7 @@ from pydantic import (
 )
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
 from app.models import PN, SKU, AuditLog, now_utc
@@ -62,7 +62,12 @@ class Movement(Opening):
     action: Literal["receive", "issue", "count", "transfer", "regrade"]
     quantity: int = Field(strict=True, ge=0, le=399960)
     expected_version: Version
-    notes: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    notes: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=300, pattern=r"^[^\x00]+$"
+        ),
+    ]
     destination: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
 
     @model_validator(mode="after")
@@ -73,6 +78,36 @@ class Movement(Opening):
             raise ValueError("只有移库需要目标库位")
         if self.destination == self.location:
             raise ValueError("目标库位与原库位相同")
+        return self
+
+
+class ReceiptLine(StrictInput):
+    pn: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=256, pattern=r"^[^\x00]+$"
+        ),
+    ]
+    grade: Literal["good", "bad"]
+    location: Code
+    quantity: int = Field(strict=True, ge=1, le=399960)
+    serials: list[Serial] = Field(default_factory=list, max_length=500)
+
+
+class Receipt(StrictInput):
+    request_id: UUID
+    notes: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=300, pattern=r"^[^\x00]+$"
+        ),
+    ]
+    lines: list[ReceiptLine] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def verify(self) -> Self:
+        if sum(len(x.serials) for x in self.lines) > 2000:
+            raise ValueError("每批序列号请控制在 2000 条以内")
         return self
 
 
@@ -121,6 +156,7 @@ class CommandResult(Balances):
 
 
 class HistoryItem(BaseModel):
+    movement_id: str | None = None
     request_id: UUID
     sku_id: UUID
     action: str
@@ -143,7 +179,7 @@ class History(BaseModel):
 
 def require_enabled(settings: Settings) -> None:
     if not settings.inventree_enabled:
-        raise WarehouseError(409, "disabled", "尚未启用独立仓库")
+        raise WarehouseError(409, "disabled", "尚未启用库房管理")
 
 
 def _invalid() -> WarehouseError:
@@ -152,6 +188,8 @@ def _invalid() -> WarehouseError:
 
 def _token(settings: Settings) -> str:
     require_enabled(settings)
+    if settings.inventree_backend != "external":
+        raise WarehouseError(409, "wrong_backend", "当前库房未使用独立仓服务")
     token = settings.inventree_token.get_secret_value()
     if len(token) < 32 or not token.isascii() or not token.isprintable() or " " in token:
         raise WarehouseError(503, "not_configured", "库存服务未配置")
@@ -188,7 +226,16 @@ def _post[T: BaseModel](settings: Settings, path: str, data: dict, schema: type[
     raise WarehouseError(503, "unavailable", "仓库暂时无法确认结果，请保留原单号重试")
 
 
-def read_balances(settings: Settings, sku_ids: list[UUID]) -> dict[UUID, Balance]:
+def read_balances(
+    settings: Settings | Session | sessionmaker, sku_ids: list[UUID]
+) -> dict[UUID, Balance]:
+    from app.services import shop_stock
+
+    if isinstance(settings, Session):
+        return shop_stock.balances(settings, sku_ids)
+    if isinstance(settings, sessionmaker):
+        with settings() as db:
+            return shop_stock.balances(db, sku_ids)
     ids = list(dict.fromkeys(sku_ids))
     result = {}
     for start in range(0, len(ids), 200):
@@ -201,7 +248,20 @@ def read_balances(settings: Settings, sku_ids: list[UUID]) -> dict[UUID, Balance
     return result
 
 
-def history(settings: Settings, sku_id: UUID) -> History:
+def history(settings: Settings, sku_id: UUID, db: Session) -> History:
+    require_enabled(settings)
+    source = db.scalar(
+        select(WarehouseBinding.local_stock)
+        .join(SKU, SKU.pn_id == WarehouseBinding.pn_id)
+        .where(SKU.id == sku_id, WarehouseBinding.completed.is_(True))
+    )
+    if source is None or source != (settings.inventree_backend == "shop"):
+        raise WarehouseError(409, "wrong_backend", "请核对该 PN 的期初与库房配置")
+    if source:
+        from app.services import shop_stock
+
+        return shop_stock.history(db, sku_id)
+    db.commit()
     return _post(settings, "history", {"sku_id": str(sku_id), "limit": 50}, History)
 
 
@@ -223,6 +283,15 @@ def _project(session: Session, rows: list[Balance], *, creating=False) -> None:
     ).all()
     if len(items) != len(rows) or len(skus) != len(rows):
         raise _invalid()
+    if session.scalar(
+        select(WarehouseBinding.pn_id)
+        .where(
+            WarehouseBinding.pn_id.in_({sku.pn_id for sku in skus}),
+            WarehouseBinding.local_stock.is_(True),
+        )
+        .limit(1)
+    ):
+        raise WarehouseError(409, "wrong_backend", "商城库房库存不可被外部余额覆盖")
     projections = {
         x.sku_id: x
         for x in session.scalars(
@@ -267,13 +336,31 @@ def project_balances(sessions, rows: list[Balance]) -> None:
 
 
 def _validate_serials(tracked: bool, quantity: int, serials: list[str]) -> None:
+    if any(not sn.isprintable() for sn in serials):
+        raise WarehouseError(422, "invalid_serial", "SN 不允许控制字符")
     if tracked and (len(serials) != quantity or len(set(serials)) != quantity):
         raise WarehouseError(422, "missing_serials", "追踪件需按件填写不重复的 SN")
     if not tracked and serials:
         raise WarehouseError(422, "unexpected_serials", "普通件按数量收发，请移除 SN")
 
 
+def receive(sessions, settings: Settings, user_id: UUID, data: Receipt):
+    from app.services import shop_stock
+
+    require_enabled(settings)
+    if settings.inventree_backend != "shop":
+        raise WarehouseError(409, "wrong_backend", "批量收货仅支持商城库房")
+    with shop_stock.transaction(sessions) as db:
+        return shop_stock.receive(db, user_id, data)
+
+
 def bind(sessions, settings: Settings, user_id: UUID, data: Bind) -> list[Balance]:
+    require_enabled(settings)
+    if settings.inventree_backend == "shop":
+        from app.services import shop_stock
+
+        with shop_stock.transaction(sessions) as db:
+            return shop_stock.bind(db, user_id, data)
     _token(settings)
     # 两端没有跨库事务。先提交稳定的请求身份，调用期间不持有商城的行锁。
     with sessions.begin() as session:
@@ -287,6 +374,8 @@ def bind(sessions, settings: Settings, user_id: UUID, data: Bind) -> list[Balanc
         if set(skus) != {"good", "bad"}:
             raise HTTPException(409, "请先核对商品的好坏两档")
         existing = session.get(WarehouseBinding, pn.id)
+        if existing and existing.local_stock:
+            raise WarehouseError(409, "wrong_backend", "已由商城库房管理")
         opening = sorted(data.opening, key=lambda x: x.sku_id)
         for item in opening:
             _validate_serials(data.tracked, item.quantity, item.serials)
@@ -409,19 +498,6 @@ def execute_command(
     reservation_id: str = "",
 ) -> CommandResult:
     require_enabled(settings)
-    with sessions() as session:
-        sku = session.get(SKU, sku_id)
-        local = session.get(WarehouseSku, sku_id)
-        if not sku or not local:
-            raise WarehouseError(409, "not_bound", "请先完成 PN 库存绑定")
-        pn = session.get(PN, sku.pn_id)
-        if not pn.catalog_active or pn.merged_into_id:
-            raise WarehouseError(409, "inactive", "商品已停用或合并")
-        expected = {sku_id}
-        if action == "regrade":
-            expected = set(session.scalars(select(SKU.id).where(SKU.pn_id == sku.pn_id)))
-        if action not in ("reserve", "release", "ship"):
-            _validate_serials(local.tracked, quantity, serials or [])
     payload = dict(
         request_id=str(request_id),
         actor=actor,
@@ -435,6 +511,27 @@ def execute_command(
         serials=serials or [],
         reservation_id=reservation_id,
     )
+    if settings.inventree_backend == "shop":
+        from app.services import shop_stock
+
+        with shop_stock.transaction(sessions) as db:
+            return shop_stock.command(db, payload)
+    with sessions() as session:
+        sku = session.get(SKU, sku_id)
+        local = session.get(WarehouseSku, sku_id)
+        if not sku or not local:
+            raise WarehouseError(409, "not_bound", "请先完成 PN 库存绑定")
+        binding = session.get(WarehouseBinding, sku.pn_id)
+        if not binding or binding.local_stock or not binding.completed:
+            raise WarehouseError(409, "wrong_backend", "请核对该 PN 当前所属库房")
+        pn = session.get(PN, sku.pn_id)
+        if not pn.catalog_active or pn.merged_into_id:
+            raise WarehouseError(409, "inactive", "商品已停用或合并")
+        expected = {sku_id}
+        if action == "regrade":
+            expected = set(session.scalars(select(SKU.id).where(SKU.pn_id == sku.pn_id)))
+        if action not in ("reserve", "release", "ship"):
+            _validate_serials(local.tracked, quantity, serials or [])
     result = _post(settings, "command", payload, CommandResult)
     if result.request_id != request_id or {x.sku_id for x in result.balances} != expected:
         raise _invalid()

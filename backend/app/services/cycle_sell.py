@@ -15,7 +15,15 @@ from app.models import PN, SKU, Image, now_utc
 from app.services.alias_guard import lock_writable_pns
 from app.services.inventory import _change
 from app.services.xianguanjia import HeldPublisher, ListingPublisher, ListingRequest
-from app.stock_guard import managed, require_legacy
+from app.stock_guard import (
+    accepts_unbound,
+    has_warehouse_binding,
+    managed,
+    post_unbound,
+    require_legacy,
+    require_unbound,
+)
+from app.xgj.listing_description import standard_listing_copy
 from app.xianguanjia_models import PnListingCategory, XianguanjiaCategory
 
 SOURCE = "维修"
@@ -28,12 +36,14 @@ class Receipt:
     block_code: str | None = None
 
 
-def _setting(session: Session) -> CycleSellSetting:
-    row = session.get(CycleSellSetting, 1)
+def _setting(session: Session, *, writing: bool = False) -> CycleSellSetting:
+    # 单库启用后，投递共享经办人锁，修改经办人独占此锁。统一先锁配置再锁投递，
+    # 避免一方刚查完待处理记录，另一方才提交缺经办人的单据。
+    lock = {"read": not writing} if managed(session) else None
+    row = session.get(CycleSellSetting, 1, with_for_update=lock)
     if row is None:
-        row = CycleSellSetting(id=1, operator_user_id=None)
-        session.add(row)
-        session.flush()
+        session.execute(pg_insert(CycleSellSetting).values(id=1).on_conflict_do_nothing())
+        row = session.get(CycleSellSetting, 1, with_for_update=lock)
     return row
 
 
@@ -41,8 +51,8 @@ def set_operator(
     sessions: sessionmaker, operator_user_id: UUID, publisher: ListingPublisher
 ) -> UUID:
     with sessions.begin() as session:
-        require_legacy(session)
-        row = _setting(session)
+        require_unbound(session)
+        row = _setting(session, writing=True)
         row.operator_user_id = operator_user_id
         waiting = session.scalars(
             select(CycleSellDelivery)
@@ -53,7 +63,28 @@ def set_operator(
             .order_by(CycleSellDelivery.delivery_id)
             .with_for_update()
         ).all()
+        links = {}
+        if managed(session) and waiting:
+            # 与 Excel 和库房批次同序锁 PN。已接管的积压单等待管理员核对，不能自动入账。
+            links = dict(
+                session.execute(
+                    select(CatalogPartLink.part_id, CatalogPartLink.pn_id).where(
+                        CatalogPartLink.source_namespace == "itsp",
+                        CatalogPartLink.part_id.in_({d.part_id for d in waiting}),
+                        CatalogPartLink.status == "active",
+                    )
+                ).all()
+            )
+            session.scalars(
+                select(PN.id)
+                .where(PN.id.in_(set(links.values())))
+                .order_by(PN.id)
+                .with_for_update()
+            ).all()
         for delivery in waiting:
+            if (pn_id := links.get(delivery.part_id)) and has_warehouse_binding(session, pn_id):
+                delivery.block_code = "warehouse_managed"
+                continue
             _apply(session, delivery, publisher)
         return row.operator_user_id
 
@@ -145,7 +176,7 @@ def _apply(
     delivery: CycleSellDelivery,
     publisher: ListingPublisher,
 ) -> Receipt:
-    require_legacy(session)
+    require_unbound(session)
     # 废品在读目录和经办人之前拒绝。缺目录不能变成可重试的 blocked，保存经办人也不能把废品入账。
     if delivery.schema_version == 2 and delivery.condition_bucket == "bad":
         delivery.status = "conflict"
@@ -161,6 +192,7 @@ def _apply(
         delivery.status = "conflict"
         delivery.block_code = None
         return Receipt("conflict")
+    require_unbound(session, (pn.id,))
     operator = _setting(session).operator_user_id
     if operator is None:
         delivery.status = "blocked"
@@ -176,7 +208,7 @@ def _apply(
         delivery.status = "conflict"
         delivery.block_code = None
         return Receipt("conflict")
-    require_legacy(session, (pn.id,))
+    require_unbound(session, (pn.id,))
     link = session.get(CatalogPartLink, ("itsp", delivery.part_id), populate_existing=True)
     if link is None or link.status != "active" or link.pn_id != pn.id:
         delivery.status = "conflict" if link is not None and link.status == "merged" else "blocked"
@@ -191,7 +223,11 @@ def _apply(
         delivery.status = "blocked"
         delivery.block_code = "missing_catalog_identity"
         return Receipt("blocked", "missing_catalog_identity")
-    _stock(session, sku, operator, delivery)
+    with post_unbound(session, [pn.id]):
+        _stock(session, sku, operator, delivery)
+    if managed(session):
+        # 未核对期初和库位时不走旧发布器，统一从商城库房确认可售量。
+        publisher = HeldPublisher()
     listing = session.scalar(
         select(CycleSellListing).where(
             CycleSellListing.part_id == delivery.part_id,
@@ -226,20 +262,19 @@ def _apply(
     channel_cat_id = None
     mapping = session.get(PnListingCategory, pn.id)
     if mapping is not None and mapping.channel_cat_id:
-        category = session.get(
-            XianguanjiaCategory, (mapping.category_id, mapping.channel_cat_id)
-        )
+        category = session.get(XianguanjiaCategory, (mapping.category_id, mapping.channel_cat_id))
         if category is not None:
             category_id = category.category_id
             channel_cat_id = category.channel_cat_id
+    copy = standard_listing_copy(pn)
     request = ListingRequest(
         part_id=delivery.part_id,
         condition_bucket=delivery.condition_bucket,
         qty=delivery.qty,
         list_price_cents=listing.list_price_cents,
-        title=pn.pn_display,
+        title=copy.title,
         pn_id=pn.id,
-        description=sku.description or "",
+        description=copy.description,
         image_keys=tuple(image_keys),
         category_id=category_id,
         channel_cat_id=channel_cat_id,
@@ -275,8 +310,10 @@ def receive(
     schema_version: int,
 ) -> Receipt:
     with sessions.begin() as session:
-        # 切换后只允许旧凭证查重。未知或未入账的投递返回冲突，留待双方人工核对。
-        if not managed(session):
+        # 旧外仓仅允许凭证查重。单库中已接管的 PN 在 _apply 内拒绝并回滚。
+        if accepts_unbound(session):
+            if managed(session) and not (schema_version == 2 and condition_bucket == "bad"):
+                _setting(session)
             # 不存在的行锁不住。冲突插入只留一行，另一笔再锁住这一行。第一次收下的身份获胜。
             session.execute(
                 pg_insert(CycleSellDelivery)

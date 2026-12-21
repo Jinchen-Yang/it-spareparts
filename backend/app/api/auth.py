@@ -53,7 +53,12 @@ def login(payload: LoginInput, request: Request, response: Response, database: S
     response.headers["Cache-Control"] = "no-store"
     return AuthResponse(
         user=SessionUser.model_validate(user).model_copy(
-            update={"inventree_enabled": settings.inventree_enabled}
+            update={
+                "inventree_enabled": settings.inventree_enabled,
+                "inventree_backend": settings.inventree_backend
+                if settings.inventree_enabled
+                else None,
+            }
         ),
         csrf_token=csrf_for_token(token),
     )
@@ -64,7 +69,12 @@ def me(request: Request, response: Response, auth: AuthDep):
     response.headers["Cache-Control"] = "no-store"
     return AuthResponse(
         user=SessionUser.model_validate(auth.user).model_copy(
-            update={"inventree_enabled": request.app.state.settings.inventree_enabled}
+            update={
+                "inventree_enabled": request.app.state.settings.inventree_enabled,
+                "inventree_backend": request.app.state.settings.inventree_backend
+                if request.app.state.settings.inventree_enabled
+                else None,
+            }
         ),
         csrf_token=auth.csrf_token,
     )

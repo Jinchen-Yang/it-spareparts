@@ -22,7 +22,7 @@ from app.services.import_adapter import InvalidImportFile
 from app.services.inventory import _change, build_import_summary, refresh_import_catalog
 from app.services.pn import normalize_pn
 from app.services.project_ledger import SHEET_NAME, _occurred_at, _text
-from app.stock_guard import require_legacy
+from app.stock_guard import post_unbound, require_unbound
 
 PREVIEW_SECONDS = 900
 
@@ -467,13 +467,13 @@ def _plan(session, archive, changes):
         touched[source_key] = source
         touched[target_key] = target_sku
         if source_key != target_key:
-            # 覆盖层预览和确认、NocoDB 重放都会重新生成计划。禁止跨 SKU 搬账。
-            require_legacy(session)
+            # 覆盖层预览和确认、NocoDB 重放都会重新生成计划。已接管的 PN 禁止跨 SKU 搬账。
+            require_unbound(session)
             outgoing[source_key] += 1
             deltas[source_key] -= 1
             deltas[target_key] += 1
     if deltas:
-        require_legacy(session, {touched[key].pn_id for key in deltas if touched[key]})
+        require_unbound(session, {touched[key].pn_id for key in deltas if touched[key]})
     for (pn, grade), sku in sorted(touched.items()):
         before_qty = sku.qty_on_hand if sku else 0
         if before_qty < outgoing[pn, grade]:
@@ -659,30 +659,33 @@ def confirm_edit(session, edit_id, actor_id, *, commit=True):
         }
         updated_rows.append(row)
     # 先转出再转入，跨向交换不会产生中间溢出；预览已检查完整批次可用库存。
-    for direction, sign in (("out", -1), ("in", 1)):
-        for row, source, target in transfers:
-            sku = source if direction == "out" else target
-            _change(sku, sign)
-            session.add(
-                StockTxn(
-                    sku_id=sku.id,
-                    kind=f"reassign_{direction}",
-                    qty=sign,
-                    balance_after=sku.qty_on_hand,
-                    sn=row.sn,
-                    batch_id=archive.batch_id,
-                    row_number=row.row_number,
-                    operator_id=actor_id,
-                    reason=edit.reason,
-                    external_reference=f"workbook:{edit.id}:{row.id}:{direction}",
-                    origin={
-                        "edit_id": str(edit.id),
-                        "sheet": row.source_sheet,
-                        "ordered_pn": row.ordered_pn,
-                        "received_pn": row.received_pn,
-                    },
-                )
-            )
+    if transfers:
+        changed_ids = {sku.pn_id for _, source, target in transfers for sku in (source, target)}
+        with post_unbound(session, changed_ids):
+            for direction, sign in (("out", -1), ("in", 1)):
+                for row, source, target in transfers:
+                    sku = source if direction == "out" else target
+                    _change(sku, sign)
+                    session.add(
+                        StockTxn(
+                            sku_id=sku.id,
+                            kind=f"reassign_{direction}",
+                            qty=sign,
+                            balance_after=sku.qty_on_hand,
+                            sn=row.sn,
+                            batch_id=archive.batch_id,
+                            row_number=row.row_number,
+                            operator_id=actor_id,
+                            reason=edit.reason,
+                            external_reference=f"workbook:{edit.id}:{row.id}:{direction}",
+                            origin={
+                                "edit_id": str(edit.id),
+                                "sheet": row.source_sheet,
+                                "ordered_pn": row.ordered_pn,
+                                "received_pn": row.received_pn,
+                            },
+                        )
+                    )
     for item in plan["changes"]:
         session.execute(
             pg_insert(WorkbookCellOverride)

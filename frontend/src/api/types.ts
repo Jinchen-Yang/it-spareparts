@@ -2,6 +2,7 @@ import type { PnImage } from "./image-types.ts";
 
 export interface User {
   inventree_enabled?: boolean;
+  inventree_backend?: "shop" | "external" | null;
   id: string;
   username: string;
   display_name: string;
@@ -39,6 +40,8 @@ export interface Sku {
 }
 
 export interface Pn {
+  warehouse_bound?: boolean | null;
+  listing_copy?: { title: string; description: string } | null;
   catalog_revision?: number;
   catalog_completeness?: import("./catalogTasks").CatalogCompleteness;
   id: string;

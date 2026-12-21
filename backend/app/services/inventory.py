@@ -22,7 +22,7 @@ from app.models import PN, SKU, AuditLog, ImportBatch, ImportRow, StockTxn, now_
 from app.services.alias_guard import assert_pn_writable, lock_writable_pns, resolve_pn
 from app.services.import_adapter import ImportAdapter, InvalidImportFile
 from app.services.workbook_archive import parse_workbook_archive, save_workbook_archive
-from app.stock_guard import require_legacy
+from app.stock_guard import post_unbound, require_legacy, require_unbound
 
 
 def audit(database: Session, actor_id: UUID, action: str, entity_id: UUID, detail: dict) -> None:
@@ -80,7 +80,7 @@ def refresh_import_catalog(database: Session, pns) -> None:
 def preview_import(
     database: Session, *, content: bytes, filename: str, actor_id: UUID, adapter: ImportAdapter
 ) -> ImportBatch:
-    require_legacy(database)
+    require_unbound(database)
     digest = hashlib.sha256(content).hexdigest()
     existing = database.scalar(select(ImportBatch.id).where(ImportBatch.file_sha256 == digest))
     if existing:
@@ -206,7 +206,7 @@ def _lock_skus(database: Session, ids, *, allow_inactive: bool = False) -> dict[
     ids = set(ids)
     pn_ids = database.scalars(select(SKU.pn_id).where(SKU.id.in_(ids)).distinct()).all()
     lock_writable_pns(database, pn_ids, allow_inactive=allow_inactive)
-    require_legacy(database, pn_ids)
+    require_unbound(database, pn_ids)
     return {
         sku.id: sku
         for sku in database.scalars(
@@ -236,7 +236,7 @@ def confirm_import(
     actor_id: UUID,
     on_pn_created: Callable[[Session, PN], None] | None = None,
 ) -> ImportBatch:
-    require_legacy(database)
+    require_unbound(database)
     batch = _batch(database, batch_id)
     if batch.status == "applied":
         return batch
@@ -298,26 +298,27 @@ def confirm_import(
     for sku_id, qty in totals.items():
         if skus[sku_id].qty_on_hand + qty > MAX_QUANTITY:
             raise HTTPException(409, "库存数量超出上限")
-    transactions = []
-    for row in rows:
-        sku = skus[by_key[row.pn_norm, row.grade]]
-        row.sku_id = sku.id
-        _change(sku, 1)
-        transactions.append(
-            dict(
-                sku_id=sku.id,
-                kind="in",
-                qty=1,
-                balance_after=sku.qty_on_hand,
-                sn=row.sn,
-                origin=row.origin,
-                reason="Excel 实物明细入库",
-                batch_id=batch.id,
-                row_number=row.row_number,
-                operator_id=actor_id,
+    with post_unbound(database, roots.keys()):
+        transactions = []
+        for row in rows:
+            sku = skus[by_key[row.pn_norm, row.grade]]
+            row.sku_id = sku.id
+            _change(sku, 1)
+            transactions.append(
+                dict(
+                    sku_id=sku.id,
+                    kind="in",
+                    qty=1,
+                    balance_after=sku.qty_on_hand,
+                    sn=row.sn,
+                    origin=row.origin,
+                    reason="Excel 实物明细入库",
+                    batch_id=batch.id,
+                    row_number=row.row_number,
+                    operator_id=actor_id,
+                )
             )
-        )
-    database.execute(insert(StockTxn), transactions)
+        database.execute(insert(StockTxn), transactions)
     batch.status = "applied"
     batch.applied_at = now_utc()
     audit(
@@ -339,7 +340,7 @@ def confirm_import(
 
 
 def revert_import(database: Session, *, batch_id: UUID, actor_id: UUID, reason: str) -> ImportBatch:
-    require_legacy(database)
+    require_unbound(database)
     batch = _batch(database, batch_id)
     if batch.status == "reverted":
         return batch
@@ -350,21 +351,22 @@ def revert_import(database: Session, *, batch_id: UUID, actor_id: UUID, reason: 
     skus = _lock_skus(database, totals)
     if any(skus[sku_id].qty_on_hand < qty for sku_id, qty in totals.items()):
         raise HTTPException(409, "当前库存不足以整批撤销；请核对后处理，尚未修改任何库存")
-    for index, (sku_id, qty) in enumerate(sorted(totals.items()), start=1):
-        sku = skus[sku_id]
-        _change(sku, -qty)
-        database.add(
-            StockTxn(
-                sku_id=sku_id,
-                kind="revert",
-                qty=-qty,
-                balance_after=sku.qty_on_hand,
-                reason=reason,
-                batch_id=batch_id,
-                row_number=index,
-                operator_id=actor_id,
+    with post_unbound(database, {s.pn_id for s in skus.values()}):
+        for index, (sku_id, qty) in enumerate(sorted(totals.items()), start=1):
+            sku = skus[sku_id]
+            _change(sku, -qty)
+            database.add(
+                StockTxn(
+                    sku_id=sku_id,
+                    kind="revert",
+                    qty=-qty,
+                    balance_after=sku.qty_on_hand,
+                    reason=reason,
+                    batch_id=batch_id,
+                    row_number=index,
+                    operator_id=actor_id,
+                )
             )
-        )
     batch.status = "reverted"
     batch.reverted_at = now_utc()
     audit(
@@ -396,24 +398,25 @@ def adjust_stock(
     reason: str,
     actor_id: UUID,
 ) -> SKU:
-    require_legacy(database)
+    require_unbound(database)
     sku = _lock_skus(database, [sku_id]).get(sku_id)
     if sku is None:
         raise HTTPException(404, "商品不存在")
     if sku.stock_revision != expected_revision:
         raise HTTPException(409, "库存已被修改，请刷新数量后重新盘点")
     qty = quantity - sku.qty_on_hand
-    _change(sku, qty)
-    database.add(
-        StockTxn(
-            sku_id=sku.id,
-            kind="adjust",
-            qty=qty,
-            balance_after=sku.qty_on_hand,
-            reason=reason,
-            operator_id=actor_id,
+    with post_unbound(database, [sku.pn_id]):
+        _change(sku, qty)
+        database.add(
+            StockTxn(
+                sku_id=sku.id,
+                kind="adjust",
+                qty=qty,
+                balance_after=sku.qty_on_hand,
+                reason=reason,
+                operator_id=actor_id,
+            )
         )
-    )
     audit(
         database,
         actor_id,

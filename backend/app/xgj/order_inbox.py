@@ -1,6 +1,7 @@
 """已验签通知和主动补查共用的持久收件箱。"""
 
 from collections.abc import Iterable
+from urllib.parse import quote
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,7 +18,10 @@ def enabled(settings: Settings) -> bool:
     return bool(
         settings.xgj_order_sync_enabled
         and settings.inventree_enabled
-        and len(settings.inventree_token.get_secret_value()) >= 32
+        and (
+            settings.inventree_backend == "shop"
+            or len(settings.inventree_token.get_secret_value()) >= 32
+        )
         and 0 < settings.xgj_order_sync_since < 10**10
         and settings.xgj_open_api_read_enabled
         and 0 < len(settings.xgj_open_api_shop.strip()) <= 128
@@ -36,7 +40,14 @@ class Notice(BaseModel):
 
 def receipt_id(order: StockOrder, action: str) -> UUID:
     # 官方详情只有一个 goods。多商品订单不套用此规则。
-    return uuid5(NAMESPACE_URL, f"https://open.goofish.pro/order/{order.order_no}/{action}")
+    prefix = "" if order.legacy_receipt_key else f"shop/{quote(order.shop, safe='')}/"
+    return uuid5(NAMESPACE_URL, f"https://open.goofish.pro/{prefix}order/{order.order_no}/{action}")
+
+
+def reservation_id(order: StockOrder) -> str:
+    if order.legacy_receipt_key:
+        return f"xgj:{order.order_no}"
+    return f"xgj:{receipt_id(order, 'reserve')}"
 
 
 def enqueue(session: Session, shop: str, notice: Notice) -> None:

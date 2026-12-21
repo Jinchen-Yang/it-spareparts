@@ -8,8 +8,17 @@ export interface XgjInventoryItem {
   pn_id: string;
   pn: string;
   quality: "good" | "bad";
-  /** 独立库存模式才提供。stock 表示可售件数，未知时不能用占位的 0 代替真实余额。 */
+  category_name?: string | null;
+  category_source?: "rule" | "saved" | "locked" | "missing";
+  shop?: string;
+  shop_locked?: boolean;
+  price_source?: "last_sale";
+  last_sale_price_cents?: number;
+  previous_price_cents?: number | null;
+  suggested_title?: string;
+  suggested_description?: string;
   title?: string;
+  /** 库管模式才提供。stock 表示可售件数，未知时不能用占位的 0 代替真实余额。 */
   content_revision?: string;
   stock_known?: boolean;
   on_hand?: number | null;
@@ -40,14 +49,16 @@ export interface XgjStoreListing {
 }
 
 export const listXgjStoreListings = endpoint(
-  { method: "GET", path: "/api/cycle-sell/store-listings", summary: "管理员查看配置店铺的真实在售商品", pages: ["库存上架"], request: "query: page, page_size", response: "{ items: XgjStoreListing[], total, shop }" },
-  (page: number, pageSize: number, signal?: AbortSignal) => {
+  { method: "GET", path: "/api/cycle-sell/store-listings", summary: "管理员查看配置店铺的真实在售商品", pages: ["库存上架"], request: "query: page, page_size, shop?", response: "{ items: XgjStoreListing[], total, shop }" },
+  (page: number, pageSize: number, signal?: AbortSignal, shop?: string) => {
     const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+    if (shop) params.set("shop", shop);
     return request<{ items: XgjStoreListing[]; total: number; shop: string }>(`/api/cycle-sell/store-listings?${params}`, { signal, timeoutMs: 40_000 });
   },
 );
 
 export interface XgjListingInput {
+  shop?: string;
   quantity: number;
   price: number;
   category_id: string;
@@ -58,10 +69,12 @@ export interface XgjListingInput {
 }
 
 export interface XgjDelistInput {
+  shop?: string;
   expected_revision: string;
 }
 
 export interface XgjDescriptionInput extends XgjDelistInput {
+  title?: string;
   description: string;
 }
 
@@ -86,10 +99,10 @@ export interface XgjBatch {
 }
 
 export const listXgjInventory = endpoint(
-  { method: "GET", path: "/api/cycle-sell/inventory", summary: "管理员查看闲鱼上架库存与任务状态", pages: ["库存上架"], request: "query: q, page, page_size", response: "{ items: XgjInventoryItem[]（含 publish_mode、listing_revision、listing_description，独立库存下含可售量与 content_revision）, total, enabled, warehouse_enabled }" },
+  { method: "GET", path: "/api/cycle-sell/inventory", summary: "管理员查看闲鱼上架库存与任务状态", pages: ["库存上架"], request: "query: q, page, page_size", response: "{ items: XgjInventoryItem[]（含 publish_mode、listing_revision、listing_description，独立库存下含可售量与 content_revision）, total, enabled, warehouse_enabled, shops }" },
   (q: string, page: number, pageSize: number, signal?: AbortSignal) => {
     const params = new URLSearchParams({ q, page: String(page), page_size: String(pageSize) });
-    return request<{ items: XgjInventoryItem[]; total: number; enabled: boolean; warehouse_enabled?: boolean }>(`/api/cycle-sell/inventory?${params}`, { signal });
+    return request<{ items: XgjInventoryItem[]; total: number; enabled: boolean; warehouse_enabled?: boolean; shops?: ShopOption[] }>(`/api/cycle-sell/inventory?${params}`, { signal });
   },
 );
 
@@ -99,7 +112,7 @@ export const listXgjCategories = endpoint(
 );
 
 export const publishXgjInventory = endpoint(
-  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/publish", summary: "提交闲鱼上架或更新任务", pages: ["库存上架"], request: "{ quantity, price（分）, category_id, mode, expected_revision, description?（仅首次创建时）, content_revision?（独立库存时必填） }", response: "202 { job_id, status }" },
+  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/publish", summary: "提交闲鱼上架或更新任务", pages: ["库存上架"], request: "{ quantity, price（分）, shop?, category_id?（省略时自动匹配）, mode, expected_revision, description?（仅首次创建时）, content_revision?（独立库存时必填） }", response: "202 { job_id, status }" },
   (skuId: string, body: XgjListingInput, signal?: AbortSignal) => request<{ job_id: string; status: "queued" }>(`/api/cycle-sell/inventory/${encodeURIComponent(skuId)}/publish`, { method: "POST", body, signal }),
 );
 
@@ -122,12 +135,12 @@ export const getXgjBatch = endpoint(
 );
 
 export const delistXgjInventory = endpoint(
-  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/delist", summary: "提交闲鱼下架任务", pages: ["库存上架"], request: "{ expected_revision }", response: "202 { job_id, status }" },
+  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/delist", summary: "提交闲鱼下架任务", pages: ["库存上架"], request: "{ expected_revision, shop? }", response: "202 { job_id, status }" },
   (skuId: string, body: XgjDelistInput, signal?: AbortSignal) => request<{ job_id: string; status: "queued" }>(`/api/cycle-sell/inventory/${encodeURIComponent(skuId)}/delist`, { method: "POST", body, signal }),
 );
 
 export const updateXgjDescription = endpoint(
-  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/description", summary: "提交已有闲鱼挂牌的商品简介编辑任务", pages: ["库存上架"], request: "{ description, expected_revision }", response: "202 { job_id, status }" },
+  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/description", summary: "提交已有闲鱼挂牌的商品简介编辑任务", pages: ["库存上架"], request: "{ description, title?, expected_revision, shop? }", response: "202 { job_id, status }" },
   (skuId: string, body: XgjDescriptionInput, signal?: AbortSignal) => request<{ job_id: string; status: "queued" }>(`/api/cycle-sell/inventory/${encodeURIComponent(skuId)}/description`, { method: "POST", body, signal }),
 );
 
@@ -139,3 +152,36 @@ CONTRACT.push({
   pages: ["库存上架", "库房管理"],
   response: "302 跳转至 OSS",
 });
+
+export type ShopOption = { login: string; name: string };
+export type ShopRegistry = {
+  read_enabled: boolean;
+  items: (ShopOption & {
+    authorize_id: string | null;
+    default: boolean;
+    valid: boolean;
+    enabled: boolean;
+    valid_until: number | null;
+    checked_at: string | null;
+  })[];
+};
+
+export const listXgjShops = endpoint(
+  { method: "GET", path: "/api/cycle-sell/shops", summary: "查看已同步的闲管家店铺与 ERP 权益", pages: ["库存上架"], response: "ShopRegistry" },
+  (signal?: AbortSignal) => request<ShopRegistry>("/api/cycle-sell/shops", { signal }),
+);
+
+export const syncXgjShops = endpoint(
+  { method: "POST", path: "/api/cycle-sell/shops/sync", summary: "同步当前自研应用的店铺授权列表", pages: ["库存上架"], response: "ShopRegistry" },
+  () => request<ShopRegistry>("/api/cycle-sell/shops/sync", { method: "POST", timeoutMs: 35_000 }),
+);
+
+export const enableXgjShop = endpoint(
+  { method: "POST", path: "/api/cycle-sell/shops/{authorize_id}/enable", summary: "添加有效授权的店铺到本地管理", pages: ["库存上架"], response: "ShopRegistry" },
+  (id: string) => request<ShopRegistry>(`/api/cycle-sell/shops/${encodeURIComponent(id)}/enable`, { method: "POST" }),
+);
+
+export const syncXgjCategories = endpoint(
+  { method: "POST", path: "/api/cycle-sell/categories/sync", summary: "从闲管家刷新可发布的闲鱼类目", pages: ["库存上架"], response: "{ count }" },
+  () => request<{ count: number }>("/api/cycle-sell/categories/sync", { method: "POST", timeoutMs: 40_000 }),
+);

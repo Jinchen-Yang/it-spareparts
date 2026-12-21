@@ -8,6 +8,8 @@ import { PageCacheProvider } from "../cache/PageCache";
 import WarehousePage from "../pages/WarehousePage";
 import { parsePrice, validateMovement, validateSerials } from "../pages/warehouse/stock";
 
+vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ user: { id: "admin-a", role: "admin" } }) }));
+
 beforeEach(() => {
   configure({ asyncUtilTimeout: 10_000 });
   const computedStyle = window.getComputedStyle.bind(window);

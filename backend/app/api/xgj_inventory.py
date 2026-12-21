@@ -1,14 +1,17 @@
 """Administrator inventory and official storefront publication commands."""
 
+import logging
 from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import and_, exists, func, or_, select
 
+from app.api import xgj_shops
 from app.api.xgj_batch import BatchInput, batch_results, submit_batch
 from app.auth import AdminDep, SessionDep
 from app.cycle_sell_models import CycleSellListing
@@ -18,23 +21,34 @@ from app.services.gallery import StorageDep
 from app.stock_guard import require_legacy
 from app.warehouse_models import WarehouseBinding, WarehouseSku
 from app.xgj.listing_description import (
-    default_listing_description,
+    copy_blocked,
+    customer_copy_excluded,
+    listing_draft,
+    relist_copy_blocked,
+    standard_listing_copy,
     stored_listing_description,
     validate_listing_description,
+    validate_listing_title,
 )
 from app.xgj.listing_offer import (
     balances_for_publication,
     default_image_ids,
     gallery_images,
+    legacy_copy_revision,
     listing_offer,
     listing_sources,
     preview_image,
 )
-from app.xgj.open_api import OpenApiError
+from app.xgj.open_api import OpenApi, OpenApiError
+from app.xgj.open_worker import sync_categories
+from app.xgj.recommend import catalog, category_for, sold_prices
+from app.xgj.shops import available_shops, scope
+from app.xgj.store import StoreListings
 from app.xgj_batch_models import XgjListingBatch
 from app.xianguanjia_models import PnListingCategory, XgjPublishJob, XianguanjiaCategory
 
 router = APIRouter(prefix="/cycle-sell", tags=["库存上架"])
+router.include_router(xgj_shops.router)
 OPEN_ROUTE = "xgj_open_api"
 OPEN_CATEGORY_ID = 0
 ListingDescription = Annotated[str, AfterValidator(validate_listing_description)]
@@ -45,7 +59,10 @@ class PublishInput(BaseModel):
 
     quantity: int = Field(ge=1, le=399960)
     price: int = Field(gt=0, le=100_000_000)
-    category_id: str = Field(min_length=1, max_length=64, pattern=r"^[^\x00]+$")
+    shop: str | None = Field(default=None, min_length=1, max_length=128)
+    category_id: str | None = Field(
+        default=None, min_length=1, max_length=64, pattern=r"^[^\x00]+$"
+    )
     mode: Literal["create", "update", "relist"]
     expected_revision: str | None = Field(min_length=1, max_length=64)
     description: ListingDescription | None = None
@@ -61,11 +78,13 @@ class PublishInput(BaseModel):
 class DelistInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
+    shop: str | None = Field(default=None, min_length=1, max_length=128)
     expected_revision: str = Field(min_length=1, max_length=64)
 
 
 class DescriptionInput(DelistInput):
     description: ListingDescription
+    title: Annotated[str, AfterValidator(validate_listing_title)] | None = None
 
 
 def _publish_mode(listing: CycleSellListing | None) -> Literal["create", "update", "relist"]:
@@ -121,12 +140,10 @@ def _latest_job(listing_id):
 
 
 def _description(pn, sku):
-    return sku.description.strip() or pn.summary.strip()
-
-
-def _default_listing_description(pn, sku):
-    quality = "好件" if sku.grade == "good" else "坏件"
-    return default_listing_description(quality, pn.pn_display, _description(pn, sku))
+    for value in (sku.description, pn.summary):
+        if value.strip() and not customer_copy_excluded(value):
+            return value.strip()
+    return ""
 
 
 def _failed_create_description(job: XgjPublishJob | None, shop: str) -> str | None:
@@ -140,7 +157,9 @@ def _failed_create_description(job: XgjPublishJob | None, shop: str) -> str | No
         and snapshot.get("shop") == shop
         and snapshot.get("require_content_readback") is True
     ):
-        return stored_listing_description(snapshot)
+        content = stored_listing_description(snapshot)
+        if content and not customer_copy_excluded(content):
+            return content
     return None
 
 
@@ -151,10 +170,21 @@ def store_listings(
     response: Response,
     page: int = Query(default=1, ge=1, le=10_000),
     page_size: int = Query(default=24, ge=1, le=50),
+    shop: str | None = Query(default=None, max_length=128),
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return request.app.state.xgj_store_listings.page(page, page_size)
+        settings = request.app.state.settings
+        target = shop or settings.xgj_open_api_shop.strip()
+        reader = request.app.state.xgj_store_listings
+        if target:
+            with request.app.state.database.sessions() as session:
+                names = available_shops(session, settings)
+            if target not in names:
+                raise HTTPException(409, "请先同步并添加该店铺")
+            if target != settings.xgj_open_api_shop.strip():
+                reader = StoreListings(scope(settings, target, names[target]))
+        return reader.page(page, page_size)
     except OpenApiError as exc:
         raise HTTPException(503, str(exc)) from None
 
@@ -168,6 +198,7 @@ def inventory(
     q: str = Query(default="", max_length=256),
     page: int = Query(default=1, ge=1, le=10_000),
     page_size: int = Query(default=24, ge=1, le=50),
+    shop: str | None = Query(default=None, max_length=128),
 ):
     response.headers["Cache-Control"] = "no-store"
     settings = request.app.state.settings
@@ -237,6 +268,9 @@ def inventory(
         )
     }
     sku_ids = [sku.id for sku, _, _, _ in rows]
+    names, choices = catalog(session)
+    prices = sold_prices(session, sku_ids)
+    shops = available_shops(session, settings)
     balances = balances_for_publication(session, settings, sku_ids)
     if settings.inventree_enabled:
         sources = listing_sources(session, [sku for sku, _, _, _ in rows])
@@ -269,23 +303,50 @@ def inventory(
             )
             if item["publish_mode"] != "create":
                 item["listing_description"] = stored_listing_description(saved) or ""
-            elif job and job.request.get("content_revision") == offer.revision:
+            elif (
+                job
+                and job.request.get("content_revision") == offer.revision
+                and not customer_copy_excluded(job.request.get("content") or "")
+            ):
                 item["listing_description"] = job.request.get("content") or offer.description
             else:
                 item["listing_description"] = offer.description
                 item["price"] = offer.default_price
         else:
+            item["content_revision"] = legacy_copy_revision(pn, sku)
             item["images"] = [preview_image(i) for i in images_by_sku.get(sku.id, [])]
             if pn.id in managed_pns:
                 item.update(
-                    stock=0, stock_known=False, publish_blocked="已由独立仓接管，请核对仓库配置"
+                    stock=0, stock_known=False, publish_blocked="已由库房接管，请核对库存配置"
                 )
+        owner = (
+            listing.publish_detail.get("shop") if listing else settings.xgj_open_api_shop.strip()
+        )
+        if not listing and owner not in shops and shops:
+            owner = next(iter(shops))
+        item.update(shop=owner, shop_locked=listing is not None)
+        if owner and owner not in shops:
+            item["publish_blocked"] = "所属店铺不可用，请同步授权和 ERP 权益"
+        key = item["category_id"]
+        source = "locked" if item["category_locked"] else "saved"
+        if not item["category_locked"] and key not in names:
+            key = category_for(pn, choices)
+            source = "rule" if key else "missing"
+        item.update(category_id=key, category_name=names.get(key), category_source=source)
+        if sku.id in prices:
+            item["last_sale_price_cents"] = prices[sku.id]
+            if item["publish_mode"] == "relist" and item["state"] == "offline":
+                item["previous_price_cents"] = item["price"]
+                item["price"] = offer.default_price if settings.inventree_enabled else None
+            if item["publish_mode"] != "update" and item["price"] is None:
+                item.update(price=prices[sku.id], price_source="last_sale")
         items.append(item)
     return {
         "items": items,
         "total": total,
         "enabled": settings.xgj_open_api_ready,
         "warehouse_enabled": settings.inventree_enabled,
+        "shops": [dict(login=key, name=value) for key, value in shops.items()],
     }
 
 
@@ -315,6 +376,11 @@ def _inventory_item(sku, pn, listing, job, is_legacy, mapped_category):
             status = "legacy"
         error = error or "存在旧版挂牌或发布记录，请先核对旧店铺挂牌"
     mode = _publish_mode(listing)
+    standard = standard_listing_copy(pn)
+    draft = listing_draft(pn, sku, standard)
+    blocked = copy_blocked(draft, sku) if mode in {"create", "relist"} else None
+    if mode == "relist":
+        blocked = blocked or relist_copy_blocked(snapshot)
     listing_description = (
         _failed_create_description(job, listing.publish_detail.get("shop", ""))
         if listing is not None and mode == "create" and status == "failed"
@@ -326,7 +392,12 @@ def _inventory_item(sku, pn, listing, job, is_legacy, mapped_category):
         "pn": pn.pn_display,
         "quality": sku.grade,
         "description": _description(pn, sku),
-        "listing_description": listing_description or _default_listing_description(pn, sku),
+        "suggested_title": standard.title,
+        "suggested_description": standard.description,
+        "title": draft.title if mode == "create" else snapshot.get("title"),
+        "listing_description": listing_description
+        or (draft.description if mode == "create" else ""),
+        "publish_blocked": blocked,
         "stock": sku.qty_on_hand,
         "category_id": snapshot.get("channel_cat_id") or mapped_category,
         "listing_id": listing.id if listing else None,
@@ -364,10 +435,31 @@ def categories(admin: AdminDep, session: SessionDep, response: Response):
     response.headers["Cache-Control"] = "no-store"
     rows = session.scalars(
         select(XianguanjiaCategory)
-        .where(XianguanjiaCategory.category_id == OPEN_CATEGORY_ID)
+        .where(XianguanjiaCategory.category_id == OPEN_CATEGORY_ID, XianguanjiaCategory.active)
         .order_by(XianguanjiaCategory.name, XianguanjiaCategory.channel_cat_id)
     )
     return {"items": [{"id": row.channel_cat_id, "name": row.name} for row in rows]}
+
+
+@router.post("/categories/sync")
+def sync_listing_categories(admin: AdminDep, request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    settings = request.app.state.settings
+    if not (
+        settings.xgj_open_api_read_enabled
+        and settings.xgj_open_api_app_key.get_secret_value().strip()
+        and settings.xgj_open_api_app_secret.get_secret_value().strip()
+    ):
+        raise HTTPException(503, "请先配置并启用闲管家读取")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    try:
+        with httpx.Client(
+            timeout=settings.xgj_open_api_timeout_seconds, follow_redirects=False
+        ) as client:
+            count = sync_categories(request.app.state.database.sessions, OpenApi(client, settings))
+    except OpenApiError as exc:
+        raise HTTPException(502, str(exc)) from None
+    return {"count": count}
 
 
 def _locked_listing(session, sku_id, *, publishing):
@@ -397,11 +489,13 @@ def _locked_listing(session, sku_id, *, publishing):
     return sku, pn, listing, job
 
 
-def _shop(request, listing=None):
+def _shop(request, session, listing, requested):
     settings = request.app.state.settings
     if not settings.xgj_open_api_ready:
         raise HTTPException(503, "闲管家开放平台尚未启用或配置不完整")
-    shop = settings.xgj_open_api_shop
+    shop = requested or settings.xgj_open_api_shop.strip()
+    if shop and shop not in available_shops(session, settings):
+        raise HTTPException(409, "店铺未添加或授权已过期，请先同步店铺")
     if listing is not None and listing.publish_detail.get("shop") != shop:
         raise HTTPException(409, "挂牌所属闲鱼账号与当前配置不一致")
     return shop
@@ -424,11 +518,26 @@ def _queue_publish(session, sku_id, payload, admin_id, request, balance):
     mode = payload.mode
     if _publish_mode(listing) != mode:
         raise HTTPException(409, "挂牌操作已变化，请刷新后重新确认")
-    shop = _shop(request, listing)
+    shop = _shop(request, session, listing, payload.shop)
     if session.scalar(select(_legacy_remote(sku.id))):
         raise HTTPException(409, "请先核对旧版闲管家挂牌，避免重复上架")
-    if session.get(XianguanjiaCategory, (OPEN_CATEGORY_ID, payload.category_id)) is None:
-        raise HTTPException(422, "请选择有效的闲鱼类目")
+    if "xgj_catalog" not in session.info:
+        session.info["xgj_catalog"] = catalog(session)
+    names, choices = session.info["xgj_catalog"]
+    suggested = category_for(pn, choices)
+    saved_category = (
+        listing.publish_detail.get("request", {}).get("channel_cat_id") if listing else None
+    )
+    mapped = session.get(PnListingCategory, pn.id)
+    existing = mapped.channel_cat_id if mapped and mapped.category_id == OPEN_CATEGORY_ID else None
+    if mode == "create":
+        category = payload.category_id or next(
+            (key for key in (saved_category, existing) if key in names), suggested
+        )
+    else:
+        category = payload.category_id or saved_category
+    if not category or (category not in names and mode != "update"):
+        raise HTTPException(422, "未找到可发布类目，请同步闲鱼类目后重试")
     offer = None
     if request.app.state.settings.inventree_enabled:
         saved = listing.publish_detail.get("request", {}) if listing else {}
@@ -440,8 +549,11 @@ def _queue_publish(session, sku_id, payload, admin_id, request, balance):
         image_keys = offer.keys
     else:
         require_legacy(session, [pn.id])
-        if payload.content_revision is not None:
-            raise HTTPException(409, "库存来源已切换，请刷新后重新确认")
+        if (
+            payload.content_revision is not None
+            and payload.content_revision != legacy_copy_revision(pn, sku)
+        ):
+            raise HTTPException(409, "库存来源、选图或商品文案已变化，请刷新后重新确认")
         image_query = gallery_images().where(Image.pn_id == pn.id)
         if sku.grade == "good":
             image_query = image_query.where(Image.is_defect.is_(False))
@@ -450,7 +562,7 @@ def _queue_publish(session, sku_id, payload, admin_id, request, balance):
     changing_quantity = True
     if external_id:
         saved = listing.publish_detail.get("request", {})
-        if saved.get("channel_cat_id") != payload.category_id:
+        if saved.get("channel_cat_id") != category:
             raise HTTPException(409, "已建挂牌只支持改价和数量，请保留原类目")
         changing_quantity = mode != "update" or saved.get("qty") != payload.quantity
     elif not image_keys:
@@ -476,21 +588,33 @@ def _queue_publish(session, sku_id, payload, admin_id, request, balance):
             session.add(mapping)
         if mapping.category_id in (None, OPEN_CATEGORY_ID):
             mapping.category_id = OPEN_CATEGORY_ID
-            mapping.channel_cat_id = payload.category_id
-            mapping.source = "manual"
+            mapping.channel_cat_id = category
+            mapping.source = "rule" if category == suggested else "manual"
             mapping.created_by = admin_id
-    quality = "好件" if sku.grade == "good" else "坏件"
     manual_description = payload.description
-    if not offer and mode == "create" and manual_description is None:
-        manual_description = _failed_create_description(job, shop)
-    content = manual_description or (
-        offer.description if offer else _default_listing_description(pn, sku)
-    )
-    title = offer.title if offer else f"{quality} {pn.pn_display}"
-    if external_id:
-        content = stored_listing_description(saved) or ("" if offer else content)
-        if offer:
-            title = saved.get("title")
+    if not offer and mode in {"create", "relist"}:
+        draft = listing_draft(pn, sku, standard_listing_copy(pn))
+        if blocked := copy_blocked(draft, sku):
+            raise HTTPException(409, blocked)
+        if mode == "relist" and (blocked := relist_copy_blocked(saved)):
+            raise HTTPException(409, blocked)
+    if mode == "create":
+        if manual_description is None and (
+            not offer or (job and job.request.get("content_revision") == offer.revision)
+        ):
+            manual_description = _failed_create_description(job, shop)
+        defaults = offer or draft
+        title = defaults.title
+        content = manual_description or defaults.description
+    else:
+        title = saved.get("title")
+        content = stored_listing_description(saved)
+    if mode in {"create", "relist"}:
+        try:
+            title = validate_listing_title(title)
+            content = validate_listing_description(content)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
     snapshot = {
         "route": OPEN_ROUTE,
         "mode": mode,
@@ -503,12 +627,16 @@ def _queue_publish(session, sku_id, payload, admin_id, request, balance):
         "title": title,
         "content": content,
         "image_keys": image_keys,
-        "channel_cat_id": payload.category_id,
+        "channel_cat_id": category,
         "qty": payload.quantity,
         "list_price_cents": payload.price,
     }
     if offer:
         snapshot["content_revision"] = offer.revision
+    elif mode in {"create", "relist"}:
+        snapshot["legacy_content_revision"] = legacy_copy_revision(pn, sku)
+    if mode in {"create", "relist"}:
+        snapshot["require_title_readback"] = True
     if manual_description is not None or (offer and mode in {"create", "relist"}):
         snapshot["require_content_readback"] = True
     return _enqueue(session, listing, "publish", snapshot, admin_id)
@@ -522,7 +650,7 @@ def edit_inventory_description(
     with request.app.state.database.sessions.begin() as session:
         sku, _, listing, job = _locked_listing(session, sku_id, publishing=True)
         _check_revision(listing, job, payload.expected_revision)
-        shop = _shop(request, listing)
+        shop = _shop(request, session, listing, payload.shop)
         if (
             listing is None
             or not listing.external_listing_id
@@ -532,7 +660,13 @@ def edit_inventory_description(
             raise HTTPException(409, "只有通过开放平台创建的挂牌可以修改商品简介")
         if session.scalar(select(_legacy_remote(sku.id))):
             raise HTTPException(409, "请先核对旧版闲管家挂牌")
-        previous = stored_listing_description(listing.publish_detail.get("request", {}))
+        saved = listing.publish_detail.get("request", {})
+        previous = stored_listing_description(saved)
+        previous_title = saved.get("title")
+        if not isinstance(previous_title, str) or not previous_title.strip():
+            raise HTTPException(409, "缺少已确认的商品标题，请先核对闲管家后台")
+        if payload.title is None and customer_copy_excluded(previous_title):
+            raise HTTPException(409, "旧标题含件况、承诺或来源说明，请同时修改标题")
         if previous is None:
             raise HTTPException(409, "缺少已确认的商品简介，请先核对闲管家后台")
         snapshot = {
@@ -543,8 +677,11 @@ def edit_inventory_description(
             "product_id": listing.external_listing_id,
             "listing_status": listing.publish_status,
             "previous_content": previous,
+            "previous_title": previous_title,
             "content": payload.description,
         }
+        if payload.title is not None:
+            snapshot["title"] = payload.title
         return _enqueue(session, listing, "publish", snapshot, admin.user.id)
 
 
@@ -560,12 +697,8 @@ def delist_inventory(
 def _queue_delist(session, sku_id, payload, admin_id, request):
     sku, _, listing, job = _locked_listing(session, sku_id, publishing=False)
     _check_revision(listing, job, payload.expected_revision)
-    shop = _shop(request, listing)
-    if (
-        listing is None
-        or listing.publish_status != "published"
-        or not listing.external_listing_id
-    ):
+    shop = _shop(request, session, listing, payload.shop)
+    if listing is None or listing.publish_status != "published" or not listing.external_listing_id:
         raise HTTPException(409, "只有通过开放平台在售的挂牌可以下架")
     snapshot = {
         "route": OPEN_ROUTE,

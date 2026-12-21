@@ -117,13 +117,19 @@ function EditForm({ item, sku, onClose, reload, title, initial, copy }: Props & 
       </section>}
       <section className="wh-block">
         <div className="wh-actions"><h3>商品文案</h3><Tag>{copyStatus(current.desc_status)}</Tag></div>
+        {pn.listing_copy?.title && <Button disabled={busy} onClick={() => {
+          if (!pn.listing_copy) return;
+          setSuccess("");
+          setHeadline(pn.listing_copy.title);
+          setDescription(pn.listing_copy.description);
+        }}>套用标准标题和简介</Button>}
         <label className="wh-field">标题
           <Input disabled={busy} maxLength={200} value={headline} onChange={(e) => setHeadline(e.target.value)} />
         </label>
         <label className="wh-field">描述
           <Input.TextArea disabled={busy} rows={6} maxLength={20000} value={description} onChange={(e) => setDescription(e.target.value)} />
         </label>
-        <span className="wh-note">请核实件况和参数，再确认两项文案。上架时请核对商品简介，限 5 至 5000 个字符，中文按 2 个字符计算。</span>
+        <span className="wh-note">标题和简介只写 PN、品牌、品类、规格，末尾写“细节详聊”。库存档位和维修记录留在后台。简介限 5 至 5000 个字符，中文按 2 个字符计算。</span>
       </section>
       <section className="wh-block">
         <label className="wh-field">默认售价（元）

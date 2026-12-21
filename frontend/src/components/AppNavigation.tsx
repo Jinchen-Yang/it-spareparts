@@ -28,7 +28,7 @@ export default function AppNavigation({ user, onSignOut, mobile }: { user: User 
   const productHome = mobile || location.pathname.startsWith("/m/") ? `/m/pn?grade=${grade}` : "/pn";
   const entries = (user?.role === "admin" ? [...secondaryEntries, ...adminEntries] : secondaryEntries).map((item) => {
     if (user?.inventree_enabled && item.to === "/cycle-sell") return { ...item, label: "维修投递记录" };
-    if (user?.inventree_enabled && item.to === "/imports") return { ...item, label: "导入记录与导出" };
+    if (user?.inventree_enabled && user.inventree_backend !== "shop" && item.to === "/imports") return { ...item, label: "导入记录与导出" };
     if (user?.inventree_enabled && item.to === "/aliases") return { ...item, label: "PN 合并记录" };
     return item;
   });

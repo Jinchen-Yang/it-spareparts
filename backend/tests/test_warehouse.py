@@ -23,7 +23,7 @@ def product(postgres_database, users):
     with postgres_database.sessions.begin() as db:
         pn = PN(
             pn_display=ident,
-            pn_norm=ident,
+            pn_norm=ident.upper(),
             created_by=users["admin"].id,
             skus=[SKU(grade="good"), SKU(grade="bad")],
         )
@@ -34,6 +34,7 @@ def product(postgres_database, users):
 
 @pytest.fixture
 def managed(postgres_settings):
+    postgres_settings.inventree_backend = "external"
     postgres_settings.inventree_enabled = True
     postgres_settings.inventree_url = AnyHttpUrl("http://inventree:8000")
     postgres_settings.inventree_token = SecretStr("a" * 48)
@@ -249,13 +250,28 @@ def test_closed_on_invalid_service_data(managed, product, monkeypatch):
             assert e.value.code == "invalid_response"
 
 
-@pytest.mark.skipif(not os.getenv("TEST_STOCK_LOOPBACK"), reason="仅连接专用的一次性仓库")
+@pytest.mark.parametrize(
+    "backend",
+    [
+        "shop",
+        pytest.param(
+            "external",
+            marks=pytest.mark.skipif(
+                not os.getenv("TEST_STOCK_LOOPBACK"), reason="仅连接专用的一次性仓库"
+            ),
+        ),
+    ],
+)
 @pytest.mark.parametrize("tracked", [True, False])
-def test_stock_loopback(managed, product, login_client, postgres_database, tracked, monkeypatch):
+def test_stock_loopback(
+    backend, managed, product, login_client, postgres_database, tracked, monkeypatch
+):
     """InvenTree 测试容器中会保留合成 SKU。严禁连接日常开发仓库或生产系统。"""
-    managed.inventree_url = AnyHttpUrl(os.environ["INVENTREE_URL"])
-    assert managed.inventree_url.host == "127.0.0.1" and managed.app_env == "test"
-    managed.inventree_token = SecretStr(os.environ["INVENTREE_TOKEN"])
+    managed.inventree_backend = backend
+    if backend == "external":
+        managed.inventree_url = AnyHttpUrl(os.environ["INVENTREE_URL"])
+        assert managed.inventree_url.host == "127.0.0.1" and managed.app_env == "test"
+        managed.inventree_token = SecretStr(os.environ["INVENTREE_TOKEN"])
     admin = login_client()
     good, bad = product.skus
     # 模拟切换前的已核收数量。只在旧写入会话中构造期初。
@@ -266,7 +282,7 @@ def test_stock_loopback(managed, product, login_client, postgres_database, track
     opening = [dict(sku_id=str(good.id), quantity=3, location="A01", serials=serials)]
     assert admin.post(BASE + "/bind", json=binding(product, tracked)).status_code == 409
     body = binding(product, tracked, opening)
-    if tracked:
+    if tracked and backend == "external":
         # 真实仓库已提交，故意丢掉第一次回包。后台必须按原单查证，不能再发入库。
         original = stock._post
 
@@ -356,3 +372,282 @@ def test_stock_loopback(managed, product, login_client, postgres_database, track
         "queued": 0,
         "unknown": 0,
     }
+
+
+def test_local_receipts_are_atomic_and_idempotent(
+    product, postgres_settings, login_client, postgres_database
+):
+    postgres_settings.inventree_enabled = True
+    postgres_database.configure_inventory(postgres_settings)
+    admin = login_client()
+    good = {"pn": product.pn_display.lower(), "grade": "good", "location": "A", "quantity": 3}
+    bad = dict(good, grade="bad", quantity=2, location="hold")
+    lines = [good, bad]
+    batch = {"request_id": str(uuid4()), "notes": "采购入库", "lines": lines}
+    assert login_client("staff").post(BASE + "/receipts", json=batch).status_code == 403
+    for replayed in (False, True):
+        r = admin.post(BASE + "/receipts", json=batch)
+        assert r.status_code == 200, r.text
+        assert r.json() == dict(
+            request_id=batch["request_id"], lines=2, quantity=5, replayed=replayed
+        )
+    assert admin.post(BASE + "/receipts", json=dict(batch, notes="换单")).status_code == 409
+    rows = admin.get(BASE + "/skus").json()["items"][0]["skus"]
+    assert {r["grade"]: r["balance"]["available"] for r in rows} == {"good": 3, "bad": 0}
+    assert {r["grade"]: r["qty_on_hand"] for r in rows} == {"good": 3, "bad": 2}
+    invalid = dict(batch, request_id=str(uuid4()), lines=[good, dict(bad, serials=["s1", "s2"])])
+    assert admin.post(BASE + "/receipts", json=invalid).status_code == 422
+    assert admin.get(BASE + "/skus").json()["items"][0]["skus"] == rows
+
+
+@pytest.fixture()
+def local(postgres_database, postgres_settings):
+    postgres_settings.inventree_enabled = True
+    postgres_settings.inventree_token = SecretStr("")
+    postgres_database.configure_inventory(postgres_settings)
+    return postgres_settings
+
+
+def _batch(product, **overrides):
+    line = dict(pn=product.pn_display, grade="good", location="A1", quantity=1)
+    return stock.Receipt(request_id=uuid4(), notes="实收", lines=[line | overrides])
+
+
+def test_shop_receipt_serial_returns_and_immutable_history(
+    local, product, postgres_database, users
+):
+    from sqlalchemy import update
+    from sqlalchemy.exc import IntegrityError
+
+    from app.stock_cutover import report
+    from app.warehouse_models import WarehouseMovement, WarehouseReceipt
+
+    sessions = postgres_database.sessions
+    user_id = users["admin"].id
+    key = product.skus[0].id
+
+    def receive(**opts):
+        return stock.receive(sessions, local, user_id, _batch(product, serials=["SN-01"], **opts))
+
+    batch = receive()
+    with pytest.raises(stock.WarehouseError, match="序列号已入库"):
+        receive(grade="bad")
+    with pytest.raises(stock.WarehouseError, match="不重复"):
+        stock.receive(sessions, local, user_id, _batch(product))
+    stock.execute_command(
+        sessions,
+        local,
+        request_id=uuid4(),
+        sku_id=key,
+        actor="admin",
+        action="issue",
+        quantity=1,
+        location="A1",
+        expected_version=1,
+        notes="出库",
+        serials=["SN-01"],
+    )
+    with pytest.raises(stock.WarehouseError, match="原档"):
+        receive()
+    with pytest.raises(stock.WarehouseError, match="原档"):
+        receive(grade="bad", location="HOLD")
+    receive(location="hold")
+    balance = stock.read_balances(sessions, [key])[key]
+    assert (balance.version, balance.on_hand, balance.available) == (3, 1, 0)
+    assert balance.locations[0].serials == ["SN-01"]
+    for model in (WarehouseReceipt, WarehouseMovement):
+        with pytest.raises(IntegrityError), sessions.begin() as db:
+            db.execute(update(model).values(request_id=batch["request_id"]))
+    assert not report(sessions, backend="shop")["blocked"]
+    assert report(sessions, backend="external")["blockers"]["wrong_backend"]["count"] == 1
+
+
+def test_shop_concurrent_last_piece_and_retry(local, product, postgres_database, users):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from sqlalchemy import update
+    from sqlalchemy.exc import IntegrityError
+
+    from app.stock_cutover import report
+    from app.warehouse_models import WarehouseReservation
+
+    sessions = postgres_database.sessions
+    sku_id = product.skus[0].id
+    batch = _batch(product)
+
+    def two_requests(call):
+        barrier = Barrier(2, timeout=10)
+
+        def task(i):
+            barrier.wait()
+            return call(i)
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            return list(workers.map(task, range(2)))
+
+    results = two_requests(lambda _: stock.receive(sessions, local, users["admin"].id, batch))
+    assert sorted(r["replayed"] for r in results) == [False, True]
+
+    def command(action, version, **opts):
+        payload = dict(
+            actor="tester",
+            sku_id=sku_id,
+            quantity=1,
+            location="",
+            notes="确认库存",
+            request_id=uuid4(),
+            action=action,
+            expected_version=version,
+        )
+        return stock.execute_command(sessions, local, **(payload | opts))
+
+    def reserve(i):
+        try:
+            command("reserve", 1, reservation_id=str(i))
+        except stock.WarehouseError as exc:
+            return exc.code
+        return "ok"
+
+    winners = two_requests(reserve)
+    assert sorted(winners) == ["ok", "stale_version"]
+    winner = str(winners.index("ok"))
+    assert not report(sessions, backend="shop")["blocked"]
+    with pytest.raises(stock.WarehouseError, match="占用"):
+        command("count", 2, location="A1", quantity=0)
+    with pytest.raises(stock.WarehouseError, match="占用"):
+        command("transfer", 2, location="A1", destination="A2")
+    with pytest.raises(stock.WarehouseError, match="占用"):
+        command("ship", 2, reservation_id="wrong")
+    release_id = uuid4()
+    results = two_requests(
+        lambda _: command("release", 2, reservation_id=winner, request_id=release_id)
+    )
+    assert sorted(r.replayed for r in results) == [False, True]
+    with sessions() as db:
+        assert db.get(WarehouseReservation, winner).state == "released"
+        assert db.get(WarehouseSku, sku_id).available == 1
+    with pytest.raises(IntegrityError), sessions.begin() as db:
+        db.execute(update(WarehouseReservation).values(state="reserved"))
+    assert command("count", 3, location="A1", quantity=0).balances[0].on_hand == 0
+    with sessions() as db:
+        assert db.get(SKU, sku_id).qty_on_hand == 0
+
+
+def test_shop_locked_pn_does_not_consume_request(local, product, postgres_database, users):
+    sessions = postgres_database.sessions
+    batch = _batch(product)
+
+    def request():
+        return stock.receive(sessions, local, users["admin"].id, batch)
+
+    with sessions.begin() as db:
+        db.get(PN, product.id, with_for_update=True)
+        with pytest.raises(stock.WarehouseError) as err:
+            request()
+        assert err.value.code == "busy" and err.value.status_code == 503
+    assert not request()["replayed"]
+    assert request()["replayed"]
+
+
+def test_reconcile_routes_each_grade_to_current_shop(product, postgres_database):
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from app.cycle_sell_models import CycleSellListing
+    from app.warehouse_worker import restrict_sales
+    from app.xianguanjia_models import XgjPublishJob
+
+    sessions = postgres_database.sessions
+    with sessions.begin() as db:
+        for sku in product.skus:
+            db.add(
+                CycleSellListing(
+                    pn_id=product.id,
+                    sku_id=sku.id,
+                    condition_bucket=sku.grade,
+                    publish_status="published",
+                    external_listing_id=str(sku.id),
+                    publish_detail={
+                        "route": "xgj_open_api",
+                        "shop": "店铺" + sku.grade,
+                        "request": {"qty": 3, "list_price_cents": 100},
+                    },
+                )
+            )
+    config = SimpleNamespace(xgj_open_api_ready=True, xgj_open_api_shop="默认店")
+    rows = {sku.id: SimpleNamespace(available=int(sku.grade == "good")) for sku in product.skus}
+    assert restrict_sales(sessions, config, rows) == 2
+    assert restrict_sales(sessions, config, rows) == 0
+    with sessions() as db:
+        jobs = db.scalars(select(XgjPublishJob)).all()
+        assert {j.request["shop"]: j.request["warehouse_limit"] for j in jobs} == {
+            "店铺good": 1,
+            "店铺bad": 0,
+        }
+
+
+def test_shop_closed_on_mixed_backends(local, product, postgres_database, users, monkeypatch):
+    from app.xgj.listing_offer import balances_for_publication
+
+    sessions = postgres_database.sessions
+    stock.receive(sessions, local, users["admin"].id, _batch(product))
+    key = product.skus[0].id
+    external = local.model_copy(
+        update={"inventree_backend": "external", "inventree_token": SecretStr("x" * 48)}
+    )
+    monkeypatch.setattr(stock, "_post", lambda *args: pytest.fail("不得向原仓请求已接管的单库商品"))
+    with sessions() as db:
+        assert balances_for_publication(db, local, [key])[key].available == 1
+        assert balances_for_publication(db, external, [key]) == {}
+        with pytest.raises(stock.WarehouseError):
+            stock.history(external, key, db)
+    assert reconcile(sessions, external) == dict(checked=0, queued=0, unknown=2)
+    with pytest.raises(stock.WarehouseError):
+        stock.execute_command(
+            sessions,
+            external,
+            request_id=uuid4(),
+            actor="admin",
+            sku_id=key,
+            quantity=1,
+            location="A1",
+            action="issue",
+            expected_version=1,
+            notes="测试",
+        )
+    assert stock.read_balances(sessions, [key])[key].on_hand == 1
+
+
+def test_receipt_rejects_unsupported_input_before_writing():
+    from pydantic import ValidationError
+
+    line = dict(pn=" A1 ", grade="good", location=" 01 ", quantity=1)
+    payload = dict(request_id=uuid4(), notes="开箱", lines=[line])
+    parsed = stock.Receipt.model_validate(payload)
+    assert parsed.lines[0].pn == "A1" and parsed.lines[0].location == "01"
+    assert parsed.lines[0].serials == []
+    for override in (
+        {"pn": "A\x001"},
+        {"grade": "other"},
+        {"location": "  "},
+        {"quantity": True},
+        {"quantity": "3"},
+        {"quantity": 1.5},
+        {"quantity": 0},
+        {"quantity": 399961},
+        {"serials": [""]},
+        {"serials": ["s"] * 501},
+        {"qty": 5},
+    ):
+        with pytest.raises(ValidationError):
+            stock.Receipt.model_validate(dict(payload, lines=[line | override]))
+    for override in (
+        {"notes": "\x00"},
+        {"lines": []},
+        {"lines": [line] * 101},
+        {"lines": [dict(line, serials=["s"] * 500)] * 5},
+    ):
+        with pytest.raises(ValidationError):
+            stock.Receipt.model_validate(payload | override)

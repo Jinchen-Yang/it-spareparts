@@ -9,7 +9,7 @@ import OriginalPhotosPage from "../pages/OriginalPhotosPage";
 import { setCsrfToken } from "../api/client";
 import { json, product } from "./export-fixtures";
 
-vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ user: { id: "detail-employee" } }) }));
+vi.mock("../auth/AuthContext", () => ({ useWarehouseRole: () => null, useAuth: () => ({ user: { id: "detail-employee" } }) }));
 
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 beforeEach(() => {
@@ -73,3 +73,14 @@ it("原图链接失败可刷新签名，候选图和已删除图片不进入保�
   const refreshed = await screen.findAllByRole("img", { name: /好件原图/ });
   expect(refreshed[0].getAttribute("src")).toContain("attempt=2");
 }, 20_000);
+
+it("有标准商品资料时，坏件视图复制的内容不携带历史件况描述", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const listing_copy = { title: "PN-EXPORT 硬盘", description: "PN-EXPORT 硬盘 600GB\n细节详聊。" };
+  vi.stubGlobal("fetch", vi.fn(async () => json({ ...product, listing_copy })));
+  pages("/m/pn/pn-export?grade=bad");
+  fireEvent.click(await screen.findByRole("button", { name: "复制描述" }));
+  await screen.findByText("描述已复制");
+  expect(writeText).toHaveBeenCalledWith(listing_copy.description);
+}, 30_000);

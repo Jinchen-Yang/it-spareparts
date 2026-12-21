@@ -96,7 +96,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   function updateCurrentUser(value: User) {
     if (userRef.current?.id === value.id) {
-      const current = { ...value, inventree_enabled: value.inventree_enabled ?? userRef.current.inventree_enabled };
+      const current = { ...value, inventree_enabled: value.inventree_enabled ?? userRef.current.inventree_enabled,
+        inventree_backend: value.inventree_backend ?? userRef.current.inventree_backend };
       userRef.current = current;
       setUser(current);
     }
@@ -125,4 +126,9 @@ export function useAuth() {
   const auth = useContext(AuthContext);
   if (!auth) throw new Error("登录上下文未初始化");
   return auth;
+}
+
+export function useLocalStock() {
+  const user = useContext(AuthContext)?.user;
+  return !!user?.inventree_enabled && user.inventree_backend === "shop";
 }

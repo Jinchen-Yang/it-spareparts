@@ -70,11 +70,13 @@ def _offers(db, ids):
     }
 
 
-def _live(settings, ids):
+def _live(db, settings, ids):
     if not settings.inventree_enabled or not ids:
         return {}
     try:
-        return warehouse.read_balances(settings, ids)
+        return warehouse.read_balances(
+            db if settings.inventree_backend == "shop" else settings, ids
+        )
     except warehouse.WarehouseError:
         # 列表仍可用于编辑资料，不能把超时显示成 0 件或沿用旧缓存。
         return {}
@@ -107,15 +109,19 @@ def skus(
     mapping = db.scalars(
         select(WarehouseBinding).where(WarehouseBinding.pn_id.in_([pn.id for pn in pns]))
     ).all()
-    bindings = {b.pn_id: b.tracked for b in mapping if b.completed}
-    pending = {b.pn_id for b in mapping if not b.completed}
+    bindings = {
+        b.pn_id: b.tracked
+        for b in mapping
+        if b.completed and b.local_stock == (settings.inventree_backend == "shop")
+    }
+    pending = {b.pn_id for b in mapping if b.pn_id not in bindings}
     rows = [sku for pn in pns for sku in pn.skus]
     offers = _offers(db, [sku.id for sku in rows])
     images = listing_images(db, rows, offers)
     bound = [s.id for pn in pns if pn.id in bindings for s in pn.skus]
     total = db.scalar(select(func.count()).select_from(PN).where(*conditions))
     db.commit()
-    live = _live(settings, bound)
+    live = _live(db, settings, bound)
     return dict(
         items=[
             _format(pn, bindings, offers, live, pending=pn.id in pending, images=images)
@@ -125,6 +131,7 @@ def skus(
         page_size=page_size,
         total=total,
         enabled=settings.inventree_enabled,
+        backend=settings.inventree_backend,
     )
 
 
@@ -139,6 +146,14 @@ def bind(payload: warehouse.Bind, admin: AdminDep, request: Request, response: R
         return _format(pn, {pn.id: payload.tracked}, _offers(db, list(balances)), balances)
 
 
+@router.post("/receipts")
+def receipts(payload: warehouse.Receipt, admin: AdminDep, request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return warehouse.receive(
+        request.app.state.database.sessions, request.app.state.settings, admin.user.id, payload
+    )
+
+
 @router.post("/commands")
 def command(payload: warehouse.Movement, admin: AdminDep, request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
@@ -151,9 +166,9 @@ def command(payload: warehouse.Movement, admin: AdminDep, request: Request, resp
 
 
 @router.get("/skus/{sku_id}/history")
-def history(sku_id: UUID, admin: AdminDep, request: Request, response: Response):
+def history(sku_id: UUID, admin: AdminDep, db: SessionDep, request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return warehouse.history(request.app.state.settings, sku_id)
+    return warehouse.history(request.app.state.settings, sku_id, db)
 
 
 @router.put("/skus/{sku_id}/offer")
@@ -173,6 +188,9 @@ def offer(
         raise HTTPException(404, "找不到商品规格")
     lock_writable_pns(db, [pn_id])
     sku = db.get(SKU, sku_id, with_for_update=True)
+    binding = db.get(WarehouseBinding, pn_id)
+    if binding and binding.local_stock != (settings.inventree_backend == "shop"):
+        raise HTTPException(409, "请先核对该 PN 的库房配置")
     row = warehouse.get_offer(db, sku_id)
     if (row.version if row else 0) != payload.expected_version:
         raise HTTPException(409, "该档的价格或选图已变更，请刷新核对后重试")
@@ -210,4 +228,5 @@ def offer(
         )
     )
     db.commit()
-    return _sku(sku, row, _live(settings, [sku_id]).get(sku_id))
+    ids = [sku_id] if binding and binding.completed else []
+    return _sku(sku, row, _live(db, settings, ids).get(sku_id))

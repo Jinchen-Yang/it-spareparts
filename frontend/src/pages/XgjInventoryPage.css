@@ -306,3 +306,23 @@
     min-height: 36px;
   }
 }
+
+.xgj-account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 16px;
+  border-top: 1px solid var(--c-border-soft);
+  overflow-wrap: anywhere;
+}
+
+.xgj-listing-category .ant-select,
+.xgj-listing-product .ant-select { width: 100%; }
+
+.xgj-shop-picker { min-width: 180px; max-width: 100%; }
+
+.xgj-listing-toolbar { flex-wrap: wrap; align-items: center; }
+
+.xgj-listing-price .ant-typography,
+.xgj-category-hint { font-size: var(--c-font-size-sm); }

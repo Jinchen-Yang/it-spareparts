@@ -50,6 +50,25 @@ BLOCKERS = {
            OR (w.sku_id IS NOT NULL AND (b.completed IS NOT TRUE OR w.tracked<>b.tracked
                                          OR w.on_hand<>s.qty_on_hand))
     """,
+    "local_bin_mismatch": """
+        SELECT w.sku_id FROM warehouse_sku w JOIN sku s ON s.id=w.sku_id
+        JOIN warehouse_binding b ON b.pn_id=s.pn_id
+        LEFT JOIN warehouse_position p ON p.sku_id=w.sku_id
+        WHERE b.local_stock GROUP BY w.sku_id
+        HAVING w.on_hand<>coalesce(sum(p.quantity),0)
+           OR w.reserved<>coalesce(sum(p.reserved),0)
+           OR w.available<>coalesce(sum(p.quantity-p.reserved) FILTER (WHERE p.location<>'HOLD'),0)
+    """,
+    "local_reservation_mismatch": """
+        WITH held AS (
+            SELECT r.sku_id, entry.key, sum(entry.value::bigint) AS quantity
+            FROM warehouse_reservation r, jsonb_each_text(r.allocation) entry
+            WHERE r.state='reserved' GROUP BY r.sku_id, entry.key
+        )
+        SELECT coalesce(p.sku_id,h.sku_id) FROM warehouse_position p
+        FULL JOIN held h ON h.sku_id=p.sku_id AND h.key=p.id::text
+        WHERE coalesce(p.reserved,0)<>coalesce(h.quantity,0)
+    """,
     "unsettled_listings": """
         SELECT id FROM xgj_publish_job
         WHERE status IN ('queued','running') OR result->>'needs_review'='true'
@@ -87,7 +106,7 @@ REVIEW = {
 }
 
 
-def report(sessions, limit: int = 10) -> dict:
+def report(sessions, limit: int = 10, *, backend: str | None = None) -> dict:
     """在新的只读快照中计数和采样，limit 不影响总数。"""
     if not 0 <= limit <= 1000:
         raise ValueError("每类最多展示 1000 个编号")
@@ -111,12 +130,18 @@ def report(sessions, limit: int = 10) -> dict:
             "blockers": {},
             "review": {},
         }
-        for group, checks in (("blockers", BLOCKERS), ("review", REVIEW)):
+        blockers = BLOCKERS.copy()
+        if backend is not None:
+            blockers["wrong_backend"] = (
+                "SELECT pn_id FROM warehouse_binding WHERE local_stock<>:local_stock"
+            )
+            result["backend"] = backend
+        for group, checks in (("blockers", blockers), ("review", REVIEW)):
             for name, sql in checks.items():
                 # SQL 全部来自上面的常量。窗口计数避免重复扫描库存流水。
                 rows = session.execute(
                     text(f"SELECT id, count(*) OVER() FROM ({sql}) x(id) ORDER BY id LIMIT :size"),
-                    {"size": max(1, limit)},
+                    {"size": max(1, limit), "local_stock": backend == "shop"},
                 ).all()
                 result[group][name] = {
                     "count": rows[0][1] if rows else 0,
@@ -133,12 +158,13 @@ def main() -> int:
     if not 0 <= args.limit <= 1000:
         parser.error("--limit 必须介于 0 与 1000 之间")
     try:
-        database = Database(get_settings())
+        settings = get_settings()
+        database = Database(settings)
     except (SQLAlchemyError, ValueError):
         print("切仓核查失败。请检查后端数据库连接配置。", file=sys.stderr)
         return 2
     try:
-        result = report(database.sessions, args.limit)
+        result = report(database.sessions, args.limit, backend=settings.inventree_backend)
     except SQLAlchemyError:
         print("切仓核查失败。请核对数据库、访问权限、迁移版本和查询超时。", file=sys.stderr)
         return 2

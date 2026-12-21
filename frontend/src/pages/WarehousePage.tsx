@@ -3,15 +3,17 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { Alert, Button, Empty, Image, Input, Pagination, Spin, Tag } from "antd";
 import { listWarehouse, updateWarehouseOffer, type WarehousePn, type WarehouseSku } from "../api";
+import { useAuth } from "../auth/AuthContext";
 import { usePageCache } from "../cache/PageCache";
 import { BindWarehouse, StockMovement } from "./warehouse/StockForms";
 import { InlinePrice } from "./warehouse/InlinePrice";
 import { OfferEditor } from "./warehouse/OfferEditor";
+import { forgetPendingReceipt, readPendingReceipt, ReceiptImport } from "./warehouse/ReceiptImport";
 import { HistoryDrawer, OrderDrawer } from "./warehouse/Records";
 import { copyStatus, gradeLabel, message, type WarehouseSelection } from "./warehouse/stock";
 import "./WarehousePage.css";
 
-type Overlay = { kind: "bind"; item: WarehousePn } | { kind: "orders" }
+type Overlay = { kind: "bind"; item: WarehousePn } | { kind: "orders" | "receipt" }
   | (WarehouseSelection & { kind: "move" | "history" | "edit" });
 
 function Cover({ sku, label }: { sku: WarehouseSku; label: string }) {
@@ -92,6 +94,9 @@ export default function WarehousePage() {
   const page = Number.isInteger(rawPage) && rawPage > 0 && rawPage <= 10_000_000 ? rawPage : 1;
   const [dialog, setDialog] = useState<Overlay | null>(null);
   const [receipt, setReceipt] = useState("");
+  const { user } = useAuth();
+  const adminId = user?.role === "admin" ? user.id : "";
+  const [pendingImport, setPendingImport] = useState(() => readPendingReceipt(adminId));
   const list = useQuery({
     queryKey: ["warehouse", search, page],
     queryFn: ({ signal }) => listWarehouse(search, page, signal),
@@ -122,11 +127,22 @@ export default function WarehousePage() {
         }} />
       <div className="wh-actions">
         <Button loading={list.isFetching} onClick={() => void list.refetch()}>刷新</Button>
+        {adminId && data?.enabled && data.backend === "shop" && <Button type="primary" onClick={() => setDialog({ kind: "receipt" })}>
+          {pendingImport ? "继续核对入库" : "批量入库"}
+        </Button>}
         {data?.enabled && <Button onClick={() => setDialog({ kind: "orders" })}>订单核对</Button>}
         <Link className="wh-publish" to={search ? "/xgj-inventory?q=" + encodeURIComponent(search) : "/xgj-inventory"}>库存上架 →</Link>
       </div>
     </div>
     {receipt && <Alert type="success" message={receipt} showIcon closable onClose={() => setReceipt("")} />}
+    {pendingImport && <Alert type="warning" showIcon message={"批量入库待核对 · 单号 " + pendingImport.request_id}
+      description={pendingImport.draft
+        ? "可在当前页重试原请求。离开前请记下单号，刷新后需重填原明细和备注。"
+        : "先核对库存流水。重试时点击「继续核对入库」，重填原明细和备注。"}
+      action={<Button onClick={() => {
+        forgetPendingReceipt(adminId, pendingImport.request_id);
+        setPendingImport(null);
+      }}>已核对流水，结束本单</Button>} />}
     {list.isError && <Alert showIcon type="error" message={message(list.error)} />}
     {list.isPending && <div className="wh-loading"><Spin /></div>}
     {data && !data.enabled && <Alert type="info" showIcon message="库房管理未启用"
@@ -173,5 +189,8 @@ export default function WarehousePage() {
     {dialog?.kind === "edit" && <OfferEditor {...dialog} onClose={close} reload={() => reload(dialog.sku)} />}
     {dialog?.kind === "history" && <HistoryDrawer {...dialog} onClose={close} />}
     {dialog?.kind === "orders" && <OrderDrawer onClose={close} />}
+    {dialog?.kind === "receipt" && <ReceiptImport adminId={adminId} pending={pendingImport}
+      onClose={(pending) => { setPendingImport(pending); close(); }}
+      onSuccess={(result) => { setPendingImport(null); success(result); }} />}
   </div>;
 }

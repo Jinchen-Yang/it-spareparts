@@ -217,7 +217,7 @@ function ProductDetailContent({ mobile = false }: { mobile?: boolean }) {
           {audit && <Card title="最近人工修改记录" className="form-alert">{audit.length ? <CatalogAuditTable items={audit} /> : "暂无人工修改记录"}</Card>}
           {saved && <Alert type="success" showIcon message="本次人工修改已保存并受保护；资料完整度仍按实际缺项显示。" className="form-alert" closable onClose={() => setSaved(false)} />}
           {mobile && <Radio.Group size="large" aria-label="商品好坏件视图" value={grade} onChange={(event) => { const next = new URLSearchParams(params); next.set("grade", event.target.value); setParams(next); }}><Radio.Button value="good">好件</Radio.Button><Radio.Button value="bad">坏件</Radio.Button></Radio.Group>}
-          {mobile && <Card title={`保存${grade === "good" ? "好件" : "坏件"}资料`} className="mobile-product-actions"><MobileCopyText key={`${pn.id}:${grade}`} title={pn.skus.find((sku) => sku.grade === grade)?.title} description={pn.skus.find((sku) => sku.grade === grade)?.description} /><div className="mobile-export-actions"><ImageBundleDownload key={`${pn.id}:${grade}`} pn={pn} grade={grade} onPnChange={updateGallery} /><Link className="original-preview-link" to={`/m/pn/${pn.id}/photos?grade=${grade}`}>逐张查看原图并长按保存</Link></div></Card>}
+          {mobile && <Card title={`保存${grade === "good" ? "好件" : "坏件"}资料`} className="mobile-product-actions"><MobileCopyText key={`${pn.id}:${grade}`} title={pn.listing_copy?.title ?? pn.skus.find((sku) => sku.grade === grade)?.title} description={pn.listing_copy?.description ?? pn.skus.find((sku) => sku.grade === grade)?.description} /><div className="mobile-export-actions"><ImageBundleDownload key={`${pn.id}:${grade}`} pn={pn} grade={grade} onPnChange={updateGallery} /><Link className="original-preview-link" to={`/m/pn/${pn.id}/photos?grade=${grade}`}>逐张查看原图并长按保存</Link></div></Card>}
           <div className="detail-grid">
             <Card title="商品资料">
               <Descriptions column={1} size="small" items={[
@@ -243,10 +243,10 @@ function ProductDetailContent({ mobile = false }: { mobile?: boolean }) {
           <div className="grade-grid">
             {(mobile ? [grade] : ["good", "bad"] as Grade[]).map((grade) => {
               const sku = pn.skus.find((item) => item.grade === grade);
-              return <Card key={grade} title={grade === "good" ? "好件" : "坏件"} extra={<span>{warehouse ? "上次同步在手" : "在库"} <strong>{sku?.qty_on_hand ?? (warehouse ? "未知" : 0)}</strong> 件</span>}>
+              return <Card key={grade} title={grade === "good" ? "好件" : "坏件"} extra={<span>{warehouse && pn.warehouse_bound !== false ? "上次同步在手" : "在库"} <strong>{sku?.qty_on_hand ?? (warehouse ? "未知" : 0)}</strong> 件</span>}>
                 <Typography.Title level={2} className="section-title">{sku?.title || "标题待填"}</Typography.Title>
                 <Typography.Paragraph className="description-text" type={sku?.description ? undefined : "secondary"}>{sku?.description || "暂无描述，可编辑补充。"}</Typography.Paragraph>
-                {!mobile && sku && <StockPanel readOnly={!!warehouse} key={sku.id} sku={sku} onChanged={updateStock} onReload={reloadStock} />}
+                {!mobile && sku && <StockPanel readOnly={!!warehouse && pn.warehouse_bound !== false} key={sku.id} sku={sku} onChanged={updateStock} onReload={reloadStock} />}
               </Card>;
             })}
           </div>

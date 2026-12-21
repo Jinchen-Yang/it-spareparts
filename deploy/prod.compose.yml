@@ -78,6 +78,24 @@ services:
       backend: {condition: service_healthy}
     restart: unless-stopped
 
+  stock-reconcile:
+    container_name: it-shop-next-stock-reconcile
+    <<: *runtime
+    profiles: [stock]
+    command: [python, -m, app.warehouse_worker]
+    depends_on:
+      backend: {condition: service_healthy}
+    restart: unless-stopped
+
+  stock-order-sync:
+    container_name: it-shop-next-stock-order-sync
+    <<: *runtime
+    profiles: [stock-orders]
+    command: [python, -m, app.xgj.order_worker]
+    depends_on:
+      backend: {condition: service_healthy}
+    restart: unless-stopped
+
   agent:
     <<: *runtime
     container_name: it-shop-next-agent

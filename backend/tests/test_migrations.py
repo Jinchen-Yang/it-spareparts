@@ -15,7 +15,7 @@ from app.catalog_import_models import CatalogImportConflict, CatalogImportState,
 from app.models import PN, now_utc
 
 ALEMBIC_CONFIG = Path(__file__).resolve().parents[1] / "alembic.ini"
-CURRENT_HEAD = "0039_warehouse_guards"
+CURRENT_HEAD = "0041_xgj_shops_sales"
 
 
 def test_all_migrations_render_postgresql_sql_without_a_database():
@@ -295,3 +295,33 @@ def test_open_api_upgrade_preserves_existing_category_mapping(postgres_database,
             {"pn_id": pn_id},
         ).one()
         assert tuple(row) == (50025387, "existing-leaf")
+
+
+@pytest.mark.postgres
+def test_existing_order_keeps_single_shop_receipt_keys(postgres_database):
+    config = Config(str(ALEMBIC_CONFIG))
+    insert_order = text("""
+        INSERT INTO xgj_stock_order
+         (shop, order_no, notice_time, notice_status, notice_refund,
+          stock_status, sync_status, shortage, attempts, wake_at, updated_at)
+        VALUES (:shop,'100',10,12,0,'reserved','pending',false,0,now(),now())
+    """)
+    with postgres_database.engine.connect() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0040_shop_stock")
+        conn.execute(insert_order, {"shop": "A"})
+        conn.commit()
+        command.upgrade(config, "head")
+        conn.execute(insert_order, {"shop": "B"})
+        assert conn.execute(
+            text("""
+            SELECT shop, legacy_receipt_key, unit_price_cents FROM xgj_stock_order ORDER BY shop
+        """)
+        ).all() == [("A", True, None), ("B", False, None)]
+        conn.commit()
+        from sqlalchemy.exc import DBAPIError
+
+        with pytest.raises(DBAPIError, match="暂停降级"):
+            command.downgrade(config, "0040_shop_stock")
+        conn.rollback()
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == CURRENT_HEAD

@@ -8,7 +8,7 @@ import CatalogTasksPage from "../pages/CatalogTasksPage";
 import ProductDetailPage from "../pages/ProductDetailPage";
 import { json, product } from "./export-fixtures";
 
-vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ user: { id: "staff" } }) }));
+vi.mock("../auth/AuthContext", () => ({ useWarehouseRole: () => null, useAuth: () => ({ user: { id: "staff" } }) }));
 vi.mock("../components/PnAiPanel", () => ({ default: () => null }));
 vi.mock("../components/PnGallery", () => ({ default: () => null }));
 vi.mock("../components/PriceReference", () => ({ default: () => null }));

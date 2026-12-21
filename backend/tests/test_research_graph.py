@@ -375,9 +375,6 @@ def test_verified_product_source_cannot_authorize_physical_item_promises(field, 
     [
         "好件，功能状态以实物为准。",
         "坏件，具体故障与配件情况待核实。",
-        "DDR4-2666P-R，16GB ECC 内存。",
-        "PCIe x4 接口，端口数待确认。",
-        "原厂料号 231125-001，原厂编号仅用于型号识别。",
         "DDR5新代际内存，功能状态以实物为准。",
         "是否原装待核实，成色以实物为准。",
         "原装待确认。",
@@ -385,8 +382,23 @@ def test_verified_product_source_cannot_authorize_physical_item_promises(field, 
         "功能正常与否待确认。",
     ],
 )
-def test_neutral_specs_condition_and_unconfirmed_copy_still_apply(value):
+def test_old_grade_copy_and_disclaimers_remain_candidates_only(value):
     result = score_copy("bad_description" if "坏件" in value else "good_description", value)
+    assert result["eligible"] is False
+    assert result["adjustments"] == ["商品文案只写型号与规格"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "DDR4-2666P-R，16GB ECC 内存。",
+        "PCIe x4 接口，端口数待确认。",
+        "原厂料号 231125-001，原厂编号仅用于型号识别。",
+        "00WG691 IBM 机械硬盘 1.2TB SAS，细节详聊。",
+    ],
+)
+def test_neutral_specs_still_apply(value):
+    result = score_copy("good_description", value)
     assert result["eligible"] is True
     assert result["adjustments"] == []
 

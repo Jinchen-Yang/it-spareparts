@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.config import get_settings
 from app.cycle_sell_models import CycleSellListing
 from app.db import Database
-from app.models import now_utc
+from app.models import SKU, now_utc
 from app.services.warehouse import WarehouseError, project_balances, read_balances, recover_binding
 from app.warehouse_models import WarehouseBinding, WarehouseSku
 from app.xgj.listing_offer import queue_sold_out
@@ -23,20 +23,24 @@ def restrict_sales(sessions, settings, rows):
         return 0
     from app.xgj.order_inbox import shortage_ids
 
-    shop = settings.xgj_open_api_shop.strip()
     with sessions.begin() as db:
-        published = set(
-            db.scalars(
-                select(CycleSellListing.sku_id).where(
+        published = dict(
+            db.execute(
+                select(CycleSellListing.sku_id, CycleSellListing.publish_detail).where(
                     CycleSellListing.sku_id.in_(rows.keys()),
                     CycleSellListing.part_id.is_(None),
                     CycleSellListing.publish_status == "published",
                 )
-            )
+            ).all()
         )
         shortage = shortage_ids(db, list(published))
         queued = 0
         for sku_id in sorted(published):
+            detail = published[sku_id]
+            shop = detail.get("shop") if isinstance(detail, dict) else None
+            if not isinstance(shop, str) or not shop.strip():
+                logger.warning("已发布商品缺少店铺，暂缓降量 %s", sku_id)
+                continue
             limit = 0 if sku_id in shortage else rows[sku_id].available
             if queue_sold_out(db, sku_id, shop, limit):
                 queued += 1
@@ -69,27 +73,40 @@ def reconcile(sessions, settings):
     checked = queued = unknown = 0
     while True:
         with sessions() as db:
-            query = select(WarehouseSku.sku_id).order_by(WarehouseSku.sku_id).limit(200)
+            query = (
+                select(WarehouseSku.sku_id, WarehouseBinding.local_stock)
+                .join(SKU, SKU.id == WarehouseSku.sku_id)
+                .outerjoin(WarehouseBinding, WarehouseBinding.pn_id == SKU.pn_id)
+                .order_by(WarehouseSku.sku_id)
+                .limit(200)
+            )
             if last is not None:
                 query = query.where(WarehouseSku.sku_id > last)
-            ids = list(db.scalars(query))
-        if not ids:
+            page = db.execute(query).all()
+        if not page:
             break
-        last = ids[-1]
-        rows = read_balances(settings, ids)
+        last = page[-1].sku_id
+        ids = [r.sku_id for r in page if r.local_stock == (settings.inventree_backend == "shop")]
+        if len(ids) != len(page):
+            logger.error("仓库配置与绑定来源不符，已跳过 %s 条", len(page) - len(ids))
+            unknown += len(page) - len(ids)
+        source = sessions if settings.inventree_backend == "shop" else settings
+        rows = read_balances(source, ids)
         if missing := set(ids) - rows.keys():
             logger.error(
                 "已绑定 SKU 在仓库缺失，未修改缓存。首条 %s，共 %s 条", min(missing), len(missing)
             )
             unknown += len(missing)
         try:
-            project_balances(sessions, list(rows.values()))
+            if settings.inventree_backend == "external":
+                project_balances(sessions, list(rows.values()))
             checked += len(rows)
             queued += restrict_sales(sessions, settings, rows)
         except Exception:
             logger.exception("本页投影或挂牌核对失败，下一轮继续。页末 %s", last)
             unknown += len(rows)
-    for pn_id, request_id in _pending(sessions):
+    pending = _pending(sessions) if settings.inventree_backend == "external" else ()
+    for pn_id, request_id in pending:
         try:
             if not recover_binding(sessions, settings, pn_id, request_id):
                 unknown += 2
@@ -103,14 +120,14 @@ def reconcile(sessions, settings):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="独立库存对账与自动降量")
+    parser = argparse.ArgumentParser(description="商城库存对账与自动降量")
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     settings = get_settings()
     if not settings.inventree_enabled:
-        logger.error("尚未启用独立仓库")
+        logger.error("尚未启用库房管理")
         return 2
     db = Database(settings)
     try:
@@ -120,7 +137,7 @@ def main():
                 logger.info("库存核对 %s", report)
                 failed = bool(report["unknown"])
             except WarehouseError as exc:
-                logger.error("独立仓库核对失败 %s", exc.code)
+                logger.error("库房管理核对失败 %s", exc.code)
                 failed = True
             if args.once:
                 return int(failed)

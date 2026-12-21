@@ -406,7 +406,7 @@ const damaged: XgjInventoryItem = {
   content_revision: "b".repeat(64),
 };
 
-function openWarehouse(rows: XgjInventoryItem[], warehouseEnabled = true) {
+function openWarehouse(rows: XgjInventoryItem[], warehouseEnabled = true, shops?: { login: string; name: string }[]) {
   const posts: { request_id: string; items: { sku_id: string; action: string; payload: unknown }[] }[] = [];
   const reads: string[] = [];
   const results = new Map<string, unknown>();
@@ -418,7 +418,7 @@ function openWarehouse(rows: XgjInventoryItem[], warehouseEnabled = true) {
       const params = new URL(url, "https://example.org").searchParams;
       const start = (Number(params.get("page")) - 1) * Number(params.get("page_size"));
       const data = params.get("page_size") === "20" ? rows.slice(start, start + 2) : rows.slice(start, start + 50);
-      return Response.json({ items: data, total: rows.length, enabled: true, warehouse_enabled: warehouseEnabled });
+      return Response.json({ items: data, total: rows.length, enabled: true, shops, warehouse_enabled: warehouseEnabled });
     }
     if (url === path && options.method === "POST") {
       const body = JSON.parse(String(options.body));
@@ -617,4 +617,91 @@ it("售罄后补货按新可售量预填重上，预览原挂牌文案，不夹�
     quantity: 4, price: 1999, category_id: "680108", mode: "relist", expected_revision: "offline",
     content_revision: available.content_revision,
   });
+}, 30_000);
+
+it("按真实类目和成交价预填，可修改单价并保留店铺", async () => {
+  const { writes } = openInventory({ ...item, category_source: "rule", category_name: "固态硬盘",
+    shop: "shopB", title: "MZ7LH960 480G", price_source: "last_sale" });
+  expect(await screen.findByText("固态硬盘")).toBeTruthy();
+  expect(screen.queryByRole("combobox", { name: "闲鱼类目" })).toBeNull();
+  expect(screen.getByText(/上次成交 ¥19.99/)).toBeTruthy();
+  fireEvent.change(screen.getByRole("spinbutton", { name: "单价（元）" }), { target: { value: "18" } });
+  fireEvent.click(screen.getByRole("button", { name: /^上\s*架$/ }));
+  const modal = await screen.findByRole("dialog");
+  expect(within(modal).getByText("店铺 · shopB")).toBeTruthy();
+  fireEvent.click(within(modal).getByText("确认上架"));
+  await waitFor(() => expect(writes[0]?.body).toMatchObject({ shop: "shopB", price: 1800, category_id: "680108" }));
+}, 30_000);
+
+it("已有挂牌套用标准标题和简介，需再次确认才替换旧文案", async () => {
+  const { writes } = openInventory({ ...item, state: "published", category_locked: true, listing_id: "l-a",
+    listing_revision: "revision-a", publish_mode: "update", title: "坏件 · 00WG691", listing_description: "具体故障情况未知",
+    suggested_title: "00WG691 IBM 硬盘", suggested_description: "00WG691 IBM 硬盘 600GB\n细节详聊。", shop: "shopB", shop_locked: true });
+  fireEvent.click(await screen.findByText("套用标准标题和简介"));
+  fireEvent.click(screen.getByText("保存简介"));
+  const modal = await screen.findByRole("dialog");
+  expect(modal.textContent).not.toContain("坏件 ·");
+  expect(modal.textContent).not.toContain("故障");
+  expect(writes).toEqual([]);
+  fireEvent.click(within(modal).getByText("确认提交简介"));
+  await waitFor(() => expect(writes[0]?.body).toEqual({ shop: "shopB", expected_revision: "revision-a",
+    title: "00WG691 IBM 硬盘", description: "00WG691 IBM 硬盘 600GB\n细节详聊。" }));
+}, 30_000);
+
+it("同步店铺后按长整型授权号添加，已售页分别显示单价、实付和运费", async () => {
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    calls.push(url);
+    if (url.startsWith("/api/cycle-sell/shops")) {
+      const entries = [{ login: "shopB", name: "测试二店", default: false, valid: true, enabled: url.endsWith("/enable"),
+        authorize_id: "9007199254740995", valid_until: 1950000000, checked_at: "2026-12-20" }];
+      return Response.json({ read_enabled: true, items: url.endsWith("/shops") ? [] : entries });
+    }
+    if (url.startsWith("/api/xgj/orders?")) return Response.json({ enabled: true, total: 1, page_size: 20, items: [{
+      shop: "shopB", order_no: "123", pn: "00WG691", quantity: 2, unit_price_cents: 7000, paid_cents: 14200, express_cents: 200,
+      sync_status: "done", stock_status: "shipped", order_status: 22, refund_status: 0, updated_at: "2026-12-20",
+    }] });
+    throw new Error(url);
+  }));
+  render(<MemoryRouter initialEntries={["/xgj-inventory?tab=shops"]}><ConfigProvider theme={{ token: { motion: false } }}>
+    <PageCacheProvider><XgjInventoryPage /></PageCacheProvider>
+  </ConfigProvider></MemoryRouter>);
+  await waitFor(() => expect((screen.getByRole("button", { name: "同步授权店铺" }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "同步授权店铺" }));
+  fireEvent.click(await screen.findByText("添加店铺"));
+  expect(await screen.findByText("已添加")).toBeTruthy();
+  expect(calls).toContain("/api/cycle-sell/shops/9007199254740995/enable");
+  fireEvent.click(screen.getByRole("tab", { name: "已售订单" }));
+  expect(await screen.findByText("成交单价 ¥70.00")).toBeTruthy();
+  expect(calls.some(url => url.includes("sold_only=true"))).toBe(true);
+  expect(screen.getByText("实付 ¥142.00")).toBeTruthy();
+  expect(screen.getByText("运费 ¥2.00")).toBeTruthy();
+}, 30_000);
+
+it("追加选中行后再次选择同一店铺，批次每项均锁定该店", async () => {
+  const { posts } = openWarehouse([{ ...available, shop: "A" }, { ...damaged, shop: "A" }], true,
+    [{ login: "A", name: "一店" }, { login: "B", name: "二店" }]);
+  const pick = async () => {
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量选择店铺" }));
+    fireEvent.click((await screen.findAllByText("二店 · B")).find(node => node.classList.contains("ant-select-item-option-content"))!);
+  };
+  const targets = await screen.findAllByRole("checkbox", { name: /^选择 / });
+  fireEvent.click(targets[0]);
+  await pick();
+  fireEvent.click(targets[1]);
+  await pick();
+  fireEvent.click(screen.getByRole("button", { name: "批量上架" }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认批量上架" }));
+  await waitFor(() => expect(posts[0]?.items).toMatchObject([{ payload: { shop: "B" } }, { payload: { shop: "B" } }]));
+}, 30_000);
+
+it("展示同档历史成交价但不直接改动在售价格", async () => {
+  const { writes } = openInventory({ ...item, state: "published", listing_id: "l-a", quantity: 1,
+    category_locked: true, listing_revision: "revision-a", publish_mode: "update", price: 9500, last_sale_price_cents: 8000 });
+  expect(await screen.findByText("同档上次成交 ¥80.00")).toBeTruthy();
+  const input = screen.getByRole("spinbutton", { name: "单价（元）" }) as HTMLInputElement;
+  expect(Number(input.value)).toBe(95);
+  fireEvent.click(screen.getByText("采用成交价"));
+  expect(Number(input.value)).toBe(80);
+  expect(writes).toEqual([]);
 }, 30_000);

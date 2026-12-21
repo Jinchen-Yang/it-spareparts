@@ -204,7 +204,9 @@ def test_duplicate_out_of_order_ship_and_refund(order):
     assert row.stock_status == "shipped" and row.sync_status == "review"
     assert row.reservation_receipt != row.settlement_receipt
     assert [c.kwargs["action"] for c in order.run.call_args_list] == ["reserve", "ship"]
-    assert {c.kwargs["reservation_id"] for c in order.run.call_args_list} == {f"xgj:{ORDER}"}
+    assert {c.kwargs["reservation_id"] for c in order.run.call_args_list} == {
+        worker.reservation_id(row)
+    }
     assert all(c.kwargs["quantity"] == 2 for c in order.run.call_args_list)
 
 
@@ -285,11 +287,12 @@ def test_other_shop_cutover_mismatch_and_late_ship(order):
     order.send()
     order.drain()
     assert order.row().stock_status == "shipped"
-    order.raw["goods"]["quantity"] = 4
-    order.raw.update(update_time=NOW + 3)
+    order.raw["goods"].update(quantity=4, price=8800)
+    order.raw.update(update_time=NOW + 3, pay_amount=35200)
     order.send()
     order.drain()
     assert order.row().sync_status == "review"
+    assert order.row().unit_price_cents is None and order.row().paid_cents is None
     assert order.run.call_count == 2
 
 
@@ -381,6 +384,7 @@ def test_same_second_notification_prevents_stale_cancellation(order):
 @pytest.mark.postgres
 def test_single_confirmed_ship_updates_projection_and_replays_lost_ack(order, monkeypatch):
     """保留真实闲管家签名、仓库请求与数据库写入，仅替换出站 HTTP。"""
+    order.config.inventree_backend = "external"
     order.postgres_database.configure_inventory(order.config)
     with order.sessions.begin() as session:
         session.add(
@@ -408,6 +412,8 @@ def test_single_confirmed_ship_updates_projection_and_replays_lost_ack(order, mo
         )
     order.raw.update(order_status=21, consign_time=NOW)
     order.send()
+    with order.sessions.begin() as db:
+        db.get(StockOrder, (SHOP, ORDER)).legacy_receipt_key = True
     calls = []
     delivered = {}
 
@@ -516,3 +522,242 @@ def test_callback_excluded_from_access_logs():
         location = config.split("location ^~ " + PUSH + " {", 1)[1].split("}", 1)[0]
         assert "access_log off;" in location
         assert "error_log /dev/null;" in location
+
+
+@pytest.mark.postgres
+def test_store_pricing_is_not_shipping_or_total(order, login_client):
+    order.raw.update(
+        order_status=22,
+        pay_amount=16700,
+        total_amount=17000,
+        express_fee=700,
+        refund_amount=0,
+        pay_time=NOW,
+    )
+    order.raw["goods"]["price"] = 8000
+    order.send()
+    order.drain()
+    row = order.row()
+    assert row.unit_price_cents == 8000
+    assert row.paid_cents == 16700
+    from app.xgj.recommend import sold_prices
+
+    with order.sessions() as session:
+        assert sold_prices(session, [order.sku_id])[order.sku_id] == 8000
+    admin = login_client("admin")
+    data = admin.get("/api/xgj/orders?sold_only=true").json()
+    assert data["total"] == 1 and data["items"][0]["pn"] == "ORDER"
+    assert data["items"][0]["unit_price_cents"] == 8000
+    order.raw.update(order_status=23, refund_status=5, refund_amount=16700, update_time=NOW + 1)
+    order.send()
+    order.drain()
+    with order.sessions() as session:
+        assert not sold_prices(session, [order.sku_id])
+    assert admin.get("/api/xgj/orders?sold_only=true").json()["total"] == 0
+
+
+@pytest.mark.postgres
+def test_authorized_shops_route_and_sync(order, login_client, monkeypatch):
+    root = "/api/cycle-sell/shops"
+    admin = login_client()
+    records = [
+        dict(
+            authorize_id=9007199254740993 + i,
+            user_name=name,
+            shop_name="店铺" + str(i),
+            user_identity=f"private-{i}",
+            authorize_expires=NOW + 10000,
+            valid_end_time=NOW + 12000,
+            is_valid=i != 2,
+        )
+        for i, name in enumerate((SHOP, "second", "expired"))
+    ]
+
+    def fake(_, endpoint, payload):
+        assert endpoint == "user/authorize/list" and payload == {}
+        return dict(list=records)
+
+    monkeypatch.setattr(worker.OpenApi, "post", fake)
+    assert login_client("staff").post(root + "/sync").status_code == 403
+    result = admin.post(root + "/sync")
+    assert result.status_code == 200 and "private" not in result.text
+    default, other, expired = result.json()["items"]
+    assert default["enabled"] and other["valid"] and not other["enabled"]
+    assert other["authorize_id"] == "9007199254740994"
+    assert admin.post(root + "/" + expired["authorize_id"] + "/enable").status_code == 409
+    assert admin.post(root + "/" + other["authorize_id"] + "/enable").status_code == 200
+    records[1]["user_identity"] = "changed"
+    assert admin.post(root + "/sync").status_code == 409
+    records[1]["user_identity"] = "private-1"
+    records.pop()
+    assert admin.post(root + "/sync").json()["items"][1]["enabled"]
+    with order.sessions.begin() as session:
+        listing = session.scalar(select(CycleSellListing))
+        listing.publish_detail = {**listing.publish_detail, "shop": "second"}
+    order.raw.update(seller_name="second", pay_amount=6000)
+    order.send()
+    order.drain()
+    order.run.assert_called_once()
+    result = admin.get(ADMIN + "?sold_only=true").json()
+    assert result["total"] == 1 and result["items"][0]["shop"] == "second"
+    assert (
+        result["items"][0]["paid_cents"] == 6000
+        and result["items"][0]["stock_status"] == "reserved"
+    )
+    order.raw.update(update_time=NOW + 1, order_status=21)
+    order.send()
+    order.drain()
+    assert order.run.call_count == 2
+    assert admin.get(ADMIN).json()["items"][0]["stock_status"] == "shipped"
+
+
+@pytest.mark.postgres
+def test_shop_stock_order_uses_local_reservation_and_ship_once(order, monkeypatch):
+    """单库无需原库存服务令牌，平台通知重放不重复占用或出库。"""
+    order.config.inventree_token = SecretStr("")
+    order.postgres_database.configure_inventory(order.config)
+    monkeypatch.setattr(worker, "read_balances", warehouse.read_balances)
+    monkeypatch.setattr(worker, "execute_command", warehouse.execute_command)
+    with order.sessions.begin() as db:
+        db.add(SKU(pn_id=order.pn.id, grade="bad"))
+    warehouse.receive(
+        order.sessions,
+        order.config,
+        order.users["admin"].id,
+        warehouse.Receipt(
+            request_id=uuid4(),
+            notes="订单入库",
+            lines=[dict(pn="ORDER", grade="good", location="A1", quantity=3)],
+        ),
+    )
+    order.send()
+    order.drain()
+    assert order.row().stock_status == "reserved"
+    with order.sessions() as db:
+        balance = db.get(WarehouseSku, order.sku_id)
+        assert (balance.on_hand, balance.reserved, balance.available) == (3, 2, 1)
+    order.raw.update(order_status=21, consign_time=NOW + 1, update_time=NOW + 1)
+    for _ in range(2):
+        order.send()
+        order.drain()
+    assert order.row().stock_status == "shipped"
+    with order.sessions() as db:
+        balance = db.get(WarehouseSku, order.sku_id)
+        assert (balance.on_hand, balance.reserved, balance.available) == (1, 0, 1)
+        assert db.get(SKU, order.sku_id).qty_on_hand == 1
+        history = warehouse.history(order.config, order.sku_id, db)
+        assert [item.action for item in history.items] == ["ship", "reserve", "receive"]
+
+
+@pytest.mark.postgres
+def test_detail_newer_than_notice_feeds_actual_listing_and_restock_default(order, login_client):
+    order.raw.update(
+        order_status=22, pay_amount=16000, refund_amount=0, pay_time=NOW, update_time=NOW + 2
+    )
+    order.raw["goods"]["price"] = 8000
+    order.send(_notice(status=11))
+    order.drain()
+    admin = login_client()
+    assert admin.get(ADMIN + "?sold_only=true").json()["total"] == 1
+    inventory = "/api/cycle-sell/inventory"
+    with order.sessions.begin() as db:
+        listing = db.scalar(select(CycleSellListing))
+        old = listing.publish_detail
+        listing.publish_detail = {**old, "request": {**old["request"], "list_price_cents": 9500}}
+    live = admin.get(inventory).json()["items"][0]
+    assert live["price"] == 9500 and live["last_sale_price_cents"] == 8000
+    with order.sessions.begin() as db:
+        db.scalar(select(CycleSellListing)).publish_status = "offline"
+    restock = admin.get(inventory).json()["items"][0]
+    assert restock["price"] == 8000 and restock["previous_price_cents"] == 9500
+    assert restock["price_source"] == "last_sale"
+    order.send(_notice(ts=NOW + 3, status=23, refund=5))
+    assert "last_sale_price_cents" not in admin.get(inventory).json()["items"][0]
+
+
+@pytest.mark.postgres
+def test_secondary_notice_waits_until_administrator_adds_shop(order):
+    from app.xianguanjia_models import XianguanjiaAuthorization
+
+    order.raw["seller_name"] = "another"
+    with order.sessions.begin() as db:
+        listing = db.scalar(select(CycleSellListing))
+        listing.publish_detail = {**listing.publish_detail, "shop": "another"}
+    order.send()
+    order.drain()
+    order.run.assert_not_called()
+    with order.sessions.begin() as db:
+        db.add(
+            XianguanjiaAuthorization(
+                authorize_id=104,
+                shop_login="another",
+                shop_name="二店",
+                identity_digest="a" * 64,
+                valid_until=int(time.time()) + 3600,
+                status="active",
+            )
+        )
+    order.drain()
+    order.run.assert_called_once()
+    assert order.run.call_args.kwargs["action"] == "reserve"
+
+
+def test_stock_identifiers_are_unique_for_same_number_in_two_shops():
+    from uuid import NAMESPACE_URL, uuid5
+
+    a = StockOrder(shop="a/b", order_no=ORDER)
+    b = StockOrder(shop="a%2Fb", order_no=ORDER)
+    legacy = StockOrder(shop="a/b", order_no=ORDER, legacy_receipt_key=True)
+    assert len({worker.reservation_id(row) for row in (a, b, legacy)}) == 3
+    assert worker.reservation_id(legacy) == f"xgj:{ORDER}"
+    for action in ("reserve", "ship", "release", "retry"):
+        assert len({worker.receipt_id(row, action) for row in (a, b, legacy)}) == 3
+        assert worker.receipt_id(legacy, action) == uuid5(
+            NAMESPACE_URL, f"https://open.goofish.pro/order/{ORDER}/{action}"
+        )
+
+
+@pytest.mark.postgres
+def test_two_shops_same_order_number_do_not_share_a_stock_hold(order):
+    order.config.inventree_token = SecretStr("")
+    order.postgres_database.configure_inventory(order.config)
+    with order.sessions.begin() as db:
+        db.add(SKU(pn_id=order.pn.id, grade="bad"))
+    warehouse.receive(
+        order.sessions,
+        order.config,
+        order.users["admin"].id,
+        warehouse.Receipt(
+            request_id=uuid4(),
+            notes="双店测试",
+            lines=[dict(pn="ORDER", grade="good", location="A", quantity=3)],
+        ),
+    )
+
+    def post(store, action):
+        key = StockOrder(shop=store, order_no=ORDER)
+        with order.sessions() as db:
+            version = db.get(WarehouseSku, order.sku_id).version
+        warehouse.execute_command(
+            order.sessions,
+            order.config,
+            request_id=worker.receipt_id(key, action),
+            actor="xgj-order",
+            sku_id=order.sku_id,
+            action=action,
+            location="",
+            quantity=1,
+            expected_version=version,
+            notes="原单",
+            reservation_id=worker.reservation_id(key),
+        )
+
+    post("A", "reserve")
+    post("B", "reserve")
+    with order.sessions() as db:
+        assert db.get(WarehouseSku, order.sku_id).reserved == 2
+    post("B", "release")
+    post("A", "ship")
+    with order.sessions() as db:
+        item = db.get(WarehouseSku, order.sku_id)
+        assert (item.reserved, item.available, item.on_hand) == (0, 2, 2)

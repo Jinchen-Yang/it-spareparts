@@ -24,7 +24,9 @@ pytestmark = pytest.mark.postgres
 
 
 def enable(database, settings):
-    database.configure_inventory(settings.model_copy(update={"inventree_enabled": True}))
+    database.configure_inventory(
+        settings.model_copy(update={"inventree_enabled": True, "inventree_backend": "external"})
+    )
 
 
 def rejected(response):
@@ -65,11 +67,11 @@ def test_legacy_receipts_and_collaboration(
         assert session.get(SKU, sku.id).qty_on_hand == sku.qty_on_hand
         assert session.scalar(select(func.count()).select_from(StockTxn)) == 3
         actor_id = users["admin"].id
-        with pytest.raises(HTTPException, match="独立仓"):
+        with pytest.raises(HTTPException, match="库房"):
             backfill_receipts(
                 session, batch_id=uuid4(), content=content, actor_id=actor_id, apply=True
             )
-        with pytest.raises(HTTPException, match="独立仓"):
+        with pytest.raises(HTTPException, match="库房"):
             apply_opening(
                 session,
                 sku_id=sku.id,
@@ -112,11 +114,11 @@ def test_delayed_repair_and_old_merge_cannot_post(postgres_settings, postgres_da
         == "conflict"
     )
     for delivery in (pending, uuid4()):
-        with pytest.raises(HTTPException, match="独立仓"):
+        with pytest.raises(HTTPException, match="库房"):
             cycle_sell.receive(sessions, publisher, delivery_id=delivery, **args)
-    with pytest.raises(HTTPException, match="独立仓"):
+    with pytest.raises(HTTPException, match="库房"):
         cycle_sell.set_operator(sessions, actor, publisher)
-    with pytest.raises(HTTPException, match="独立仓"):
+    with pytest.raises(HTTPException, match="库房"):
         cycle_sell.set_price(sessions, 42, "good", 10)
     history = cycle_sell.list_rows(sessions)
     assert history["total"] == 2 and not any(row["buyable"] for row in history["items"])
@@ -131,11 +133,11 @@ def test_delayed_repair_and_old_merge_cannot_post(postgres_settings, postgres_da
         assert session.scalar(select(func.count()).select_from(CycleSellDelivery)) == 2
         assert session.scalar(select(func.sum(StockTxn.qty))) == 2
         assert session.get(AliasMerge, merge.id).status == "queued"
-        with pytest.raises(HTTPException, match="独立仓"):
+        with pytest.raises(HTTPException, match="库房"):
             alias_merges.change_merge_state(session, merge.id, actor, cancel=False)
-        with pytest.raises(HTTPException, match="独立仓"):
+        with pytest.raises(HTTPException, match="库房"):
             alias_merges.publish_merge(session, merge.id, uuid4())
-        with pytest.raises(HTTPException, match="独立仓"):
+        with pytest.raises(HTTPException, match="库房"):
             alias_merges.queue_follow_merge(
                 session, source_id=pn_id, target_id=target_id, actor_id=actor
             )
@@ -177,7 +179,7 @@ def test_database_projection_and_stale_worker(postgres_settings, postgres_databa
     for statement in disabled_sql:
         with pytest.raises(IntegrityError, match="独立仓"), sessions.begin() as session:
             session.execute(statement)
-    with pytest.raises(HTTPException, match="独立仓"), sessions.begin() as session:
+    with pytest.raises(HTTPException, match="库房"), sessions.begin() as session:
         adjust_stock(
             session, sku_id=sku_id, actor_id=actor, quantity=1, expected_revision=0, reason="旧账"
         )
@@ -287,3 +289,213 @@ def test_older_write_waiting_on_registration_cannot_change_opening(
         assert session.scalar(select(func.sum(SKU.qty_on_hand))) == 0
         # 未完成且未入账时，明确拒绝才允许清理原绑定。
         session.delete(session.get(WarehouseBinding, pn_id))
+
+
+def test_integrated_unbound_excel_and_repair(
+    postgres_database, postgres_settings, login_client, users, test_app
+):
+    from unittest.mock import Mock
+
+    from test_inventory import preview as preview_import
+    from test_inventory import sku_for
+
+    sessions = postgres_database.sessions
+    client = login_client()
+    actor = users["admin"].id
+    _product(postgres_database, users, name="DEMO-PN")
+    postgres_settings.inventree_enabled = True
+    postgres_database.configure_inventory(postgres_settings)
+    batch = preview_import(client, test_app)
+    assert client.get("/api/imports/config").json()["configured"]
+    assert client.post(f"/api/imports/{batch['id']}/confirm").status_code == 200
+    assert sku_for(client)["qty_on_hand"] == 3
+    assert (
+        client.post(f"/api/imports/{batch['id']}/revert", json={"reason": "核对"}).status_code
+        == 200
+    )
+    assert sku_for(client)["qty_on_hand"] == 0
+    publisher = Mock()
+    cycle_sell.set_operator(sessions, actor, publisher)
+    body = dict(
+        delivery_id=uuid4(), unit_id=1, part_id=42, qty=2, condition_bucket="good", schema_version=2
+    )
+    assert cycle_sell.receive(sessions, publisher, **body).status == "applied"
+    assert cycle_sell.receive(sessions, publisher, **body).status == "unchanged"
+    publisher.publish.assert_not_called()
+    sku = sku_for(client)
+    assert sku["qty_on_hand"] == 2
+    result = client.post(
+        f"/api/sku/{sku['id']}/adjust",
+        json=dict(quantity=1, expected_revision=sku["stock_revision"], reason="复核"),
+    )
+    assert result.status_code == 200, result.text
+    mixed = preview_import(
+        client,
+        test_app,
+        [
+            dict(row_number=2, pn="DEMO-PN", grade="good"),
+            dict(row_number=3, pn="NOT-CREATED", grade="good"),
+        ],
+        content=b"next",
+    )
+    pn = client.get("/api/pn/lookup?raw=DEMO-PN").json()
+    assert client.get("/api/auth/me").json()["user"]["inventree_backend"] == "shop"
+    assert client.get("/api/pn/" + pn["id"]).json()["warehouse_bound"] is False
+    result = client.post(
+        "/api/warehouse/bind",
+        json={
+            "request_id": str(uuid4()),
+            "pn_id": pn["id"],
+            "tracked": False,
+            "opening": [dict(sku_id=sku["id"], location="A", quantity=1)],
+        },
+    )
+    assert result.status_code == 200, result.text
+    assert client.get("/api/pn/" + pn["id"]).json()["warehouse_bound"] is True
+    assert client.post(f"/api/imports/{mixed['id']}/confirm").status_code == 409
+    assert client.get("/api/pn/lookup?raw=NOT-CREATED").status_code == 404
+    assert cycle_sell.receive(sessions, publisher, **body).status == "unchanged"
+    with pytest.raises(HTTPException) as error:
+        cycle_sell.receive(sessions, publisher, **dict(body, delivery_id=uuid4()))
+    assert error.value.status_code == 409
+    assert sku_for(client)["qty_on_hand"] == 1
+
+
+def test_integrated_no_legacy_write_leak(postgres_database, postgres_settings, users):
+    from sqlalchemy import text
+
+    from app.stock_guard import post_unbound
+
+    pn_id = _product(postgres_database, users)
+    postgres_settings.inventree_enabled = True
+    postgres_database.configure_inventory(postgres_settings)
+    with postgres_database.sessions.begin() as db:
+
+        def mode():
+            return db.scalar(text("SELECT current_setting('shop.inventree')"))
+
+        assert mode() == "on"
+        with pytest.raises(RuntimeError), post_unbound(db, [pn_id]):
+            raise RuntimeError("abort")
+        assert mode() == "on"
+        with post_unbound(db, [pn_id]):
+            assert mode() == "unbound"
+        assert mode() == "on"
+        with pytest.raises(IntegrityError), db.begin_nested():
+            db.execute(update(SKU).where(SKU.pn_id == pn_id).values(qty_on_hand=10))
+
+
+def test_integrated_collaboration_rechecks_binding(
+    postgres_database, postgres_settings, login_client
+):
+    client = login_client()
+    postgres_settings.inventree_enabled = True
+    postgres_database.configure_inventory(postgres_settings)
+    archive, _, _ = imported(client)
+    apply(client, preview(client, archive, [("备件明细", 2, 6, "坏件")]))
+    move = preview(client, archive, [("备件明细", 2, 6, "好件")], revision=1)
+    assert move.status_code == 200, move.text
+    pn = client.get("/api/pn/lookup?raw=B").json()
+    result = client.post(
+        "/api/warehouse/bind",
+        json={
+            "request_id": str(uuid4()),
+            "pn_id": pn["id"],
+            "tracked": False,
+            "opening": [
+                dict(sku_id=sku["id"], location="A", quantity=sku["qty_on_hand"])
+                for sku in pn["skus"]
+                if sku["qty_on_hand"]
+            ],
+        },
+    )
+    assert result.status_code == 200, result.text
+    rejected(client.post(f"/api/collaboration/previews/{move.json()['preview_id']}/confirm"))
+    rejected(preview(client, archive, [("备件明细", 2, 6, "好件")], revision=1))
+    apply(client, preview(client, archive, [("备件明细", 2, 13, "已核对")], revision=1))
+
+
+def test_integrated_pending_repairs_recheck_binding(
+    postgres_database, postgres_settings, users, login_client
+):
+    client = login_client()
+    pn = _product(postgres_database, users)
+    _product(postgres_database, users, name="SECOND", part_id=43)
+    sessions = postgres_database.sessions
+    publisher = HeldPublisher()
+    first, second = uuid4(), uuid4()
+    for delivery_id, part_id in [(first, 42), (second, 43)]:
+        result = cycle_sell.receive(
+            sessions,
+            publisher,
+            delivery_id=delivery_id,
+            unit_id=1,
+            part_id=part_id,
+            qty=2,
+            condition_bucket="good",
+            schema_version=2,
+        )
+        assert result.block_code == "missing_operator"
+    postgres_settings.inventree_enabled = True
+    postgres_database.configure_inventory(postgres_settings)
+    result = client.post(
+        "/api/warehouse/bind",
+        json={
+            "request_id": str(uuid4()),
+            "pn_id": str(pn),
+            "tracked": False,
+        },
+    )
+    assert result.status_code == 200, result.text
+    cycle_sell.set_operator(sessions, users["admin"].id, publisher)
+    with sessions() as db:
+        assert db.get(CycleSellDelivery, first).block_code == "warehouse_managed"
+        assert db.get(CycleSellDelivery, second).stock_applied
+        assert db.scalar(select(func.sum(SKU.qty_on_hand))) == 2
+        assert db.scalar(select(func.sum(SKU.qty_on_hand)).where(SKU.pn_id == pn)) == 0
+
+
+def test_integrated_first_delivery_and_operator_can_race(
+    postgres_database, postgres_settings, users
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    _product(postgres_database, users)
+    sessions = postgres_database.sessions
+    postgres_settings.inventree_enabled = True
+    postgres_database.configure_inventory(postgres_settings)
+    publisher = HeldPublisher()
+    barrier = Barrier(3, timeout=10)
+
+    def delivery():
+        barrier.wait()
+        cycle_sell.receive(
+            sessions,
+            publisher,
+            delivery_id=uuid4(),
+            unit_id=1,
+            part_id=42,
+            qty=2,
+            condition_bucket="good",
+            schema_version=2,
+        )
+
+    def set_operator():
+        barrier.wait()
+        cycle_sell.set_operator(sessions, users["admin"].id, publisher)
+
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        futures = [workers.submit(task) for task in (delivery, delivery, set_operator)]
+        for future in futures:
+            future.result(timeout=10)
+    with sessions() as db:
+        assert db.scalar(select(func.sum(SKU.qty_on_hand))) == 4
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(CycleSellDelivery)
+                .where(CycleSellDelivery.stock_applied.is_(True))
+            )
+            == 2
+        )
