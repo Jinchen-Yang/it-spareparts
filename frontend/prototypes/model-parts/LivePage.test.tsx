@@ -957,6 +957,24 @@ it("按已勾选 PN 导出包含所选机型范围内所有归属及版本，即
   });
 });
 
+it.each([
+  { range: "已选", majorCategory: "", category: "电源" },
+  { range: "筛选", majorCategory: "", category: "" },
+])("$range 导出保留空分类原值，不将展示回退值写入快照", async ({ range, majorCategory, category }) => {
+  const view = groupedView();
+  Object.assign(view.catalog.parts[0], { majorCategory, category });
+  const host = { ...hostFor(view), exportWorkbook: vi.fn().mockRejectedValue(new Error("模拟回执")) };
+  render(<LivePage host={host} />);
+  const checkbox = await screen.findByLabelText("选择 P-1600");
+  if (range === "已选") fireEvent.click(checkbox);
+  fireEvent.click(screen.getByRole("button", { name: range === "已选" ? "导出已选 1 项" : "导出 Excel" }));
+  fireEvent.click(screen.getByRole("button", { name: "下载 Excel" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("模拟回执");
+  expect(host.exportWorkbook.mock.calls[0][0].memberKeys).toContainEqual({
+    modelId: "m", partId: "15", membershipVersion: "a".repeat(64), groupName: "扩展套件", majorCategory, category,
+  });
+});
+
 it.each(["pool", "multi"])("导出弹窗打开后机型归档或版本更新时阻止 %s 下载", async range => {
   const view = groupedView();
   const host = { ...hostFor(view), exportWorkbook: vi.fn() };

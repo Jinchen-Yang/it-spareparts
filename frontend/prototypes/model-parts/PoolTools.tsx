@@ -73,7 +73,11 @@ export function ComparePools({ catalog, scope, onClose, transfer }: {
 }
 
 function validExportField(value: unknown): value is string {
-  return typeof value === "string" && !!value.trim() && Array.from(value).length <= 256;
+  return typeof value === "string" && Array.from(value).length <= 256;
+}
+
+function validExportId(value: unknown): value is string {
+  return validExportField(value) && !!value.trim();
 }
 
 function exportMemberKeys(catalog: Catalog, members: Member[], filtered: boolean) {
@@ -84,7 +88,8 @@ function exportMemberKeys(catalog: Catalog, members: Member[], filtered: boolean
   const parts = new Map(catalog.parts.map(part => [part.id, part]));
   return members.map(({ modelId, partId, membershipVersion, groupName }) => {
     const part = parts.get(partId);
-    if (!validExportField(modelId) || !validExportField(partId) || !validMembershipVersion(membershipVersion)
+    // 分类按目录原值核对，空串只在展示时回退为其他分类或“未分类”。
+    if (!validExportId(modelId) || !validExportId(partId) || !validMembershipVersion(membershipVersion)
       || !validExportField(part?.majorCategory) || !validExportField(part.category)
       || groupName !== null && (typeof groupName !== "string" || groupName !== groupName.trim() || !validGroupName(groupName))) {
       throw new Error("归属或分组信息不完整，请刷新后重新选择。");

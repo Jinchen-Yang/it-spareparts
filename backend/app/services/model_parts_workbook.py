@@ -27,8 +27,9 @@ class MemberKey(BaseModel):
 class GroupedMemberKey(MemberKey):
     membershipVersion: str = Field(pattern=r"^[0-9a-f]{64}$")
     groupName: str | None = Field(min_length=1, max_length=64)
-    majorCategory: Identity
-    category: Identity
+    # 分类快照可以是空字符串。按原值核对，写入工作簿时再补展示名称。
+    majorCategory: str = Field(max_length=256)
+    category: str = Field(max_length=256)
 
 
 class CompositionLine(BaseModel):
