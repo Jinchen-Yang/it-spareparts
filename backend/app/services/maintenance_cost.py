@@ -102,8 +102,8 @@ def _import_owned_flags(flags) -> list[str]:
     return sorted(f for f in (flags or []) if f in _IMPORT_FLAGS)
 
 
-def _probe_assigned_project_ids(db: Session, source_order_ids) -> set[str]:
-    """当前生效挂靠 probe（只读不加锁）：source_order_id → 稳定项目 ID 集合。
+def _probe_assigned_projects(db: Session, source_order_ids) -> dict[str, str]:
+    """读取同一快照下每张源单的唯一生效项目，不追加行锁。
 
     与 etl.loader 的导入侧 probe 同一口径；锁/ bump 一律走
     maintenance_project_operations 的公共 helper（lock_workbook_states /
@@ -111,13 +111,16 @@ def _probe_assigned_project_ids(db: Session, source_order_ids) -> set[str]:
     """
     ids = sorted({str(s) for s in source_order_ids if s})
     if not ids:
-        return set()
-    return set(db.scalars(
-        select(MaintenanceSourceOrderAssignment.project_id).where(
+        return {}
+    return {source: project for source, project in db.execute(
+        select(
+            MaintenanceSourceOrderAssignment.source_order_id,
+            MaintenanceSourceOrderAssignment.project_id,
+        ).where(
             MaintenanceSourceOrderAssignment.source_order_id.in_(ids),
             MaintenanceSourceOrderAssignment.is_active.is_(True),
         )
-    ))
+    )}
 
 
 def _ym(d: date) -> str:
@@ -721,7 +724,7 @@ def recompute(
     locked_states = maintenance_project_operations.lock_workbook_states(
         db,
         project_ids=(
-            _probe_assigned_project_ids(db, physical_write_raw_ids)
+            set(_probe_assigned_projects(db, physical_write_raw_ids).values())
             | site_project_ids
         ),
     )
@@ -760,14 +763,16 @@ def recompute(
             site_projects_repriced += 1
     # 写后复核（只读）：若归属项目超出预锁集合（重算期间被并发挂靠），绝不
     # 新拿 state 锁（行锁已持有，反序即死锁面）——fail closed 整体回滚。
-    unexpected = _probe_assigned_project_ids(db, physical_write_raw_ids) - set(locked_states)
+    assignments = _probe_assigned_projects(db, physical_write_raw_ids)
+    unexpected = set(assignments.values()) - set(locked_states)
     if unexpected:
         raise WorkbookInvalidationConflictError(
             "成本重算期间出现预锁集合外的项目挂靠（并发变更），请重试："
             f"{sorted(unexpected)}"
         )
     # 实际成本变化的归属项目同事务各 bump 一次（helper 保证每事务每项目至多一次）
-    revision_project_ids = _probe_assigned_project_ids(db, changed_raw_ids)
+    # 复用刚核验的归属快照，防止在 READ COMMITTED 下第三次查询读到新的项目。
+    revision_project_ids = {assignments[key] for key in changed_raw_ids if key in assignments}
     for project_id in sorted(revision_project_ids):
         state = locked_states[project_id]
         maintenance_project_operations.bump_locked_workbook_revision(db, state=state)

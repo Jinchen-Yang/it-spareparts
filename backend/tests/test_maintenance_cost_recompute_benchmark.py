@@ -148,12 +148,17 @@ def test_production_scale_recompute_has_fixed_queries_and_bounded_runtime(db):
         )
     db.commit()
 
-    select_count = 0
+    select_count = site_probes = assignment_probes = 0
 
     def capture(_conn, _cursor, statement, _params, _context, _many):
-        nonlocal select_count
+        nonlocal select_count, site_probes, assignment_probes
         if statement.lstrip().upper().startswith("SELECT"):
             select_count += 1
+            tokens = " " + " ".join(statement.lower().split()) + " "
+            if " from maintenance_site_issue " in tokens:
+                site_probes += 1
+            elif " from maintenance_source_order_assignment " in tokens:
+                assignment_probes += 1
 
     engine = db.get_bind()
     event.listen(engine, "before_cursor_execute", capture)
@@ -176,7 +181,10 @@ def test_production_scale_recompute_has_fixed_queries_and_bounded_runtime(db):
     assert stats["window"] == _LINES - _UNRESOLVED_LINES
     assert stats["pool_purchase"] == _UNRESOLVED_LINES
     assert stats["none"] == 0
-    # advisory lock + 采购池 + 销售池 + 维保行 + 人工池 + 历史采购 + 历史销售。
-    assert select_count == 7
+    # 原有 7 次取价预算（含数据锁和人工覆盖）。单独限制项目预锁与写后复核，
+    # 新增项目数或行数不得使这三次集合查询增长。
+    assert site_probes == 1
+    assert assignment_probes == 2
+    assert select_count - site_probes - assignment_probes == 7
     assert elapsed < _MAX_RECOMPUTE_SECONDS
     assert peak_rss_kib < _MAX_PEAK_RSS_KIB
