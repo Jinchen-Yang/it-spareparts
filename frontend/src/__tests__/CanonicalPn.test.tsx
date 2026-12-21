@@ -7,7 +7,7 @@ import ProductDetailPage from "../pages/ProductDetailPage";
 import OriginalPhotosPage from "../pages/OriginalPhotosPage";
 import { json, product } from "./export-fixtures";
 
-vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ user: { id: "detail-employee" } }) }));
+vi.mock("../auth/AuthContext", () => ({ useWarehouseRole: () => null, useAuth: () => ({ user: { id: "detail-employee" } }) }));
 
 function Location() { const current = useLocation(); return <output data-testid="location">{current.pathname}{current.search}</output>; }
 beforeEach(() => { vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() }))); });

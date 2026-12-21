@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from datetime import timedelta
 
 import httpx
@@ -195,7 +196,7 @@ class Adapter:
             fields=[
                 FieldProposal(
                     field="good_title",
-                    value="可追溯的备件好件",
+                    value="SAFE-PN-1 风扇",
                     confidence=0.95,
                     source_urls=[SOURCE],
                 )
@@ -246,9 +247,9 @@ def test_same_run_resume_skips_completed_model_calls_and_preserves_human(
         assert claim_research(session, 0.7) is None
         old_run_id = run.id
         pn = session.get(PN, pn_id)
-        if stage == "import":
-            assert pn.skus[1].title or pn.skus[0].title
         good = next(sku for sku in pn.skus if sku.grade == "good")
+        if stage == "import":
+            assert good.title == "SAFE-PN-1 风扇"
         good.title = "人工核实标题"
         record_manual_fields(pn, ["good_title"])
     resume(gate)
@@ -262,6 +263,42 @@ def test_same_run_resume_skips_completed_model_calls_and_preserves_human(
         pn = session.get(PN, pn_id)
         assert next(sku for sku in pn.skus if sku.grade == "good").title == "人工核实标题"
     assert adapter.search_calls == 1 and adapter.analyze_calls == 1
+
+
+def test_resume_rechecks_stale_approval_of_condition_copy_without_new_model_calls(
+    postgres_database, users
+):
+    pn_id = new_pn(postgres_database, users)
+    gate = CloudGate(postgres_database.sessions)
+    adapter = Adapter(image=True)
+    images = PausingImages(gate, "import")
+    assert run_once(postgres_database.sessions, adapter, image_importer=images)
+    with postgres_database.sessions.begin() as session:
+        run = session.scalar(select(AgentRun))
+        checkpoint = deepcopy(run.result["_checkpoint"])
+        assert checkpoint["next_node"] is None
+        fields = checkpoint["state"]["fields"]
+        assert fields[0]["eligible"] is True
+        # 老版本已经完成评分。断点恢复时不会重跑图中的评分节点。
+        fields.append(
+            {**fields[0], "field": "bad_description", "value": "坏件 · SAFE-PN-1，具体故障未知"}
+        )
+        run.result = {**run.result, "_checkpoint": checkpoint}
+
+    resume(gate)
+    assert run_once(postgres_database.sessions, adapter, image_importer=images)
+    assert adapter.search_calls == adapter.analyze_calls == 1
+    with postgres_database.sessions() as session:
+        run = session.scalar(select(AgentRun))
+        assert run.status == "done"
+        pn = session.get(PN, pn_id)
+        assert next(sku for sku in pn.skus if sku.grade == "good").title == "SAFE-PN-1 风扇"
+        assert not next(sku for sku in pn.skus if sku.grade == "bad").description
+        assert run.result["applied_fields"] == ["good_title"]
+        assert run.result["skipped_fields"] == ["bad_description"]
+        stale = run.result["fields"][1]
+        assert stale["eligible"] is False and "商品文案只写型号与规格" in stale["adjustments"]
+        assert pn.fill_status == "needs_review"
 
 
 def old_ordinary_jobs(database, users, at, *, count=1):

@@ -38,6 +38,7 @@ from app.services.product_views import (
     serialize_pn,
     serialize_search_row,
 )
+from app.stock_guard import has_warehouse_binding, managed
 
 router = APIRouter(prefix="/pn", tags=["商品"])
 
@@ -182,7 +183,14 @@ def get_pn(pn_id: UUID, database: SessionDep, auth: AuthDep, storage: StorageDep
         raise HTTPException(404, "PN 不存在")
     if pn.merged_into_id is not None:
         return RedirectResponse(f"/api/pn/{resolve_pn(database, pn.id).id}", status_code=307)
-    return serialize_pn(pn, storage, master_part_id=_master_part_id(database, pn.id))
+    detail = serialize_pn(pn, storage, master_part_id=_master_part_id(database, pn.id))
+    if isinstance(detail, PnDetail) and _local_stock(database):
+        detail.warehouse_bound = has_warehouse_binding(database, pn.id)
+    return detail
+
+
+def _local_stock(database):
+    return managed(database) and database.info.get("inventree_backend") == "shop"
 
 
 @router.get("/{pn_id}/sources")
@@ -457,4 +465,6 @@ def update_pn(
     )
     if isinstance(result, PnDetail):
         result.pn_master_unmapped_specs = sorted(set(unmapped_specs))
+        if _local_stock(database):
+            result.warehouse_bound = has_warehouse_binding(database, pn.id)
     return result

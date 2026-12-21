@@ -73,8 +73,13 @@ class UserResponse(BaseModel):
     created_at: datetime
 
 
+class SessionUser(UserResponse):
+    inventree_enabled: bool = False
+    inventree_backend: Literal["shop", "external"] | None = None
+
+
 class AuthResponse(BaseModel):
-    user: UserResponse
+    user: SessionUser
     csrf_token: str
 
 
@@ -186,7 +191,14 @@ class PnResponse(BaseModel):
     main_image: ImageResponse | None = None
 
 
+class ListingText(BaseModel):
+    title: str
+    description: str
+
+
 class PnDetail(PnResponse):
+    listing_copy: ListingText | None = None
+    warehouse_bound: bool | None = None
     images: list[ImageResponse]
     candidates: list[ImageResponse]
     # 写穿主数据时无法映射的本地参数键；非写穿请求为空。不暴露参数值。

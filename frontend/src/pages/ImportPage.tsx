@@ -1,3 +1,4 @@
+import { useLocalStock, useWarehouseRole } from "../auth/AuthContext";
 import { Link } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Collapse, Form, Input, Modal, Space, Steps, Table, Tag, Typography } from "antd";
@@ -11,6 +12,9 @@ const batchStatus = (batch: ImportBatch) => batch.status === "previewed" && batc
 const counts = (batch: ImportBatch) => `非空明细 ${batch.total_rows ?? batch.rows} 行 · 可入库 ${batch.rows} 件 · 跳过 ${batch.skipped_count ?? 0} 行`;
 
 export default function ImportPage({ admin = false }: { admin?: boolean }) {
+  const local = useLocalStock();
+  const role = useWarehouseRole();
+  const warehouse = local ? null : role;
   const [config, setConfig] = useState<ImportConfiguration | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const [batches, setBatches] = useState<PageResult<ImportBatch> | null>(null);
@@ -86,9 +90,10 @@ export default function ImportPage({ admin = false }: { admin?: boolean }) {
   const importStep = selected?.status === "applied" ? 2 : selected?.status === "previewed" ? 1 : 0;
   const stepNames = ["选择文件", "核对预览", "确认入库"];
   return <section className="stack" aria-labelledby="inventory-heading">
-    <div className="page-header"><div><h1 id="inventory-heading">库存导入与导出</h1><p className="sub">按实收 PN 汇总数量，下单 PN 保留作辅助查找，一行实物明细入库一件。</p></div><Space>{admin && <Link to="/import-archives">原始工作簿档案</Link>}<Button onClick={() => setAttempt((value) => value + 1)} disabled={busy}>刷新</Button></Space></div>
+    <div className="page-header"><div><h1 id="inventory-heading">{warehouse ? "导入记录与导出" : "库存导入与导出"}</h1>{!warehouse && <p className="sub">按实收 PN 汇总数量，下单 PN 保留作辅助查找，一行实物明细入库一件。</p>}</div><Space>{admin && <Link to="/import-archives">原始工作簿档案</Link>}<Button onClick={() => setAttempt((value) => value + 1)} disabled={busy}>刷新</Button></Space></div>
     {notice && <Alert message={notice} type="info" showIcon closable onClose={() => setNotice(null)} />}
-    <Card title="Excel 导入"><div className="stack">
+    {local && <Alert type="info" showIcon message="这里只能导入未由库房接管的 PN。混合批次会整批停止，请把已接管的 PN 放到库房批量入库。" action={admin && <Link to="/warehouse">库房管理</Link>} />}
+    {warehouse ? <Alert type="info" showIcon message="已启用独立库房，原入库批次仅供核对。导出数量为商城最近一次同步的在手数。" action={admin && <Link to="/warehouse">库房管理</Link>} /> : <Card title="Excel 导入"><div className="stack">
       <div role="group" aria-label={`库存导入流程：${stepNames[importStep]}${selected?.status === "applied" ? "（已完成）" : ""}`}><Steps size="small" current={importStep} status={selected?.status === "applied" ? "finish" : "process"} items={stepNames.map((title) => ({ title }))} /></div>
       {configError && <Alert message={configError} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
       {config && <Alert message={config.configured ? "已支持项目回收台账（.xlsx），可先上传预览。" : "等待 Excel 样例"} description={config.message} type={config.configured ? "success" : "info"} showIcon />}
@@ -97,7 +102,7 @@ export default function ImportPage({ admin = false }: { admin?: boolean }) {
       <Collapse items={[{ key: "rules", label: "导入规则与注意事项", children: <div className="stack"><Typography.Paragraph>读取「备件明细」工作表，每条实物明细计 1 件，按 PN 归集（实收 PN 优先，空缺时暂用下单 PN），并按「好/坏」列拆分。SN 空白不影响计数；「台账」工作表的汇总数量不参与计数。</Typography.Paragraph>
       <Typography.Paragraph>缺少 PN 或好坏件的行自动跳过，正常行继续生成预览；可查看跳过行号和原因。文件格式或其余明细内容不合法时，会指出问题并停止本次预览；可读取工作簿的原始资料和错误仍保留在管理员档案中。</Typography.Paragraph>
       <Typography.Paragraph>预览列出每个 PN 的好件、坏件增加数量，确认后才入库。相同文件不能重复导入；已入库的批次可填写原因整批撤销。</Typography.Paragraph></div> }]} />
-    </div></Card>
+    </div></Card>}
     <Card title="数据导出"><div className="stack"><Space wrap>{([["stock", "库存数量"], ["products", "商品资料"], ["pending-pn", "待填与待修改 PN"]] as [ExportKind, string][]).map(([kind, label]) => <Button key={kind} disabled={exporting !== null} loading={exporting === kind} onClick={() => void download(kind)}>导出{label}</Button>)}</Space><Typography.Paragraph type="secondary">商品资料包含临时有效的主图链接；过期后请重新导出。</Typography.Paragraph></div></Card>
     <Card title="导入批次（北京时间）"><div className="stack">
       {error && <Alert message={error} type="error" showIcon action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
@@ -111,14 +116,14 @@ export default function ImportPage({ admin = false }: { admin?: boolean }) {
       {detailError && <Alert className="form-alert" message={detailError} type="error" showIcon action={!selected && <Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>} />}
       {selected && <><Typography.Paragraph><strong>{selected.file_name}</strong> · {batchStatus(selected)}</Typography.Paragraph>
         <Typography.Paragraph>{counts(selected)}</Typography.Paragraph>{admin && <Typography.Paragraph><Link to={`/import-archives?batch=${encodeURIComponent(selected.id)}`}>查看本批原始工作簿</Link></Typography.Paragraph>}{selected.receipt_backfilled_at && <Alert className="form-alert" type="info" message="本批已按实收 PN 修正归属，原始汇总保留在下方。" />}
-        {selected.rows === 0 && <Alert className="form-alert" type="warning" showIcon message="没有可入库明细" description="本批明细全部跳过，未增加库存。请按下面的行号补齐 PN 和好坏件后重新上传。" />}
-        {(selected.skipped_count ?? 0) > 0 && selected.rows > 0 && <Alert className="form-alert" type="warning" showIcon message={selected.status === "previewed" ? "缺少 PN 或好坏件的行已跳过，其余明细可正常入库。" : "本批已跳过缺少 PN 或好坏件的行。"} description="补录时只上传此前跳过且已补齐的明细，避免将原正常行重复入账。" />}
+        {!warehouse && selected.rows === 0 && <Alert className="form-alert" type="warning" showIcon message="没有可入库明细" description="本批明细全部跳过，未增加库存。请按下面的行号补齐 PN 和好坏件后重新上传。" />}
+        {!warehouse && (selected.skipped_count ?? 0) > 0 && selected.rows > 0 && <Alert className="form-alert" type="warning" showIcon message={selected.status === "previewed" ? "缺少 PN 或好坏件的行已跳过，其余明细可正常入库。" : "本批已跳过缺少 PN 或好坏件的行。"} description="补录时只上传此前跳过且已补齐的明细，避免将原正常行重复入账。" />}
         {selected.rows > 0 && <ImportSummaryTable rows={selected.summary} />}
         {selected.original_summary && <details className="form-alert"><summary>查看修正前的原始汇总</summary><ImportSummaryTable rows={selected.original_summary} /></details>}
         {(selected.skipped_count ?? 0) > 0 && <SkippedImportRows key={selected.id} batchId={selected.id} total={selected.skipped_count} />}
-        {selected.status === "previewed" && <>{selected.rows > 0 && <Typography.Paragraph>请核对以上归集结果。确认后仅本批有效明细入库，各 PN 的库存增加对应数量。</Typography.Paragraph>}<Button type="primary" disabled={selected.rows === 0} loading={busy} onClick={() => void apply()}>确认整批入库</Button></>}
-        {selected.status === "applied" && !reverting && <Button danger disabled={busy} onClick={() => { form.resetFields(); setReverting(true); }}>撤销整批入库</Button>}
-        {selected.status === "applied" && reverting && <Form form={form} layout="vertical" onFinish={(values) => void apply(values.reason)} disabled={busy}><Alert className="form-alert" type="warning" message="撤销会扣回本批全部数量。任一商品库存不足时，整批均不会变动。" showIcon /><Form.Item name="reason" label="撤销原因" rules={[{ required: true, whitespace: true, message: "请填写撤销原因" }]}><Input.TextArea rows={3} maxLength={1000} /></Form.Item><Space><Button onClick={() => setReverting(false)}>取消</Button><Button danger type="primary" htmlType="submit" loading={busy}>确认整批撤销</Button></Space></Form>}
+        {!warehouse && selected.status === "previewed" && <>{selected.rows > 0 && <Typography.Paragraph>请核对以上归集结果。确认后仅本批有效明细入库，各 PN 的库存增加对应数量。</Typography.Paragraph>}<Button type="primary" disabled={selected.rows === 0} loading={busy} onClick={() => void apply()}>确认整批入库</Button></>}
+        {!warehouse && selected.status === "applied" && !reverting && <Button danger disabled={busy} onClick={() => { form.resetFields(); setReverting(true); }}>撤销整批入库</Button>}
+        {!warehouse && selected.status === "applied" && reverting && <Form form={form} layout="vertical" onFinish={(values) => void apply(values.reason)} disabled={busy}><Alert className="form-alert" type="warning" message="撤销会扣回本批全部数量。任一商品库存不足时，整批均不会变动。" showIcon /><Form.Item name="reason" label="撤销原因" rules={[{ required: true, whitespace: true, message: "请填写撤销原因" }]}><Input.TextArea rows={3} maxLength={1000} /></Form.Item><Space><Button onClick={() => setReverting(false)}>取消</Button><Button danger type="primary" htmlType="submit" loading={busy}>确认整批撤销</Button></Space></Form>}
         {selected.status === "reverted" && <Alert type="info" showIcon message="本批已撤销。同内容文件仍保留防重记录，不能再次导入。" />}
       </>}
     </Modal>

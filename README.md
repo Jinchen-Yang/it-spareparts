@@ -1,5 +1,9 @@
 # spareparts-shop：IT 备件二手商品图库与库存系统
 
+**2026-12-21 商城单库库房与多店上架，本地候选，默认关闭。** 库位、数量、可选 SN 和订单占用直接复用现有 Shop PostgreSQL。管理员可按 PN 批量入库，添加同一闲管家应用下的多家店铺，套用标准商品文案、自动匹配类目、批量上架并核查已售订单。详见[操作说明](docs/库存移植.md)、[闲管家 API 清单](docs/integrations/xgj-api-inventory.md)与[切换核查](backend/INVENTREE-CUTOVER.md)。下文旧版本的外部仓库、维修入账及挂牌说明仅供追溯。
+
+原挂牌取图地址保持不变。使用私有 OSS 时保留 [闲管家取图配置](docs/integrations/xgj-open-platform-listing.md#已确认挂牌的图片地址)。
+
 **机型备件池（2026-12-20，双端候选）**。从 Shop 的「更多」进入，选择具体机型，在「清单分组」勾选多个自定义组或自动分类。点击「全选展示」可查看所有组。维护人员在 ITSP 勾选配件后点「设置分组」，可以把不同类型的 PN 放在同一组。各机型的分组互不影响。两端可按组查看及导出清单，组合估价仍按安装部位及适用依据选择。[双端接入与验收](docs/integrations/model-parts-v1.md) · [离线原型](docs/proposal/机型备件池原型设计.md)
 
 **2026-11-20 商城库存上架本地候选。** 管理员在「库存上架 → 商城库存」勾选本页商品，可批量提交上架或下架，也可编辑每个挂牌的商品简介。见[挂牌契约](docs/integrations/xgj-open-platform-listing.md)。

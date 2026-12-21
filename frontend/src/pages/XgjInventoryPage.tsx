@@ -2,12 +2,21 @@ import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "rea
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { Alert, Button, Card, Checkbox, Empty, Image, Input, InputNumber, Modal, Pagination, Select, Spin, Tabs, Tag, Typography } from "antd";
 import { Link, useSearchParams } from "react-router-dom";
-import { delistXgjInventory, listXgjCategories, listXgjInventory, listXgjStoreListings, publishXgjInventory, updateXgjDescription, type XgjDelistInput, type XgjDescriptionInput, type XgjInventoryItem, type XgjListingInput } from "../api/xgj-listings";
+import {
+  delistXgjInventory, getXgjBatch, listXgjCategories, listXgjInventory, listXgjStoreListings,
+  publishXgjInventory, syncXgjCategories, submitXgjBatch, updateXgjDescription, type XgjBatch, type XgjBatchOperation,
+  type ShopOption, type XgjDelistInput, type XgjDescriptionInput, type XgjInventoryItem, type XgjListingInput,
+} from "../api/xgj-listings";
 import { ApiError } from "../api/client";
 import { usePageCache } from "../cache/PageCache";
+import ShopAccounts, { useShops } from "./XgjShopAccounts";
+import { OrderRecords } from "./warehouse/Records";
+import "./WarehousePage.css";
+import XgjBatchHistory from "./XgjBatchHistory";
 import "./XgjInventoryPage.css";
 
 const PAGE_SIZE = 20;
+const MAX_BATCH = 200;
 const MAX_QUANTITY = 399960;
 const MAX_PRICE_CENTS = 100_000_000;
 const inventoryKey = ["xgj-inventory"];
@@ -25,6 +34,8 @@ const status: Record<XgjInventoryItem["state"], { label: string; color?: string 
 interface CategoryOption { label: string; value: string }
 
 type ListingValues = {
+  shop?: string;
+  title?: string;
   quantity: number | null;
   price: number | null;
   categoryId: string | null;
@@ -33,6 +44,7 @@ type ListingValues = {
 
 type ListingDraft = ListingValues & {
   baseRevision: XgjInventoryItem["listing_revision"];
+  contentRevision?: string;
   baseMode: XgjInventoryItem["publish_mode"];
   baseQuantity: number | null;
   baseValues: ListingValues;
@@ -42,6 +54,7 @@ type ListingOperation = {
   skuId: string;
   product: string;
   detail?: string;
+  preview?: { title?: string; description: string; images: XgjInventoryItem["images"] };
 } & (
   | { action: "publish"; input: XgjListingInput }
   | { action: "delist"; input: XgjDelistInput }
@@ -53,6 +66,8 @@ type ListingConfirmation = {
   label: string;
   operations: ListingOperation[];
   skipped?: number;
+  skipReasons?: string[];
+  requestId?: string;
 };
 type Submission = {
   operation: ListingOperation;
@@ -62,7 +77,10 @@ type Submission = {
 type InventorySession = {
   drafts: Record<string, ListingDraft>;
   feedback: Record<string, Submission>;
+  pending?: PendingBatch;
 };
+
+type PendingBatch = { id: string; operations: ListingOperation[] };
 
 // 草稿跟随登录会话的页面缓存实例，仅保存在内存里。
 const inventorySessions = new WeakMap<QueryClient, InventorySession>();
@@ -80,13 +98,19 @@ function descriptionLength(value: string) {
 
 function listingDefaults(item: XgjInventoryItem): ListingDraft {
   const description = item.listing_description ?? item.description ?? "";
+  const initial = item.stock_known === false ? null : Math.min(item.stock_known ? MAX_QUANTITY : 1, item.stock);
+  // 售罄下架的历史挂量为 0，补货重上时按新可售量预填，仍须确认。
+  const restocked = item.stock_known === true && item.publish_mode === "relist" && item.quantity === 0;
   const baseValues = {
-    quantity: item.quantity ?? Math.min(1, item.stock),
+    shop: item.shop,
+    title: item.title,
+    quantity: restocked ? initial : item.quantity ?? initial,
     price: item.price == null ? null : item.price / 100,
     categoryId: item.category_id,
     description,
   };
-  return { ...baseValues, baseValues, baseRevision: item.listing_revision, baseMode: item.publish_mode, baseQuantity: item.quantity };
+  return { ...baseValues, baseValues, baseRevision: item.listing_revision, contentRevision: item.content_revision,
+    baseMode: item.publish_mode, baseQuantity: item.quantity };
 }
 
 function rebaseDraft(item: XgjInventoryItem, draft: ListingDraft, keep: "all" | "publish" | "description") {
@@ -94,6 +118,8 @@ function rebaseDraft(item: XgjInventoryItem, draft: ListingDraft, keep: "all" | 
   const keepPriceAndQuantity = keep !== "description";
   return {
     ...defaults,
+    shop: keepPriceAndQuantity && !item.shop_locked && draft.shop !== draft.baseValues.shop ? draft.shop : defaults.shop,
+    title: keep !== "publish" && item.category_locked && draft.title !== draft.baseValues.title ? draft.title : defaults.title,
     quantity: keepPriceAndQuantity && draft.quantity !== draft.baseValues.quantity ? draft.quantity : defaults.quantity,
     price: keepPriceAndQuantity && draft.price !== draft.baseValues.price ? draft.price : defaults.price,
     categoryId: keepPriceAndQuantity && !item.category_locked && draft.categoryId !== draft.baseValues.categoryId ? draft.categoryId : defaults.categoryId,
@@ -103,7 +129,7 @@ function rebaseDraft(item: XgjInventoryItem, draft: ListingDraft, keep: "all" | 
 
 function keepEdited(draft: ListingDraft) {
   const { baseValues } = draft;
-  if (draft.quantity !== baseValues.quantity || draft.price !== baseValues.price || draft.categoryId !== baseValues.categoryId ||
+  if (draft.title !== baseValues.title || draft.shop !== baseValues.shop || draft.quantity !== baseValues.quantity || draft.price !== baseValues.price || draft.categoryId !== baseValues.categoryId ||
       draft.description !== baseValues.description) return draft;
 }
 
@@ -112,7 +138,9 @@ function settleDraft(item: XgjInventoryItem, draft: ListingDraft, submission: Su
       item.error || item.state !== "published" && item.state !== "offline" && item.state !== "unlisted") return draft;
   const operation = submission.operation;
   if (operation.input.expected_revision !== draft.baseRevision) return draft;
-  if (operation.action === "description" && item.listing_description === operation.input.description) {
+  if (operation.input.shop && operation.input.shop !== item.shop) return draft;
+  if (operation.action === "description" && item.listing_description === operation.input.description &&
+      (!operation.input.title || item.title === operation.input.title)) {
     return keepEdited(rebaseDraft(item, draft, "publish"));
   }
   if (operation.action === "publish" && item.state === "published" && item.price === operation.input.price &&
@@ -125,18 +153,23 @@ function settleDraft(item: XgjInventoryItem, draft: ListingDraft, submission: Su
 }
 
 function listingActions(item: XgjInventoryItem, form: ListingDraft, categoryIds: Set<string>) {
-  const conflict = form.baseRevision !== item.listing_revision || form.baseMode !== item.publish_mode;
+  const listingConflict = form.baseRevision !== item.listing_revision || form.baseMode !== item.publish_mode;
+  const conflict = listingConflict || form.contentRevision !== item.content_revision ||
+    (item.shop_locked && form.shop !== item.shop) || (!!item.category_source && form.categoryId !== item.category_id);
   const locked = ["queued", "running", "legacy", "needs_review"].includes(item.state);
   const { baseMode: mode, quantity, price, categoryId } = form;
   const cents = price == null ? 0 : Math.round(price * 100);
   const maxQuantity = Math.min(item.stock, MAX_QUANTITY);
   const baseCents = form.baseValues.price == null ? null : Math.round(form.baseValues.price * 100);
   const priceOnly = mode === "update" && quantity === form.baseQuantity && cents !== baseCents;
-  const validQuantity = quantity != null && Number.isSafeInteger(quantity) && quantity >= 1 && (quantity <= maxQuantity || priceOnly);
+  const validQuantity = quantity != null && Number.isSafeInteger(quantity) && quantity >= 1 &&
+    (quantity <= maxQuantity || priceOnly && item.stock_known === undefined);
   const validPrice = Number.isSafeInteger(cents) && cents >= 1 && cents <= MAX_PRICE_CENTS;
-  const validCategory = !!categoryId && (item.category_locked || categoryIds.has(categoryId));
+  const validCategory = !!categoryId && (item.category_locked || !!item.category_source || categoryIds.has(categoryId));
   const description = normalizedDescription(form.description);
-  const textChanged = description !== normalizedDescription(form.baseValues.description);
+  const titleChanged = form.title !== form.baseValues.title;
+  const shop = form.shop ? { shop: form.shop } : {};
+  const textChanged = titleChanged || description !== normalizedDescription(form.baseValues.description);
   const length = descriptionLength(description);
   const invalidControl = /[\p{Cc}\p{Surrogate}]/u.test(description.replace(/[\n\t]/g, ""));
   const validDescription = length >= descriptionMin && length <= descriptionMax && !invalidControl;
@@ -145,31 +178,42 @@ function listingActions(item: XgjInventoryItem, form: ListingDraft, categoryIds:
   const product = `${item.pn} ${item.quality === "good" ? "好件" : "坏件"}`;
   const operationBase = { skuId: item.sku_id, product };
   const writable = !locked && !conflict;
+  const block = item.publish_blocked || (item.stock_known === false ? "可售库存未知，请核对仓库" :
+    item.stock_known === true && !item.content_revision ? "缺少商品版本，请刷新核对" : null);
+  const needsDescription = mode === "create" && (textChanged || item.stock_known !== undefined);
+  const reason = block || (item.legacy_conflict ? "请核对历史挂牌" : locked ? status[item.state].label :
+    conflict ? "库存或商品资料已变化" : !validQuantity ? "请核对上架数量" : !validPrice ? "请填写单价" :
+    !validCategory ? (item.category_source ? "请核对 PN 分类与闲鱼可发布类目" : "请选择闲鱼类目") : !item.category_locked && !item.images.length ? "请补充商品图片" :
+    needsDescription && !validDescription ? "请核对商品简介" : null);
   const actions: { publish?: ListingOperation; delist?: ListingOperation; description?: ListingOperation } = {};
-  if (writable && !item.legacy_conflict && quantity != null && categoryId && validQuantity && validPrice &&
-      validCategory && (item.category_locked || item.images.length > 0) &&
-      (publishedDescription === undefined || validDescription)) {
+  if (!reason && quantity != null && categoryId) {
     const money = `¥ ${(cents / 100).toFixed(2)} / 件`;
     actions.publish = {
       ...operationBase,
       action: "publish",
       detail: priceOnly ? `新单价 ${money}` : `${quantity} 件 · ${money}`,
+      preview: (item.title || item.stock_known !== undefined) && mode !== "update" ? {
+        title: item.title, description: mode === "create" ? description : item.listing_description, images: item.images,
+      } : undefined,
       input: {
-        quantity, price: cents, category_id: categoryId, mode, expected_revision: form.baseRevision,
+        ...shop, quantity, price: cents, category_id: categoryId, mode, expected_revision: form.baseRevision,
+        ...(form.contentRevision === undefined ? {} : { content_revision: form.contentRevision }),
         ...(publishedDescription === undefined ? {} : { description: publishedDescription }),
       },
     };
   }
-  if (writable && item.state === "published" && item.listing_revision) {
-    actions.delist = { ...operationBase, action: "delist", input: { expected_revision: item.listing_revision } };
+  if (!locked && !listingConflict && item.state === "published" && item.listing_revision) {
+    actions.delist = { ...operationBase, action: "delist", input: { ...shop, expected_revision: item.listing_revision } };
   }
   if (writable && canEditDescription && item.category_locked && item.listing_revision && textChanged && validDescription) {
     actions.description = {
-      ...operationBase, action: "description", input: { description, expected_revision: form.baseRevision ?? item.listing_revision },
+      ...operationBase, action: "description",
+      preview: form.title ? { title: form.title, description, images: item.images } : undefined,
+      input: { ...shop, ...(titleChanged ? { title: form.title } : {}), description, expected_revision: form.baseRevision ?? item.listing_revision },
     };
   }
-  return { actions, canEditDescription, conflict, invalidControl, length, locked, maxQuantity, product,
-    invalidDescription: textChanged && !validDescription };
+  return { actions, canEditDescription, conflict, invalidControl, length, locked, maxQuantity, product, reason, block,
+    invalidDescription: (textChanged || needsDescription) && !validDescription };
 }
 
 function singleConfirmation(operation: ListingOperation): ListingConfirmation {
@@ -191,11 +235,23 @@ function awaitingQueue(submission: Submission | undefined, item: XgjInventoryIte
   return submission?.status === "queued" && submission.operation.input.expected_revision === item.listing_revision;
 }
 
-function ListingRow({ item, form, row, categories, enabled, busy, isSubmitting, selected, onSelected, onEdit, onReset, onRebase, onConfirm, feedback }: {
+function ListingPhotos({ images, product, size }: { images: XgjInventoryItem["images"]; product: string; size: number }) {
+  if (!images.length) return <Typography.Text type="secondary">暂无商品图片</Typography.Text>;
+  return <Image.PreviewGroup items={images.map(({ url }) => url)}>
+    <div className="xgj-listing-photos">
+      {images.slice(0, 4).map((photo, index) =>
+        <Image key={photo.id} src={photo.url} alt={`${product} 商品图 ${index + 1}`} width={size} height={size} loading="lazy" />)}
+      {images.length > 4 && <Typography.Text type="secondary">共 {images.length} 张</Typography.Text>}
+    </div>
+  </Image.PreviewGroup>;
+}
+
+function ListingRow({ item, form, row, shops, categories, enabled, busy, isSubmitting, selected, onSelected, onEdit, onReset, onRebase, onConfirm, feedback }: {
   item: XgjInventoryItem;
   form: ListingDraft;
   row: ReturnType<typeof listingActions>;
   categories: CategoryOption[];
+  shops: ShopOption[];
   enabled: boolean;
   busy: boolean;
   isSubmitting: () => boolean;
@@ -211,6 +267,7 @@ function ListingRow({ item, form, row, categories, enabled, busy, isSubmitting, 
   const awaiting = awaitingQueue(feedback, item);
   const fieldsLocked = locked || busy || conflict || awaiting;
   const { quantity, price, categoryId, description } = form;
+  const lastPrice = item.last_sale_price_cents ?? (item.price_source === "last_sale" ? item.price : null);
   const publishLabel = form.baseMode === "update" ? "更新挂牌" : form.baseMode === "relist" ? "重新上架" : "上架";
   const currentStatus = status[item.state];
   const descriptionError = invalidControl ? "商品简介含有不支持的字符" :
@@ -223,36 +280,58 @@ function ListingRow({ item, form, row, categories, enabled, busy, isSubmitting, 
           <Checkbox aria-label={`选择 ${product}`} checked={selected} disabled={busy || locked} onChange={(event) => onSelected(event.target.checked)} />
           <Link className="xgj-listing-pn" to={`/pn/${encodeURIComponent(item.pn_id)}?grade=${item.quality}`}
             aria-disabled={busy || undefined} onClick={(event) => { if (isSubmitting()) event.preventDefault(); }}>{item.pn}</Link>
-          <Tag>{item.quality === "good" ? "好件" : "坏件"}</Tag>
+          <Tag color={item.stock_known === undefined ? undefined : item.quality === "good" ? "success" : "warning"}>
+            {item.quality === "good" ? "好件" : "坏件"}
+          </Tag>
         </div>
-        <Typography.Paragraph type="secondary">{item.description || "暂无描述"}</Typography.Paragraph>
-        {!item.images.length ? <Typography.Text type="secondary">暂无商品图片</Typography.Text> :
-          <Image.PreviewGroup items={item.images.map(({ url }) => url)}>
-            <div className="xgj-listing-photos">
-              {item.images.slice(0, 4).map((photo, index) =>
-                <Image key={photo.id} src={photo.url} alt={`${item.pn} 商品图 ${index + 1}`} width={48} height={48} loading="lazy" />)}
-              {item.images.length > 4 && <Typography.Text type="secondary">共 {item.images.length} 张</Typography.Text>}
-            </div>
-          </Image.PreviewGroup>}
+        {form.shop && <div className="xgj-account-select">
+          {item.shop_locked || shops.length < 2
+            ? <Typography.Text type="secondary">店铺 · {shops.find(shop => shop.login === form.shop)?.name ?? form.shop}</Typography.Text>
+            : <Select aria-label="上架店铺" value={form.shop} disabled={fieldsLocked}
+                options={shops.map(({ login, name }) => ({ value: login, label: name === login ? name : name + " · " + login }))}
+                onChange={(shop) => onEdit({ shop })} />}
+        </div>}
+        {form.title && <Typography.Paragraph strong>{form.title}</Typography.Paragraph>}
+        {(item.stock_known === undefined || item.description !== item.listing_description) &&
+          <Typography.Paragraph className="xgj-listing-summary" type="secondary">{item.description || "暂无描述"}</Typography.Paragraph>}
+        <ListingPhotos images={item.images} product={item.pn} size={48} />
+        {item.stock_known !== undefined && <Link className="xgj-warehouse-link" to={`/warehouse?q=${encodeURIComponent(item.pn)}`}
+          aria-disabled={busy || undefined} onClick={(event) => { if (isSubmitting()) event.preventDefault(); }}>维护库存、图文和默认价</Link>}
       </div>
       <div className="xgj-listing-fields">
+        {item.stock_known !== undefined && <div className="xgj-stock-info">
+          <strong>{item.stock_known ? `可售 ${item.stock} 件` : "可售库存未知"}</strong>
+          <span>{item.on_hand == null ? "在手数量未知" : `在手 ${item.on_hand} 件`}</span>
+          {item.quantity != null && item.state === "published" && <span>上次挂量 {item.quantity} 件</span>}
+        </div>}
         <label className="xgj-listing-quantity">
-          <span>上架数量 <Typography.Text type="secondary">在手 {item.stock} 件</Typography.Text></span>
+          <span>上架数量 {item.stock_known === undefined && <Typography.Text type="secondary">在手 {item.stock} 件</Typography.Text>}</span>
           <InputNumber aria-label="上架数量" min={1} max={Math.max(1, maxQuantity)} precision={0} value={quantity}
-            disabled={fieldsLocked || item.stock === 0} onChange={(value) => onEdit({ quantity: value })} />
+            disabled={fieldsLocked || item.stock_known === false || item.stock === 0} onChange={(value) => onEdit({ quantity: value })} />
         </label>
         <label className="xgj-listing-price">
           <span>单价（元）</span>
+          {item.previous_price_cents != null && <Typography.Text type="secondary"> · 原价 ¥{(item.previous_price_cents / 100).toFixed(2)}</Typography.Text>}
           <InputNumber aria-label="单价（元）" min={0.01} max={MAX_PRICE_CENTS / 100} precision={2} value={price} placeholder="填写单价"
             disabled={fieldsLocked} onChange={(value) => onEdit({ price: value })} />
         </label>
+        {lastPrice != null && <div className="xgj-listing-category">
+          <Typography.Text type="secondary">同档上次成交 ¥{(lastPrice / 100).toFixed(2)}</Typography.Text>
+          {price !== lastPrice / 100 && <Button disabled={fieldsLocked} type="link" size="small"
+            onClick={() => onEdit({ price: lastPrice / 100 })}>采用成交价</Button>}
+        </div>}
         <div className="xgj-listing-category">
           <div>闲鱼类目</div>
+          {item.category_source ? <Typography.Text strong>{item.category_name || categoryId || (categories.length ? "无可用映射，请补齐 PN 品类或核对平台目录" : "请先同步闲鱼类目")}</Typography.Text> :
           <Select aria-label="闲鱼类目" showSearch optionFilterProp="label" options={categories} value={categoryId ?? undefined}
-            placeholder="选择类目" disabled={fieldsLocked || item.category_locked} onChange={(value) => onEdit({ categoryId: value })} />
+            placeholder="选择类目" disabled={fieldsLocked || item.category_locked} onChange={(value) => onEdit({ categoryId: value })} />}
+          {item.category_source === "rule" && <Typography.Text type="secondary" className="xgj-category-hint"> · 自动匹配</Typography.Text>}
         </div>
         {canEditDescription && <div className="xgj-listing-description">
           <label htmlFor={`xgj-description-${item.sku_id}`}>商品简介</label>
+          {item.suggested_description && <Button size="small" type="link" disabled={fieldsLocked}
+            onClick={() => onEdit({ description: item.suggested_description!, ...(item.category_locked && item.suggested_title ? { title: item.suggested_title } : {}) })}>
+            {item.category_locked ? "套用标准标题和简介" : "套用标准简介"}</Button>}
           <Input.TextArea id={`xgj-description-${item.sku_id}`} autoSize={{ minRows: 2, maxRows: 5 }} value={description}
             disabled={fieldsLocked} status={invalidDescription ? "error" : undefined}
             aria-invalid={invalidDescription || undefined} aria-describedby={`xgj-description-count-${item.sku_id}`}
@@ -271,10 +350,12 @@ function ListingRow({ item, form, row, categories, enabled, busy, isSubmitting, 
             onClick={() => actions.description && onConfirm(actions.description)}>保存简介</Button>}
         </div>}
         {conflict && !locked && <>
-          <Typography.Text role="alert" type="warning">挂牌已变化。载入最新值后可重新编辑，当前草稿会被替换。</Typography.Text>
+          <Typography.Text role="alert" type="warning">{form.contentRevision !== item.content_revision ? "库存或商品资料已变化，请核对后继续。" : "挂牌已变化。载入最新值后可重新编辑，当前草稿会被替换。"}</Typography.Text>
           <Button disabled={busy} onClick={onReset}>载入最新值</Button>
           <Button disabled={busy} onClick={onRebase}>核对最新值并保留草稿</Button>
         </>}
+        {item.stock_known !== undefined && !conflict && !locked && row.reason && !item.legacy_conflict &&
+          <Typography.Text type={row.block ? "warning" : "secondary"}>{row.reason}</Typography.Text>}
         {item.error && <Typography.Text type="danger">{item.error}</Typography.Text>}
         {feedback && <Typography.Text role={feedback.status === "queued" ? "status" : "alert"}
           type={feedback.status === "queued" ? "secondary" : "danger"}>{feedback.text}</Typography.Text>}
@@ -302,11 +383,21 @@ function ConfirmationDialog({ confirmation, enabled, changed, cancel, submit }: 
       <ul className="xgj-listing-operation-list">
         {confirmation.operations.map((operation) => <li key={operation.skuId}>
           <Typography.Paragraph strong>{operation.product}</Typography.Paragraph>
+          {operation.input.shop && <Typography.Text>店铺 · {operation.input.shop}</Typography.Text>}
           {operation.detail && <Typography.Paragraph>{operation.detail}</Typography.Paragraph>}
-          {operation.action !== "delist" && operation.input.description !== undefined &&
+          {operation.preview && <div className="xgj-batch-preview">
+            {operation.action === "publish" && operation.input.mode === "relist" &&
+              <Typography.Paragraph type="secondary">重新上架原商品，沿用已保存的图文</Typography.Paragraph>}
+            <Typography.Paragraph strong>{operation.preview.title}</Typography.Paragraph>
+            <Typography.Paragraph className="xgj-listing-description-preview">{operation.preview.description}</Typography.Paragraph>
+            <ListingPhotos images={operation.preview.images} product={operation.product} size={38} />
+          </div>}
+          {!operation.preview && operation.action !== "delist" && operation.input.description !== undefined &&
             <Typography.Paragraph className="xgj-listing-description-preview">{operation.input.description}</Typography.Paragraph>}
         </li>)}
+        {confirmation.skipReasons?.map((reason, index) => <li key={index}><Typography.Text type="warning">跳过 · {reason}</Typography.Text></li>)}
       </ul>
+      {confirmation.requestId && <Typography.Text type="secondary">收到批次回执后可关闭页面，后台将逐项执行。稍后可在「我的批次」核对结果。</Typography.Text>}
     </Modal>
   );
 }
@@ -323,25 +414,43 @@ async function enqueue(operation: ListingOperation, signal: AbortSignal) {
 function StoreListings({ active }: { active: boolean }) {
   const cache = usePageCache();
   const [page, setPage] = useState(1);
+  const [shop, setShop] = useState<string>();
+  const registry = useShops(active);
+  const shops = registry.data?.items.filter(row => row.enabled && row.valid) ?? [];
+  const lostAccess = !!shop && !!registry.data && !shops.some(row => row.login === shop);
+  const noShop = !!registry.data && !shops.length;
+  const currentShop = (!lostAccess && shop) || (shops.some(row => row.default) ? undefined : shops[0]?.login);
+  useEffect(() => {
+    if (lostAccess) {
+      setShop(undefined);
+      setPage(1);
+    }
+  }, [lostAccess]);
   const listings = useQuery({
-    queryKey: ["xgj-store-listings", page],
-    queryFn: ({ signal }) => listXgjStoreListings(page, PAGE_SIZE, signal),
-    enabled: active,
+    queryKey: ["xgj-store-listings", page, currentShop],
+    queryFn: ({ signal }) => listXgjStoreListings(page, PAGE_SIZE, signal, currentShop),
+    enabled: active && !noShop && !lostAccess,
     refetchOnWindowFocus: false,
     retry: false,
   }, cache);
 
+  const visible = noShop || lostAccess || listings.isError ? undefined : listings.data;
   return (
     <>
       <div className="xgj-listing-toolbar xgj-store-toolbar">
-        {listings.data && <Typography.Text strong>{listings.data.shop} · 在售 {listings.data.total} 件商品</Typography.Text>}
-        <Button loading={listings.isFetching} onClick={() => { void listings.refetch(); }}>刷新在售</Button>
+        {(shops.length > 1 || shops.some(row => !row.default)) && <Select className="xgj-shop-picker" aria-label="查看店铺"
+          value={currentShop ?? shops.find(row => row.default)?.login}
+          onChange={value => { setShop(value); setPage(1); }}
+          options={shops.map(row => ({ value: row.login, label: row.name === row.login ? row.name : row.name + " · " + row.login }))} />}
+        {visible && <Typography.Text strong>{visible.shop} · 在售 {visible.total} 件商品</Typography.Text>}
+        <Button disabled={noShop} loading={listings.isFetching} onClick={() => { void listings.refetch(); }}>刷新在售</Button>
       </div>
-      {listings.isError && <Alert type="error" showIcon message={listings.error.message} />}
-      {listings.isPending && <div className="xgj-listing-empty"><Spin aria-label="正在读取店铺在售商品" /></div>}
-      {listings.isSuccess && !listings.data.items.length && <Empty description="店铺暂无在售商品" />}
+      {noShop && <Alert type="warning" message="暂无可用店铺，请到店铺账号同步授权" />}
+      {!noShop && listings.isError && <Alert type="error" showIcon message={listings.error.message} />}
+      {!noShop && listings.isPending && <div className="xgj-listing-empty"><Spin aria-label="正在读取店铺在售商品" /></div>}
+      {visible && !visible.items.length && <Empty description="店铺暂无在售商品" />}
       <div className="xgj-store-listings">
-        {listings.data?.items.map((item) => (
+        {visible?.items.map((item) => (
           <article key={item.product_id} className="xgj-store-item">
             {item.image_url && <Image src={item.image_url} width={64} height={64} alt={item.title} loading="lazy" referrerPolicy="no-referrer" />}
             <div className="xgj-store-item-text">
@@ -355,8 +464,8 @@ function StoreListings({ active }: { active: boolean }) {
           </article>
         ))}
       </div>
-      {(listings.data?.total ?? 0) > PAGE_SIZE && <Pagination
-        current={page} pageSize={PAGE_SIZE} total={listings.data?.total} showSizeChanger={false} onChange={setPage}
+      {(visible?.total ?? 0) > PAGE_SIZE && <Pagination
+        current={page} pageSize={PAGE_SIZE} total={visible?.total} showSizeChanger={false} onChange={setPage}
       />}
     </>
   );
@@ -365,6 +474,32 @@ function StoreListings({ active }: { active: boolean }) {
 function sameOperation(a: ListingOperation, b: ListingOperation | undefined) {
   return b?.skuId === a.skuId && b.action === a.action && b.product === a.product &&
     JSON.stringify(b.input) === JSON.stringify(a.input);
+}
+
+function batchInputs(operations: ListingOperation[]): XgjBatchOperation[] {
+  return operations.map((op) => {
+    if (op.action === "description") throw new Error("商品简介只支持逐项提交");
+    return op.action === "publish"
+      ? { sku_id: op.skuId, action: "publish", payload: op.input }
+      : { sku_id: op.skuId, action: "delist", payload: op.input };
+  });
+}
+
+// 后台接收整批，未收到完整、匹配的回执之前只允许按原编号查回。
+function batchSubmissions(pending: PendingBatch, receipt: XgjBatch): Submission[] {
+  const rows = new Map(receipt?.items?.map((item) => [item.sku_id, item]));
+  if (receipt?.request_id !== pending.id || rows.size !== pending.operations.length || rows.size !== receipt.items.length) {
+    throw new ApiError(0, "批次回执不完整");
+  }
+  return pending.operations.map((operation) => {
+    const row = rows.get(operation.skuId);
+    if (!row || operation.action !== row.action) throw new ApiError(0, "批次回执不匹配");
+    if (row.status === "rejected" || row.status === "failed" || row.status === "needs_review") {
+      return { operation, status: "rejected", text: row.error ?? "该项未完成，请查看批次明细" };
+    }
+    if (!row.job_id || !["queued", "running", "done"].includes(row.status)) throw new ApiError(0, "未收到有效任务回执");
+    return { operation, status: "queued", text: "已受理，进度见「我的批次」" };
+  });
 }
 
 function InventoryListings({ active, mutation }: { active: boolean; mutation: MutableRefObject<AbortController | null> }) {
@@ -376,9 +511,17 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
     inventorySessions.set(cache, created);
     return created;
   }, [cache]);
-  const [search, setSearch] = useState({ q: "", page: 1 });
+  const [params, setParams] = useSearchParams();
+  const [search, setSearch] = useState(() => ({ q: (params.get("q") ?? "").trim().slice(0, 256), page: 1 }));
   const [drafts, setDrafts] = useState(session.drafts);
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [selected, setSelected] = useState<Map<string, XgjInventoryItem>>(() => new Map());
+  const [loadingSelection, setLoadingSelection] = useState(false);
+  const [batchError, setBatchError] = useState<string>();
+  const [receipt, setReceipt] = useState<XgjBatch>();
+  const [pending, setPending] = useState(session.pending);
+  const [canReplay, setCanReplay] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [categoryNotice, setCategoryNotice] = useState<{ ok: boolean; text: string }>();
   const [confirmation, setConfirmation] = useState<ListingConfirmation>();
   const [feedback, setFeedback] = useState(session.feedback);
   const [batchResult, setBatchResult] = useState<Submission[]>();
@@ -402,7 +545,7 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
   }, [mutation, session]);
   useEffect(() => {
     if (!active) {
-      setSelected(new Set());
+      setSelected(new Map());
       setConfirmation(undefined);
     }
   }, [active]);
@@ -437,13 +580,18 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
       setDrafts(next);
     }
   }, [listing.data, listing.isError, listing.isFetchedAfterMount, feedback, session]);
-  const rows = (listing.data?.items ?? []).map((item) => {
+  // 旧服务没有 warehouse_enabled 字段，仅兼容本页逐项提交。新版两种库存来源都支持持久批次。
+  const serverBatches = listing.data?.warehouse_enabled !== undefined;
+  const rowOf = (item: XgjInventoryItem) => {
     const defaults = listingDefaults(item);
     const form = drafts[item.sku_id] ?? defaults;
     return { item, form, row: listingActions(item, form, categoryIds) };
-  });
+  };
+  const rows = (listing.data?.items ?? []).map(rowOf);
+  const visible = new Map(rows.map((row) => [row.item.sku_id, row]));
   const selectable = rows.filter(({ row }) => !row.locked);
-  const checkedRows = selectable.filter(({ item }) => selected.has(item.sku_id));
+  const thisPageSelected = selectable.filter(({ item }) => selected.has(item.sku_id));
+  const checkedRows = serverBatches ? Array.from(selected.values(), (item) => visible.get(item.sku_id) ?? rowOf(item)) : thisPageSelected;
   const bulkPublish: ListingOperation[] = [];
   const bulkDelist: ListingOperation[] = [];
   for (const { item, row: { actions } } of checkedRows) {
@@ -452,9 +600,15 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
     if (actions.delist) bulkDelist.push(actions.delist);
   }
   const enabled = active && listing.isFetchedAfterMount && listing.data?.enabled === true && !listing.isError;
-  const busy = !!progress;
+  const busy = !!progress || loadingSelection;
   const total = listing.data?.total ?? 0;
-  const batchChanged = confirmation?.skipped !== undefined && (() => {
+  const batchChanged = confirmation && (() => {
+    if (confirmation.skipped === undefined) {
+      const op = confirmation.operations[0];
+      return op.action === "publish" && op.input.content_revision !== undefined &&
+        !sameOperation(op, visible.get(op.skuId)?.row.actions.publish);
+    }
+    if (!!confirmation.requestId !== serverBatches) return true;
     const latest = confirmation.operations[0].action === "publish" ? bulkPublish : bulkDelist;
     return latest.length !== confirmation.operations.length || checkedRows.length - latest.length !== confirmation.skipped ||
       confirmation.operations.some((operation) => !sameOperation(operation, latest.find(({ skuId }) => skuId === operation.skuId)));
@@ -463,6 +617,20 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
   async function refresh() {
     await cache.cancelQueries({ queryKey: inventoryKey });
     await cache.invalidateQueries({ queryKey: inventoryKey });
+  }
+
+  async function syncCategories() {
+    if (syncing || busy) return;
+    setSyncing(true);
+    try {
+      const { count } = await syncXgjCategories();
+      await Promise.all([refresh(), categories.refetch()]);
+      setCategoryNotice({ ok: true, text: `已同步 ${count} 项闲鱼类目，自动匹配结果已刷新。` });
+    } catch (error) {
+      setCategoryNotice({ ok: false, text: error instanceof Error ? error.message : "类目同步失败" });
+    } finally {
+      setSyncing(false);
+    }
   }
 
   async function reload() {
@@ -492,23 +660,150 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
     setDrafts(next);
   }
 
+  const shops = listing.data?.shops ?? [];
+  const canChooseShop = checkedRows.filter(({ item, row }) => !item.shop_locked && !row.locked && !row.conflict);
+  function selectShop(shop: string) {
+    if (busy || pending) return;
+    const next = { ...session.drafts };
+    for (const { item, form } of canChooseShop) next[item.sku_id] = { ...form, shop };
+    session.drafts = next;
+    setDrafts(next);
+  }
+
   function changeSearch(next: typeof search) {
     if (mutation.current || (next.q === search.q && next.page === search.page)) return;
-    setSelected(new Set());
+    if (next.q !== search.q) {
+      const query = new URLSearchParams(params);
+      if (next.q) query.set("q", next.q);
+      else query.delete("q");
+      setParams(query, { replace: true });
+    }
+    if (!serverBatches || next.q !== search.q) setSelected(new Map());
+    else setSelected((old) => {
+      const snapshots = new Map(old);
+      for (const { item } of rows) if (old.has(item.sku_id)) snapshots.set(item.sku_id, item);
+      return snapshots;
+    });
+    setBatchError(undefined);
     setConfirmation(undefined);
     setSearch(next);
   }
 
+  function selectItems(items: XgjInventoryItem[], checked: boolean) {
+    const next = new Map(selected);
+    for (const item of items) {
+      if (checked) next.set(item.sku_id, item);
+      else next.delete(item.sku_id);
+    }
+    if (next.size > MAX_BATCH) {
+      setBatchError(`一次最多可选 ${MAX_BATCH} 项，请先分批提交或缩小搜索范围`);
+      return;
+    }
+    setBatchError(undefined);
+    setSelected(next);
+  }
+
+  async function selectMatches() {
+    if (busy || mutation.current || total > MAX_BATCH) return;
+    const controller = new AbortController();
+    mutation.current = controller;
+    setLoadingSelection(true);
+    setBatchError(undefined);
+    try {
+      const matches = new Map<string, XgjInventoryItem>();
+      for (let page = 1; page <= Math.ceil(total / 50); page++) {
+        const data = await listXgjInventory(search.q, page, 50, controller.signal);
+        if (data.total !== total || data.warehouse_enabled !== listing.data?.warehouse_enabled) {
+          throw new Error("库存列表已变化，请刷新后重选");
+        }
+        for (const item of data.items) matches.set(item.sku_id, item);
+      }
+      if (matches.size !== total) throw new Error("库存列表已变化，请刷新后重选");
+      // 预览仍使用页面上员工看到的这版，提交时由后台逐条验证版本。
+      for (const { item } of rows) {
+        if (!matches.has(item.sku_id)) throw new Error("库存列表已变化，请刷新后重选");
+        matches.set(item.sku_id, item);
+      }
+      if (!controller.signal.aborted) setSelected(matches);
+    } catch (error) {
+      if (!controller.signal.aborted) setBatchError(error instanceof Error ? error.message : "无法读取全部结果");
+    } finally {
+      if (!controller.signal.aborted) setLoadingSelection(false);
+      mutation.current = null;
+    }
+  }
+
   function confirmBatch(operations: ListingOperation[], label: string) {
-    if (!enabled || busy || !operations.length) return;
+    if (!enabled || busy || pending || !operations.length) return;
+    const ids = new Set(operations.map((op) => op.skuId));
+    const skipReasons = checkedRows.filter(({ item }) => !ids.has(item.sku_id)).map(({ row, item }) => {
+      const waiting = feedback[item.sku_id]?.status === "unknown" || awaitingQueue(feedback[item.sku_id], item);
+      const reason = waiting ? "上次请求仍需核对" : label === "下架" ? "当前不能下架" :
+        item.publish_mode === "update" ? "已建挂牌，请单独更新" : row.reason;
+      return `${row.product} · ${reason}`;
+    });
     setConfirmation({
       title: `确认批量${label}？`, label: `确认批量${label}`, operations,
       skipped: checkedRows.length - operations.length,
+      ...(serverBatches ? { requestId: crypto.randomUUID(), skipReasons } : {}),
     });
+  }
+
+  async function runBatch(batch: PendingBatch, lookup = false) {
+    if (mutation.current || (!lookup && !enabled)) return;
+    const controller = new AbortController();
+    mutation.current = controller;
+    session.pending = batch;
+    setConfirmation(undefined);
+    setBatchResult(undefined);
+    setCanReplay(false);
+    setBatchError(undefined);
+    setProgress({ completed: 0, total: batch.operations.length });
+    try {
+      const result = lookup
+        ? await getXgjBatch(batch.id, controller.signal)
+        : await submitXgjBatch(batch.id, batchInputs(batch.operations), controller.signal);
+      if (controller.signal.aborted) return;
+      const submissions = batchSubmissions(batch, result);
+      session.pending = undefined;
+      setPending(undefined);
+      setReceipt(result);
+      cache.setQueryData(["xgj-batch", result.request_id], result);
+      const next = { ...session.feedback };
+      const acceptedIds = new Set<string>();
+      for (const submission of submissions) {
+        const { skuId } = submission.operation;
+        next[skuId] = submission;
+        if (submission.status === "queued") acceptedIds.add(skuId);
+      }
+      session.feedback = next;
+      setFeedback(next);
+      setSelected((old) => new Map(Array.from(old).filter(([id]) => !acceptedIds.has(id))));
+      await refresh();
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const code = error instanceof ApiError ? error.status : 0;
+      if (lookup || !code || code === 408 || code >= 500) {
+        setPending(batch);
+        setCanReplay(lookup && code === 404);
+        if (lookup) setBatchError(code === 404 ? "暂时未查到回执，可稍后再核对或用原批次号重试" : "回查失败，请稍后再核对");
+      } else {
+        session.pending = undefined;
+        setPending(undefined);
+        setBatchError(error instanceof Error ? error.message : "批次提交失败");
+      }
+    } finally {
+      if (!controller.signal.aborted) setProgress(undefined);
+      mutation.current = null;
+    }
   }
 
   async function submit(approved: ListingConfirmation) {
     if (!enabled || mutation.current || batchChanged) return;
+    if (approved.requestId) {
+      await runBatch({ id: approved.requestId, operations: approved.operations });
+      return;
+    }
     const bulk = approved.skipped !== undefined;
     const approvedView = view.current;
     const controller = new AbortController();
@@ -562,7 +857,7 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
       if (bulk) setBatchResult(results);
       const submitted = results.filter(({ status }) => status === "queued").map(({ operation }) => operation);
       setSelected((old) => {
-        const next = new Set(old);
+        const next = new Map(old);
         submitted.forEach(({ skuId }) => next.delete(skuId));
         return next;
       });
@@ -578,28 +873,53 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
   return (
     <>
       <div className="xgj-listing-toolbar">
-        <Input.Search aria-label="搜索库存" placeholder="搜索 PN 或描述" allowClear maxLength={120} disabled={busy}
+        <Input.Search key={search.q} aria-label="搜索库存" placeholder="搜索 PN 或描述" allowClear defaultValue={search.q} maxLength={256} disabled={busy}
           onSearch={(value) => changeSearch({ q: value.trim(), page: 1 })} />
         <Button disabled={busy} onClick={() => { void reload(); }}>刷新</Button>
+        {listing.data?.shops && <Button loading={syncing} disabled={busy} onClick={() => void syncCategories()}>同步闲鱼类目</Button>}
       </div>
       {listing.data?.enabled === false && <Alert type="warning" showIcon message="闲管家上架服务尚未启用" />}
+      {pending && <Alert type="warning" showIcon message={`批次 ${pending.id} 的受理结果未知`}
+        description={<div className="xgj-batch-head">
+          <span>请核对这 {pending.operations.length} 项的回执，再继续批量操作。</span>
+          <Button disabled={busy} onClick={() => { void runBatch(pending, true); }}>核对批次</Button>
+          {canReplay && <Button disabled={busy || !enabled} onClick={() => { void runBatch(pending); }}>按原编号重试</Button>}
+        </div>} />}
+      {batchError && <Alert type="error" showIcon message={batchError} closable onClose={() => setBatchError(undefined)} />}
+      {(serverBatches || receipt) && <XgjBatchHistory key={receipt?.request_id ?? "recent"} receipt={receipt}
+        active={active} cache={cache} busy={busy} locate={(pn) => {
+          if (search.q === pn && search.page === 1) void reload();
+          else changeSearch({ q: pn, page: 1 });
+        }} />}
+      {categoryNotice && <Alert type={categoryNotice.ok ? "success" : "error"} closable onClose={() => setCategoryNotice(undefined)} message={categoryNotice.text} />}
       {categories.isError && <Alert type="error" showIcon message="闲鱼类目加载失败，请刷新重试" />}
       {categories.isSuccess && !options.length && <Alert type="warning" showIcon message="暂无可选闲鱼类目" />}
       {listing.isError && <Alert type="error" showIcon message={listing.error.message} />}
       {listing.isPending && <div className="xgj-listing-empty"><Spin aria-label="正在加载库存" /></div>}
       {listing.isSuccess && !rows.length && <Empty description="没有符合条件的库存" />}
       {rows.length > 0 && <div className="xgj-bulk-toolbar">
-        <Checkbox checked={selectable.length > 0 && checkedRows.length === selectable.length}
-          indeterminate={checkedRows.length > 0 && checkedRows.length < selectable.length} disabled={busy || !selectable.length}
-          onChange={(event) => setSelected(new Set(event.target.checked ? selectable.map(({ item }) => item.sku_id) : []))}>全选本页</Checkbox>
-        <Typography.Text type="secondary">本页已选 {checkedRows.length} 项</Typography.Text>
-        <Button type="primary" disabled={busy || !enabled || !bulkPublish.length}
-          onClick={() => confirmBatch(bulkPublish, "上架")}>批量上架</Button>
-        <Button danger disabled={busy || !enabled || !bulkDelist.length}
-          onClick={() => confirmBatch(bulkDelist, "下架")}>批量下架</Button>
+        <Checkbox checked={selectable.length > 0 && thisPageSelected.length === selectable.length}
+          indeterminate={thisPageSelected.length > 0 && thisPageSelected.length < selectable.length} disabled={busy || !selectable.length}
+          onChange={(event) => selectItems((event.target.checked ? selectable : rows).map(({ item }) => item), event.target.checked)}>全选本页</Checkbox>
+        {serverBatches && total > PAGE_SIZE && (total <= MAX_BATCH
+          ? <Button type="link" size="small" loading={loadingSelection} disabled={busy} onClick={() => { void selectMatches(); }}>
+              选择全部 {total} 项
+            </Button>
+          : <Typography.Text type="secondary">可跨页选择，最多 {MAX_BATCH} 项</Typography.Text>)}
+        <Typography.Text type="secondary">{serverBatches ? `共选 ${checkedRows.length} 项` : `本页已选 ${checkedRows.length} 项`}</Typography.Text>
+        {shops.length > 1 && canChooseShop.length > 0 && <Select<string | null> className="xgj-shop-picker" aria-label="批量选择店铺"
+          placeholder={`为 ${canChooseShop.length} 项选择店铺`} value={null} disabled={busy || !!pending}
+          onSelect={value => { if (value) selectShop(value); }} options={shops.map(({ name, login }) => ({ value: login, label: name === login ? name : name + " · " + login }))} />}
+        {serverBatches && checkedRows.length > 0 && <Button type="link" size="small" disabled={busy} onClick={() => setSelected(new Map())}>清空选择</Button>}
+        <div className="xgj-bulk-actions">
+          <Button type="primary" disabled={busy || !enabled || !!pending || !bulkPublish.length}
+            onClick={() => confirmBatch(bulkPublish, "上架")}>批量上架</Button>
+          <Button danger disabled={busy || !enabled || !!pending || !bulkDelist.length}
+            onClick={() => confirmBatch(bulkDelist, "下架")}>批量下架</Button>
+        </div>
       </div>}
       {progress && progress.total > 1 && <Typography.Paragraph role="status">
-        正在提交 {progress.completed} / {progress.total} 项
+        {session.pending ? `正在核对 ${progress.total} 项批次回执` : `正在提交 ${progress.completed} / ${progress.total} 项`}
       </Typography.Paragraph>}
       {batchResult && <Alert showIcon type={batchResult.length === queuedCount ? "success" : "warning"}
         message={`已提交 ${queuedCount} 项，共 ${batchResult.length} 项`} closable onClose={() => setBatchResult(undefined)}
@@ -607,15 +927,10 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
           {batchResult.map(({ operation, text }) => <li key={operation.skuId}>{`${operation.product} · ${text}`}</li>)}
         </ul>} />}
       <div className="xgj-listing-results">
-        {rows.map(({ item, row, form }) => <ListingRow key={item.sku_id} item={item} form={form} row={row} categories={options}
-          enabled={enabled} busy={busy} isSubmitting={() => mutation.current !== null}
-          selected={!row.locked && selected.has(item.sku_id)} feedback={feedback[item.sku_id]}
-          onSelected={(checked) => setSelected((old) => {
-            const next = new Set(old);
-            if (checked) next.add(item.sku_id);
-            else next.delete(item.sku_id);
-            return next;
-          })}
+        {rows.map(({ item, row, form }) => <ListingRow key={item.sku_id} item={item} form={form} row={row} categories={options} shops={shops}
+          enabled={enabled} busy={busy || !!pending?.operations.some((op) => op.skuId === item.sku_id)} isSubmitting={() => mutation.current !== null}
+          selected={(serverBatches || !row.locked) && selected.has(item.sku_id)} feedback={feedback[item.sku_id]}
+          onSelected={(checked) => selectItems([item], checked)}
           onEdit={(values) => saveDraft(item.sku_id, { ...(session.drafts[item.sku_id] ?? form), ...values })}
           onReset={() => saveDraft(item.sku_id)}
           onRebase={() => saveDraft(item.sku_id, rebaseDraft(item, form, "all"))}
@@ -632,18 +947,21 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
 export default function XgjInventoryPage() {
   const [params, setParams] = useSearchParams();
   const mutation = useRef<AbortController | null>(null);
-  const active = params.get("tab") === "store" ? "store" : "inventory";
+  const tabName = params.get("tab");
+  const active = tabName && ["store", "shops", "orders"].includes(tabName) ? tabName : "inventory";
   return (
     <Card title="库存上架" className="xgj-inventory">
-      <Tabs activeKey={active} onChange={(tab) => {
+      <Tabs tabBarGutter={14} activeKey={active} onChange={(tab) => {
         if (mutation.current) return;
         const next = new URLSearchParams(params);
-        if (tab === "store") next.set("tab", tab);
+        if (tab !== "inventory") next.set("tab", tab);
         else next.delete("tab");
         setParams(next);
       }} items={[
         { key: "inventory", label: "商城库存", children: <InventoryListings active={active === "inventory"} mutation={mutation} /> },
         { key: "store", label: "店铺在售", children: <StoreListings active={active === "store"} /> },
+        { key: "orders", label: "已售订单", children: active === "orders" ? <OrderRecords sales /> : null },
+        { key: "shops", label: "店铺账号", children: <ShopAccounts active={active === "shops"} /> },
       ]} />
     </Card>
   );

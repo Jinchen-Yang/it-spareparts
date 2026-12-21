@@ -91,7 +91,16 @@ class Settings(BaseSettings):
     catalog_sync_token_sha256: SecretStr = SecretStr("")
     # 维修循环投递凭据的 SHA-256。空则接口 404。默认不连接闲管家。
     cycle_sell_token_sha256: SecretStr = SecretStr("")
-    # 闲管家后台轮询间隔和各自独立的只读、写入开关。
+    # 默认用现有商城库。仅原先已经接入独立仓的环境显式使用 external。
+    inventree_enabled: bool = False
+    inventree_backend: Literal["shop", "external"] = "shop"
+    inventree_url: AnyHttpUrl = AnyHttpUrl("http://inventree:8000")
+    inventree_token: SecretStr = SecretStr("")
+    inventree_timeout_seconds: float = Field(default=12, ge=1, le=60)
+    inventree_reconcile_seconds: int = Field(default=30, ge=5, le=3600)
+    # 闲管家订单、只读和刊登均由独立开关控制。
+    xgj_order_sync_enabled: bool = False
+    xgj_order_sync_since: int = Field(default=0, ge=0)
     xgj_worker_poll_seconds: float = Field(default=5, ge=1, le=300)
     xgj_open_api_read_enabled: bool = False
     xgj_open_api_enabled: bool = False
@@ -102,6 +111,7 @@ class Settings(BaseSettings):
     xgj_open_api_province: int = Field(default=0, ge=0, le=999999)
     xgj_open_api_city: int = Field(default=0, ge=0, le=999999)
     xgj_open_api_district: int = Field(default=0, ge=0, le=999999)
+    xgj_listing_media_enabled: bool = False
     xgj_open_api_image_base: str = ""
     xgj_open_api_express_fee_cents: int = Field(default=-1, ge=-1)
     xgj_open_api_timeout_seconds: float = Field(default=10, ge=1, le=30)
@@ -143,6 +153,23 @@ class Settings(BaseSettings):
             )
         )
 
+    @field_validator("inventree_url")
+    @classmethod
+    def validate_inventree_url(cls, value: AnyHttpUrl) -> AnyHttpUrl:
+        if (
+            value.username
+            or value.password
+            or value.query
+            or value.fragment
+            or value.path not in (None, "/")
+            or (
+                value.scheme != "https"
+                and value.host not in {"inventree", "127.0.0.1", "localhost", "[::1]"}
+            )
+        ):
+            raise ValueError("库存服务须使用 HTTPS 或本机、容器内 HTTP 根地址")
+        return value
+
     @field_validator("xgj_open_api_image_base")
     @classmethod
     def validate_xgj_image_base(cls, value: str) -> str:
@@ -180,8 +207,12 @@ class Settings(BaseSettings):
         return value
 
     @field_validator(
-        "price_reference_url", "itsp_catalog_url", "itsp_base_url",
-        "model_parts_itsp_catalog_url", "model_parts_itsp_web_origin", mode="before",
+        "price_reference_url",
+        "itsp_catalog_url",
+        "itsp_base_url",
+        "model_parts_itsp_catalog_url",
+        "model_parts_itsp_web_origin",
+        mode="before",
     )
     @classmethod
     def empty_price_url(cls, value):
@@ -197,8 +228,10 @@ class Settings(BaseSettings):
     def validate_model_parts_url(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
         if value and (
             (value.scheme != "https" and value.host not in {"127.0.0.1", "localhost", "[::1]"})
-            or value.username is not None or value.password is not None
-            or value.query is not None or value.fragment is not None
+            or value.username is not None
+            or value.password is not None
+            or value.query is not None
+            or value.fragment is not None
         ):
             raise ValueError("机型备件池地址需要 HTTPS 或本机 HTTP，不能携带凭据或查询串")
         return value

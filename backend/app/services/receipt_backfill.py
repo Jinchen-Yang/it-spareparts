@@ -22,6 +22,7 @@ from app.services.inventory import (
 from app.services.pn import normalize_pn
 from app.services.project_ledger import ProjectLedgerImportAdapter
 from app.services.workbook_archive import parse_workbook_archive, save_workbook_archive
+from app.stock_guard import LEGACY_DISABLED, require_legacy
 
 
 def _validate_old(row: ImportRow, parsed) -> None:
@@ -47,6 +48,8 @@ def backfill_receipts(
     database: Session, *, batch_id: UUID, content: bytes, actor_id: UUID, apply: bool = False
 ) -> dict:
     """apply=True 仅修改当前事务；调用方必须显式 commit，任何错误应 rollback。"""
+    if apply:
+        require_legacy(database)
     batch = database.get(ImportBatch, batch_id)
     if batch is None:
         raise ValueError("导入批次不存在")
@@ -249,7 +252,10 @@ def main() -> None:
     from app.config import Settings
     from app.db import Database
 
-    database = Database(Settings())
+    settings = Settings()
+    if args.apply and settings.inventree_enabled:
+        parser.error(LEGACY_DISABLED)
+    database = Database(settings)
     with database.sessions() as session:
         report = backfill_receipts(
             session,

@@ -17,6 +17,7 @@ from app.agents.contracts import (
 from app.agents.manual_requests import check_outbound
 from app.agents.relevance import product_image_url, product_page
 from app.services.cloud_service import CloudPaused
+from app.xgj.listing_description import COPY_REJECTION, customer_copy_excluded
 
 DISCOVERY_BUDGET_SECONDS = 60
 SKU_COPY_FIELDS = {"good_title", "good_description", "bad_title", "bad_description"}
@@ -247,6 +248,15 @@ class ResearchNodes:
                 )
             )
             physical_claim = sku_copy and physical_item_claim(str(item["value"]))
+            # 这两组字段是同一 PN 的销售文案。明确写反件况时保留候选供复核。
+            wrong_grade = sku_copy and not physical_claim and (
+                ("坏件" if item["field"].startswith("good_") else "好件") in str(item["value"])
+            )
+            non_neutral = (
+                sku_copy
+                and not (sales_policy or physical_claim or wrong_grade)
+                and customer_copy_excluded(str(item["value"]))
+            )
             fields.append(
                 {
                     **item,
@@ -254,11 +264,15 @@ class ResearchNodes:
                     "confidence": confidence,
                     "adjustments": (["仅闲鱼来源减 0.1"] if marketplace_only else [])
                     + (["包含未授权售后政策"] if sales_policy else [])
+                    + (["文案件况与目标 SKU 不符"] if wrong_grade else [])
+                    + ([COPY_REJECTION] if non_neutral else [])
                     + (["包含未经实物核验的真伪、成色或检测承诺"] if physical_claim else []),
                     "eligible": cited
                     and bool(item["value"])
                     and not sales_policy
                     and not physical_claim
+                    and not wrong_grade
+                    and not non_neutral
                     and confidence > max(0.7, state["threshold"]),
                 }
             )

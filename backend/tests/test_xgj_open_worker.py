@@ -63,8 +63,8 @@ def seed_listing(sessions, users):
                 "shop": "test-shop",
                 "outer_id": str(sku.id),
                 "channel_cat_id": "test-leaf",
-                "title": "TEST-123 好件",
-                "description": "测试商品说明",
+                "title": "TEST-123 内存",
+                "description": "内存商品说明",
                 "qty": 3,
                 "list_price_cents": 550,
                 "image_keys": ["gallery/主图 1.png", "gallery/second.png"],
@@ -114,7 +114,7 @@ def test_publish_checkpoints_and_confirms_remote_state(
 ):
     sessions = postgres_database.sessions
     listing_id, job_id, outer_id = seed_listing(sessions, users)
-    expected_content = complete_copy or "TEST-123 好件\n测试商品说明"
+    expected_content = complete_copy or "TEST-123 内存\n内存商品说明"
     if complete_copy:
         with sessions.begin() as session:
             job = session.get(XgjPublishJob, job_id)
@@ -307,7 +307,9 @@ def test_expired_worker_cannot_advance_job(postgres_database, users):
         assert session.get(XgjPublishJob, job_id).result == {"phase": "creating"}
 
 
-@pytest.mark.parametrize("readback", ["missing", "changed", "unavailable"])
+@pytest.mark.parametrize(
+    "readback", ["missing", "changed", "unavailable", "missing_title", "changed_title"]
+)
 def test_new_product_with_unverified_copy_is_held_for_review(postgres_database, users, readback):
     sessions = postgres_database.sessions
     listing_id, job_id, outer_id = seed_listing(sessions, users)
@@ -315,6 +317,7 @@ def test_new_product_with_unverified_copy_is_held_for_review(postgres_database, 
         job = session.get(XgjPublishJob, job_id)
         job.request = {
             **job.request, "content": "需要发布的简介", "require_content_readback": True,
+            "require_title_readback": readback.endswith("_title"),
         }
     calls = []
 
@@ -329,6 +332,10 @@ def test_new_product_with_unverified_copy_is_held_for_review(postgres_database, 
         shop = {"user_name": "test-shop", "status": 2}
         if readback == "changed":
             shop["content"] = "其他简介"
+        if readback.endswith("_title"):
+            shop["content"] = "需要发布的简介"
+        if readback == "changed_title":
+            shop["title"] = "坏件 · TEST-123"
         return envelope({
             "product_id": 42,
             "product_status": 21,
@@ -342,7 +349,7 @@ def test_new_product_with_unverified_copy_is_held_for_review(postgres_database, 
     with httpx.Client(transport=httpx.MockTransport(provider)) as client:
         api = OpenApi(client, settings)
         assert process_one(sessions, api, settings) == job_id
-        if readback != "changed":
+        if not readback.startswith("changed"):
             for _ in range(MAX_POLLS - 1):
                 with sessions() as session:
                     assert session.get(XgjPublishJob, job_id).status == "running"
@@ -355,7 +362,7 @@ def test_new_product_with_unverified_copy_is_held_for_review(postgres_database, 
         assert job.result["needs_review"] is True
         assert listing.external_listing_id == "42"
         assert listing.publish_status == "draft"
-    assert calls == ["create"] + ["detail"] * (1 if readback == "changed" else MAX_POLLS)
+    assert calls == ["create"] + ["detail"] * (1 if readback.startswith("changed") else MAX_POLLS)
 
 
 @pytest.mark.parametrize(
@@ -455,6 +462,9 @@ def test_existing_listing_waits_for_provider_readback(
         ("draft", 21, None),
         ("published", 22, "ambiguous_response"),
         ("published", 22, "changed_content"),
+        ("published", 22, "edit_title"),
+        ("published", 22, "changed_title"),
+        ("published", 22, "unsafe_remote_title"),
         ("published", 22, "missing_content"),
         ("published", 22, "relative_image"),
         ("published", 22, "missing_location"),
@@ -467,8 +477,11 @@ def test_edit_description_only_rewrites_confirmed_content(
 ):
     sessions = postgres_database.sessions
     listing_id, job_id, outer_id = seed_listing(sessions, users)
-    original = "TEST-123 好件\n测试商品说明"
+    original = "TEST-123 内存\n内存商品说明"
     revised = "新简介\n支持原样换行"
+    changing_title = problem in {"edit_title", "changed_title"}
+    revised_title = "TEST-123 IBM 内存"
+    old_title = "坏件 · TEST-123"
     with sessions.begin() as session:
         job = session.get(XgjPublishJob, job_id)
         listing = session.get(CycleSellListing, listing_id)
@@ -490,6 +503,7 @@ def test_edit_description_only_rewrites_confirmed_content(
             "listing_status": status,
             "previous_content": original,
             "content": revised,
+            **({"previous_title": old_title, "title": revised_title} if changing_title else {}),
         }
 
     calls = []
@@ -497,7 +511,7 @@ def test_edit_description_only_rewrites_confirmed_content(
     shop_fields = {
         "user_name": "test-shop",
         "images": ["https://img.alicdn.com/existing.jpg", "http://img.alicdn.com/second.jpg"],
-        "title": "保留的店铺标题",
+        "title": old_title if changing_title else "保留的店铺标题",
         "province": 110000,
         "city": 110100,
         "district": 110105,
@@ -516,6 +530,7 @@ def test_edit_description_only_rewrites_confirmed_content(
                 "publish_shop": [
                     {
                         **shop_fields,
+                        **({"title": revised_title} if changing_title else {}),
                         "images": [
                             "https://img.alicdn.com/existing.jpg",
                             "https://img.alicdn.com/second.jpg",
@@ -534,6 +549,16 @@ def test_edit_description_only_rewrites_confirmed_content(
             "status": 1 if remote_status == 22 else 0,
             "item_id": "99",
         }
+        if problem == "changed_title":
+            shop["title"] = "其他渠道已经改过的商品标题"
+        if problem == "unsafe_remote_title":
+            shop["title"] = old_title
+        if problem == "edit_title":
+            # 仅简介回读匹配，仍需等到标题更新，不提前把本地快照标为成功。
+            if readback:
+                shop["title"] = revised_title
+            if "edit" in calls:
+                shop["content"] = revised
         if problem == "changed_content":
             shop["content"] = "已被其他渠道修改"
         if problem == "missing_content":
@@ -570,7 +595,7 @@ def test_edit_description_only_rewrites_confirmed_content(
             assert "content" not in listing.publish_detail["request"]
             if problem in {
                 "changed_content", "missing_content", "relative_image", "missing_location",
-                "other_shop",
+                "other_shop", "changed_title", "unsafe_remote_title",
             }:
                 assert job.status == "failed"
                 assert calls == ["detail"]
@@ -592,6 +617,8 @@ def test_edit_description_only_rewrites_confirmed_content(
         assert listing.list_price_cents == 550
         assert listing.publish_detail["request"]["content"] == revised
         assert listing.publish_detail["request"]["qty"] == 3
+        if changing_title:
+            assert listing.publish_detail["request"]["title"] == revised_title
         assert listing.publish_detail["request"]["channel_cat_id"] == "test-leaf"
         assert listing.publish_detail["result"] == {"item_id": "99"}
         assert session.get(SKU, listing.sku_id).qty_on_hand == 5

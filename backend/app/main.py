@@ -32,7 +32,10 @@ from app.api.recognize import router as recognize_router
 from app.api.system import router as system_router
 from app.api.uploads import router as uploads_router
 from app.api.users import router as users_router
+from app.api.warehouse import router as warehouse_router
 from app.api.xgj_inventory import router as xgj_inventory_router
+from app.api.xgj_orders import exclude_order_callback
+from app.api.xgj_orders import router as xgj_orders_router
 from app.config import Settings, get_settings
 from app.db import Database
 from app.services.cloud_images import CloudImages, create_cloud_images
@@ -58,6 +61,7 @@ from app.services.vision import (
     VisionTimeout,
     create_vision,
 )
+from app.services.warehouse import WarehouseError
 from app.services.xianguanjia import HeldPublisher
 from app.xgj.store import StoreListings
 
@@ -71,6 +75,7 @@ def create_app(
     import_adapter: ImportAdapter | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
+    logging.getLogger("uvicorn.access").addFilter(exclude_order_callback)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -78,6 +83,7 @@ def create_app(
         application.state.settings = settings
         application.state.xgj_store_listings = StoreListings(settings)
         application.state.database = database or Database(settings)
+        application.state.database.configure_inventory(settings)
         application.state.storage = storage if storage is not None else create_storage(settings)
         application.state.cloud_images = (
             cloud_images
@@ -114,6 +120,14 @@ def create_app(
             for item in error.errors()
         ]
         return JSONResponse(status_code=422, content={"detail": details})
+
+    @application.exception_handler(WarehouseError)
+    async def warehouse_failure(_request, error: WarehouseError):
+        return JSONResponse(
+            status_code=error.status_code,
+            content={"detail": error.detail, "code": error.code},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @application.exception_handler(StorageError)
     async def storage_failure(_request, error: StorageError):
@@ -183,6 +197,8 @@ def create_app(
     application.include_router(integrations_catalog_router, prefix="/api")
     application.include_router(integrations_cycle_router, prefix="/api")
     application.include_router(cycle_sell_admin_router, prefix="/api")
+    application.include_router(warehouse_router, prefix="/api")
+    application.include_router(xgj_orders_router, prefix="/api")
     application.include_router(xgj_inventory_router, prefix="/api")
     application.include_router(collaboration_router, prefix="/api")
     application.include_router(nocodb_access_router, prefix="/api")

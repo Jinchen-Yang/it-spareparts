@@ -1,0 +1,5 @@
+*
+!Dockerfile
+!entrypoint.sh
+!shop_stock/
+!shop_stock/**/*.py

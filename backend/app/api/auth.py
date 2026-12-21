@@ -15,7 +15,7 @@ from app.auth import (
     login_verification_slot,
 )
 from app.models import AuthSession, User, now_utc
-from app.schemas import AuthResponse, LoginInput, UserResponse
+from app.schemas import AuthResponse, LoginInput, SessionUser
 
 router = APIRouter(prefix="/auth", tags=["登录"])
 
@@ -51,13 +51,33 @@ def login(payload: LoginInput, request: Request, response: Response, database: S
         path="/",
     )
     response.headers["Cache-Control"] = "no-store"
-    return AuthResponse(user=UserResponse.model_validate(user), csrf_token=csrf_for_token(token))
+    return AuthResponse(
+        user=SessionUser.model_validate(user).model_copy(
+            update={
+                "inventree_enabled": settings.inventree_enabled,
+                "inventree_backend": settings.inventree_backend
+                if settings.inventree_enabled
+                else None,
+            }
+        ),
+        csrf_token=csrf_for_token(token),
+    )
 
 
 @router.get("/me", response_model=AuthResponse)
-def me(response: Response, auth: AuthDep):
+def me(request: Request, response: Response, auth: AuthDep):
     response.headers["Cache-Control"] = "no-store"
-    return AuthResponse(user=UserResponse.model_validate(auth.user), csrf_token=auth.csrf_token)
+    return AuthResponse(
+        user=SessionUser.model_validate(auth.user).model_copy(
+            update={
+                "inventree_enabled": request.app.state.settings.inventree_enabled,
+                "inventree_backend": request.app.state.settings.inventree_backend
+                if request.app.state.settings.inventree_enabled
+                else None,
+            }
+        ),
+        csrf_token=auth.csrf_token,
+    )
 
 
 @router.post("/logout", status_code=204)

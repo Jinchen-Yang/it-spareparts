@@ -1,16 +1,22 @@
 import json
+import time
+from unittest.mock import Mock
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.config import Settings
 from app.cycle_sell_models import CycleSellListing
-from app.models import PN, SKU, Image, User
+from app.main import create_app
+from app.models import PN, SKU, Image, User, now_utc
+from app.services.storage import Storage
 from app.xgj.open_api import OpenApi
 from app.xgj.open_worker import process_one
-from app.xianguanjia_models import XgjPublishJob, XianguanjiaCategory
+from app.xianguanjia_models import XgjPublishJob, XianguanjiaAuthorization, XianguanjiaCategory
 
 INVENTORY_PATH = "/api/cycle-sell/inventory"
 CREATE = {
@@ -28,6 +34,7 @@ def _seed_inventory(postgres_database, users):
             pn_norm="TEST-PN",
             pn_display="TEST-PN",
             summary="内存描述",
+            category_minor="内存",
             created_by=users["admin"].id,
         )
         session.add(pn)
@@ -145,19 +152,27 @@ def test_listing_description_uses_catalog_default_and_publishes_an_edited_copy(
     admin = login_client()
     row = admin.get(INVENTORY_PATH).json()["items"][0]
     assert row["description"] == "内存描述"
-    assert row["listing_description"] == "好件 · TEST-PN\n内存描述"
+    assert row["listing_description"] == "TEST-PN 内存\n细节详聊。"
 
     path = f"{INVENTORY_PATH}/{sku_id}/publish"
     for invalid in (
-        " ", "太短", "长" * 2501, "有空字符\x00", "嵌入\x85控制字符", "\x1c空白控制",
+        " ",
+        "太短",
+        "长" * 2501,
+        "有空字符\x00",
+        "嵌入\x85控制字符",
+        "\x1c空白控制",
         "孤立回车\r控制字符",
     ):
         assert admin.post(path, json={**CREATE, "description": invalid}).status_code == 422
     surrogate = json.dumps({**CREATE, "description": "无效字符\ud800"})
-    assert admin.post(
-        path, content=surrogate, headers={"Content-Type": "application/json"}
-    ).status_code == 422
-    edited = "企业备件\n功能正常"
+    assert (
+        admin.post(
+            path, content=surrogate, headers={"Content-Type": "application/json"}
+        ).status_code
+        == 422
+    )
+    edited = "企业备件\nDDR4 16GB"
     queued = admin.post(path, json={**CREATE, "description": edited.replace("\n", "\r\n")})
     assert queued.status_code == 202
     with postgres_database.sessions() as session:
@@ -174,7 +189,9 @@ def test_retry_failed_creation_keeps_manual_description_and_refreshes_default(
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
     monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "synthetic-shop")
-    monkeypatch.setattr(postgres_settings, "xgj_open_api_image_base", "https://gallery.example.com/assets")
+    monkeypatch.setattr(
+        postgres_settings, "xgj_open_api_image_base", "https://gallery.example.com/assets"
+    )
     sku_id = _seed_inventory(postgres_database, users)
     admin = login_client()
     path = f"{INVENTORY_PATH}/{sku_id}/publish"
@@ -190,15 +207,16 @@ def test_retry_failed_creation_keeps_manual_description_and_refreshes_default(
         api = OpenApi(provider, postgres_settings)
         first = admin.post(path, json=first_payload)
         assert first.status_code == 202
-        assert process_one(postgres_database.sessions, api, postgres_settings) == UUID(first.json()["job_id"])
+        first_id = UUID(first.json()["job_id"])
+        assert process_one(postgres_database.sessions, api, postgres_settings) == first_id
 
         with postgres_database.sessions.begin() as session:
             sku = session.get(SKU, sku_id)
-            session.get(PN, sku.pn_id).summary = "更新后的档案描述"
+            session.get(PN, sku.pn_id).specs = {"容量": "16GB"}
 
         (row,) = admin.get(INVENTORY_PATH).json()["items"]
         assert row["state"] == "failed"
-        assert row["listing_description"] == (manual or "好件 · TEST-PN\n更新后的档案描述")
+        assert row["listing_description"] == (manual or "TEST-PN 内存 16GB\n细节详聊。")
         retry = admin.post(path, json={**CREATE, "expected_revision": row["listing_revision"]})
         assert retry.status_code == 202
         retry_id = UUID(retry.json()["job_id"])
@@ -208,8 +226,8 @@ def test_retry_failed_creation_keeps_manual_description_and_refreshes_default(
         assert process_one(postgres_database.sessions, api, postgres_settings) == retry_id
 
     assert provider_copy == [
-        manual or "好件 · TEST-PN\n内存描述",
-        manual or "好件 · TEST-PN\n更新后的档案描述",
+        manual or "TEST-PN 内存\n细节详聊。",
+        manual or "TEST-PN 内存 16GB\n细节详聊。",
     ]
 
 
@@ -233,14 +251,16 @@ def test_admin_description_edit_uses_current_listing_version_and_unchanged_price
     assert admin.post(endpoint, json={**payload, "expected_revision": "stale"}).status_code == 409
     assert admin.post(endpoint, json={**payload, "price": 1}).status_code == 422
     update = {**CREATE, "mode": "update", "expected_revision": revision}
-    assert admin.post(
-        f"{request_path}/publish", json={**update, "description": revised}
-    ).status_code == 422
+    assert (
+        admin.post(f"{request_path}/publish", json={**update, "description": revised}).status_code
+        == 422
+    )
     assert admin.post(endpoint, json=payload).status_code == 202
     assert admin.post(endpoint, json=payload).status_code == 409
-    assert admin.post(
-        f"{request_path}/delist", json={"expected_revision": revision}
-    ).status_code == 409
+    assert (
+        admin.post(f"{request_path}/delist", json={"expected_revision": revision}).status_code
+        == 409
+    )
     row = admin.get(INVENTORY_PATH).json()["items"][0]
     assert (row["state"], row["listing_description"]) == ("queued", old)
     assert (row["price"], row["quantity"], row["stock"]) == (1200, 2, 4)
@@ -345,3 +365,219 @@ def test_stale_admin_cannot_overwrite_another_admins_confirmed_price(
             "update",
             1400,
         )
+
+
+def test_automatic_category_uses_valid_leaf_and_pins_confirmed_store(
+    login_client, postgres_database, postgres_settings, users, monkeypatch
+):
+    import time
+
+    from pydantic import SecretStr
+
+    from app.xianguanjia_models import XianguanjiaAuthorization
+
+    sku = _seed_inventory(postgres_database, users)
+    postgres_settings.xgj_open_api_shop = "default"
+    postgres_settings.xgj_open_api_read_enabled = True
+    postgres_settings.xgj_open_api_app_key = SecretStr("key")
+    postgres_settings.xgj_open_api_app_secret = SecretStr("secret")
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    admin = login_client()
+    path = f"{INVENTORY_PATH}/{sku}/publish"
+    assert admin.get(INVENTORY_PATH).json()["items"][0]["category_source"] == "rule"
+    secondary = XianguanjiaAuthorization(
+        authorize_id=103,
+        shop_login="other",
+        shop_name="二店",
+        identity_digest="a" * 64,
+        valid_until=int(time.time()) + 3600,
+        status="active",
+    )
+    with postgres_database.sessions.begin() as session:
+        session.add(secondary)
+
+    def api_call(self, endpoint, payload):
+        assert endpoint == "product/category/list"
+        return {"list": [{"channel_cat_id": "new_memory", "channel_cat_name": "电脑内存"}]}
+
+    monkeypatch.setattr(OpenApi, "post", api_call)
+    assert admin.post("/api/cycle-sell/categories/sync").json() == {"count": 1}
+    inventory = admin.get(INVENTORY_PATH).json()
+    assert {x["login"] for x in inventory["shops"]} == {"default", "other"}
+    assert inventory["items"][0]["category_id"] == "new_memory"
+    assert admin.post(path, json=CREATE).status_code == 422
+    payload = {key: value for key, value in CREATE.items() if key != "category_id"}
+    assert admin.post(path, json={**payload, "shop": "unknown"}).status_code == 409
+    result = admin.post(path, json={**payload, "shop": "other"})
+    _complete_job(postgres_database, result)
+    row = admin.get(INVENTORY_PATH).json()["items"][0]
+    assert row["shop_locked"] and row["shop"] == "other" and row["category_id"] == "new_memory"
+    delist = f"{INVENTORY_PATH}/{sku}/delist"
+    revision = {"expected_revision": row["listing_revision"]}
+    assert admin.post(delist, json={**revision, "shop": "default"}).status_code == 409
+    assert admin.post(delist, json={**revision, "shop": "other"}).status_code == 202
+
+
+def test_provider_can_refetch_only_confirmed_gallery_images(
+    postgres_database, postgres_settings, users
+):
+    sku_id = _seed_inventory(postgres_database, users)
+    with postgres_database.sessions.begin() as session:
+        image = session.scalar(select(Image))
+        key = image.oss_key = f"img/{image.pn_id}/主图 1.jpg"
+        image_id = image.id
+    base = "https://shop.example/api/cycle-sell/listing-media"
+    settings = Settings(
+        database_url=postgres_settings.database_url,
+        app_env="test",
+        xgj_listing_media_enabled=True,
+        xgj_open_api_enabled=True,
+        xgj_open_api_shop="test-shop",
+        xgj_open_api_image_base=base,
+        xgj_open_api_province=110000,
+        xgj_open_api_city=110100,
+        xgj_open_api_district=110108,
+        xgj_open_api_express_fee_cents=0,
+        xgj_open_api_app_key="test-app",
+        xgj_open_api_app_secret="test-secret",
+    )
+    storage = Mock(spec=Storage)
+    targets = [
+        "https://oss.example/file?signature=first",
+        "https://oss.example/file?signature=later",
+    ]
+    storage.signed_get.side_effect = targets
+    app = create_app(settings, database=postgres_database, storage=storage)
+    url = base + "/" + quote(key, safe="/")
+    with TestClient(app, follow_redirects=False) as shopper:
+        assert shopper.get(url).status_code == 404
+        login = shopper.post(
+            "/api/auth/login", json={"username": "admin", "password": "test-password-123"}
+        )
+        posted = shopper.post(
+            f"{INVENTORY_PATH}/{sku_id}/publish",
+            json=CREATE,
+            headers={"X-CSRF-Token": login.json()["csrf_token"]},
+        )
+        assert posted.status_code == 202, posted.text
+        job_id = UUID(posted.json()["job_id"])
+        shopper.cookies.clear()
+        assert shopper.get(url).status_code == 404
+        with postgres_database.sessions.begin() as session:
+            selected = session.get(Image, image_id)
+            session.add(
+                Image(
+                    pn_id=selected.pn_id,
+                    file_no=2,
+                    filename="late.jpg",
+                    oss_key="late.jpg",
+                    width=800,
+                    height=800,
+                    bytes=123,
+                    content_type="image/jpeg",
+                    sha256="b" * 64,
+                    source="upload",
+                )
+            )
+
+        def provider(request):
+            assert request.url.path.endswith("/product/create")
+            assert json.loads(request.content)["publish_shop"][0]["images"] == [url]
+            assert shopper.get(base + "/uploads/private.jpg").status_code == 404
+            assert shopper.get(base + "/late.jpg").status_code == 404
+            assert shopper.get(base + "/%00").status_code == 404
+            head = shopper.head(url)
+            assert head.status_code == 200
+            assert head.headers["content-type"] == "image/jpeg"
+            assert head.headers["content-length"] == "100"
+            assert head.content == b""
+            storage.signed_get.assert_not_called()
+            response = shopper.get(url)
+            assert response.status_code == 302 and response.headers["location"] == targets[0]
+            assert "no-store" in response.headers["cache-control"]
+            return httpx.Response(200, json={"code": 300, "msg": "rejected"})
+
+        with httpx.Client(transport=httpx.MockTransport(provider)) as transport:
+            api = OpenApi(transport, settings)
+            assert process_one(postgres_database.sessions, api, settings) == job_id
+        assert shopper.get(url).status_code == 404
+        with postgres_database.sessions.begin() as session:
+            job = session.get(XgjPublishJob, job_id)
+            assert "signature=" not in json.dumps([job.request, job.result])
+            job.result = {"phase": "creating", "needs_review": True}
+        assert shopper.head(url).status_code == 200
+        with postgres_database.sessions.begin() as session:
+            job = session.get(XgjPublishJob, job_id)
+            job.status = "done"
+            job.result = {"external_listing_id": "88", "item_id": "100"}
+        settings.xgj_open_api_enabled = False  # 维护期间既有商品仍能回读图片
+        assert shopper.get(url).headers["location"] == targets[1]
+        assert [c.args[0] for c in storage.signed_get.call_args_list] == [key, key]
+        settings.xgj_open_api_shop = "other-shop"
+        assert shopper.get(url).status_code == 404
+        # 店铺变为附加授权后，原挂牌仍可取图。跨店、停用、过期均不能复用。
+        with postgres_database.sessions.begin() as session:
+            auth = XianguanjiaAuthorization(
+                authorize_id=7, shop_login="test-shop", valid_until=int(time.time()) + 600
+            )
+            session.add(auth)
+            session.flush()
+            auth_id = auth.id
+        assert shopper.head(url).status_code == 200
+        with postgres_database.sessions.begin() as session:
+            job = session.get(XgjPublishJob, job_id)
+            job.request = {**job.request, "shop": "other-shop"}
+        assert shopper.head(url).status_code == 404
+        with postgres_database.sessions.begin() as session:
+            job = session.get(XgjPublishJob, job_id)
+            job.request = {**job.request, "shop": "test-shop"}
+            session.get(XianguanjiaAuthorization, auth_id).status = "disabled"
+        assert shopper.head(url).status_code == 404
+        with postgres_database.sessions.begin() as session:
+            auth = session.get(XianguanjiaAuthorization, auth_id)
+            auth.status = "active"
+            auth.valid_until = int(time.time()) - 1
+        assert shopper.head(url).status_code == 404
+        with postgres_database.sessions.begin() as session:
+            session.get(XianguanjiaAuthorization, auth_id).valid_until = int(time.time()) + 600
+        assert shopper.head(url).status_code == 200
+        for field in ("is_defect", "has_foreign_watermark"):
+            with postgres_database.sessions.begin() as session:
+                setattr(session.get(Image, image_id), field, True)
+            assert shopper.get(url).status_code == 404
+            with postgres_database.sessions.begin() as session:
+                setattr(session.get(Image, image_id), field, False)
+        settings.xgj_listing_media_enabled = False
+        assert shopper.get(url).status_code == 404
+        settings.xgj_listing_media_enabled = True
+        with postgres_database.sessions.begin() as session:
+            session.get(Image, image_id).deleted_at = now_utc()
+        assert shopper.get(url).status_code == 404
+
+
+def test_legacy_relist_requires_original_images(
+    login_client, postgres_database, users, monkeypatch
+):
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    sku_id = _seed_inventory(postgres_database, users)
+    admin = login_client()
+    path = f"{INVENTORY_PATH}/{sku_id}"
+    _complete_job(postgres_database, admin.post(f"{path}/publish", json=CREATE))
+    row = admin.get(INVENTORY_PATH).json()["items"][0]
+    _complete_job(
+        postgres_database,
+        admin.post(f"{path}/delist", json={"expected_revision": row["listing_revision"]}),
+    )
+    with postgres_database.sessions.begin() as session:
+        session.scalar(select(Image)).is_defect = True
+    row = admin.get(INVENTORY_PATH).json()["items"][0]
+    assert row["publish_mode"] == "relist"
+    assert row["publish_blocked"] == "原挂牌选图已变化，请先核对店铺图片再重新上架"
+    res = admin.post(
+        f"{path}/publish",
+        json={**CREATE, "mode": "relist", "expected_revision": row["listing_revision"]},
+    )
+    assert res.status_code == 409
+    assert res.json()["detail"] == row["publish_blocked"]
+    with postgres_database.sessions() as session:
+        assert len(session.scalars(select(XgjPublishJob)).all()) == 2

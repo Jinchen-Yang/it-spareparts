@@ -57,7 +57,8 @@ class RecordedResearch:
                     field="summary", value="模型描述", confidence=0.7, source_urls=[SOURCE]
                 ),
                 FieldProposal(
-                    field="good_title", value="好件标题", confidence=0.95, source_urls=[SOURCE]
+                    field="good_title", value="AI-PN-123 风扇",
+                    confidence=0.95, source_urls=[SOURCE]
                 ),
             ],
             provider="recorded",
@@ -92,7 +93,7 @@ def test_malformed_model_image_preserves_text_and_records_retryable_failure(
                 "fields": [
                     {
                         "field": "good_title",
-                        "value": "有来源的风扇好件",
+                        "value": "AI-PN-123 机箱风扇",
                         "confidence": 0.95,
                         "source_urls": [SOURCE],
                     }
@@ -134,7 +135,7 @@ def test_malformed_model_image_preserves_text_and_records_retryable_failure(
     assert run_once(postgres_database.sessions, adapter, image_importer=images)
     with postgres_database.sessions() as session:
         pn = session.get(PN, pn_id)
-        assert next(sku for sku in pn.skus if sku.grade == "good").title == "有来源的风扇好件"
+        assert next(sku for sku in pn.skus if sku.grade == "good").title == "AI-PN-123 机箱风扇"
         run = session.scalar(select(AgentRun).where(AgentRun.pn_id == pn_id))
         job = session.scalar(select(AgentJob).where(AgentJob.pn_id == pn_id))
         assert run.status == "failed" and job.status == "queued" and job.attempts == 1
@@ -184,7 +185,7 @@ def test_missing_fields_contract_includes_copy_and_excludes_existing_or_manual_c
             return AnalysisResult(
                 fields=[
                     FieldProposal(
-                        field=key, value="有来源的商品文案", confidence=0.9, source_urls=[SOURCE]
+                        field=key, value="AI-PN-123 风扇 12V", confidence=0.9, source_urls=[SOURCE]
                     )
                     for key in self.context["sku_fields"]
                     if key in self.context["missing_fields"]
@@ -197,8 +198,8 @@ def test_missing_fields_contract_includes_copy_and_excludes_existing_or_manual_c
         skus = {sku.grade: sku for sku in pn.skus}
         assert skus["good"].title == "人工标题"
         assert skus["bad"].description == ""
-        assert skus["good"].description == "有来源的商品文案"
-        assert skus["bad"].title == "有来源的商品文案"
+        assert skus["good"].description == "AI-PN-123 风扇 12V"
+        assert skus["bad"].title == "AI-PN-123 风扇 12V"
         run = session.scalar(select(AgentRun).where(AgentRun.pn_id == pn_id))
         assert set(run.result["applied_fields"]) == {"good_description", "bad_title"}
         assert "qty_on_hand" not in str(run.snapshot["catalog"])
@@ -231,7 +232,7 @@ def test_worker_applies_each_field_and_keeps_initial_human_brand(login_client, p
     assert detail["brand"] == "人工品牌"
     assert detail["summary"] == ""
     good = next(item for item in detail["skus"] if item["grade"] == "good")
-    assert good["title"] == "好件标题" and good["qty_on_hand"] == 0
+    assert good["title"] == "AI-PN-123 风扇" and good["qty_on_hand"] == 0
     history = client.get(f"/api/pn/{pn_id}/runs").json()
     run = history["runs"][0]
     assert history["latest_job"]["status"] == "done"

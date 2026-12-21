@@ -1,0 +1,34 @@
+# 与 docker-compose.yml 组合使用。实物、可售余额与订单均存放在现有 Shop PostgreSQL。
+x-warehouse-client: &warehouse-client
+  INVENTREE_ENABLED: "true"
+  INVENTREE_BACKEND: shop
+x-warehouse-worker: &warehouse-worker
+  image: it-shop-next-backend:development
+  env_file: [./deploy/.env]
+  environment:
+    <<: *warehouse-client
+    APP_ENV: development
+    DATABASE_URL: ${CONTAINER_DATABASE_URL:-postgresql+psycopg://shop:shop@db:5432/shop}
+  depends_on:
+    backend:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  backend:
+    environment: *warehouse-client
+  worker:
+    environment: *warehouse-client
+  agent:
+    environment: *warehouse-client
+  stock-reconcile:
+    <<: *warehouse-worker
+    command: ["python", "-m", "app.warehouse_worker"]
+  stock-order-sync:
+    <<: *warehouse-worker
+    profiles: [stock-orders]
+    command: ["python", "-m", "app.xgj.order_worker"]
+  stock-listings:
+    <<: *warehouse-worker
+    profiles: [stock-listings]
+    command: ["python", "-m", "app.xgj.open_worker"]

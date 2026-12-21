@@ -69,7 +69,9 @@ def test_text_request_separates_model_specs_from_item_promises_and_pcie_ports():
         prompt = body["messages"][0]["content"]
         assert "不能证明本件实物的真伪、成色或检测结果" in prompt
         assert "不能写入四个好坏件文案字段" in prompt
-        assert "不把“好件”扩写成检测通过或功能正常" in prompt
+        assert "两个档位采用同一份中性商品文案" in prompt
+        assert "细节详聊。" in prompt
+        assert "good_* 标注好件" not in prompt
         assert "PCIe x4 中的 x4 表示通道数" in prompt
         assert "4x PCI-Express 之类原文不得直接推断 4 端口，需核实原文含义" in prompt
         assert "没有明确端口数量依据就不写" in prompt

@@ -377,18 +377,21 @@ from app.catalog_task_models import (  # noqa: E402, F401
     CatalogTask,
 )
 from app.cloud_service_models import CloudServiceState  # noqa: E402, F401
-from app.cycle_sell_models import CycleSellDelivery, CycleSellListing, CycleSellSetting  # noqa: E402, F401
 from app.collaboration_models import (  # noqa: E402, F401
     WorkbookCellOverride,
     WorkbookCollaboration,
     WorkbookEdit,
 )
+from app.cycle_sell_models import CycleSellDelivery, CycleSellListing, CycleSellSetting  # noqa: E402, F401
 from app.inbox_models import ImageInbox, InboxJob  # noqa: E402, F401
 from app.integration_models import IntegrationRequestLog  # noqa: E402, F401
 from app.inventory_models import ImportBatch, ImportRow, StockTxn  # noqa: E402, F401
 from app.manual_research_models import ManualResearchRequest  # noqa: E402, F401
 from app.nocodb_bridge_models import NocoRowState, NocoSheet  # noqa: E402, F401
 from app.pn_master_models import PnMasterSyncState  # noqa: E402, F401
+from app.warehouse_models import WarehouseBinding, WarehouseOffer, WarehouseSku  # noqa: E402, F401
+from app.xgj import order_models  # noqa: E402, F401
+from app.xgj_batch_models import XgjListingBatch  # noqa: E402, F401
 from app.xianguanjia_models import (  # noqa: E402, F401
     PnListingCategory,
     XgjPublishJob,

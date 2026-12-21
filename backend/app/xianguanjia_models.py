@@ -1,15 +1,11 @@
-"""闲管家上架的数据地基：店铺授权、类目快照与 PN 类目映射。
-
-docs/09 §3.9 的预留口子（#38 账号表、#39 闲鱼类目）：先建表不加行为。
-真实发布仍走 services/xianguanjia.py 的 ListingPublisher 端口，HeldPublisher
-语义不变；授权归属（一个 PN 挂哪个号）与类目来源策略由业务方后续拍板。
-"""
+"""闲管家店铺授权、可发布类目快照、PN 类目映射与发布任务。"""
 
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -40,12 +36,16 @@ class XianguanjiaAuthorization(Base):
     __tablename__ = "xianguanjia_authorization"
     __table_args__ = (
         CheckConstraint("status IN ('active','disabled')", name="ck_xgj_authorization_status"),
+        UniqueConstraint("shop_login", name="uq_xgj_shop_login"),
         UniqueConstraint("authorize_id", name="uq_xgj_authorization_authorize_id"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"), index=True)
     authorize_id: Mapped[int] = mapped_column(BigInteger)
+    shop_login: Mapped[str | None] = mapped_column(String(128))
+    identity_digest: Mapped[str | None] = mapped_column(String(64))
+    valid_until: Mapped[int | None] = mapped_column(BigInteger)
     shop_name: Mapped[str] = mapped_column(String(200), default="")
     status: Mapped[str] = mapped_column(String(16), default="active")
     last_validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -67,6 +67,7 @@ class XianguanjiaCategory(Base):
     category_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     channel_cat_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
+    active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     parent_id: Mapped[int | None] = mapped_column(BigInteger)
     raw: Mapped[dict] = mapped_column(JSONB, default=dict)
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)

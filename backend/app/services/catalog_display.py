@@ -3,6 +3,9 @@
 import re
 
 _CATEGORIES = {
+    "gpu": "显卡",
+    "graphics card": "显卡",
+    "video card": "显卡",
     "cpu": "处理器",
     "processor": "处理器",
     "processors": "处理器",
@@ -27,10 +30,12 @@ _CATEGORIES = {
 _PARAMETERS = (
     ("核数", ("核数", "核心数", "cores", "cpu_cores", "core_count", "number_of_cores"), "核"),
     ("容量", ("容量", "capacity", "memory_capacity", "storage_capacity"), ""),
-    ("接口", ("接口", "interface"), ""),
+    ("显存", ("显存", "显存容量", "vram", "video_memory", "gpu_memory"), ""),
+    ("显存类型", ("显存类型", "vram_type"), ""),
+    ("接口", ("接口", "interface", "硬盘接口", "storage_interface"), ""),
     ("插槽", ("插槽", "socket", "cpu_socket", "socket_type"), ""),
     ("线程数", ("线程数", "threads", "thread_count", "number_of_threads"), "线程"),
-    ("内存代际", ("内存代际", "generation", "memory_type"), ""),
+    ("内存代际", ("内存代际", "内存类型", "generation", "memory_type"), ""),
     ("主频", ("主频", "base_frequency", "base_clock"), ""),
     ("频率", ("频率", "frequency", "speed", "clock_speed"), ""),
     ("缓存", ("缓存", "cache", "cache_size", "l3_cache"), ""),
@@ -61,10 +66,11 @@ def _category(value: str) -> str:
     return _CATEGORIES.get(value.strip().lower(), "")
 
 
-def _parts(pn) -> list[str]:
+def catalog_parts(pn) -> list[str]:
     category = _category(pn.category_minor or "") or _category(pn.category_major or "")
     parts = [value for value in (pn.brand or pn.manufacturer, category) if value]
-    normalized = {_key(str(key)): value for key, value in (pn.specs or {}).items()}
+    specs = pn.specs if isinstance(pn.specs, dict) else {}
+    normalized = {_key(str(key)): value for key, value in specs.items()}
     for label, keys, suffix in _PARAMETERS:
         value = next(
             (normalized[_key(key)] for key in keys if normalized.get(_key(key)) not in (None, "")),
@@ -113,7 +119,7 @@ def display_summary(pn) -> str:
         return summary  # 人工措辞与明确清空同样受保护，不由展示层重新补出。
     if re.search(r"[\u4e00-\u9fff]", summary):
         return summary
-    parts = _parts(pn)
+    parts = catalog_parts(pn)
     # 只有品牌不够构成商品描述；保留原文让用户仍能识别，等待后续资料补齐。
     if (
         not (_category(pn.category_minor or "") or _category(pn.category_major or ""))
@@ -124,7 +130,7 @@ def display_summary(pn) -> str:
 
 
 def catalog_search_text(pn) -> str:
-    text = " ".join(_parts(pn))
+    text = " ".join(catalog_parts(pn))
     # “64 GB”与“64GB”都能包含匹配；不改变原始字段或料号后缀。
     compact = re.sub(r"(?<=\d)\s+(?=(?:[TGM]B|[GM]HZ|RPM|GBPS)\b)", "", text, flags=re.I)
     return f"{display_summary(pn)} {text} {compact}"
