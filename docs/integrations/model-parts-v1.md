@@ -29,7 +29,7 @@
 
 - `groupName` 必填。组名去除首尾空白后按精确名称归组，长度为 1 至 64 个 Unicode 码点，须含可见字符。禁止控制字符、换行以及 Excel XML 不支持的 U+FFFE 和 U+FFFF。传入 `null` 恢复自动分类。省略组名会返回 422。一批最多 1000 个不同 PN，任一归属失效整批拒绝。
 - Shop 仅为工作台及导出请求 `GET /api/integrations/model-parts/v3/catalog?groups=true`。在原有分类字段之外，新增 `parts[].majorCategory` 和可空的 `members[].groupName`。旧 ITSP 忽略该参数时，Shop 沿用原分类和旧工作簿。无参数 v3、v1、v2 均保持原结构。
-- 先在 ITSP 私有库执行 `alembic upgrade head`，核对合并后的唯一版本 `d30c8fa761e2`。该节点汇合整机池分组 `b52c7e1d90a4` 和主线 `cf821e96dba4`，从原私有版本 `a71d23f6e4b8` 也可直接升级。确认增强目录与旧目录均可读，再升级 Shop。两端工作台使用同源组件 3.3.0。
+- 先按[维保数量核对升级说明](../releases/maintenance-quantity-review.md)暂停旧版写入，在 ITSP 私有库执行 `alembic upgrade head`。核对唯一版本 `c54a04bb4419`，它汇合了原整机池分组版本 `d30c8fa761e2` 和维保数量核对版本 `78dbf1c1a544`。确认增强目录与旧目录均可读，再升级 Shop。两端工作台使用同源组件 3.3.0。
 - 回退应用时保留合并后的数据库结构和已有分组。降级到合并节点的任一直接父版本会留下两个迁移版本。已有自定义组时，分组迁移拒绝删除分组列。
 
 ### 多人维护和导出

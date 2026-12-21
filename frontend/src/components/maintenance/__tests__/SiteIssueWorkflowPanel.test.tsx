@@ -75,6 +75,7 @@ const draft = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.setItem("beta_features", JSON.stringify({ maintenance: true }));
   api.searchSiteIssueCandidates.mockResolvedValue({
     data: { adapter, rows: [candidate], total: 1, page: 1, page_size: 50 },
   });
@@ -114,7 +115,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  localStorage.removeItem("beta_features");
+  cleanup();
+});
 
 describe("SiteIssueWorkflowPanel", () => {
   it("非原生来源的已确认单不显示会被原生服务拒绝的更正按钮", async () => {

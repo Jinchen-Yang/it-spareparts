@@ -106,6 +106,7 @@ def project_export(
     project_id: str,
     filters: str | None = Query(None),
     order_no: str | None = Query(None, min_length=1, max_length=64),
+    source_order_id: str | None = Query(None, min_length=1, max_length=64),
     contract_no: str | None = Depends(contract_no_filter),
     format: str = Query("xlsx", pattern="^(csv|xlsx)$"),
     db: Session = Depends(get_db),
@@ -114,7 +115,7 @@ def project_export(
     projection = workbench.project_projection()
     stmt = workbench.query(
         db, ctx, project_id=project_id, filters=parse_filters(filters),
-        order_no=order_no, contract_no=contract_no, export_order=True,
+        order_no=order_no, source_order_id=source_order_id, contract_no=contract_no, export_order=True,
         projection=projection, direct_project=True,
     )
     return _download(db, stmt, workbench.visible_fields(db, ctx, project_id), format,

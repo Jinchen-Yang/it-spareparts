@@ -17,6 +17,7 @@ from app.models.maintenance_project_operations import (
 from app.services import maintenance_project_operations as operations
 from app.services.maintenance_site_issue_facts import (
     SiteIssueEditError,
+    apply_locked_delivery_review,
     apply_locked_site_issue_edits,
 )
 
@@ -36,7 +37,7 @@ def correct_site_issue_line(
     """Keep the original line-command receipt and fingerprint compatible."""
     if set(changes) - {
         "no_return", "quantity", "serial_number", "remark",
-        "demand_order_no", "pn", "part_id",
+        "demand_order_no", "demand_order_id", "pn", "part_id",
     }:
         raise SiteIssueEditError("site_issue_edit_invalid_fields", "包含不可编辑的领用明细字段")
     if ("pn" in changes) != ("part_id" in changes):
@@ -84,11 +85,26 @@ def _header_intents(changes: Mapping[str, object]) -> dict:
     return result
 
 
+def review_delivery_issue(
+    db: Session, *, issue_id: str, issue_line_id: str, project_id: str,
+    expected_issue_version: int, expected_line_version: int, expected_obligation_version: int | None,
+    action: str, category_id: int | None, demand_order_id: str | None, demand_order_no: str | None,
+    reason: str, idempotency_key: str, authorize: Callable[[str], str],
+) -> dict:
+    return _correct_site_issue(
+        db, issue_id=issue_id, issue_line_id=issue_line_id, delivery_project_id=project_id,
+        expected_issue_version=expected_issue_version, expected_line_version=expected_line_version,
+        changes={"action": action, "demand_order_id": demand_order_id, "demand_order_no": demand_order_no,
+                 "category_id": category_id, "expected_obligation_version": expected_obligation_version},
+        reason=reason, idempotency_key=idempotency_key, authorize=authorize,
+    )
+
+
 def _correct_site_issue(
     db: Session, *, issue_id: str, issue_line_id: str | None,
     expected_issue_version: int, expected_line_version: int | None,
     changes: Mapping[str, object], reason: str, idempotency_key: str,
-    authorize: Callable[[str], str],
+    authorize: Callable[[str], str], delivery_project_id: str | None = None,
 ) -> dict:
     """Own locks/CAS/receipts only; the primitive remains the sole fact writer."""
     is_header = issue_line_id is None
@@ -104,6 +120,8 @@ def _correct_site_issue(
     if project_id is None:
         raise SiteIssueEditError("site_issue_edit_identity_conflict", "领用单不存在")
     authorize(project_id)
+    if delivery_project_id is not None and delivery_project_id != project_id:
+        raise SiteIssueEditError("site_issue_edit_identity_conflict", "仓库领用不属于当前项目")
     operations._lock_idempotency_key(db, idempotency_key)
     project = operations._lock_project_for_fact_write(db, project_id)
     if project is None:
@@ -117,7 +135,8 @@ def _correct_site_issue(
         raise SiteIssueEditError("site_issue_edit_identity_conflict", "领用单归属已变化，请刷新后重试")
     operated_by = authorize(project_id)
     fingerprint = operations._site_issue_request_fingerprint({
-        "entry_command": "site_issue_header_correction_v1" if is_header else "site_issue_line_correction_v1",
+        "entry_command": ("site_issue_delivery_review_v1" if delivery_project_id is not None
+                          else "site_issue_header_correction_v1" if is_header else "site_issue_line_correction_v1"),
         "project_id": project_id, "issue_id": issue_id,
         "expected_issue_version": expected_issue_version,
         **({} if is_header else {
@@ -141,14 +160,14 @@ def _correct_site_issue(
     line_query = select(MaintenanceSiteIssueLine).where(
         MaintenanceSiteIssueLine.issue_id == issue_id,
     )
-    if is_header:
+    if is_header or (delivery_project_id is not None and changes.get("action") == "project_category"):
         line_query = line_query.where(MaintenanceSiteIssueLine.is_active.is_(True))
     else:
         line_query = line_query.where(MaintenanceSiteIssueLine.issue_line_id == issue_line_id)
     lines = list(db.scalars(line_query.order_by(
         MaintenanceSiteIssueLine.issue_line_id,
     ).with_for_update().execution_options(populate_existing=True)))
-    line = lines[0] if not is_header and lines else None
+    line = next((row for row in lines if row.issue_line_id == issue_line_id), None)
     if not is_header and line is None:
         raise SiteIssueEditError("site_issue_edit_identity_conflict", "领用明细不存在或不属于本单")
     authorize(project_id)
@@ -160,11 +179,17 @@ def _correct_site_issue(
         )
     if is_header and any(row.delivery_line_id is not None for row in lines):
         raise SiteIssueEditError("site_issue_edit_source_blocked", "含发货关联明细的领用单须使用原有更正流程")
-    result = apply_locked_site_issue_edits(
-        db, project=project, issue=issue,
-        line_changes={} if is_header else {issue_line_id: changes},
-        header_changes=headers, operated_by=operated_by, reason=reason.strip(),
-    )
+    if delivery_project_id is not None:
+        result = apply_locked_delivery_review(
+            db, project=project, issue=issue, line=line, locked_lines=lines, changes=changes,
+            operated_by=operated_by, reason=reason.strip(),
+        )
+    else:
+        result = apply_locked_site_issue_edits(
+            db, project=project, issue=issue,
+            line_changes={} if is_header else {issue_line_id: changes},
+            header_changes=headers, operated_by=operated_by, reason=reason.strip(),
+        )
     if result.changed:
         operations.bump_locked_workbook_revision(db, state=state)
     response = {

@@ -20,7 +20,6 @@ from sqlalchemy.orm import Session
 from app.business_time import BUSINESS_TZ
 from app.config import get_settings
 from app.models.maintenance_project_operations import MaintenanceProjectOperationAudit
-from app.models.maintenance import FMaintenanceOrder
 from app.models.maintenance_doc_import import MaintenanceRkdReturnLine
 from app.services import import_safety
 from app.services import maintenance_return_receipts as receipts
@@ -102,8 +101,9 @@ def build(db: Session, *, project_id: str) -> bytes:
     if len(rows) > MAX_ROWS:
         raise ReceiptWorkbookError("有效收货超过5000行，请使用网页分批维护")
     source_ids = {row.source_order_id for row in rows if row.source_order_id}
-    order_nos = dict(db.execute(select(FMaintenanceOrder.raw_order_id, FMaintenanceOrder.order_no)
-                               .where(FMaintenanceOrder.raw_order_id.in_(source_ids))).all()) if source_ids else {}
+    demands = receipts._project_demands(project_id).subquery()
+    order_nos = dict(db.execute(select(demands.c.raw_order_id, demands.c.order_no)
+                               .where(demands.c.raw_order_id.in_(source_ids))).all()) if source_ids else {}
     baseline = [_display(row, order_nos.get(row.source_order_id)) for row in rows]
     if any(has_illegal_excel_upload_text(value) for values in baseline for value in values):
         raise ReceiptWorkbookError("收货原值含Excel不可表示字符，请在网页维护该记录")
@@ -133,6 +133,7 @@ def build(db: Session, *, project_id: str) -> bytes:
         "操作填保留或作废。保留行的黄色字段可改；作废必须填写原因。删行、新增行和修改只读列会被拒绝。",
         "收到时间按北京时间填写 YYYY-MM-DD HH:mm:ss；空白明确清空。SN每行一个，数量和SN须一致。",
         "PN、来源、需求关联和项目不可在本文件更改，请用网页修改。整机不能编辑SN且数量固定1台。",
+        "导入的小数可保留原值。改数量时请填正整数，确认原小数和补选返还类型请在网页办理。",
         "全文件同一事务，任一行不通过则全部不保存。预览后数据变化会要求重新下载。",
         "这是独立收货编辑文件，不能上传到项目总表入口；项目总表的收货台账仍是只读快照。",
     ]:
@@ -165,10 +166,13 @@ def _value(value):
     return "" if value is None else value
 
 
-def _parsed_value(index: int, value, row_no: int):
+def _parsed_value(index: int, value, row_no: int, *, original=None):
     if index == 6:
         try:
             number = Decimal(str(value))
+            # Excel 可能把来源小数 1.250 保存为数值 1.25。保留原值不等于确认待审数量。
+            if original is not None and number.is_finite() and number == Decimal(original):
+                return None
             if not number.is_finite() or number != number.to_integral_value() or not 0 < number < 10**11:
                 raise ValueError()
             return int(number)
@@ -251,10 +255,12 @@ def parse(data: bytes, *, project_id: str) -> dict:
             updates = {}
             for index, name in EDITABLE.items():
                 if values[index] != base[index]:
-                    parsed = _parsed_value(index, values[index], row_no)
+                    parsed = _parsed_value(index, values[index], row_no, original=base[index])
                     # A same-value numeric/date cell is not a fact change.
                     # Do not normalize text, identities or signed baseline data.
-                    if index in {6, 8} and parsed == _parsed_value(index, base[index], row_no):
+                    if index == 6 and parsed is None:
+                        continue
+                    if index == 8 and parsed == _parsed_value(index, base[index], row_no):
                         continue
                     updates[name] = parsed
             if action == "作废" and updates:
@@ -321,7 +327,10 @@ def _execute(db: Session, plan: dict, operator: str) -> list[dict]:
     def order(op):
         if op["action"] == "作废":
             return (0, op["receipt_id"])
-        return (1 if Decimal(str(op["updates"].get("qty", op["old_qty"]))) <= Decimal(op["old_qty"]) else 2, op["receipt_id"])
+        old_qty = Decimal(op["old_qty"])
+        new_qty = op["updates"].get("qty")
+        increase = new_qty is not None and (not old_qty.is_finite() or new_qty > old_qty)
+        return (2 if increase else 1, op["receipt_id"])
     results = []
     for op in sorted(plan["operations"], key=order):
         args = {"receipt_id": op["receipt_id"], "expected_version": op["version"],

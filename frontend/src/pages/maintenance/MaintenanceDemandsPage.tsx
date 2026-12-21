@@ -1,3 +1,7 @@
+import MaintenanceProjectDirectoryButton from "../../components/maintenance/MaintenanceProjectDirectoryButton";
+import { assignMaintenanceSourceOrders } from "../../api/maintenanceSourceAssignments";
+import type { MaintenanceProject } from "../../api/maintenanceProjects";
+import { sessionStale, useSessionOwner } from "../../utils/session";
 import PageHeader from "../../components/PageHeader";
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReturnStatusColumn from "../../components/maintenance/ReturnStatusColumn";
@@ -16,6 +20,7 @@ import {
 import type { WbddImportReport, WbddMissing } from "../../api/maintenanceWbddImport";
 import { getWbddMissing, uploadWbdd } from "../../api/maintenanceWbddImport";
 import { readPermissionMap } from "../../nav";
+import { publishMaintenanceChange, useVisibleMaintenanceRefresh } from "../../utils/maintenanceRefresh";
 import OrderContactInfo from "../../components/maintenance/OrderContactInfo";
 import WbddReconciliation from "../../components/maintenance/WbddReconciliation";
 import WbddUploadFeedback from "../../components/maintenance/WbddUploadFeedback";
@@ -45,6 +50,9 @@ function idempotencyKey(prefix: string): string {
 export function MaintenanceDemandsPage() {
   const { message } = App.useApp();
   const permissions = readPermissionMap();
+  const owner = useSessionOwner();
+  const [assignment, setAssignment] = useState<{ row: MaintenanceDemandSearchRow; project: MaintenanceProject } | null>(null);
+  const [assigning, setAssigning] = useState(false);
   const canVoid = !!permissions.action_maintenance_demand_delete;
   const canImport = !!permissions.action_maintenance_wbdd_import;
   // 恢复接口后端硬性要求 admin（require_admin），非 admin 给了按钮也只会吃 403
@@ -151,10 +159,17 @@ export function MaintenanceDemandsPage() {
     return loadDemands(latest.page, latest.keyword, latest.includeVoided, notifyFailure);
   }, [loadDemands]);
 
+  useVisibleMaintenanceRefresh(async () => {
+    if (demandsLoading) return false;
+    await refreshLatestDemands();
+    return true;
+  }, "external");
+
   const refreshAfterCommit = useCallback(async (
     includeMissing: boolean,
     requireMissingSnapshot = false,
   ) => {
+    publishMaintenanceChange();
     const refreshes = [refreshLatestDemands(false)];
     if (includeMissing) refreshes.push(loadMissing(false, !requireMissingSnapshot));
     const results = await Promise.allSettled(refreshes);
@@ -170,6 +185,26 @@ export function MaintenanceDemandsPage() {
       missingRequestSeq.current += 1;
     };
   }, [loadMissing, loadDemands]);
+
+  const confirmAssignment = async () => {
+    if (!assignment || assigning) return;
+    if (sessionStale(owner)) { message.error("登录账号已变化，请刷新后重试"); return; }
+    setAssigning(true);
+    try {
+      await assignMaintenanceSourceOrders({
+        project_id: assignment.project.project_id,
+        items: [{ source_order_id: assignment.row.source_order_id }],
+        reason: "在需求单数量核对中确认归属项目",
+      });
+      setAssignment(null);
+      if (await refreshAfterCommit(false)) message.success("已挂靠并刷新");
+      else message.warning("已挂靠，列表刷新失败，请重试刷新");
+    } catch (err) {
+      message.error(readError(err, "挂靠失败，请刷新核对归属"));
+    } finally {
+      setAssigning(false);
+    }
+  };
 
   const handleWbddUpload = async (file: File) => {
     setUploading(true);
@@ -274,7 +309,9 @@ export function MaintenanceDemandsPage() {
       dataIndex: "order_no",
       render: (value, row) => (
         <Space size={4}>
-          <span>{value}</span>
+          <span title={row.source_order_id}>{value || "未编号"}</span>
+          {(!value || demands.some(other => other.order_no === value && other.source_order_id !== row.source_order_id))
+            && <Text type="secondary" style={{ overflowWrap: "anywhere" }}>ID {row.source_order_id}</Text>}
           {isVoided(row) ? <Tag>已作废</Tag> : null}
         </Space>
       ),
@@ -291,8 +328,14 @@ export function MaintenanceDemandsPage() {
       render: (v) => v ?? "—",
     },
     { title: "明细行数", dataIndex: "line_count", width: 90, align: "right" },
-    { title: "数量核对（当前累计）", key: "return_summary", width: 215, render: (_, row) => <Space direction="vertical" size={0}>
+    { title: "数量核对（当前累计）", key: "return_summary", width: 280, render: (_, row) => <Space direction="vertical" size={0} style={{ width: "100%" }}>
       <ReturnStatusColumn summary={row.return_summary} error={row.return_summary_error} />
+      {!isVoided(row) && row.return_summary?.reason_codes.includes("unassigned_order")
+        && !row.return_summary.reason_codes.includes("inactive_order") && (
+        (isAdmin || (permissions.action_maintenance_project_manage && permissions.data_profit))
+          ? <MaintenanceProjectDirectoryButton onPick={project => setAssignment({ project, row })} />
+          : <Text type="secondary">请由有项目管理权限的人员在此确认归属</Text>
+      )}
       {!canEditLines && !isVoided(row) ? <Button type="link" size="small" onClick={() => setLinesEditorFor(row)}>查看明细</Button> : null}
     </Space> },
     {
@@ -346,7 +389,7 @@ export function MaintenanceDemandsPage() {
       <PageHeader title="需求单与数据同步"
         subtitle="上传氚云需求单原件，更新已有资料，并核对本次上传范围内的缺失单据和明细。" />
 
-      <Card title="氚云快照同步">
+      <Card title="氚云快照同步" id="wbdd-sync">
         <Alert type="info" showIcon style={{ marginBottom: 12 }}
           message="取消、缺项和人工保护按不同路径核对"
           description="原件中已取消的单据：上传后到项目的备件与需求单查看已取消影响。原件中删去的整单或明细：在本页缺项清单选择确认。人工更正过的字段继续保护，不会因重传自动覆盖；需要采用新原件值时先核对保护来源。" />
@@ -450,7 +493,7 @@ export function MaintenanceDemandsPage() {
             loading={demandsLoading}
             dataSource={demands}
             columns={demandColumns}
-            scroll={{ x: 1300 }}
+            scroll={{ x: 1365 }}
             rowClassName={(row) => (isVoided(row) ? "demand-row-voided" : "")}
             locale={{ emptyText: "没有符合条件的需求单；换个关键词，或打开「含已作废」再试" }}
             pagination={{
@@ -522,11 +565,16 @@ export function MaintenanceDemandsPage() {
           />
         </Space>
       </Modal>
+      <Modal open={!!assignment} title="确认需求单归属" okText="确认挂靠" cancelText="取消"
+        onOk={confirmAssignment} confirmLoading={assigning} onCancel={() => { if (!assigning) setAssignment(null); }}>
+        将需求单 {assignment?.row.order_no || "未编号"}（ID {assignment?.row.source_order_id}）挂靠到 {assignment?.project.display_name}（{assignment?.project.project_code}）。
+        确认后，该单需求数量将计入此项目。
+      </Modal>
       {linesEditorFor ? (
         <DemandLinesEditor
           key={linesEditorFor.source_order_id}
           sourceOrderId={linesEditorFor.source_order_id}
-          orderNo={linesEditorFor.order_no}
+          orderNo={linesEditorFor.order_no || linesEditorFor.source_order_id}
           readOnly={!canEditLines}
           onChanged={() => refreshAfterCommit(false)}
           onClose={() => setLinesEditorFor(null)}

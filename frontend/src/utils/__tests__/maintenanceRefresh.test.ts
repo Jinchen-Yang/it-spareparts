@@ -14,6 +14,25 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); localStor
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
 describe("维保分析可见时刷新", () => {
+  it("只订阅变更时不轮询，不因切换焦点重读，隐藏期间的变更在可见后处理", async () => {
+    const refresh = vi.fn().mockResolvedValue(true);
+    renderHook(() => useVisibleMaintenanceRefresh(refresh, "changes"));
+    window.dispatchEvent(new Event("focus"));
+    await advance(60_000);
+    expect(refresh).not.toHaveBeenCalled();
+    visibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    publishMaintenanceChange();
+    await advance(5_000);
+    expect(refresh).not.toHaveBeenCalled();
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await advance(0);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await advance(60_000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it("每30秒读回，隐藏时停止，隐藏期间的通知在可见后合并成一次刷新", async () => {
     const refresh = vi.fn().mockResolvedValue(true);
     renderHook(() => useVisibleMaintenanceRefresh(refresh));

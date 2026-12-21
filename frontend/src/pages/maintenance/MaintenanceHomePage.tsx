@@ -1,4 +1,5 @@
 import PageHeader from "../../components/PageHeader";
+import { useVisibleMaintenanceRefresh } from "../../utils/maintenanceRefresh";
 import { COLORS, TAG_STYLES } from "../../theme";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -183,25 +184,32 @@ export function MaintenanceHomePage() {
       setLoading(true);
       setError(null);
       try {
-        const params = {
-          page: nextPage,
+        const filters = {
           page_size: PAGE_SIZE,
           lifecycle,
           card_status: status,
           sort,
           business_type: boardBusinessTypeParam(businessTypes),
         };
-        const resp = keyword.trim()
-          ? await searchBoardProjects({ q: keyword.trim(), ...params })
-          : await getBoardProjects(params);
-        const body = resp.data;
-        if (seq !== requestSeq.current) return false;      // 已被更新的筛选取代
-        setRows((prev) => (replace ? body.rows : [...prev, ...body.rows]));
-        setHiddenByBusinessType(body.business_type_hidden ?? 0);
-        setPage(nextPage);
-        // card_status 在后端按候选页计算后过滤：某页可以 0 命中、下一页仍有命中。
-        // 因此必须按候选 total 继续拉，不能用过滤后的 rows.length 提前截断。
-        setDone(nextPage * body.page_size >= body.total);
+        // 排序可能因登记而变化，刷新时重读已加载的各页，再一次性替换，避免跳回第一页。
+        const loaded: BoardProjectRow[] = [];
+        for (let current = replace ? 1 : nextPage; current <= nextPage; current++) {
+          const params = { ...filters, page: current };
+          const { data } = keyword.trim()
+            ? await searchBoardProjects({ q: keyword.trim(), ...params })
+            : await getBoardProjects(params);
+          if (seq !== requestSeq.current) return false;
+          loaded.push(...data.rows);
+          // card_status 按候选页过滤，某页 0 命中也可能还有下一页。
+          const finished = current * data.page_size >= data.total;
+          if (finished || current === nextPage) {
+            setRows((prev) => replace ? loaded : [...prev, ...loaded]);
+            setHiddenByBusinessType(data.business_type_hidden ?? 0);
+            setPage(current);
+            setDone(finished);
+            break;
+          }
+        }
         return true;
       } catch (err) {
         if (seq !== requestSeq.current) return false;
@@ -218,11 +226,19 @@ export function MaintenanceHomePage() {
   );
   // 上传流程跨越“预检 → 人工确认”，期间筛选可能已变化。旧 onApply 闭包只
   // 通过这个 ref 调用当前 render 的 load，避免旧筛选主动成为最新请求。
-  const latestLoad = useRef(load);
-  latestLoad.current = load;
+  const latestLoad = useRef(() => load(page, true));
+  latestLoad.current = () => load(page, true);
+
+  useVisibleMaintenanceRefresh(async () => {
+    if (loading) return false;
+    await load(page, true);
+    return true; // 加载失败由列表提示手动重试。
+  }, "changes");
 
   useEffect(() => {
+    setPage(1);
     void load(1, true);
+    return () => { requestSeq.current += 1; };
   }, [load]);
 
   useEffect(() => {
@@ -262,7 +278,7 @@ export function MaintenanceHomePage() {
                 ...(status ? { card_status: status } : {}),
                 ...(keyword.trim() ? { q: keyword.trim() } : {}),
               }}
-              onApplied={() => latestLoad.current(1, true)}
+              onApplied={() => latestLoad.current()}
             />
             <MaintenanceProjectExportButton
               filters={{
@@ -297,7 +313,7 @@ export function MaintenanceHomePage() {
               onDownload={async () => downloadSparePartLines(rangeParams())}
               onValidate={validateSparePartLines}
               onApply={applySparePartLines}
-              onAfterApply={() => latestLoad.current(1, true)}
+              onAfterApply={() => latestLoad.current()}
             />
             <Button aria-expanded={rowWorkbenchOpen} aria-controls="maintenance-global-row-workbench"
               onClick={() => setRowWorkbenchOpen((opened) => !opened)}>
@@ -473,15 +489,10 @@ export function MaintenanceHomePage() {
         />
       ) : null}
 
-      <Row gutter={[12, 12]}>
-        {rows.map((row) => (
-          // 一行 5 张（#37）：24 栅格取 xl=5 ≈ 每行 4.8 张，故用 flex 固定五等分
-          <Col key={row.project_id} xs={24} sm={12} md={8} lg={6} xl={5}
-               style={{ flex: "0 0 20%", maxWidth: "20%" }}>
-            <ProjectCard row={row} />
-          </Col>
-        ))}
-      </Row>
+      {/* 宽屏一行最多五张，窄屏按内容宽度逐步减列。 */}
+      <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, max(220px, 19%)), 1fr))" }}>
+        {rows.map((row) => <ProjectCard key={row.project_id} row={row} />)}
+      </div>
 
       {!rows.length && !loading && !error ? (
         <Empty

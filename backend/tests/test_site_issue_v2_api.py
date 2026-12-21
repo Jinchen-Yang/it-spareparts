@@ -1566,3 +1566,22 @@ def test_workbook_sourced_issue_can_be_voided_through_the_panel_route(db):
         db.query(MaintenanceSiteIssueCommand).filter_by(issue_id=issue.issue_id).count()
         == 1
     )
+
+
+def test_delivery_patch_preserves_exemption_on_quantity_only_and_respects_explicit_reset(db):
+    project = _project(db, project_id="project-site-issue-v2-exemption")
+    source = _delivery_source(db, project=project)
+    client = _client(db, username="site_issue_v2_exemption_admin")
+    document = _create_draft(client, project_id=project.project_id, delivery_line_id=source.delivery_line_id,
+                             quantity="1", key="site-issue-create-exemption")
+    for index, (qty, fields, expected) in enumerate([
+        ("1", {"no_return": True}, True), ("2", {}, True), ("2", {"no_return": None}, None),
+    ]):
+        response = client.patch(f"/api/maintenance/site-issues/{document['issue_id']}", json={
+            "project_id": project.project_id, "version": document["version"],
+            "idempotency_key": f"site-issue-edit-exemption-{index}", "reason": "核对免返",
+            "lines": [{"delivery_line_id": source.delivery_line_id, "quantity": qty, **fields}],
+        })
+        assert response.status_code == 200, response.text
+        document = response.json()
+        assert document["lines"][0]["no_return"] is expected

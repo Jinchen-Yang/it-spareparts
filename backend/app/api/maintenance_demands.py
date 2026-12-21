@@ -22,6 +22,7 @@ from app.api.maintenance_project_scope import (
 )
 from app.services import maintenance_demands
 from app.services import maintenance_return_request_summary as return_summaries
+from app.services.maintenance_quantity_summary import serialize_with_quantities
 
 
 router = APIRouter(prefix="/maintenance/demands", tags=["maintenance"])
@@ -695,9 +696,10 @@ def list_demand_lines(
     try:
         # 使用连接级 savepoint，隔离真实 SQL 错误且不 flush 调用方草稿。
         with db.no_autoflush, db.connection().begin_nested():
-            return_summary = return_summaries.summarize_demand_returns(
+            summaries = return_summaries.summarize_demand_returns(
                 db, source_order_ids=[source_order_id], allowed_project_ids=visible,
-            ).get(source_order_id)
+            )
+            return_summary = serialize_with_quantities(db, summaries).get(source_order_id)
     except return_summaries.ReturnSummaryError:
         logger.exception("demand detail return summary unavailable")
         return_summary = None
@@ -705,5 +707,5 @@ def list_demand_lines(
     return {"items": [
         {**_row_out(r), "digest": _line_digest(_line_snapshot(r))}
         for r in rows
-    ], "return_summary": return_summary.to_dict() if return_summary is not None else None,
+    ], "return_summary": return_summary,
        **({"return_summary_error": return_summary_error} if return_summary_error else {})}

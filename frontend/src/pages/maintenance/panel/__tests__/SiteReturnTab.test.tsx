@@ -1,10 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "../../../../test/antdRender";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ search: vi.fn(), categories: vi.fn() }));
+const mocks = vi.hoisted(() => ({ search: vi.fn(), categories: vi.fn(), pendingCategories: vi.fn(), resolveCategory: vi.fn(), demands: vi.fn(), review: vi.fn() }));
 vi.mock("../../../../api/maintenanceOperations", async () => ({
   ...await vi.importActual<typeof import("../../../../api/maintenanceOperations")>("../../../../api/maintenanceOperations"),
   searchSiteIssues: mocks.search,
   listMaintenancePartCategories: mocks.categories,
+  listSiteIssueReturnCategories: mocks.pendingCategories,
+  resolveSiteIssueReturnCategory: mocks.resolveCategory,
+  getSiteIssueDemandCandidates: mocks.demands,
+  reviewSiteIssueDelivery: mocks.review,
 }));
 vi.mock("../../../../components/maintenance/WorkbookRoundTrip", () => ({ default: () => <button>Excel 批量维护</button> }));
 vi.mock("../../../../components/maintenance/SiteIssueWorkflowPanel", () => ({ default: () => <div>领用工作台内容</div> }));
@@ -128,4 +132,69 @@ describe("领用行要求以服务端快照为准", () => {
     expect(await screen.findByText(expected)).toBeInTheDocument();
     expect(screen.queryByText(absent)).not.toBeInTheDocument();
   });
+});
+
+it.each([false, true])("管理员补判仓库品类，补建历史义务 %s，成功后刷新并可退出定位", async (legacy) => {
+  localStorage.setItem("role", "admin");
+  localStorage.setItem("permissions", JSON.stringify({ action_maintenance_site_issue_manage: true, data_purchase_cost: true }));
+  mocks.search.mockResolvedValue({ data: { total: 1, rows: [{
+    issue_id: "i1", issue_no: "LY-1", source: "site_issue_v2", workflow_status: "confirmed", project_id: "p1", version: 2,
+    lines: [{ issue_line_id: "l1", version: 1, quantity: "2", pn: "PN-2", no_return: legacy ? null : false, delivery_line_id: "d1",
+      ...(legacy ? { needs_obligation_projection: true } : { pending_obligation: { obligation_id: "pending", version: 6 } }),
+      return_requirement: { requirement_status: "pending_category" } }],
+  }] } });
+  mocks.pendingCategories.mockResolvedValue({ data: { categories: [{ category_id: 5, category_major: "服务器", category_minor: "电源" }] } });
+  mocks.resolveCategory.mockResolvedValue({ data: { classification: "required" } });
+  const onChanged = vi.fn().mockResolvedValue(true);
+  const clear = vi.fn();
+  render(<SiteReturnTab projectId="p1" exportBase="项目" canUpload={false} focusIssueLineId="l1"
+    onClearFocus={clear} onChanged={onChanged} registerRefresh={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "补判品类" }));
+  expect(screen.queryByRole("button", { name: "编辑领用行" })).not.toBeInTheDocument();
+  fireEvent.mouseDown(await screen.findByRole("combobox", { name: "标准品类" }));
+  fireEvent.click(await screen.findByText("服务器 / 电源", { selector: ".ant-select-item-option-content" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "补判原因" }), { target: { value: "核对实物" } });
+  fireEvent.click(screen.getByRole("button", { name: "确认补判" }));
+  if (legacy) {
+    await waitFor(() => expect(mocks.review).toHaveBeenCalledWith("i1", "l1", {
+      project_id: "p1", action: "project_category", expected_issue_version: 2, expected_line_version: 1,
+      category_id: 5, reason: "核对实物", idempotency_key: expect.any(String),
+    }));
+  } else {
+    await waitFor(() => expect(mocks.resolveCategory).toHaveBeenCalledWith("pending", {
+      project_id: "p1", version: 6, category_id: 5, reason: "核对实物", idempotency_key: expect.any(String),
+    }));
+  }
+  expect(onChanged).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "查看全部领用" }));
+  expect(clear).toHaveBeenCalledTimes(1);
+});
+
+
+it.each(["link", "sync_quantity"])("仓库核对 %s 只提交本次操作，保留发货来源", async (action) => {
+  localStorage.setItem("role", "admin");
+  localStorage.setItem("permissions", JSON.stringify({ action_maintenance_site_issue_manage: true, data_purchase_cost: true }));
+  mocks.search.mockResolvedValue({ data: { total: 1, rows: [{
+    issue_id: "i1", issue_no: "LY-1", source: "site_issue_v2", version: 7, workflow_status: "confirmed", project_id: "p1",
+    lines: [{ issue_line_id: "l1", version: 3, quantity: "2", pn: "PN-2", delivery_line_id: "d1", source_order_id: "original",
+      obligation_mismatch: { version: 5, source_quantity: "4" }, return_requirement: { requirement_status: "required" } }],
+  }] } });
+  mocks.demands.mockResolvedValue({ data: { rows: [{ source_order_id: "verified", order_no: "WBDD-A" }] } });
+  mocks.review.mockResolvedValue({ data: { changed: true } });
+  const onChanged = vi.fn().mockResolvedValue(true);
+  render(<SiteReturnTab projectId="p1" exportBase="项目" canUpload={false}
+    onChanged={onChanged} registerRefresh={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: action === "link" ? "核对需求单" : "同步冻结数量" }));
+  if (action === "link") {
+    fireEvent.mouseDown(await screen.findByRole("combobox", { name: "核对后关联需求单" }));
+    fireEvent.click(await screen.findByText("WBDD-A", { selector: ".ant-select-item-option-content" }));
+  }
+  fireEvent.change(screen.getByRole("textbox", { name: "仓库核对原因" }), { target: { value: "核对仓单" } });
+  fireEvent.click(screen.getByRole("button", { name: "确认核对" }));
+  await waitFor(() => expect(mocks.review).toHaveBeenCalledWith("i1", "l1", {
+    project_id: "p1", expected_issue_version: 7, expected_line_version: 3, action,
+    ...(action === "link" ? { demand_order_id: "verified", demand_order_no: "WBDD-A" }
+      : { expected_obligation_version: 5 }), reason: "核对仓单", idempotency_key: expect.any(String),
+  }));
+  expect(onChanged).toHaveBeenCalledTimes(1);
 });

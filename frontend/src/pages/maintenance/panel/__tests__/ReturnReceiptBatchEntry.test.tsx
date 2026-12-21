@@ -53,12 +53,22 @@ async function openFillToPreview(textValue: string) {
   fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
 }
 
+function selectAllUnused() {
+  fireEvent.click(screen.getByRole("button", { name: "全部设为未使用备件退回" }));
+}
+
+function previewAndSetReturnType() {
+  fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+  selectAllUnused();
+}
+
 /** input → preview → 点「登记 N 条」，N=非注释非空行数 */
 async function fillPreviewSubmit(textValue: string) {
   const validCount = textValue
     .split(/\r?\n/)
     .filter((l) => l.trim() && !l.trim().startsWith("#")).length;
   await openFillToPreview(textValue);
+  selectAllUnused();
   await waitFor(() =>
     expect(screen.getByRole("button", { name: `登记 ${validCount} 条` })).toBeTruthy());
   fireEvent.click(screen.getByRole("button", { name: `登记 ${validCount} 条` }));
@@ -214,6 +224,28 @@ describe("ReturnReceiptBatchEntry", () => {
     mocks.createReturnReceipt.mockReset();
   });
 
+  it("同批同型号逐行选择返还类型，缺少类型时禁止提交，重试保留原分类", async () => {
+    mocks.createReturnReceipt
+      .mockResolvedValueOnce({ data: { replayed: false, receipt_id: "r-1" } })
+      .mockRejectedValueOnce(networkError())
+      .mockResolvedValueOnce({ data: { replayed: true, receipt_id: "r-2" } });
+    await openFillToPreview("PN-A,qty:2\nPN-A,SN-B");
+    const submit = screen.getByRole("button", { name: "登记 2 条" });
+    expect(submit).toBeDisabled();
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "第 1 行返还类型" }));
+    fireEvent.click(await screen.findByText("未使用备件退回", { selector: ".ant-select-item-option-content" }));
+    expect(submit).toBeDisabled();
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "第 2 行返还类型" }));
+    fireEvent.click(await screen.findByText("换下来的旧件返还", { selector: ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content" }));
+    fireEvent.click(submit);
+    fireEvent.click(await screen.findByRole("button", { name: "重试 1 条" }));
+    await waitFor(() => expect(mocks.createReturnReceipt).toHaveBeenCalledTimes(3));
+    const [first, second, retried] = mocks.createReturnReceipt.mock.calls;
+    expect(first[1]).toMatchObject({ return_type: "unused", qty: 2 });
+    expect(second[1]).toMatchObject({ return_type: "replaced", serial_numbers: ["SN-B"] });
+    expect(retried).toEqual(second);
+  });
+
   it("粘贴→预览→逐条登记→结果表（部分失败语义）", async () => {
     mocks.createReturnReceipt
       .mockResolvedValueOnce({ data: { replayed: false, receipt_id: "r-1" } })
@@ -224,7 +256,7 @@ describe("ReturnReceiptBatchEntry", () => {
     fireEvent.change(await screen.findByRole("textbox"), {
       target: { value: "PN-1,SN-A\nPN-2,SN-B" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
 
     await waitFor(() => expect(screen.getByText("共 2 行，合计 2 件")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "登记 2 条" }));
@@ -282,6 +314,7 @@ describe("ReturnReceiptBatchEntry", () => {
   it("约束违规行（单行 SN>1000）在预览即报错且不提交；totalQty 只算可提交行", async () => {
     const bad = Array.from({ length: 1001 }, (_, i) => `SN-${i}`).join(",");
     await openFillToPreview(`PN-1,${bad}\nPN-2,qty:4`);
+    selectAllUnused();
     await waitFor(() => expect(screen.getByText(/超单条上限 1000/)).toBeTruthy());
     // 违规行不计入预览件数：只有 PN-2 的 4 件
     await waitFor(() => expect(screen.getByText(/其余 1 行（合计 4 件）将继续/)).toBeTruthy());
@@ -393,7 +426,7 @@ describe("ReturnReceiptBatchEntry", () => {
     fireEvent.click(screen.getByRole("button", { name: /新\s*批\s*次/ }));
     const textarea = await screen.findByRole("textbox");
     fireEvent.change(textarea, { target: { value: "PN-1,SN-A" } });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
     await waitFor(() => expect(screen.getByText("共 1 行，合计 1 件")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "登记 1 条" }));
     await waitFor(() => expect(mocks.createReturnReceipt).toHaveBeenCalledTimes(3));
@@ -419,7 +452,7 @@ describe("ReturnReceiptBatchEntry", () => {
     fireEvent.change(await screen.findByRole("textbox"), {
       target: { value: "PN-1,SN-A" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
     await waitFor(() => expect(screen.getByText("共 1 行，合计 1 件")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "登记 1 条" }));
     await waitFor(() => expect(screen.getByText("结果未知")).toBeTruthy());
@@ -458,7 +491,7 @@ describe("ReturnReceiptBatchEntry", () => {
     fireEvent.click(screen.getByRole("button", { name: /新\s*批\s*次/ }));
     const textarea = await screen.findByRole("textbox");
     fireEvent.change(textarea, { target: { value: "PN-9,SN-A,SN-Z" } });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
     await waitFor(() => expect(screen.getByText("共 1 行，合计 2 件")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "登记 1 条" }));
     await waitFor(() => expect(mocks.createReturnReceipt).toHaveBeenCalledTimes(2));
@@ -479,7 +512,7 @@ describe("ReturnReceiptBatchEntry", () => {
     fireEvent.change(await screen.findByRole("textbox"), {
       target: { value: "PN-1,SN-A" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
     await waitFor(() => expect(screen.getByText("共 1 行，合计 1 件")).toBeTruthy());
     const submitBtn = screen.getByRole("button", { name: "登记 1 条" });
     fireEvent.click(submitBtn);
@@ -499,7 +532,7 @@ describe("ReturnReceiptBatchEntry", () => {
     fireEvent.change(await screen.findByRole("textbox"), {
       target: { value: "PN-1,SN-A" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
     await waitFor(() => expect(screen.getByText("共 1 行，合计 1 件")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "登记 1 条" }));
     await waitFor(() => expect(mocks.createReturnReceipt).toHaveBeenCalledTimes(1));
@@ -529,7 +562,7 @@ describe("ReturnReceiptBatchEntry 项目切换与卸载", () => {
     fireEvent.change(await screen.findByRole("textbox"), {
       target: { value: "PN-1,SN-A\nPN-1,SN-B" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
     await waitFor(() => expect(screen.getByText("共 2 行，合计 2 件")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "登记 2 条" }));
     await waitFor(() => expect(mocks.createReturnReceipt).toHaveBeenCalledTimes(1));
@@ -545,7 +578,7 @@ describe("ReturnReceiptBatchEntry 项目切换与卸载", () => {
     fireEvent.change(await screen.findByRole("textbox"), {
       target: { value: "PN-2,SN-C" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
     await waitFor(() => expect(screen.getByText("共 1 行，合计 1 件")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "登记 1 条" }));
     await waitFor(() => expect(mocks.createReturnReceipt).toHaveBeenCalledTimes(2));
@@ -569,7 +602,7 @@ describe("ReturnReceiptBatchEntry 项目切换与卸载", () => {
     fireEvent.change(await screen.findByRole("textbox"), {
       target: { value: "PN-1,SN-A\nPN-1,SN-B" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
     await waitFor(() => expect(screen.getByText("共 2 行，合计 2 件")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "登记 2 条" }));
     await waitFor(() => expect(mocks.createReturnReceipt).toHaveBeenCalledTimes(1));
@@ -587,7 +620,7 @@ describe("ReturnReceiptBatchEntry 项目切换与卸载", () => {
     fireEvent.change(await screen.findByRole("textbox"), {
       target: { value: "PN-1,SN-A" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
     await waitFor(() => expect(screen.getByText("共 1 行，合计 1 件")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "登记 1 条" }));
     await waitFor(() => expect(screen.getByText("结果未知")).toBeTruthy());
@@ -601,7 +634,7 @@ describe("ReturnReceiptBatchEntry 项目切换与卸载", () => {
     fireEvent.change(await screen.findByRole("textbox"), {
       target: { value: "PN-1,SN-A" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
     await waitFor(() => expect(screen.getByText("共 1 行，合计 1 件")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "登记 1 条" }));
     await waitFor(() => expect(mocks.createReturnReceipt).toHaveBeenCalledTimes(2));
@@ -625,7 +658,7 @@ describe("D-31 批量录入容量", () => {
     fireEvent.click(await screen.findByText("WBDD-OPEN · 剩余可录 1", { selector: ".ant-select-item-option-content" }));
     expect(screen.queryByText(/WBDD-FULL/, { selector: ".ant-select-item-option-content" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "PN-A,qty:1\nPN-B,qty:1" } });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
     expect(await screen.findByText(/本次最多可录入 1，当前提交 2/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "登记 2 条" })).toBeDisabled();
     expect(mocks.createReturnReceipt).not.toHaveBeenCalled();
@@ -643,11 +676,12 @@ describe("D-31 批量录入容量", () => {
     fireEvent.mouseDown(await screen.findByRole("combobox", { name: "本批需求单（可选）" }));
     fireEvent.click(await screen.findByText("WBDD-OPEN · 剩余可录 1", { selector: ".ant-select-item-option-content" }));
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "PN-A,qty:1" } });
-    fireEvent.click(screen.getByRole("button", { name: /解\s*析\s*预\s*览/ }));
+    previewAndSetReturnType();
     fireEvent.click(screen.getByRole("button", { name: "登记 1 条" }));
     expect(await screen.findByText(message)).toBeInTheDocument();
     const original = mocks.createReturnReceipt.mock.calls[0][1];
     expect(original.wbdd_no).toBe("WBDD-OPEN");
+    expect(original.source_order_id).toBe("d1");
     fireEvent.click(screen.getByRole("button", { name: "重试 1 条" }));
     await waitFor(() => expect(mocks.createReturnReceipt).toHaveBeenCalledTimes(2));
     expect(mocks.createReturnReceipt.mock.calls[1][1]).toEqual(original);

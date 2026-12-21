@@ -146,7 +146,7 @@ def test_domain_failure_codes_leave_facts_versions_and_audits_untouched(db, scen
     elif scenario == "line_inactive":
         lines[0].is_active = False
     elif scenario == "source":
-        issue.source = "direct_api"
+        issue.source = "site_issue_v2"
     elif scenario == "status":
         issue.normalized_status = "draft"
     elif scenario == "operator":

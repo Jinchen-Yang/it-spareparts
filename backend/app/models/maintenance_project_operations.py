@@ -406,8 +406,14 @@ class MaintenanceSiteIssueLine(Base):
     )
     source_order_id: Mapped[str | None] = mapped_column(String(64))
     source_line_id: Mapped[str | None] = mapped_column(String(128))
+    # 仓库领用人工复核的需求单身份，不覆盖发货适配器的原始 source_*。
+    warehouse_demand_order_id: Mapped[str | None] = mapped_column(String(64))
     # 原始 WBDD 参考号独立保存，不充当现场领用单身份或领用日期。
     demand_order_no: Mapped[str | None] = mapped_column(String(64))
+    # 未找到或同号不唯一时禁止在后续重导中自动接到新单，须显式更正。
+    demand_link_pending: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     serial_number: Mapped[str | None] = mapped_column(Text)
     # 用户回填的现场说明；领用/返还事实仍来自源单。
     remark: Mapped[str | None] = mapped_column(Text)
@@ -463,6 +469,12 @@ class MaintenanceSiteIssueLine(Base):
     )
 
     __table_args__ = (
+        CheckConstraint(
+            "warehouse_demand_order_id IS NULL OR "
+            "(delivery_line_id IS NOT NULL AND btrim(warehouse_demand_order_id) <> '' "
+            "AND (demand_order_no IS NULL OR btrim(demand_order_no) <> ''))",
+            name="ck_site_issue_warehouse_demand_link",
+        ),
         CheckConstraint(
             "quantity > 0 AND quantity < 1000000000000",
             name="ck_maintenance_site_issue_line_quantity",

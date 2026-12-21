@@ -8,6 +8,7 @@ import {
   patchDemandLine,
 } from "../../api/maintenanceDemands";
 import DemandLineBatchEdit from "./DemandLineBatchEdit";
+import { useVisibleMaintenanceRefresh } from "../../utils/maintenanceRefresh";
 import ReturnStatusColumn from "../../components/maintenance/ReturnStatusColumn";
 import type { DemandReturnSummary, DemandReturnSummaryError } from "../../api/maintenanceReturnRequestSummary";
 
@@ -131,6 +132,8 @@ export default function DemandLinesEditor({
       return resp.data.items;
     } catch (err) {
       if (seq.current === current) {
+        setRows([]);
+        setSelectedRowKeys([]);
         setError(readError(err, "明细行加载失败，请重试"));
       }
       return null;
@@ -138,6 +141,12 @@ export default function DemandLinesEditor({
       if (seq.current === current) setLoading(false);
     }
   }, [sourceOrderId]);
+
+  useVisibleMaintenanceRefresh(async () => {
+    if (loading || editing || clearAsk || batchEditingRows || writeLock.current) return false;
+    await load();
+    return true;
+  }, "external");
 
   const refreshAfterWrite = async () => {
     const epoch = opEpoch.current;

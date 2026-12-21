@@ -282,3 +282,52 @@ describe("领用事实页内编辑", () => {
     expect(mocks.correctLine).toHaveBeenCalledTimes(1);
   });
 });
+
+it("direct_api 按行定位并允许在同号候选中明确重挂", async () => {
+  const document = issue({ source: "direct_api" });
+  document.lines[0].source_order_id = "old-id";
+  mocks.search.mockResolvedValue({ data: { total: 1, rows: [document] } });
+  mocks.demands.mockResolvedValue({ data: { total: 2, rows: [
+    { source_order_id: "order-A", order_no: "WBDD-1", order_date: "2026-10-10" },
+    { source_order_id: "order-B", order_no: "WBDD-1", order_date: "2026-10-10" },
+  ] } });
+  const clear = vi.fn();
+  render(<SiteReturnTab projectId="p1" exportBase="项目" canUpload={false} focusIssueLineId="l1"
+      onClearFocus={clear} onChanged={vi.fn().mockResolvedValue(true)} registerRefresh={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑领用行" }));
+  expect(mocks.search.mock.calls[0][0]).toMatchObject({ issue_line_id: "l1", project_id: "p1" });
+  const dialog = await screen.findByRole("dialog", { name: "编辑领用事实" });
+  await waitFor(() => expect(within(dialog).getByRole("textbox", { name: "行更正原因" })).toBeEnabled());
+  fireEvent.mouseDown(within(dialog).getByRole("combobox", { name: "关联需求单" }));
+  fireEvent.click(await screen.findByText(/order-B/, { selector: ".ant-select-item-option-content" }));
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "行更正原因" }), { target: { value: "核对后关联同号需求" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "保存行修改" }));
+  await waitFor(() => expect(mocks.correctLine).toHaveBeenCalledWith("i1", "l1", expect.objectContaining({
+    changes: { demand_order_no: "WBDD-1", demand_order_id: "order-B" },
+  })));
+});
+
+it("允许从领用行更正选择未编号需求单，显示名称不会写入原单号", async () => {
+  mocks.demands.mockResolvedValue({ data: { total: 1, rows: [
+    { source_order_id: "raw-order", order_no: "", order_date: "2026-10-10" },
+  ] } });
+  const dialog = await openEditor();
+  const picker = within(dialog).getByRole("combobox", { name: "关联需求单" });
+  fireEvent.mouseDown(picker);
+  fireEvent.click(await screen.findByText(/未编号 · raw-order/, { selector: ".ant-select-item-option-content" }));
+  expect(picker).toHaveValue("未编号 · raw-order");
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "行更正原因" }), { target: { value: "核对未编号需求" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "保存行修改" }));
+  await waitFor(() => expect(mocks.correctLine).toHaveBeenCalledWith("i1", "l1", expect.objectContaining({
+    changes: { demand_order_no: "", demand_order_id: "raw-order" },
+  })));
+});
+
+it("原生单中历史 06 手工行允许编辑自身，不能改仓库单头", async () => {
+  const row = issue({ source: "site_issue_v2" });
+  row.lines[0].issue_line_id = "manual-site:" + "1".repeat(40);
+  mocks.search.mockResolvedValue({ data: { total: 1, rows: [row] } });
+  const dialog = await openEditor();
+  expect(within(dialog).getByRole("textbox", { name: "行更正原因" })).toBeEnabled();
+  expect(within(dialog).queryByRole("textbox", { name: "领用人" })).toBeNull();
+});

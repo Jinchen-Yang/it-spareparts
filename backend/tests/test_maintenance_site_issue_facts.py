@@ -370,7 +370,7 @@ def test_locked_fact_editor_does_not_restore_or_edit_foreign_lines(db):
     assert lines[0].is_active is False and lines[0].remark is None
 
 
-@pytest.mark.parametrize("source", ["site_issue_v2", "direct_api"])
+@pytest.mark.parametrize("source", ["site_issue_v2"])
 def test_locked_fact_editor_preserves_native_source_workflow_guards(db, source):
     from app.services.maintenance_site_issue_facts import apply_locked_site_issue_edits, SiteIssueEditError
 

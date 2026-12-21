@@ -252,6 +252,229 @@ def test_full_capacity_idempotent_replay_remains_successful(db):
     assert db.query(MaintenanceRkdReturnLine).count() == 1
 
 
+@pytest.mark.parametrize("visible", [True, False])
+def test_filtered_edit_keeps_current_address_and_capacity_by_stable_order_id(db, visible):
+    project, order, _ = _setup(db)
+    other = _wbdd(db, project=project, order_no=order.order_no, demand_qty=4)
+    order.receiver_address = '东区一号仓'
+    other.receiver_address = '西区二号仓'
+    receipt = _historical(db, project, order, 3, return_type='unused')
+    client = _client(db, username='check-address', role='boss',
+                     permissions={'page_maintenance': True, 'data_customer': visible})
+    # 搜索只命中同号的另一张单，当前关联须经历史补回路径取回。
+    response = client.get(f'{_base(project)}/return-receipt-demands', params={
+        'q': other.raw_order_id, 'receipt_id': receipt.rkd_line_id,
+    })
+    assert response.status_code == 200, response.text
+    candidates = {item['source_order_id']: item for item in response.json()['rows']}
+    assert set(candidates) == {order.raw_order_id, other.raw_order_id}
+    assert all(item['duplicate_order_no'] for item in candidates.values())
+    current, match = candidates[order.raw_order_id], candidates[other.raw_order_id]
+    assert current['is_current'] and current['max_qty'] == '10.000'
+    assert not match['is_current'] and match['max_qty'] == '4.000'
+    assert current['receiver_address'] == ('东区一号仓' if visible else None)
+    assert match['receiver_address'] == ('西区二号仓' if visible else None)
+
+
+def test_resolve_same_number_by_project_then_stable_id_for_create_and_edit(db):
+    project, order, client = _setup(db)
+    other = _project(db, project_id=str(uuid4()))
+    foreign = _wbdd(db, project=other, order_no=order.order_no, demand_qty=12)
+    created = _create(client, project, order, 1)
+    assert created.status_code == 201, created.text
+    assert created.json()['source_order_id'] == order.raw_order_id
+    second = _wbdd(db, project=project, order_no=order.order_no, demand_qty=4)
+    assert _create(client, project, order, 1).status_code == 422
+    candidates = client.get(f'{_base(project)}/return-receipt-demands').json()['rows']
+    assert all(item['duplicate_order_no'] for item in candidates)
+    body = {'pn': 'PN', 'qty': 2, 'wbdd_no': order.order_no}
+    url = f'{_base(project)}/return-receipts'
+    assert client.post(url, json={**body, 'source_order_id': foreign.raw_order_id}).status_code == 422
+    created = client.post(url, json={**body, 'source_order_id': second.raw_order_id})
+    assert created.status_code == 201 and created.json()['source_order_id'] == second.raw_order_id
+    row = db.get(MaintenanceRkdReturnLine, created.json()['receipt_id'])
+    assert _edit(client, row, source_order_id=order.raw_order_id, wbdd_no='wrong').status_code == 422
+    changed = _edit(client, row, source_order_id=order.raw_order_id, wbdd_no=order.order_no)
+    assert changed.status_code == 200 and changed.json()['source_order_id'] == order.raw_order_id
+
+
+def test_same_number_flag_uses_effective_project_before_pn_or_search_filtering(db):
+    project, order, client = _setup(db)
+    part_id = db.query(DimPart).filter_by(pn_std='CAP-PN').one().id
+    other = _project(db, project_id=str(uuid4()))
+    _wbdd(db, project=other, order_no=order.order_no, demand_qty=6)
+    url = f'{_base(project)}/return-receipt-demands'
+    assert not client.get(url, params={'part_id': part_id}).json()['rows'][0]['duplicate_order_no']
+    second = _wbdd(db, project=project, order_no=order.order_no, demand_qty=5)
+    _historical(db, project, second, 5)
+    for filters in ({'part_id': part_id}, {'q': 'CAP-PN'}, {'page_size': 1}):
+        result = client.get(url, params=filters).json()
+        assert result['total'] == 1 and result['rows'][0]['source_order_id'] == order.raw_order_id
+        assert result['rows'][0]['duplicate_order_no']
+    second.data_status = '已取消'
+    db.commit()
+    assert not client.get(url, params={'q': 'CAP-PN'}).json()['rows'][0]['duplicate_order_no']
+
+
+def test_stale_receipts_filter_as_unassigned_and_transfer_directly_with_capacity(db):
+    target, order, client = _setup(db)
+    order.receiver_address = '目标项目收货点'
+    source = _project(db, project_id=str(uuid4()))
+    _historical(db, target, order, 6)
+    row = _historical(db, source, order, 3)
+    second = _historical(db, source, order, 2)
+    summary = client.get(f'{_base(source)}/return-receipt-summary').json()
+    assert summary['unassigned_qty'] == '5.000' and summary['by_demand'] == []
+    url = f'{_base(source)}/return-receipts'
+    assert client.get(url, params={'source_order_id': order.raw_order_id}).json()['total'] == 0
+    focused = client.get(url, params={'unassigned': True, 'receipt_id': row.rkd_line_id}).json()
+    assert focused['total'] == 1 and focused['items'][0]['receipt_id'] == row.rkd_line_id
+    assert focused['items'][0]['association_invalid'] and focused['items'][0]['order_no'] is None
+    assert _edit(client, row, note='仅修正备注').json()['order_no'] is None
+    db.refresh(row)
+    query = {'receipt_id': row.rkd_line_id}
+    assert client.get(f'{_base(source)}/return-receipt-demands', params=query).json()['rows'] == []
+    assert client.get(f'{_base(target)}/return-receipts', params=query).json()['total'] == 0
+    demands = f'{_base(target)}/return-receipt-demands'
+    assert client.get(demands, params=query).status_code == 404
+    query['transfer_from_project_id'] = source.project_id
+    candidates = client.get(demands, params=query).json()['rows']
+    assert candidates[0]['receiver_address'] == '目标项目收货点'
+    assert candidates[0]['max_qty'] == '3.000' and not candidates[0]['is_current']
+    move = dict(project_id=target.project_id, source_order_id=order.raw_order_id)
+    assert _edit(client, row, **move, qty=4).status_code == 409
+    assert _edit(client, row, **move).status_code == 200
+    assert _edit(client, second, **move).status_code == 409
+    assert _edit(client, second, **move, qty=1).status_code == 200
+    assert client.get(f'{_base(source)}/return-receipt-summary').json()['project_total_qty'] == '0.000'
+    assert client.get(f'{_base(target)}/return-receipt-summary').json()['project_total_qty'] == '10.000'
+
+
+def test_review_transfer_by_id_recomputes_the_selected_order_without_changing_quantity(db):
+    from tests.test_maintenance_demand_safe_delete import _admin_client
+
+    target, original, _ = _setup(db)
+    source = _project(db, project_id=str(uuid4()))
+    selected = _wbdd(db, project=target, order_no=original.order_no, demand_qty=4)
+    original.receiver_address = '东区一号仓'
+    selected.receiver_address = '西区二号仓'
+    row = _historical(db, source, original, '1.500', review_required=True)
+    client = _admin_client(db)
+    progress = f'/api/maintenance/boss-board/projects/{target.project_id}'
+    assert client.get(progress).json()['quantity_summary']['ownership_conflicts'] == 1
+    url = f'{_base(target)}/return-receipt-demands'
+    options = client.get(url, params={
+        'transfer_from_project_id': source.project_id, 'receipt_id': row.rkd_line_id,
+    }).json()['rows']
+    assert {item['source_order_id']: item['receiver_address'] for item in options} == {
+        original.raw_order_id: '东区一号仓', selected.raw_order_id: '西区二号仓',
+    }
+    response = _edit(client, row, project_id=target.project_id, wbdd_no=selected.order_no,
+                     source_order_id=selected.raw_order_id, return_type='unused', confirm_qty=True)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved['source_order_id'] == selected.raw_order_id and not saved['review_required']
+    assert saved['qty'] == '1.500' and saved['return_type'] == 'unused'
+    summary = client.get(progress).json()['quantity_summary']
+    assert summary['ownership_conflicts'] == 0 and summary['unused_qty'] == '1.500'
+    remaining = {item['source_order_id']: item['remaining_qty'] for item in client.get(url).json()['rows']}
+    assert remaining == {original.raw_order_id: '10.000', selected.raw_order_id: '2.500'}
+
+
+def test_transfer_excludes_only_this_receipt_for_an_increase_or_invalid_quantity(db):
+    target, order, client = _setup(db)
+    source = _project(db, project_id=str(uuid4()))
+    _historical(db, target, order, 5)
+    row = _historical(db, source, order, 'NaN', review_required=True)
+    second = _historical(db, source, order, 3)
+    move = dict(project_id=target.project_id, source_order_id=order.raw_order_id)
+    demands = f'{_base(target)}/return-receipt-demands'
+    query = dict(transfer_from_project_id=source.project_id, receipt_id=row.rkd_line_id)
+    assert client.get(demands, params=query).json()['rows'] == []
+    assert _edit(client, row, **move, qty=1).status_code == 409
+    assert _edit(client, second, **move, qty=2).status_code == 200
+    assert client.get(demands, params=query).json()['rows'][0]['max_qty'] == '3.000'
+    assert _edit(client, row, **move, qty=4).status_code == 409
+    assert _edit(client, row, **move, qty=3).status_code == 200
+
+
+def test_last_transfer_can_increase_within_target_capacity(db):
+    target, order, client = _setup(db)
+    source = _project(db, project_id=str(uuid4()))
+    _historical(db, target, order, 6)
+    row = _historical(db, source, order, 3)
+    demands = f'{_base(target)}/return-receipt-demands'
+    query = dict(transfer_from_project_id=source.project_id, receipt_id=row.rkd_line_id)
+    assert client.get(demands, params=query).json()['rows'][0]['max_qty'] == '4.000'
+    move = dict(project_id=target.project_id, source_order_id=order.raw_order_id)
+    assert _edit(client, row, **move, qty=5).status_code == 409
+    assert _edit(client, row, **move, qty=4).status_code == 200
+
+
+def test_review_preserves_fraction_requires_explicit_confirmation_and_audits(db):
+    project, order, client = _setup(db)
+    row = _historical(db, project, order, '1.375', review_required=True)
+    assert _edit(client, row, note='仅备注').json()['review_required']
+    db.refresh(row)
+    assert _edit(client, row, confirm_qty=True, qty=1).status_code == 422
+    confirmed = _edit(client, row, confirm_qty=True)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()['qty'] == '1.375' and not confirmed.json()['review_required']
+    saved = client.get(f'{_base(project)}/return-receipts', params={'receipt_id': row.rkd_line_id}).json()
+    assert saved['items'][0]['qty'] == '1.375' and not saved['items'][0]['review_required']
+    db.refresh(row)
+    assert _edit(client, row, confirm_qty=True).status_code == 422
+    history = client.get(f'/api/maintenance/return-receipts/{row.rkd_line_id}/audit').json()['items']
+    assert history[-1]['before_json']['review_required'] and not history[-1]['after_json']['review_required']
+    assert history[-1]['before_json']['qty'] == history[-1]['after_json']['qty'] == '1.375'
+    assert history[-1]['reason'] == '核对实收' and history[-1]['operated_by'] == 'capacity-user'
+
+
+def test_review_can_retain_a_historic_part_after_it_was_renamed(db):
+    project, order, client = _setup(db)
+    part = db.query(DimPart).filter_by(pn_std='CAP-PN').one()
+    row = _historical(db, project, order, '1.375', review_required=True, part_id=part.id)
+    # Historical PN no longer matches the current part. Re-selection still
+    # validates the pair, while reviewing the receipt need not change it.
+    assert _edit(client, row, pn=row.pn, part_id=part.id, confirm_qty=True).status_code == 422
+    reviewed = _edit(client, row, confirm_qty=True, return_type='replaced')
+    assert reviewed.status_code == 200, reviewed.text
+    assert reviewed.json()['pn'] == 'OTHER-PN' and reviewed.json()['part_id'] == part.id
+    assert reviewed.json()['return_type'] == 'replaced' and not reviewed.json()['review_required']
+
+
+def test_nonfinite_history_summary_and_correction_rechecks_other_receipts(db):
+    project, order, client = _setup(db)
+    _historical(db, project, order, 7)
+    row = _historical(db, project, order, 'NaN', review_required=True)
+    url = f'{_base(project)}/return-receipt-summary'
+    totals = client.get(url).json()
+    assert totals['project_total_qty'] is None and totals['by_demand'][0]['qty'] is None
+    assert _edit(client, row, confirm_qty=True).status_code == 422
+    assert _edit(client, row, serial_numbers=['S1']).status_code == 422
+    assert _edit(client, row, qty=4).status_code == 409
+    corrected = _edit(client, row, qty=3)
+    assert corrected.status_code == 200 and not corrected.json()['review_required']
+    assert client.get(url).json()['project_total_qty'] == '10.000'
+
+
+def test_receipt_with_blank_order_number_uses_stable_link_and_capacity(db):
+    project, order, client = _setup(db)
+    order.order_no = ''
+    db.commit()
+    url = f'{_base(project)}/return-receipts'
+    body = {'pn': 'PN', 'qty': 10, 'source_order_id': order.raw_order_id}
+    created = client.post(url, json=body)
+    assert created.status_code == 201, created.text
+    item = client.get(url).json()['items'][0]
+    assert item['source_order_id'] == order.raw_order_id and not item['association_invalid']
+    assert client.get(url, params={'unassigned': True}).json()['total'] == 0
+    assert client.post(url, json=body).status_code == 409
+    assert client.post(url, json={**body, 'source_order_id': '   '}).status_code == 422
+    row = db.get(MaintenanceRkdReturnLine, created.json()['receipt_id'])
+    assert _edit(client, row, source_order_id='   ').status_code == 422
+
+
 def test_candidate_filters_before_pagination_and_keeps_site_issue_query(db):
     from app.api.maintenance_project_operations import stable_site_issue_router
     project, order, client = _setup(db)

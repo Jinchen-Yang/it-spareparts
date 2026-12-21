@@ -59,6 +59,36 @@ def _exports(client, project, filters):
     yield _project_path(project) + "/rows/export", {"filters": filters}
 
 
+@pytest.mark.parametrize("v2", [True, False])
+def test_project_row_page_and_exports_pin_selected_order_with_duplicate_number(
+    db, export_data, monkeypatch, v2,
+):
+    from app.api import maintenance_project_master_workbook as master_api
+
+    monkeypatch.setattr(master_api.get_settings(), "maintenance_project_master_v2_enabled", v2)
+    project, orders = export_data
+    client = client_for(db, username=f"duplicate-order-{v2}", role="admin")
+    url = _project_path(project) + "/rows"
+    selected = orders["same-a-copy"]
+    legacy = {"sheet": "03_备件订单", "order_no": selected.order_no}
+    assert client.get(url, params=legacy).json()["total"] == 10
+    query = {"order_no": selected.order_no, "source_order_id": selected.raw_order_id}
+    page = client.get(url, params={**legacy, **query, "page": 2, "page_size": 2})
+    assert page.status_code == 200, page.text
+    assert page.json()["total"] == 5
+    assert len(page.json()["rows"]) == 2
+    assert all(row["pn_std"].startswith("PN-same-a-copy-") for row in page.json()["rows"])
+    # 单据改号或改挂时不能只凭原单号返回另一张单。
+    mismatch = {**legacy, "source_order_id": orders["same-b"].raw_order_id}
+    assert client.get(url, params=mismatch).json()["total"] == 0
+
+    _, *csv_rows = _csv(client.get(url + "/export", params={**query, "format": "csv"}))
+    _, xlsx_rows = _xlsx(client.get(url + "/export", params={**query, "format": "xlsx"}))
+    assert len(csv_rows) == len(xlsx_rows) == 5
+    assert all(any(cell.startswith("PN-same-a-copy-") for cell in row) for row in csv_rows)
+    assert all(any(str(cell.value).startswith("PN-same-a-copy-") for cell in row) for row in xlsx_rows)
+
+
 def test_xlsx_writes_numbers_as_numeric_cells_and_text_as_text(db, export_data):
     project, _ = export_data
     line = _line(db)

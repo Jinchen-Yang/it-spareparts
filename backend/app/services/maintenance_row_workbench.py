@@ -69,7 +69,7 @@ def field_metadata(db, ctx, project_id=None, *, projection="workbook", direct_pr
 
 
 def query(db, ctx, *, project_id=None, window=None, filters=(), export_order=False,
-          order_no=None, contract_no=None, projection="workbook", direct_project=False):
+          order_no=None, source_order_id=None, contract_no=None, projection="workbook", direct_project=False):
     if direct_project and not project_id:
         raise ValueError("direct project query requires project_id")
     if project_id:
@@ -80,6 +80,8 @@ def query(db, ctx, *, project_id=None, window=None, filters=(), export_order=Fal
         allowed_project_ids=None if direct_project else resolve_visible_project_ids(db, ctx),
         export_order=export_order,
     )
+    if source_order_id is not None:
+        stmt = stmt.where(FMaintenanceOrder.raw_order_id == source_order_id)
     if order_no is not None:
         stmt = stmt.where(FMaintenanceOrder.order_no == order_no)
     if contract_no is not None:
@@ -93,10 +95,11 @@ def query(db, ctx, *, project_id=None, window=None, filters=(), export_order=Fal
     )
 
 
-def project_page(db, ctx, *, project_id, filters, order_no, contract_no, page, page_size):
+def project_page(db, ctx, *, project_id, filters, order_no, contract_no, page, page_size,
+                 source_order_id=None):
     stmt = query(db, ctx, project_id=project_id, filters=filters,
-                 order_no=order_no, contract_no=contract_no, projection=project_projection(),
-                 direct_project=True)
+                 order_no=order_no, source_order_id=source_order_id, contract_no=contract_no,
+                 projection=project_projection(), direct_project=True)
     total = count(db, stmt)
     size = (page_size or 20) if page is not None else None
     if page is not None:

@@ -58,6 +58,7 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 
 beforeEach(() => {
   vi.resetAllMocks(); localStorage.clear(); revision = 0;
+  localStorage.setItem("beta_features", JSON.stringify({ maintenance: true }));
   localStorage.setItem("permissions", JSON.stringify({
     action_maintenance_site_issue_manage: true, data_purchase_cost: true,
     action_maintenance_bad_return_manage: true,
@@ -129,6 +130,7 @@ describe("领用返还统一读回", () => {
     await screen.findByText("RETURN-0");
     fireEvent.click(screen.getByRole("button", { name: "登记返还" }));
     fireEvent.click(screen.getByRole("button", { name: "选择测试返件" }));
+    fireEvent.click(screen.getByRole("radio", { name: "未使用备件退回" }));
     fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "1" } });
     fireEvent.click(screen.getByRole("button", { name: /^登\s*记$/ }));
     await screen.findByText("RETURN-1");
@@ -138,6 +140,22 @@ describe("领用返还统一读回", () => {
     expect(api.getReturnReceiptSummary).toHaveBeenCalledTimes(2);
     expect(api.searchSiteIssues).toHaveBeenCalledTimes(4);
     expect(api.searchSiteIssueCandidates).toHaveBeenCalledTimes(2);
+  });
+
+  it("仓库发货入口未开放时人工领用和实收仍能正常刷新", async () => {
+    localStorage.setItem("beta_features", JSON.stringify({ maintenance: false }));
+    api.searchSiteIssueCandidates.mockRejectedValue(new Error("403"));
+    render(<Harness />);
+    await screen.findByText("RETURN-0");
+    await screen.findAllByText("ISSUE-0");
+    revision = 1;
+    fireEvent.click(screen.getByRole("button", { name: "模拟工作簿上传完成" }));
+    await screen.findByText("刷新成功");
+    expect(screen.getByText("RETURN-1")).toBeInTheDocument();
+    expect(screen.getAllByText("ISSUE-1")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "人工登记领用" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "从仓库发货领用" })).toBeNull();
+    expect(api.searchSiteIssueCandidates).not.toHaveBeenCalled();
   });
 
   it("没有现场领用管理权限时不把隐藏的候选请求纳入刷新", async () => {

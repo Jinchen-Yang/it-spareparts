@@ -49,6 +49,19 @@ def _apply(db, pid, wb):
     return plan, result
 
 
+def test_exemption_warns_about_existing_receipt_even_if_quantity_is_unknown(db):
+    from tests.test_maintenance_return_metrics import _receipt
+
+    project, part, _, _ = _make_project_with_line(db)
+    _, line = _site_issue(db, project, part, qty="2")
+    _receipt(db, project, part, "NaN")
+    db.commit()
+    wb, ws, headers, row = _download(db, project.project_id, line.issue_line_id)
+    ws.cell(row, headers["是否应返还"]).value = "否"
+    plan, _ = _apply(db, project.project_id, wb)
+    assert any("实际返还数量和历史均保留" in warning for warning in plan.warnings)
+
+
 def test_workbook_return_requirement_roundtrip_audit_and_receipt_independence(db):
     project, part, _, _ = _make_project_with_line(db)
     issue, line = _site_issue(db, project, part, qty="2")

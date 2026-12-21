@@ -9,6 +9,7 @@ import type {
 } from "../../api/maintenanceBossBoard";
 import { UNASSIGNED_BUCKET } from "../../api/maintenanceBossBoard";
 import { formatMoney, qty } from "../../utils/format";
+import MaintenanceQuantityProgress from "./MaintenanceQuantityProgress";
 
 const { Text, Title } = Typography;
 
@@ -52,24 +53,6 @@ function statNumber(stat: Stat<string | number> | undefined): number | null {
   if (stat.value === null || stat.value === "") return null;
   const n = Number(stat.value);
   return Number.isFinite(n) ? n : null;
-}
-
-/** 数量位（2026-08-21 客户反馈）：千分位 + 「个」，不展示后端 Decimal 的 ".000"。 */
-function statQty(stat: Stat<string | number> | undefined): string {
-  if (!stat) return "—";
-  switch (stat.state) {
-    case "ready":
-    case "partial":
-    case "stale":
-      if (stat.value === null || stat.value === "") return "—";
-      return `${qty(Number(stat.value))} 个`;
-    case "not_imported":
-      return "尚未导入";
-    case "restricted":
-      return "无权限";
-    default:
-      return "暂不可用";
-  }
 }
 
 /** 成本五件套：partial/stale 仍可展示已知下限；阻塞态绝不落回 0。 */
@@ -197,10 +180,10 @@ export function ProjectCard({ row }: ProjectCardProps) {
     <Card
       size="small"
       data-testid={`project-card-${row.project_id}`}
-      styles={{ body: { padding: 14 } }}
+      styles={{ body: { padding: 14, display: "flex", flexDirection: "column", gap: 6, height: "100%" } }}
       style={{ height: "100%", borderTop: "3px solid var(--mb-border)" }}
     >
-      <Space direction="vertical" size={6} style={{ width: "100%" }}>
+      <Space direction="vertical" size={6} style={{ width: "100%", flex: 1 }}>
         <div data-testid="maintenance-project-names">
           {displayNames.map((name) => (
             <Title key={name} level={5} style={{ margin: 0 }} ellipsis={{ tooltip: name }}>
@@ -280,30 +263,27 @@ export function ProjectCard({ row }: ProjectCardProps) {
               已领用成本 {statMoney(row.requisition_cost_inc_tax)}
             </span>
           </div>
-          <div>
-            <span style={{ color: COLORS.success }}>
-              维保备件发货数 {statQty(row.procured_qty)}
-            </span>
-          </div>
+          {!isBucket && (
+            <div style={{ marginBlock: 8, borderBlock: "1px solid var(--mb-border)" }}>
+              <MaintenanceQuantityProgress summary={row.quantity_summary}
+                projectId={row.can_review_quantities === false ? undefined : row.project_id} />
+            </div>
+          )}
           <CollectionBar
             collected={row.collection_preview_inc_tax}
             contract={row.contract_amount_inc_tax}
           />
           {!isBucket ? (
             <div data-testid="receipt-return-rate">
-              <Text>返还率：{row.receipt_return_rate?.rate_pct == null
+              <Text type="secondary" style={{ fontSize: 12 }}>同期返还率：{row.receipt_return_rate?.rate_pct == null
                 ? "暂不可计算"
                 : `${row.receipt_return_rate.rate_pct}%`}</Text>
               <div style={{ fontSize: 11.5, color: COLORS.text3 }}>
-                已返还 {row.receipt_return_rate ? qty(Number(row.receipt_return_rate.returned_qty)) : "—"}
+                同期实收 {row.receipt_return_rate?.returned_qty != null ? qty(Number(row.receipt_return_rate.returned_qty)) : "—"}
                 {" / 实际领用 "}{row.receipt_return_rate?.issued_qty == null
                   ? "—" : qty(Number(row.receipt_return_rate.issued_qty))}
-                {"（含好件、坏件及其他件况）"}
+                {"（含所有返还类型）"}
               </div>
-              {row.receipt_return_rate?.rate_pct != null ? (
-                <Progress percent={Math.min(row.receipt_return_rate.rate_pct, 100)}
-                  showInfo={false} size="small" strokeColor={COLORS.success} status="normal" />
-              ) : null}
             </div>
           ) : null}
         </div>
@@ -322,18 +302,18 @@ export function ProjectCard({ row }: ProjectCardProps) {
           />
         )}
 
-        {isBucket ? (
-          <Text type="secondary" style={{ fontSize: 11.5 }}>
-            未归属单据：需在项目面板确认挂靠
-          </Text>
-        ) : (
-          <Link to={`/maintenance/projects/${encodeURIComponent(row.project_id)}`}>
-            <Button type="primary" size="small" block>
-              进入面板
-            </Button>
-          </Link>
-        )}
       </Space>
+      {isBucket ? (
+        <Text type="secondary" style={{ fontSize: 11.5 }}>
+          未归属单据：需在项目面板确认挂靠
+        </Text>
+      ) : (
+        <Link to={`/maintenance/projects/${encodeURIComponent(row.project_id)}`}>
+          <Button type="primary" size="small" block>
+            进入面板
+          </Button>
+        </Link>
+      )}
     </Card>
   );
 }

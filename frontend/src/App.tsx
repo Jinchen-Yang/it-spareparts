@@ -5,7 +5,7 @@ import type { AxiosError } from "axios";
 import LoginPage from "./pages/LoginPage";
 import AppShell from "./AppShell";
 import { DETAIL_ROUTES, NAV_ITEMS, NAV_REDIRECTS, defaultPath, isNavItemAllowed } from "./nav";
-import { clearSessionScopedPreferences } from "./sessionPreferences";
+import { clearSessionScopedPreferences, readBetaFeatures } from "./sessionPreferences";
 import { TaxBasisProvider } from "./context/TaxBasis";
 import { getBetaFeatures, getSessionPermissions } from "./api";
 
@@ -13,14 +13,6 @@ import { getBetaFeatures, getSessionPermissions } from "./api";
 function readPerms(): Record<string, boolean> {
   try {
     return JSON.parse(localStorage.getItem("permissions") || "{}");
-  } catch {
-    return {};
-  }
-}
-
-function readBetaFeatures(): Record<string, boolean> {
-  try {
-    return JSON.parse(localStorage.getItem("beta_features") || "{}");
   } catch {
     return {};
   }

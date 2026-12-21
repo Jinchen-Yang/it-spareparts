@@ -39,6 +39,7 @@ async function openRegister() {
   fireEvent.click(await screen.findByRole("button", { name: "登记返还" }));
   const dialog = await screen.findByRole("dialog");
   await screen.findByText("选择测试返件");
+  fireEvent.click(within(dialog).getByRole("radio", { name: "换下来的旧件返还" }));
   return dialog;
 }
 

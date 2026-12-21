@@ -347,14 +347,67 @@ def test_transfer_requires_both_project_scopes_and_history_does_not_leak(db):
         json={"pn": "TEST", "qty": 1, "note": "PRIVATE-A"}).json()
     url = f"/api/maintenance/return-receipts/{created['receipt_id']}"
     transfer = {"version": 1, "reason": "PRIVATE-A-TRANSFER", "project_id": b.project_id}
+    candidates = f"/api/maintenance/projects/stable/{b.project_id}/return-receipt-demands"
+    context = {"receipt_id": created["receipt_id"], "transfer_from_project_id": a.project_id}
+    assert only_a.get(candidates, params=context).status_code == 403
+    assert only_b.get(candidates, params=context).status_code == 403
+    assert admin.get(candidates, params=context).status_code == 200
     assert only_a.patch(url, json=transfer).status_code == 403
     assert only_b.patch(url, json=transfer).status_code == 403
     assert admin.patch(url, json=transfer).status_code == 200
+    assert admin.get(candidates, params=context).status_code == 404
     assert only_a.get(url + "/audit").status_code == 403
     history = only_b.get(url + "/audit")
     assert history.status_code == 200
     assert history.json()["items"] == []
     assert len(admin.get(url + "/audit").json()["items"]) == 3
+
+
+def test_audit_scope_requires_both_source_snapshots_and_fails_closed_for_unknown_owner():
+    before = {"project_id": "B", "source_evidence": {"canonical": {"project_id": "A"}}}
+    after = {"project_id": "B", "source_evidence": {"canonical": {"project_id": "C"}}}
+    entry = {"project_id": "B", "before_json": before, "after_json": after}
+    assert api._audit_project_ids(entry) == {"A", "B", "C"}
+    after["source_evidence"]["canonical"] = {"qty": "1.25"}
+    assert api._audit_project_ids(entry) is None
+
+
+def test_import_correction_audit_checks_original_project_after_manual_transfer(db):
+    from tests.test_return_receipt_import import apply, preview, workbook
+
+    source = _project(db, project_id=str(uuid4()))
+    target = _project(db, project_id=str(uuid4()))
+    source.project_code = source.display_name = "TEST-PROJECT"
+    db.commit()
+    apply(db, preview(db, workbook(qty="1.25")))
+    row = db.scalar(select(MaintenanceRkdReturnLine))
+    receipts.update_receipt(
+        db, receipt_id=row.rkd_line_id, expected_version=row.version,
+        updates={"project_id": target.project_id, "qty": 2},
+        reason="人工转移", operated_by="reviewer",
+    )
+    db.commit()
+    batch = preview(db, workbook(qty="1.25", condition="坏品"))
+    apply(db, batch, allowed_project_ids={source.project_id, target.project_id},
+          confirm_changes=True, reason="仅原项目授权可见的复测说明")
+    db.refresh(row)
+    receipts.update_receipt(db, receipt_id=row.rkd_line_id, expected_version=row.version,
+                            updates={"note": "转入后备注"}, reason="本项目核对", operated_by="reviewer")
+    db.commit()
+    viewer = _client(db, username="only-target", role="viewer", permissions={"page_maintenance": True})
+    _grant(db, target.project_id, "only-target")
+    url = f"/api/maintenance/return-receipts/{row.rkd_line_id}/audit"
+    history = viewer.get(url)
+    assert history.status_code == 200
+    assert [item["reason"] for item in history.json()["items"]] == ["本项目核对"]
+    assert "1.250" not in history.text and source.project_id not in history.text
+    _grant(db, source.project_id, "only-target")
+    full = viewer.get(url).json()["items"]
+    correction = next(item for item in full if item["action"] == "import_correct")
+    for snapshot in (correction["before_json"], correction["after_json"]):
+        assert snapshot["project_id"] == target.project_id
+        assert snapshot["source_evidence"]["canonical"]["project_id"] == source.project_id
+        assert snapshot["source_evidence"]["canonical"]["qty"] == "1.250"
 
 
 def test_downgrade_refuses_manual_facts_without_data_or_schema_loss(db):

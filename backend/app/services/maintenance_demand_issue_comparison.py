@@ -3,7 +3,7 @@
 from collections import defaultdict
 from decimal import Decimal
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import ACTIVE_STATUS
@@ -41,36 +41,46 @@ def _uses_wbdd_line(source, line):
     return source != "site_issue_v2" and line.delivery_line_id is None and _has_reference(line.source_line_id)
 
 
-def _load_orders(db, project_id, source_ids, order_numbers):
+def project_order_candidates(project_ids):
+    """同号判定同时考虑本项目的删除快照，不能把已删单的领用转嫁到另一单。"""
     order = FMaintenanceOrder
     assignment = MaintenanceSourceOrderAssignment
     tombstone = MaintenanceDemandTombstone
-    intent_item = MaintenanceDemandDeleteIntentItem
-    active_assignments = select(1).where(
+    item = MaintenanceDemandDeleteIntentItem
+    snapshot_project = item.snapshot_json["active_project_assignment"]["project_id"].as_string()
+    project_id = func.coalesce(assignment.project_id, snapshot_project)
+    return select(
+        order.id, order.raw_order_id, order.order_no, order.data_status,
+        tombstone.source_order_id.is_not(None).label("voided"), project_id.label("project_id"),
+    ).select_from(order).outerjoin(assignment, and_(
         assignment.source_order_id == order.raw_order_id, assignment.is_active.is_(True),
-    )
-    same_project = active_assignments.where(assignment.project_id == project_id).exists()
-    other_project = active_assignments.where(assignment.project_id != project_id).exists()
-    voided = tombstone.source_order_id.is_not(None)
-    voided_in_project = and_(voided, select(1).where(
-        intent_item.intent_id == tombstone.delete_intent_id,
-        intent_item.source_order_id == order.raw_order_id,
-        intent_item.snapshot_json["active_project_assignment"]["project_id"].as_string() == project_id,
-    ).exists())
-    anchored_numbers = select(order.order_no).where(order.raw_order_id.in_(source_ids))
-    return db.execute(select(
-        order.id, order.raw_order_id, order.order_no, order.data_status, voided.label("voided"),
-    ).outerjoin(tombstone, and_(
+    )).outerjoin(tombstone, and_(
         tombstone.source_order_id == order.raw_order_id, tombstone.restored_at.is_(None),
-    )).where(
-        or_(order.raw_order_id.in_(source_ids), order.order_no.in_(order_numbers), order.order_no.in_(anchored_numbers)),
-        or_(same_project, voided_in_project), ~other_project,
-    )).all()
+    )).outerjoin(item, and_(
+        item.intent_id == tombstone.delete_intent_id, item.source_order_id == order.raw_order_id,
+    )).where(project_id.in_(project_ids))
 
 
-def _resolve(line, source, orders_by_id, orders_by_number, exact_lines):
-    if _has_reference(line.source_order_id):
-        order = orders_by_id.get(line.source_order_id)
+def _load_orders(db, project_id, source_ids, order_numbers):
+    order = FMaintenanceOrder
+    anchored_numbers = select(order.order_no).where(order.raw_order_id.in_(source_ids))
+    return db.execute(project_order_candidates([project_id]).where(or_(
+        order.raw_order_id.in_(source_ids), order.order_no.in_(order_numbers), order.order_no.in_(anchored_numbers),
+    ))).all()
+
+
+def _order_reference(line):
+    return line.warehouse_demand_order_id or line.source_order_id
+
+
+def resolve_issue_order(line, source, orders_by_id, orders_by_number, exact_lines):
+    if line.demand_link_pending:
+        if not orders_by_number.get(line.demand_order_no):
+            return "demand_not_found", None, None
+        return "ambiguous_order_reference", None, None
+    reference = _order_reference(line)
+    if _has_reference(reference):
+        order = orders_by_id.get(reference)
         if order is None:
             if orders_by_number.get(line.demand_order_no):
                 return "conflicting_reference", None, None
@@ -126,14 +136,14 @@ def compare_issue_lines(
         issue = issue_by_id[line.issue_id]
         if not line.is_active or issue.normalized_status not in _ACTUAL_STATUSES:
             comparisons[line.issue_line_id] = _comparison("not_actual")
-        elif not (_has_reference(line.source_order_id) or _has_reference(line.demand_order_no)):
+        elif not (_has_reference(_order_reference(line)) or _has_reference(line.demand_order_no)):
             comparisons[line.issue_line_id] = _comparison("missing_order_reference")
         else:
             visible.append((line, issue.source))
     if not visible:
         return comparisons
 
-    source_ids = {line.source_order_id for line, _ in visible if _has_reference(line.source_order_id)}
+    source_ids = {_order_reference(line) for line, _ in visible if _has_reference(_order_reference(line))}
     order_numbers = {line.demand_order_no for line, _ in visible if _has_reference(line.demand_order_no)}
     part_ids = {line.part_id for line, _ in visible}
     issue_line = MaintenanceSiteIssueLine
@@ -150,12 +160,14 @@ def compare_issue_lines(
 
         actual = db.execute(select(
             issue_line.issue_line_id, issue_line.source_order_id, issue_line.source_line_id,
-            issue_line.demand_order_no, issue_line.delivery_line_id, issue_line.part_id,
+            issue_line.warehouse_demand_order_id,
+            issue_line.demand_order_no, issue_line.demand_link_pending, issue_line.delivery_line_id, issue_line.part_id,
             issue_line.quantity, issue.source,
         ).join(issue, issue.issue_id == issue_line.issue_id).where(
             issue.project_id == project_id, issue.normalized_status.in_(_ACTUAL_STATUSES),
             issue_line.is_active.is_(True), issue_line.part_id.in_(part_ids),
-            or_(issue_line.source_order_id.in_(orders_by_id), issue_line.demand_order_no.in_(orders_by_number)),
+            or_(issue_line.source_order_id.in_(orders_by_id), issue_line.demand_order_no.in_(orders_by_number),
+                issue_line.warehouse_demand_order_id.in_(orders_by_id)),
         )).all() if orders else []
 
         exact_ids = {line.source_line_id for line, source in visible if _uses_wbdd_line(source, line)}
@@ -178,7 +190,7 @@ def compare_issue_lines(
     actual_groups = {}
     groups_with_unresolved_issues = set()
     for line in actual:
-        _, order, _ = _resolve(line, line.source, orders_by_id, orders_by_number, exact_lines)
+        _, order, _ = resolve_issue_order(line, line.source, orders_by_id, orders_by_number, exact_lines)
         if order is not None:
             group = (order.id, line.part_id)
             actual_groups[line.issue_line_id] = group
@@ -187,14 +199,14 @@ def compare_issue_lines(
         # An unresolved row with a candidate order might affect that group's total.
         # Do not turn the known subset into a correction recommendation.
         candidates = {candidate.id for candidate in orders_by_number.get(line.demand_order_no, ())}
-        id_candidate = orders_by_id.get(line.source_order_id)
+        id_candidate = orders_by_id.get(_order_reference(line))
         if id_candidate is not None:
             candidates.add(id_candidate.id)
         groups_with_unresolved_issues.update((order_id, line.part_id) for order_id in candidates)
 
     group_comparisons = {}
     for line, source in visible:
-        status, order, basis = _resolve(line, source, orders_by_id, orders_by_number, exact_lines)
+        status, order, basis = resolve_issue_order(line, source, orders_by_id, orders_by_number, exact_lines)
         if order is None:
             comparisons[line.issue_line_id] = _comparison(status)
             continue

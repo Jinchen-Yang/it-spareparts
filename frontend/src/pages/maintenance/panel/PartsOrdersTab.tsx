@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReturnStatusColumn from "../../../components/maintenance/ReturnStatusColumn";
 import { App, Alert, Button, Card, Select, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -20,6 +20,7 @@ import { serializeRowFilters } from "../../../api/maintenanceRowFilters";
 import type { MaintenanceRowFilter } from "../../../api/maintenanceRowFilters";
 import SourceCancelImpactPanel from "../../../components/maintenance/SourceCancelImpactPanel";
 import { readPermissionMap } from "../../../nav";
+import { readBetaFeatures } from "../../../sessionPreferences";
 import DemandLineBatchCreate from "../DemandLineBatchCreate";
 import DemandLineCreate from "../DemandLineCreate";
 import PanelActionBar from "./PanelActionBar";
@@ -42,7 +43,7 @@ const LINES_PAGE_SIZE = 20;
 const ORDERS_PAGE_SIZE = 10;
 
 /**
- * 点选的需求单：单号给 PN 明细（order_no 精确相等），raw id 给采购段（source_order_id）。
+ * 点选的需求单。PN 明细、核对导出和采购段均按稳定原单 ID 过滤。
  * 点击时拍快照，而不是每次从列表里 find——需求单重载失败或该单已不在列表时，
  * 两段的范围不能悄悄漂移成「全部」。
  */
@@ -92,6 +93,12 @@ export function PartsOrdersTab({
   const [lineFilters, setLineFilters] = useState<MaintenanceRowFilter[]>([]);
   const [linesError, setLinesError] = useState<string | null>(null);
   const filtersParam = serializeRowFilters(lineFilters);
+  const rowQuery = useMemo(() => ({
+    ...(filtersParam ? { filters: filtersParam } : {}),
+    ...(selectedOrder ? { source_order_id: selectedOrder.source_order_id } : {}),
+    ...(selectedOrder?.order_no ? { order_no: selectedOrder.order_no } : {}),
+    ...(contractFilter ? { contract_no: contractFilter } : {}),
+  }), [filtersParam, selectedOrder, contractFilter]);
   const readOrders = useLatestRead();
   const readLines = useLatestRead();
   /** 采购段自己的读回函数（由 ProjectProcurementPanel 登记），一起进落库后的读回屏障。 */
@@ -130,9 +137,14 @@ export function PartsOrdersTab({
       // 成功读回后选中的单已不在列表（被改派/作废）：清范围并告知，不让 PN 明细与
       // 采购段还按一张看不见的单过滤。读回失败时选中不动——范围不因失败漂移。
       const stale = selectedRef.current;
-      if (stale && !all.some((order) => order.source_order_id === stale.source_order_id)) {
-        selectOrder(null);
-        message.info(`需求单 ${stale.order_no} 已不在当前列表，已取消按单过滤`);
+      if (stale) {
+        const current = all.find((order) => order.source_order_id === stale.source_order_id);
+        if (!current) {
+          selectOrder(null);
+          message.info(`需求单 ${stale.order_no} 已不在当前列表，已取消按单过滤`);
+        } else if (current.order_no !== stale.order_no) {
+          selectOrder({ order_no: current.order_no, source_order_id: current.source_order_id });
+        }
       }
       return true;
     } catch (err) {
@@ -151,12 +163,7 @@ export function PartsOrdersTab({
     setLinesTotal(null);
     setLinesError(null);
     try {
-      const params = {
-        page_size: LINES_PAGE_SIZE,
-        order_no: selectedOrder?.order_no,
-        contract_no: contractFilter,
-        ...(filtersParam ? { filters: filtersParam } : {}),
-      };
+      const params = { page_size: LINES_PAGE_SIZE, ...rowQuery };
       let page = linesPage;
       let resp = await listProjectPartsRows(projectId, { page, ...params });
       if (!isCurrent()) return false;
@@ -182,7 +189,7 @@ export function PartsOrdersTab({
     } finally {
       if (isCurrent()) setLinesLoading(false);
     }
-  }), [projectId, contractFilter, selectedOrder, linesPage, readLines, filtersParam]);
+  }), [projectId, rowQuery, linesPage, readLines]);
 
   useEffect(() => { void loadOrders(); }, [loadOrders]);
   useEffect(() => { void loadLines(); }, [loadLines]);
@@ -226,13 +233,25 @@ export function PartsOrdersTab({
       : { order_no: order.order_no, source_order_id: order.source_order_id });
   };
 
+  const orderNumberCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { order_no } of orders) counts.set(order_no, (counts.get(order_no) ?? 0) + 1);
+    return counts;
+  }, [orders]);
+  const orderLabel = (order: SelectedOrder) =>
+    !order.order_no || (orderNumberCounts.get(order.order_no) ?? 0) > 1
+      ? `${order.order_no || "无单号"}（ID ${order.source_order_id}）`
+      : order.order_no;
+
   const orderColumns: ColumnsType<BoardOrderRow> = [
     {
       title: "需求单号",
       dataIndex: "order_no",
-      render: (value: string, order) => (
-        <Button type="link" size="small" onClick={() => toggleOrder(order)}>
-          {value}
+      render: (_: string, order) => (
+        <Button type="link" size="small" onClick={() => toggleOrder(order)}
+          aria-pressed={selectedOrder?.source_order_id === order.source_order_id}
+          style={{ whiteSpace: "normal", overflowWrap: "anywhere", height: "auto" }}>
+          {orderLabel(order)}
         </Button>
       ),
     },
@@ -246,7 +265,7 @@ export function PartsOrdersTab({
     },
     { title: "数据状态", dataIndex: "data_status", render: raw },
     { title: "明细行", dataIndex: "line_count" },
-    { title: "数量核对（当前累计）", dataIndex: "return_summary", width: 215, render: (value, order) => <ReturnStatusColumn summary={value} error={order.return_summary_error} /> },
+    { title: "数量核对（当前累计）", dataIndex: "return_summary", width: 280, render: (value, order) => <ReturnStatusColumn summary={value} error={order.return_summary_error} /> },
     {
       title: "已知申请估算成本(含税)",
       render: (_: unknown, order) =>
@@ -282,8 +301,6 @@ export function PartsOrdersTab({
     { title: "维保单号", dataIndex: "order_no", width: 170, render: raw },
     { title: "需求数量", dataIndex: "qty", width: 90, render: raw },
     { title: "退货数量", dataIndex: "return_qty", width: 90, render: raw },
-    { title: "已返数量", dataIndex: "returned_qty", width: 90, render: raw },
-    { title: "待返数量", dataIndex: "pending_return_qty", width: 90, render: raw },
     {
       title: "未税单价",
       dataIndex: "unit_cost_ex_tax",
@@ -403,7 +420,7 @@ export function PartsOrdersTab({
           loading={ordersLoading}
           dataSource={orders}
           columns={orderColumns}
-          scroll={{ x: 1500 }}
+          scroll={{ x: 1565 }}
           pagination={{
             current: ordersPage,
             pageSize: ORDERS_PAGE_SIZE,
@@ -417,20 +434,16 @@ export function PartsOrdersTab({
           ))}
           <Text type="secondary" style={{ fontSize: 11.5 }}>
             成本来源：绿=系统关联（采购单挂接）｜橙=估算（窗口/历史/池/月均/销售参考）｜紫=人工回填｜红=缺失
-            {selectedOrder ? `｜当前过滤：${selectedOrder.order_no}（再点单号取消）` : ""}
+            {selectedOrder ? `｜当前过滤：${orderLabel(selectedOrder)}（再点单号取消）` : ""}
           </Text>
         </Space>
         <Text type="secondary" style={{ display: "block", fontSize: 11.5 }}>
-          已返数量、待返数量是 WBDD 源表流转状态，仅作展示；净量和成本仍只按需求数量减退货数量。
+          未使用退回和旧件返还按整单核对，见上方需求单。明细的退货数量仅用于计算需求净量和成本。
         </Text>
         <ProjectMaintenanceRowFilters
           key={projectId}
           projectId={projectId}
-          query={{
-            ...(filtersParam ? { filters: filtersParam } : {}),
-            ...(selectedOrder?.order_no ? { order_no: selectedOrder.order_no } : {}),
-            ...(contractFilter ? { contract_no: contractFilter } : {}),
-          }}
+          query={rowQuery}
           total={linesTotal}
           loading={linesLoading}
           onApply={(filters) => { setLineFilters(filters); setLinesPage(1); }}
@@ -444,7 +457,7 @@ export function PartsOrdersTab({
           loading={linesLoading}
           dataSource={lines}
           columns={lineColumns}
-          scroll={{ x: 1380 }}
+          scroll={{ x: 1200 }}
           pagination={{
             current: linesPage,
             pageSize: LINES_PAGE_SIZE,
@@ -455,12 +468,15 @@ export function PartsOrdersTab({
           locale={{ emptyText: linesError ? "查询失败，请重试" : "当前筛选没有备件行" }}
         />
       </Card>
-      <ProjectProcurementPanel
-        projectId={projectId}
-        sourceOrderId={selectedOrder?.source_order_id ?? null}
-        sourceOrderNo={selectedOrder?.order_no ?? null}
-        registerRefresh={registerProcurementRefresh}
-      />
+      {/* 采购关联接口受维保 Beta 开关约束，未开放时不参与登记后的统一刷新。 */}
+      {readBetaFeatures().maintenance === true && (
+        <ProjectProcurementPanel
+          projectId={projectId}
+          sourceOrderId={selectedOrder?.source_order_id ?? null}
+          sourceOrderNo={selectedOrder?.order_no ?? null}
+          registerRefresh={registerProcurementRefresh}
+        />
+      )}
     </Space>
   );
 }

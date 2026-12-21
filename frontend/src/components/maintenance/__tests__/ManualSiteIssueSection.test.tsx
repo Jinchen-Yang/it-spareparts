@@ -55,8 +55,8 @@ const manualIssue = {
     part_id: 1,
     pn: "PN-MANUAL-1",
     quantity: "2.000",
-    delivery_line_id: null,
-    source_order_id: null,
+    delivery_line_id: null as string | null,
+    source_order_id: null as string | null,
     source_line_id: null,
     serial_number: null,
     no_return: null,
@@ -572,4 +572,87 @@ describe("ManualSiteIssueSection", () => {
     expect(api.getSiteIssueDemandCandidates).not.toHaveBeenCalled();
     expect(within(dialog).getByLabelText("领用地址（现场位置）")).toHaveValue("");
   });
+});
+
+it("人工领用同号候选按选择的稳定身份预览，不把同号首单当作选中单", async () => {
+  const [first, second] = demandCandidateRows;
+  api.getSiteIssueDemandCandidates.mockResolvedValue({ data: {
+    ...demandCandidatesResult, rows: [first, { ...second, order_no: first.order_no }],
+  } });
+  renderSection();
+  const dialog = await openCreateDialog();
+  await fillEditor(dialog);
+  await pickDemandOption("第 1 行关联需求单", "WXD-20260901-001（2026-09-10） · order-2");
+  fireEvent.click(within(dialog).getByRole("button", { name: "预览实际消耗" }));
+  await waitFor(() => expect(api.previewManualSiteIssue).toHaveBeenCalledWith("project-1", expect.objectContaining({
+    lines: [expect.objectContaining({ demand_order_no: first.order_no, demand_order_id: second.source_order_id })],
+  })));
+});
+
+it("更换型号后重新查找自动关联，已手工指定的需求单保留", async () => {
+  api.getSiteIssueDemandCandidates.mockImplementation(async (_project, { partId }) => ({
+    data: { ...demandCandidatesResult, total: 1, rows: [demandCandidateRows[partId - 1]] },
+  }));
+  renderSection();
+  const dialog = await openCreateDialog();
+  await fillEditor(dialog);
+  const picker = within(dialog).getByLabelText("型号选择");
+  const demand = () => within(dialog).getByRole("combobox", { name: "第 1 行关联需求单" });
+  await waitFor(() => expect(demand()).toHaveValue(demandCandidateRows[0].order_no));
+  fireEvent.change(picker, { target: { value: "2" } });
+  await waitFor(() => expect(demand()).toHaveValue(demandCandidateRows[1].order_no));
+  fireEvent.change(demand(), { target: { value: "WBDD-MANUAL" } });
+  fireEvent.change(picker, { target: { value: "1" } });
+  await waitFor(() => expect(demand()).toHaveValue("WBDD-MANUAL"));
+});
+
+it("手输单号确认登记时使用预览返回的稳定身份", async () => {
+  api.previewManualSiteIssue.mockResolvedValue({ data: {
+    ...previewPayload,
+    lines: [{ ...previewPayload.lines[0], demand_order_no: "WBDD-HAND", source_order_id: "identity-from-preview" }],
+  } });
+  renderSection();
+  const dialog = await openCreateDialog();
+  await fillEditor(dialog);
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "第 1 行关联需求单" }),
+    { target: { value: "WBDD-HAND" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "预览实际消耗" }));
+  fireEvent.click(await within(dialog).findByRole("button", { name: "确认登记" }));
+  await waitFor(() => expect(api.createManualSiteIssue).toHaveBeenCalledWith("project-1", expect.objectContaining({
+    lines: [expect.objectContaining({ demand_order_no: "WBDD-HAND", demand_order_id: "identity-from-preview" })],
+  })));
+});
+
+it("含有效发货行的人工领用不提供整单更正", () => {
+  renderSection([{ ...manualIssue, lines: [
+    manualIssue.lines[0], { ...manualIssue.lines[0], delivery_line_id: "delivery", issue_line_id: "l2" },
+  ] }]);
+  expect(screen.queryByRole("button", { name: "更正 LYR-20260920-ABC" })).not.toBeInTheDocument();
+});
+
+it("未编号需求单显示稳定 ID，预览只发送真实身份", async () => {
+  const candidate = { ...demandCandidateRows[0], order_no: "" };
+  api.getSiteIssueDemandCandidates.mockResolvedValue({ data: { rows: [candidate], total: 1 } });
+  renderSection();
+  const dialog = await openCreateDialog();
+  await fillEditor(dialog);
+  const picker = within(dialog).getByRole("combobox", { name: "第 1 行关联需求单" });
+  await waitFor(() => expect(picker).toHaveValue("未编号 · order-1"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "预览实际消耗" }));
+  await waitFor(() => expect(api.previewManualSiteIssue).toHaveBeenCalled());
+  const [row] = api.previewManualSiteIssue.mock.calls[0][1].lines;
+  expect(row.demand_order_id).toBe("order-1");
+  expect(row.demand_order_no).toBeUndefined();
+});
+
+it("手工编辑未编号单时显式清空关联才发送空串", async () => {
+  renderSection([{ ...manualIssue, lines: [{ ...manualIssue.lines[0], source_order_id: "order-1" }] }]);
+  fireEvent.click(screen.getByRole("button", { name: "更正 LYR-20260920-ABC" }));
+  const dialog = await screen.findByRole("dialog", { name: "更正人工领用 LYR-20260920-ABC" });
+  const picker = within(dialog).getByRole("combobox", { name: "第 1 行关联需求单" });
+  expect(picker).toHaveValue("未编号 · order-1");
+  fireEvent.change(picker, { target: { value: "" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "预览实际消耗" }));
+  await waitFor(() => expect(api.previewManualSiteIssue).toHaveBeenCalled());
+  expect(api.previewManualSiteIssue.mock.calls[0][1].lines[0].demand_order_no).toBe("");
 });

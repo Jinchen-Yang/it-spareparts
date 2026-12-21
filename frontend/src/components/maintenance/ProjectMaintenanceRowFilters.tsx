@@ -43,7 +43,7 @@ export default function ProjectMaintenanceRowFilters({
     setExportError(null);
     setExporting(null);
     return () => { exportSequence.current += 1; };
-  }, [projectId, query.filters, query.order_no, query.contract_no]);
+  }, [projectId, query.filters, query.source_order_id, query.order_no, query.contract_no]);
   const download = async (format: RowExportFormat) => {
     const current = ++exportSequence.current;
     setExporting(format);
