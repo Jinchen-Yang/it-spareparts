@@ -40,6 +40,7 @@ def test_project_wall_card_and_orders_share_actual_cumulative_quantities(db):
         "replaced_qty": "3.000", "pending_return_qty": "2.000", "unclassified_qty": "0.000",
         "pending_requirement_qty": "0.000", "unlinked_issue_qty": "0.000",
         "unlinked_receipt_qty": "0.000", "needs_review": False,
+        "review_required_count": 0, "requirement_mismatch_count": 0, "ownership_conflicts": 0, "pending_order_count": 1,
     }
     client = boss_client(db)
     wall = client.get("/api/maintenance/boss-board/projects", params={

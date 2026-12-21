@@ -131,8 +131,9 @@ export const boardBusinessTypeParam = (codes: BoardBusinessTypeCode[]): string =
 
 export interface BoardProjectRow {
   quantity_summary?: MaintenanceQuantities | null;
+  can_review_quantities?: boolean;
   receipt_return_rate?: {
-    returned_qty: string;
+    returned_qty: string | null;
     issued_qty: string;
     rate_pct: number | null;
     state: "ready" | "basis_incomplete";
@@ -389,3 +390,20 @@ export const getBoardOrderLines = (
 
 /** 未归属桶的伪项目 ID（后端 §4.5 约定）。 */
 export const UNASSIGNED_BUCKET = "unassigned";
+
+export type QuantityReviewRow = {
+  warehouse?: boolean;
+  duplicate_order_no?: boolean;
+  kind: "issue" | "receipt" | "demand" | "sync" | "restricted";
+  id: string;
+  number: string | null;
+  project_id: string | null;
+  order_id: string | null;
+  order_no: string | null;
+  pn: string | null;
+  qty: string | null;
+  reasons: string[];
+};
+
+export const getQuantityReview = (projectId: string) =>
+  api.get<{ rows: QuantityReviewRow[]; can_view_demands: boolean }>(`${BASE}/projects/${encodeURIComponent(projectId)}/quantity-review`);

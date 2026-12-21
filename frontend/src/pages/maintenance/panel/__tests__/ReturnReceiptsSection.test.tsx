@@ -28,13 +28,104 @@ beforeEach(() => {
   mocks.demands.mockImplementation((_id: string, input: { part_id?: number } = {}) =>
     input.part_id
       ? Promise.resolve({ data: { rows: [], total: 0, page: 1, page_size: 50 } })
-      : Promise.resolve({ data: { rows: [{ order_no: "WBDD-1", demand_qty: "20.000", received_qty: "2.000", remaining_qty: "18.000", max_qty: "18.000", basis_state: "complete", is_current: false }], total: 1, page: 1, page_size: 100 } }));
+      : Promise.resolve({ data: { rows: [{ source_order_id: "d1", order_no: "WBDD-1", demand_qty: "20.000", received_qty: "2.000", remaining_qty: "18.000", max_qty: "18.000", basis_state: "complete", is_current: false }], total: 1, page: 1, page_size: 100 } }));
   mocks.projects.mockResolvedValue({ data: { rows: [{ project_id: "p1", display_name: "原项目", project_code: "P1" }, { project_id: "p2", display_name: "目标项目", project_code: "P2" }], total: 2 } });
   mocks.create.mockResolvedValue({ data: { ...receipt, replayed: false } }); mocks.update.mockResolvedValue({ data: receipt }); mocks.voidReceipt.mockResolvedValue({ data: receipt }); mocks.audit.mockResolvedValue({ data: { items: [] } });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("返还台账的登记、更正和加载恢复", () => {
+  it("从核对清单按稳定身份定位返还行并可清除筛选", async () => {
+    const clear = vi.fn();
+    const view = render(<ReturnReceiptsSection projectId="p1" focusReceiptId="r1" onClearFocus={clear} />);
+    await screen.findByText("PN-1");
+    expect(mocks.search).toHaveBeenCalledWith("p1", expect.objectContaining({ page: 1, receipt_id: "r1" }));
+    expect(screen.queryByText("按需求单核对实收")).toBeNull();
+    expect(screen.queryByPlaceholderText("搜索返件 PN、凭据或备注")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "返还一级品类" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "查看全部返还" }));
+    expect(clear).toHaveBeenCalledOnce();
+    view.rerender(<ReturnReceiptsSection projectId="p1" />);
+    await waitFor(() => expect(mocks.search).toHaveBeenLastCalledWith("p1", { page: 1, page_size: 20, line_status: "active" }));
+    expect(screen.getAllByRole("button", { name: "查看明细" })).toHaveLength(2);
+  });
+  it("确认导入原小数时不提交修改数量，保留版本与原因", async () => {
+    mocks.search.mockResolvedValue({ data: { items: [{ ...receipt, source: "rkd_import", qty: "0.500", review_required: true }], total: 1 } });
+    render(<ReturnReceiptsSection projectId="p1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "修改" }));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(dialog.getByRole("checkbox", { name: /确认原数量 0.5/ }));
+    fireEvent.change(dialog.getByLabelText("修改原因（必填，留痕审计）"), { target: { value: "原数正确" } });
+    mocks.search.mockResolvedValue({ data: { items: [{ ...receipt, source: "rkd_import", qty: "0.500", review_required: false, version: 4 }], total: 1 } });
+    fireEvent.click(dialog.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledWith("r1", expect.objectContaining({ confirm_qty: true, version: 3, reason: "原数正确" })));
+    expect(mocks.update.mock.calls[0][1]).not.toHaveProperty("qty");
+    for (const key of ["pn", "part_id", "description"]) {
+      expect(mocks.update.mock.calls[0][1]).not.toHaveProperty(key);
+    }
+    await waitFor(() => expect(screen.queryByText("待审")).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "修改" }));
+    expect(screen.queryByRole("checkbox", { name: /确认原数量/ })).toBeNull();
+    expect(screen.getByRole("spinbutton")).toHaveValue("0.5");
+  });
+  it("需求单号为空仍按稳定身份显示关联，原始凭据为空时可核对返还记录", async () => {
+    mocks.search.mockResolvedValue({ data: { items: [{ ...receipt, order_no: "", head_no: "", evidence_ref: null }], total: 1 } });
+    mocks.summary.mockResolvedValue({ data: { ...summary, by_demand: [{ ...summary.by_demand[0], order_no: "" }] } });
+    render(<ReturnReceiptsSection projectId="p1" />);
+    const row = (await screen.findByText("PN-1")).closest("tr")!;
+    expect(within(row).getByText("无单号 · ID d1")).toBeInTheDocument();
+    expect(within(row).getByText("返还记录 r1")).toBeInTheDocument();
+    expect(within(row).queryByText("未关联")).toBeNull();
+  });
+  it("异常数量不参与小计，允许同单更正并由服务端重核容量", async () => {
+    mocks.summary.mockResolvedValue({ data: { ...summary, project_total_qty: null, by_demand: [{ ...summary.by_demand[0], qty: null }] } });
+    mocks.search.mockResolvedValue({ data: { items: [{ ...receipt, qty: "NaN", review_required: true }], total: 1 } });
+    mocks.demands.mockResolvedValue({ data: { rows: [{ source_order_id: "d1", order_no: "WBDD-1", basis_state: "incomplete", max_qty: null, is_current: true }], total: 1 } });
+    render(<ReturnReceiptsSection projectId="p1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "修改" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.queryByRole("checkbox", { name: /确认原数量/ })).toBeNull();
+    expect(screen.queryByText(/NaN/)).toBeNull();
+    fireEvent.change(dialog.getByRole("spinbutton"), { target: { value: "3" } });
+    fireEvent.change(dialog.getByLabelText("修改原因（必填，留痕审计）"), { target: { value: "清点" } });
+    fireEvent.click(dialog.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledWith("r1", expect.objectContaining({ qty: 3, source_order_id: "d1" })));
+  });
+  it("原关联失效时可转移项目并明确选择同号需求单", async () => {
+    mocks.search.mockResolvedValue({ data: { items: [{ ...receipt, order_no: null, association_invalid: true }], total: 1 } });
+    mocks.demands.mockImplementation(async (projectId: string) => ({ data: { rows: projectId === "p1" ? [] :
+      ["d1", "d2"].map(source_order_id => ({ source_order_id, order_no: "WBDD-1", duplicate_order_no: true, max_qty: "5", remaining_qty: "5", basis_state: "complete" })), total: projectId === "p1" ? 0 : 2 } }));
+    render(<ReturnReceiptsSection projectId="p1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "修改" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(/原需求单关联已失效/)).toBeInTheDocument();
+    fireEvent.mouseDown(dialog.getByLabelText(/项目（转移/));
+    fireEvent.click(await screen.findByText("目标项目 · P2"));
+    expect(mocks.demands).toHaveBeenCalledWith("p2", expect.objectContaining({ receipt_id: "r1", transfer_from_project_id: "p1" }));
+    fireEvent.mouseDown(dialog.getByLabelText(/维保需求单（可选/));
+    fireEvent.click(await screen.findByText(/WBDD-1.*d2/, { selector: ".ant-select-item-option-content" }));
+    fireEvent.change(dialog.getByLabelText("修改原因（必填，留痕审计）"), { target: { value: "调整归属" } });
+    fireEvent.click(dialog.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledWith("r1", expect.objectContaining({ project_id: "p2", wbdd_no: "WBDD-1", source_order_id: "d2" })));
+  });
+  it("转移时按服务端本行上限拦截增加，不把目标项目剩余额度当成本行上限", async () => {
+    mocks.search.mockResolvedValue({ data: { items: [{ ...receipt, order_no: null, association_invalid: true }], total: 1 } });
+    mocks.demands.mockImplementation(async (projectId: string) => ({ data: { rows: projectId === "p1" ? [] :
+      [{ source_order_id: "d1", order_no: "WBDD-1", max_qty: "2", remaining_qty: "5", basis_state: "complete" }], total: projectId === "p1" ? 0 : 1 } }));
+    render(<ReturnReceiptsSection projectId="p1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "修改" }));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.mouseDown(dialog.getByLabelText(/项目（转移/));
+    fireEvent.click(await screen.findByText("目标项目 · P2"));
+    fireEvent.mouseDown(dialog.getByLabelText(/维保需求单（可选/));
+    fireEvent.click(await screen.findByText(/WBDD-1/, { selector: ".ant-select-item-option-content" }));
+    expect(await dialog.findByText(/本行最多可填 2/)).toBeInTheDocument();
+    fireEvent.change(dialog.getByRole("spinbutton"), { target: { value: "3" } });
+    fireEvent.change(dialog.getByLabelText("修改原因（必填，留痕审计）"), { target: { value: "调整归属" } });
+    fireEvent.click(dialog.getByRole("button", { name: "保存修改" }));
+    expect(await dialog.findByText(/本次最多可录入 2/)).toBeInTheDocument();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
   it("登记返还必须明确选择返还类型，件况可独立留空", async () => {
     render(<ReturnReceiptsSection projectId="p1" />);
     fireEvent.click(await screen.findByRole("button", { name: "登记返还" }));
@@ -250,6 +341,7 @@ describe("返还台账的登记、更正和加载恢复", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalled());
     expect(mocks.update.mock.calls[0][1]).toMatchObject({ pn: "PN-1", part_id: null });
+    expect(mocks.update.mock.calls[0][1]).not.toHaveProperty("confirm_qty");
     expect(mocks.update.mock.calls[0][1]).not.toHaveProperty("qty");
     expect(mocks.update.mock.calls[0][1]).not.toHaveProperty("condition");
     expect(mocks.update.mock.calls[0][1]).not.toHaveProperty("return_type");
@@ -356,6 +448,19 @@ describe("登记返还按 PN 建议需求单", () => {
     expect(screen.getByText("WBDD-2（2026-08-01） · 剩余可录 18", { selector: ".ant-select-item-option-content" })).toBeInTheDocument();
   });
 
+  it("按 PN 只命中一张同号单时展示稳定身份且不自动选单", async () => {
+    const match = { ...fullList[0], duplicate_order_no: true };
+    stubDemands([match]);
+    render(<ReturnReceiptsSection projectId="p1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "登记返还" }));
+    fireEvent.click(screen.getByText("选择测试返件"));
+    await waitFor(() => expect(mocks.demands).toHaveBeenCalledWith("p1", { part_id: 12, page_size: 50 }));
+    const dialog = screen.getByRole("dialog");
+    openDemandSelect(dialog);
+    expect(await screen.findByText("WBDD-1 · ID d1 · 剩余可录 18", { selector: ".ant-select-item-option-content" })).toBeInTheDocument();
+    expect(within(dialog).queryByText(/WBDD-1/, { selector: ".ant-select-selection-item" })).toBeNull();
+  });
+
   it("唯一匹配且需求单为空时预选该单，提交值即建议单", async () => {
     stubDemands(fullList.filter((row) => row.order_no === "WBDD-MATCH"));
     render(<ReturnReceiptsSection projectId="p1" />);
@@ -385,7 +490,7 @@ describe("登记返还按 PN 建议需求单", () => {
     fireEvent.change(within(dialog).getByRole("spinbutton"), { target: { value: "1" } });
     fireEvent.click(within(dialog).getByRole("button", { name: /^登\s*记$/ }));
     await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
-    expect(mocks.create.mock.calls[0][1]).toMatchObject({ wbdd_no: "WBDD-2" });
+    expect(mocks.create.mock.calls[0][1]).toMatchObject({ wbdd_no: "WBDD-2", source_order_id: "d2" });
   });
 
   it("选定 PN 但无匹配时在「含此 PN」分组下显示禁用提示项", async () => {

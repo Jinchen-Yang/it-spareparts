@@ -89,3 +89,13 @@ describe("整单数量展示（方案 A）", () => {
     expect(container.textContent).not.toMatch(/收齐|未收齐|已返|未返|无需核对/);
   });
 });
+
+it("失效源单指向同步，已作废需求单提示管理员恢复", () => {
+  const { rerender } = render(<ReturnStatusColumn summary={{ ...summary, effective: false,
+    basis_state: "inactive", reason_codes: ["inactive_order", "unassigned_order"] }} />);
+  expect(screen.getByRole("link", { name: "核对源单并同步" })).toHaveAttribute("href", "/maintenance/demands#wbdd-sync");
+  rerender(<ReturnStatusColumn summary={{ ...summary, effective: false,
+    basis_state: "inactive", reason_codes: ["inactive_order", "tombstoned_order"] }} />);
+  expect(screen.getByText(/管理员在需求单列表恢复/)).toBeVisible();
+  expect(screen.queryByText("核对源单并同步")).toBeNull();
+});

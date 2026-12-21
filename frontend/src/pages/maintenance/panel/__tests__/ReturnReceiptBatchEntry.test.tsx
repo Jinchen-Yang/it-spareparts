@@ -681,6 +681,7 @@ describe("D-31 批量录入容量", () => {
     expect(await screen.findByText(message)).toBeInTheDocument();
     const original = mocks.createReturnReceipt.mock.calls[0][1];
     expect(original.wbdd_no).toBe("WBDD-OPEN");
+    expect(original.source_order_id).toBe("d1");
     fireEvent.click(screen.getByRole("button", { name: "重试 1 条" }));
     await waitFor(() => expect(mocks.createReturnReceipt).toHaveBeenCalledTimes(2));
     expect(mocks.createReturnReceipt.mock.calls[1][1]).toEqual(original);

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MAINTENANCE_CHANGED_STORAGE_KEY } from "../../../utils/maintenanceRefresh";
 
+const getQuantityReview = vi.fn();
 const getBoardProject = vi.fn();
 const searchBoardProjects = vi.fn();
 const getBoardProjectOrders = vi.fn();
@@ -40,6 +41,7 @@ vi.mock("../../../api/maintenanceBossBoard", async () => {
   );
   return {
     ...actual,
+    getQuantityReview: (...a: unknown[]) => getQuantityReview(...a),
     getBoardProject: (...a: unknown[]) => getBoardProject(...a),
     searchBoardProjects: (...a: unknown[]) => searchBoardProjects(...a),
     getBoardProjectOrders: (...a: unknown[]) => getBoardProjectOrders(...a),
@@ -671,6 +673,38 @@ describe("项目面板", () => {
     expect(screen.getAllByText("进行中").length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: /下载本项目总表/ })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /返回项目墙/ })).toBeInTheDocument();
+  });
+
+  it("点击待审数量，定位到对应返还行，不能把别的记录一起带出", async () => {
+    getBoardProject.mockResolvedValue({ data: { ...projectRow, quantity_summary: {
+      ...quantities, needs_review: true, review_required_count: 1,
+    } } });
+    getQuantityReview.mockResolvedValue({ data: { rows: [
+      { kind: "receipt", id: "r1", reasons: ["quantity"], number: "RKD-1", qty: "1.250", pn: "RAM1" },
+      { kind: "issue", id: "i2", reasons: ["requirement"], number: "LY-2", qty: "2", pn: "RAM2" },
+    ] } });
+    renderPanel();
+    fireEvent.click(await screen.findByText("实收数量待审 1 条"));
+    expect(await screen.findByText("RKD-1")).toBeVisible();
+    expect(screen.queryByText("LY-2")).toBeNull();
+    expect(screen.getByRole("link", { name: "查看返还" })).toHaveAttribute("href", expect.stringContaining("receipt=r1"));
+  });
+
+  it("归属冲突和需求基数同时异常时保留两个入口，仓库行提示管理员核对", async () => {
+    getBoardProject.mockResolvedValue({ data: { ...projectRow, quantity_summary: {
+      ...quantities, needs_review: true, ownership_conflicts: 1, requirement_mismatch_count: 1,
+    } } });
+    getQuantityReview.mockResolvedValue({ data: { can_view_demands: true, rows: [
+      { kind: "demand", id: "o1", order_id: "o1", reasons: ["ownership", "demand_basis"], number: "WBDD-1", order_no: "WBDD-1", duplicate_order_no: true },
+      { kind: "issue", id: "i1", warehouse: true, reasons: ["requirement_mismatch"], number: "LY-1" },
+    ] } });
+    renderPanel();
+    fireEvent.click(await screen.findByText("查看全部待核对记录"));
+    expect(await screen.findByText("由同时有两边权限的人员更正原实收归属")).toBeVisible();
+    expect(screen.getByText("需求单 ID o1")).toBeVisible();
+    expect(screen.getByRole("button", { name: /需求明细/ })).toBeVisible();
+    expect(screen.getByRole("link", { name: "需求单与同步" })).toHaveAttribute("href", "/maintenance/demands#wbdd-sync");
+    expect(screen.getByText("请由管理员核对发货行")).toBeVisible();
   });
 
   it("项目顶部展示累计领用和旧件实收，和成本金额分开", async () => {

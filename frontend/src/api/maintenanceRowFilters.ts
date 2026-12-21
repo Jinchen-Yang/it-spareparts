@@ -1,5 +1,5 @@
 import { api } from "../api";
-import type { RangePreset } from "./maintenanceWorkbooks";
+import type { ProjectPartsRowsQuery, RangePreset } from "./maintenanceWorkbooks";
 
 export type RowFilterOperator = "contains" | "eq" | "prefix" | "is_empty" | "in" | "range";
 export interface MaintenanceRowFilter {
@@ -47,11 +47,7 @@ export interface MaintenanceWorkbenchRows {
   page_size: number;
 }
 export type RowExportFormat = "csv" | "xlsx";
-export interface ProjectRowFilterQuery {
-  filters?: string;
-  order_no?: string;
-  contract_no?: string;
-}
+export type ProjectRowFilterQuery = Omit<ProjectPartsRowsQuery, "page" | "page_size">;
 
 export const serializeRowFilters = (filters: MaintenanceRowFilter[]) =>
   filters.length ? JSON.stringify(filters) : undefined;

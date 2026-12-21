@@ -369,3 +369,11 @@ describe("实际收货返还率", () => {
     expect(screen.getByText(/同期实收 2/)).toHaveTextContent("实际领用 0");
   });
 });
+
+it("项目墙可见但无权查看原单时提示转交，不展示无效的核对入口", () => {
+  renderCard(makeRow({ quantity_summary: { ...quantities, needs_review: true,
+    pending_return_qty: null, requirement_mismatch_count: 2 }, can_review_quantities: false }));
+  expect(screen.getByText("冻结数量不符 2 条")).toBeVisible();
+  expect(screen.getByText("请交由有项目明细权限的经办人核对")).toBeVisible();
+  expect(screen.queryByText("查看全部待核对记录")).toBeNull();
+});

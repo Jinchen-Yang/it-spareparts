@@ -204,6 +204,41 @@ afterEach(() => {
 });
 
 describe("备件与需求单 tab（#259 三处修正）", () => {
+  it("同号需求单按稳定 ID 区分，切换后明细和导出只查询点选的单据", async () => {
+    const first = orderRow("WBDD-1", "XSDD-1");
+    const second = { ...first, source_order_id: "SECOND" };
+    mocks.getBoardProjectOrders.mockResolvedValue(ordersPayload([first, second]));
+    renderTab();
+    fireEvent.click(await screen.findByRole("button", { name: /WBDD-1.*RAW-WBDD-1/ }));
+    await waitFor(() => expect(mocks.listProjectPartsRows).toHaveBeenLastCalledWith(
+      "p1", expect.objectContaining({ source_order_id: "RAW-WBDD-1" }),
+    ));
+    fireEvent.click(screen.getByRole("button", { name: /WBDD-1.*SECOND/ }));
+    const query = { order_no: "WBDD-1", source_order_id: "SECOND" };
+    await waitFor(() => expect(mocks.listProjectPartsRows).toHaveBeenLastCalledWith(
+      "p1", expect.objectContaining(query),
+    ));
+    fireEvent.click(await screen.findByRole("button", { name: "导出完整筛选集 XLSX" }));
+    await waitFor(() => expect(mocks.exportProjectRows).toHaveBeenCalledWith("p1", query, "xlsx"));
+  });
+
+  it("未填单号也能按原单 ID 查询，补上单号后保留原选中范围", async () => {
+    const registerRefresh = vi.fn();
+    const order = { ...orderRow("", "XSDD-1"), source_order_id: "RAW-EMPTY" };
+    mocks.getBoardProjectOrders.mockResolvedValue(ordersPayload([order]));
+    renderTab(["XSDD-1"], registerRefresh);
+    fireEvent.click(await screen.findByRole("button", { name: /无单号.*RAW-EMPTY/ }));
+    await waitFor(() => expect(mocks.listProjectPartsRows).toHaveBeenLastCalledWith("p1", {
+      page: 1, page_size: 20, source_order_id: "RAW-EMPTY",
+    }));
+    mocks.getBoardProjectOrders.mockResolvedValue(ordersPayload([{ ...order, order_no: "WBDD-2" }]));
+    await act(async () => { await lastRegistered(registerRefresh)(); });
+    expect(await screen.findByText(/当前过滤：WBDD-2/)).toBeInTheDocument();
+    await waitFor(() => expect(mocks.listProjectPartsRows).toHaveBeenLastCalledWith("p1", {
+      page: 1, page_size: 20, source_order_id: "RAW-EMPTY", order_no: "WBDD-2",
+    }));
+  });
+
   it("行筛选、网页总数和普通完整导出共用条件，保留已选合同和需求单", async () => {
     renderTab();
     await waitFor(() => expect(orderLink("WBDD-2")).toBeTruthy());
@@ -214,12 +249,12 @@ describe("备件与需求单 tab（#259 三处修正）", () => {
     fireEvent.click(screen.getByRole("button", { name: "应用筛选" }));
     const filters = '[{"field":"pn_std","op":"contains","value":"PN-2"}]';
     await waitFor(() => expect(mocks.listProjectPartsRows).toHaveBeenLastCalledWith(
-      "p1", expect.objectContaining({ filters, order_no: "WBDD-2", contract_no: "XSDD-2", page: 1 }),
+      "p1", expect.objectContaining({ filters, order_no: "WBDD-2", source_order_id: "RAW-WBDD-2", contract_no: "XSDD-2", page: 1 }),
     ));
     expect(await screen.findByText("共 1 行")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "导出完整筛选集 CSV" }));
     await waitFor(() => expect(mocks.exportProjectRows).toHaveBeenCalledWith(
-      "p1", { filters, order_no: "WBDD-2", contract_no: "XSDD-2" }, "csv",
+      "p1", { filters, order_no: "WBDD-2", source_order_id: "RAW-WBDD-2", contract_no: "XSDD-2" }, "csv",
     ));
   });
 
@@ -314,11 +349,11 @@ describe("备件与需求单 tab（#259 三处修正）", () => {
     });
     expect(await screen.findByText("PN-2")).toBeInTheDocument();
 
-    // 先点选一张需求单：PN 明细按 order_no 向服务端收敛，采购段按 raw id 收敛
+    // 先点选一张需求单：PN 明细与采购段都按 raw id 向服务端收敛
     fireEvent.click(orderLink("WBDD-1")!);
     expect(await screen.findByText(/当前过滤：WBDD-1/)).toBeInTheDocument();
     await waitFor(() => expect(mocks.listProjectPartsRows).toHaveBeenLastCalledWith("p1", {
-      page: 1, page_size: 20, order_no: "WBDD-1", contract_no: undefined,
+      page: 1, page_size: 20, order_no: "WBDD-1", source_order_id: "RAW-WBDD-1", contract_no: undefined,
     }));
     await waitFor(() => expect(mocks.getProjectProcurement).toHaveBeenLastCalledWith("p1", {
       page: 1, page_size: 10, source_order_id: "RAW-WBDD-1",
@@ -398,12 +433,12 @@ describe("备件与需求单 tab（#259 三处修正）", () => {
     // 第 2 页 → 点选需求单 → 第 1 页
     fireEvent.click(orderLink("WBDD-1")!);
     await waitFor(() => expect(mocks.listProjectPartsRows).toHaveBeenLastCalledWith("p1", {
-      page: 1, page_size: 20, order_no: "WBDD-1", contract_no: undefined,
+      page: 1, page_size: 20, order_no: "WBDD-1", source_order_id: "RAW-WBDD-1", contract_no: undefined,
     }));
 
     fireEvent.click(within(linesTable).getByTitle("2"));
     await waitFor(() => expect(mocks.listProjectPartsRows).toHaveBeenLastCalledWith("p1", {
-      page: 2, page_size: 20, order_no: "WBDD-1", contract_no: undefined,
+      page: 2, page_size: 20, order_no: "WBDD-1", source_order_id: "RAW-WBDD-1", contract_no: undefined,
     }));
 
     // 第 2 页 → 换合同 → 第 1 页（选中也清空）
@@ -555,7 +590,7 @@ describe("备件与需求单 tab（#259 三处修正）", () => {
       page: 1, page_size: 10, source_order_id: "RAW-WBDD-1",
     });
     expect(mocks.listProjectPartsRows).toHaveBeenLastCalledWith("p1", {
-      page: 1, page_size: 20, order_no: "WBDD-1", contract_no: undefined,
+      page: 1, page_size: 20, order_no: "WBDD-1", source_order_id: "RAW-WBDD-1", contract_no: undefined,
     });
   });
 });

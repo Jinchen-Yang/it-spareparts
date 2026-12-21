@@ -82,6 +82,7 @@ from app.services.maintenance_expense_collection_workbook import (
     TAX_RATE,
     WorkbookError,
 )
+from app.services.maintenance_issue_order_links import active_identity, demand_candidates_by_number
 from app.services.maintenance_site_issue_facts import (
     LegacySiteIssueEditContext,
     apply_locked_site_issue_edits,
@@ -251,6 +252,7 @@ class SiteReturnFlag:
     issue_no: str | None = None
     issue_date: date | None = None
     demand_order_no: str | None = None
+    demand_order_id: str | None = None
     pn: str | None = None
     serial_number: str | None = None
     quantity: Decimal | None = None
@@ -3150,31 +3152,33 @@ def _v2_readonly_sheet_hash(ws) -> str:
 def _v2_build_return_ledger(wb, db, project_id) -> str:
     from app.models.maintenance_doc_import import MaintenanceRkdReturnLine
 
-    # One query supplies both details and totals from the same database snapshot.
-    records = db.execute(select(MaintenanceRkdReturnLine, FMaintenanceOrder.order_no)
-        .outerjoin(FMaintenanceOrder, FMaintenanceOrder.raw_order_id == MaintenanceRkdReturnLine.source_order_id)
+    from app.services.maintenance_return_receipts import _project_demands
+
+    demands = _project_demands(project_id).subquery()
+    records = db.execute(select(MaintenanceRkdReturnLine, demands.c.raw_order_id, demands.c.order_no)
+        .outerjoin(demands, demands.c.raw_order_id == MaintenanceRkdReturnLine.source_order_id)
         .where(MaintenanceRkdReturnLine.project_id == project_id,
                MaintenanceRkdReturnLine.line_status == "active")
         .order_by(MaintenanceRkdReturnLine.created_at, MaintenanceRkdReturnLine.rkd_line_id)).all()
-    total = sum((Decimal(row.qty) for row, _ in records), Decimal(0))
-    unassigned = sum((Decimal(row.qty) for row, _ in records if row.source_order_id is None), Decimal(0))
+    total = sum((row.qty for row, _, _ in records), Decimal(0))
+    unassigned = sum((row.qty for row, key, _ in records if key is None), Decimal(0))
     ws = wb.create_sheet(V2_SHEET_RETURN_LEDGER)
     ws.append(["收货事实只读快照；Excel更正请到项目“领用与返还→返还登记与台账→返还收货Excel编辑”，免返不删除收货记录"])
-    ws.append(["项目已返还数量", str(total)])
-    ws.append(["未关联需求单数量", str(unassigned)])
+    ws.append(["项目已返还数量", str(total) if total.is_finite() else "数量待核对"])
+    ws.append(["未关联需求单数量", str(unassigned) if unassigned.is_finite() else "数量待核对"])
     by_demand = {}
-    for row, order_no in records:
-        if row.source_order_id:
+    for row, current_id, order_no in records:
+        if current_id:
             key = (row.source_order_id, order_no)
             by_demand[key] = by_demand.get(key, Decimal(0)) + Decimal(row.qty)
     for (_, order_no), qty in by_demand.items():
         ws.append(["需求单已返还", order_no or "来源需求单", str(qty)])
     ws.append([])
     # 登记人统一「账号（姓名）」；RKD 导入占位账号 rkd_import 等无显示名时原样保留（D-0025 不臆造）。
-    registrant_names = _account_display_names(db, {row.created_by for row, _ in records})
+    registrant_names = _account_display_names(db, {row.created_by for row, _, _ in records})
     ws.append(["记录ID", "需求单", "PN", "描述", "数量", "件况", "收货时间", "来源", "来源单号", "备注", "登记人", "版本", "层级", "数量待审"])
-    for row, order_no in records:
-        ws.append([row.rkd_line_id, order_no or "未关联需求单", row.pn,
+    for row, current_id, order_no in records:
+        ws.append([row.rkd_line_id, order_no or ("来源需求单" if current_id else "未关联需求单"), row.pn,
                    row.description, str(row.qty), row.test_result,
                    row.occurred_at.isoformat() if row.occurred_at else None,
                    "手工登记" if row.source == "manual" else "入库导入", row.head_no,
@@ -4443,7 +4447,7 @@ def _v2_parse_site(
                                               str(_cell(row, index, "备注") or "").strip(), occurrences)
                     generated = True
                     merge.warnings.append(f"06_领用返还第 {row_no} 行已自动登记领用，单号由系统在导入时分配，导入后可在总表/面板查看"
-                                          + (f"，关联需求单 {demand_no}" if demand_no else ""))
+                                          + (f"，原需求单号 {demand_no}" if demand_no else ""))
             identity = "|".join([project_id, issue_no, pn, serial_number or ""])
             raw_id = f"manual-site:{hashlib.sha1(identity.encode('utf-8')).hexdigest()}"
             if generated:
@@ -4576,7 +4580,8 @@ def _v2_parse_site(
                     raise WorkbookError("readonly_field_changed", f"第 {row_no} 行{field}为只读统计字段，不能修改")
             if flag == "否" and existing_line.no_return is not True:
                 from app.services.maintenance_return_receipts import receipt_summary
-                if Decimal(receipt_summary(db, project_id=project_id)["project_total_qty"]) > 0:
+                received = receipt_summary(db, project_id=project_id)["project_total_qty"]
+                if received is None or Decimal(received) > 0:
                     merge.warnings.append(f"第 {row_no} 行改为免返；项目已有收货记录，实际返还数量和历史均保留")
             if not existing_line.is_active or issue.normalized_status == "void":
                 # 旧文件里的行在下载之后被作废（面板整单作废 / 别人删行）。
@@ -4730,6 +4735,9 @@ def _v2_parse_site(
         final_owners[final_no].append(issue)
     new_counts: dict[str, int] = {}
     line_bases: dict[str, int] = {}
+    demand_candidates = demand_candidates_by_number(
+        db, project_id, (flag.demand_order_no for flag in merged_out if flag.is_create),
+    )
     for position, flag in enumerate(merged_out):
         if not flag.is_create:
             continue
@@ -4743,8 +4751,14 @@ def _v2_parse_site(
             )) or 0
         base = line_bases.get(owner, 0)
         new_counts[flag.issue_no] = new_counts.get(flag.issue_no, 0) + 1
+        demand_id = active_identity(demand_candidates.get(flag.demand_order_no, ()))
+        if flag.demand_order_no and not demand_id:
+            merge.warnings.append(
+                f"06_领用返还第 {flag.row_no} 行未唯一匹配本项目有效需求单，"
+                "将保留原号，请在领用明细中核对关联"
+            )
         merged_out[position] = replace(
-            flag, issue_id=owner, line_no=int(base) + new_counts[flag.issue_no],
+            flag, issue_id=owner, line_no=int(base) + new_counts[flag.issue_no], demand_order_id=demand_id,
         )
     _v2_check_site_issue_numbers(db, project_id, merged_out)
     return merged_out, present_ids
@@ -7228,6 +7242,10 @@ def _apply_project_master_v2(
         for flag in site_flags
         if (line := db.get(MaintenanceSiteIssueLine, flag.issue_line_id)) is not None
     }
+    # 06 允许先录未匹配单号。仅唯一有效需求单可写入稳定身份，歧义留待人工选择。
+    demand_candidates = demand_candidates_by_number(
+        db, plan.project_id, (flag.demand_order_no for flag in site_flags if flag.is_create),
+    )
     created_issues: dict[str, MaintenanceSiteIssue] = {}
     for flag in site_flags:
         line = db.get(MaintenanceSiteIssueLine, flag.issue_line_id)
@@ -7299,6 +7317,13 @@ def _apply_project_master_v2(
                 db.add(issue)
                 db.flush()
                 created_issues[flag.issue_no] = issue
+            demand_id = active_identity(demand_candidates.get(flag.demand_order_no, ()))
+            # 预览和应用两次解析期间如有需求单改号，旧号可能已被新单复用。
+            # 一旦导出基线发生漂移，只保存原始参考号，交页面人工核对。
+            if revision_drift:
+                demand_id = None
+            elif demand_id != flag.demand_order_id:
+                raise WorkbookError("stale_site_replay", "校验后关联需求单已变化，请重新核对后上传")
             line = MaintenanceSiteIssueLine(
                 issue_line_id=flag.issue_line_id,
                 issue_id=issue.issue_id,
@@ -7308,6 +7333,8 @@ def _apply_project_master_v2(
                 quantity=flag.quantity,
                 serial_number=flag.serial_number,
                 demand_order_no=flag.demand_order_no,
+                source_order_id=demand_id,
+                demand_link_pending=bool(flag.demand_order_no and not demand_id),
                 remark=flag.remark,
                 no_return=flag.no_return,
                 is_active=True,

@@ -3,6 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAINTENANCE_CHANGED_STORAGE_KEY } from "../../../utils/maintenanceRefresh";
 import { quantities } from "../../../test/maintenanceQuantities";
 
+const assign = vi.fn();
+vi.mock("../../../api/maintenanceSourceAssignments", () => ({
+  assignMaintenanceSourceOrders: (...args: unknown[]) => assign(...args),
+}));
+vi.mock("../../../api/maintenanceProjects", () => ({
+  listMaintenanceProjects: async () => ({ data: { total: 1, rows: [{
+    project_id: "target", project_code: "PR-1", display_name: "挂靠目标", is_active: true,
+  }] } }),
+}));
 const searchMaintenanceDemands = vi.fn();
 const voidFastMaintenanceDemands = vi.fn();
 const restoreMaintenanceDemand = vi.fn();
@@ -153,6 +162,32 @@ afterEach(() => {
 });
 
 describe("需求单与数据同步页", () => {
+  it("未归属需求单可从对应行选择项目，按原单身份确认后读回", async () => {
+    localStorage.setItem("permissions", JSON.stringify({ action_maintenance_project_manage: true, data_profit: true }));
+    searchMaintenanceDemands.mockResolvedValueOnce(demandPage([demandRow("RAW-9", "XQD-009", {
+      return_summary: { effective: false, basis_state: "inactive", reason_codes: ["unassigned_order"],
+        project_id: null, received_qty: "0", demand_qty: "3", pending_qty: null },
+    })]));
+    assign.mockResolvedValue({ data: {} });
+    render(<MaintenanceDemandsPage />);
+    fireEvent.click(await screen.findByText("选择归属项目"));
+    fireEvent.click(await screen.findByText("挂靠目标"));
+    fireEvent.click(await screen.findByText("确认挂靠"));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(expect.objectContaining({
+      project_id: "target", items: [{ source_order_id: "RAW-9" }],
+    })));
+    await waitFor(() => expect(screen.queryByText("选择归属项目")).toBeNull());
+  });
+
+  it("其他标签页更正后自动刷新需求单，不重复发布通知", async () => {
+    render(<MaintenanceDemandsPage />);
+    await screen.findByText("XQD-009");
+    searchMaintenanceDemands.mockResolvedValue(demandPage([demandRow("RAW-10", "XQD-010")]));
+    window.dispatchEvent(new StorageEvent("storage", { key: MAINTENANCE_CHANGED_STORAGE_KEY, newValue: "88" }));
+    expect(await screen.findByText("XQD-010")).toBeVisible();
+    expect(searchMaintenanceDemands).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(MAINTENANCE_CHANGED_STORAGE_KEY)).toBeNull();
+  });
   it("列表和详情的摘要失败均不遮住需求单及明细，明确提示暂不可用", async () => {
     searchMaintenanceDemands.mockResolvedValue(demandPage([demandRow("RAW-9", "XQD-009", {
       return_summary: null, return_summary_error: "summary_unavailable",

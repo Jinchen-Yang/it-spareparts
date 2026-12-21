@@ -29,15 +29,17 @@ function uuid(): string {
 /** 行冻结 payload：首次提交时快照，重试原样复用；成功行的身份永不重算、永不复用到新内容 */
 interface LineFingerprint {
   wbddNo: string | null;
+  sourceOrderId: string | null;
   returnType: ReceiptReturnType;
   pn: string;
   serials: string[];
   qty: number;
 }
 
-function fingerprintOf(line: BatchLine, wbddNo: string | null, returnType: ReceiptReturnType): LineFingerprint {
+function fingerprintOf(line: BatchLine, demand: ReturnReceiptDemandCandidate | undefined, returnType: ReceiptReturnType): LineFingerprint {
   return {
-    wbddNo,
+    wbddNo: demand?.order_no ?? null,
+    sourceOrderId: demand?.source_order_id ?? null,
     returnType,
     pn: line.pn,
     serials: line.serials,
@@ -197,7 +199,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
   const [submitting, setSubmitting] = useState(false);
   const [results, setResults] = useState<ResultRow[]>([]);
   const [demands, setDemands] = useState<ReturnReceiptDemandCandidate[]>([]);
-  const [wbddNo, setWbddNo] = useState<string | null>(null);
+  const [sourceOrderId, setSourceOrderId] = useState<string | null>(null);
   const [demandLoading, setDemandLoading] = useState(false);
   const [demandError, setDemandError] = useState<string | null>(null);
   const demandSeq = useRef(0);
@@ -247,7 +249,8 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
     0,
   );
 
-  const capacityError = wbddNo ? receiptCapacityError(demands.find((row) => row.order_no === wbddNo), totalQty) : null;
+  const selectedDemand = demands.find((row) => row.source_order_id === sourceOrderId);
+  const capacityError = sourceOrderId ? receiptCapacityError(selectedDemand, totalQty) : null;
 
   // unmount：立即失效在途会话——旧 Promise 迟到时循环直接退出，不再发后续行、不写状态
   useEffect(() => () => { sessionRef.current = null; demandSeq.current += 1; }, []);
@@ -259,7 +262,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
     busyRef.current = false;
     setSubmitting(false);
     demandSeq.current += 1;
-    setWbddNo(null);
+    setSourceOrderId(null);
     setDemands([]);
     setDemandError(null);
     setDemandLoading(false);
@@ -292,7 +295,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
     setResults([]);
     setText("");
     setReturnTypes({});
-    setWbddNo(null);
+    setSourceOrderId(null);
     void loadDemands();
     setPhase("input");
   };
@@ -318,7 +321,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
       if (capacityError || !validLines.length || missingTypes) return;
       const batchId = uuid();
       pendingRows = validLines.map((line, i) => {
-        const fingerprint = fingerprintOf(line, wbddNo, returnTypes[line.key]);
+        const fingerprint = fingerprintOf(line, selectedDemand, returnTypes[line.key]);
         return {
           idempotencyKey: `br-${batchId}-${i}`,
           fingerprint,
@@ -350,6 +353,7 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
         const response = await createReturnReceipt(mySession.projectId, {
           pn: row.fingerprint.pn,
           wbdd_no: row.fingerprint.wbddNo,
+          source_order_id: row.fingerprint.sourceOrderId,
           return_type: row.fingerprint.returnType,
           qty: row.fingerprint.qty,
           serial_numbers: row.fingerprint.serials.length ? row.fingerprint.serials : null,
@@ -505,8 +509,8 @@ export default function ReturnReceiptBatchEntry({ projectId, onDone }: {
             showSearch
             optionFilterProp="label"
             style={{ width: "100%" }}
-            value={wbddNo ?? undefined}
-            onChange={(value) => setWbddNo(value ?? null)}
+            value={sourceOrderId ?? undefined}
+            onChange={(value) => setSourceOrderId(value ?? null)}
             loading={demandLoading}
             disabled={phase !== "input"}
             placeholder="不选则独立保留为项目未关联实收"

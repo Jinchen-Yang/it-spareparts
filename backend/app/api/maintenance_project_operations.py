@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.api.maintenance_bad_returns import list_return_categories, resolve_return_category
 from app.api.maintenance_project_scope import (
     enforce_maintenance_project_access,
     require_maintenance_project_access,
@@ -43,6 +44,11 @@ stable_workspace_router = APIRouter(prefix="/maintenance/projects/stable", tags=
 site_issue_beta_router = APIRouter(prefix="/maintenance/site-issues", tags=["maintenance"])
 # The published panel reads and voids site facts without enabling the Beta draft workflow.
 stable_site_issue_router = APIRouter(prefix="/maintenance/site-issues", tags=["maintenance"])
+# 只复用这两个管理员补判入口。其余旧返还工作流仍由 Beta 开关控制。
+stable_site_issue_router.add_api_route("/return-categories", list_return_categories, methods=["GET"])
+stable_site_issue_router.add_api_route(
+    "/return-obligations/{obligation_id}/resolve-category", resolve_return_category, methods=["POST"],
+)
 
 
 class ProjectOperationsSearch(BaseModel):
@@ -221,6 +227,7 @@ class SiteIssueLineCorrection(BaseModel):
             "quantity": {"anyOf": [{"type": "number"}, {"type": "string"}]},
             "serial_number": {"type": ["string", "null"]},
             "remark": {"type": ["string", "null"]},
+            "demand_order_id": {"type": "string", "description": "本项目有效需求单身份，有打印单号时须同时提供单号"},
             "demand_order_no": {"type": ["string", "null"], "description": "显式空串清空，省略保留"},
             "pn": {"type": "string"},
             "part_id": {"type": "integer"},
@@ -248,6 +255,21 @@ class SiteIssueHeaderCorrection(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=128)
 
 
+class SiteIssueDeliveryReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: str = Field(min_length=1, max_length=36)
+    action: str = Field(pattern="^(link|restore|sync_quantity|project_category)$")
+    category_id: StrictInt | None = Field(default=None, ge=1)
+    expected_issue_version: StrictInt = Field(ge=1)
+    expected_line_version: StrictInt = Field(ge=1)
+    expected_obligation_version: StrictInt | None = Field(default=None, ge=1)
+    demand_order_id: str | None = Field(default=None, min_length=1, max_length=64)
+    demand_order_no: str | None = Field(default=None, max_length=64)
+    reason: str = Field(min_length=1, max_length=1000)
+    idempotency_key: str = Field(min_length=8, max_length=128)
+
+
 class ManualSiteIssueLineInput(BaseModel):
     """页面人工登记领用行：PN 身份用 part_id，绝不拿展示文本回传后端猜。
 
@@ -270,6 +292,7 @@ class ManualSiteIssueLineInput(BaseModel):
     no_return: bool | None = None
     # 关联需求单必须属于当前项目；服务端按归属表校验，不按项目名猜
     demand_order_no: str | None = Field(default=None, max_length=64)
+    demand_order_id: str | None = Field(default=None, min_length=1, max_length=64)
     remark: str | None = Field(default=None, max_length=32767)
 
 
@@ -341,6 +364,7 @@ class SiteIssueSearch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     project_id: str = Field(min_length=1, max_length=36)
+    issue_line_id: str | None = Field(default=None, min_length=1, max_length=64)
     issue_id: str | None = Field(default=None, min_length=1, max_length=36)
     q: str | None = None
     workflow_statuses: list[str] = Field(
@@ -720,7 +744,7 @@ def site_issue_demand_candidates(
     """人工登记领用的「关联需求单」候选（2026-10-12 按 PN 建议口径）。
 
     只读建议端点：权限栈与 return-receipt-demands 候选端点同构，不挂提交动作
-    权限——建议可见不等于可提交，提交链路仍走 _resolve_demand_project 校验。
+    权限——建议可见不等于可提交，提交链路仍走 _resolve_demand_identity 校验。
     """
     enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
     try:
@@ -998,7 +1022,7 @@ def patch_project_site_issue_v2(
             issued_by=body.issued_by,
             site_location=body.site_location,
             lines=(
-                [line.model_dump() for line in body.lines]
+                [line.model_dump(exclude_unset=True) for line in body.lines]
                 if body.lines is not None
                 else None
             ),
@@ -1096,6 +1120,7 @@ def search_project_site_issues(
             db,
             project_id=body.project_id,
             issue_id=body.issue_id,
+            issue_line_id=body.issue_line_id,
             q_text=body.q,
             workflow_statuses=body.workflow_statuses,
             page=body.page,
@@ -1796,7 +1821,7 @@ def preview_manual_site_issue(
             receiver=body.receiver,
             issued_by=body.issued_by,
             site_location=body.site_location,
-            lines=[line.model_dump() for line in body.lines],
+            lines=[line.model_dump(exclude_unset=True) for line in body.lines],
         )
     except manual_service.MaintenanceOperationError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
@@ -1831,7 +1856,7 @@ def create_manual_site_issue(
         receiver=body.receiver,
         issued_by=body.issued_by,
         site_location=body.site_location,
-        lines=[line.model_dump() for line in body.lines],
+        lines=[line.model_dump(exclude_unset=True) for line in body.lines],
         reason=body.reason,
         issue_no=body.issue_no,
     )
@@ -1869,7 +1894,7 @@ def patch_manual_site_issue(
         issued_by=body.issued_by,
         site_location=body.site_location,
         lines=(
-            [line.model_dump() for line in body.lines]
+            [line.model_dump(exclude_unset=True) for line in body.lines]
             if body.lines is not None
             else None
         ),
@@ -1921,6 +1946,28 @@ def correct_site_issue_header(
     )
 
 
+@stable_site_issue_router.post(
+    "/{issue_id}/lines/{issue_line_id}/delivery-review",
+    openapi_extra={"requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": SiteIssueDeliveryReview.model_json_schema()}},
+    }},
+)
+def review_delivery_issue(
+    body: object = Body(None),
+    issue_id: str = Path(..., min_length=1, max_length=36),
+    issue_line_id: str = Path(..., min_length=1, max_length=64),
+    db: Session = Depends(get_db),
+    ident: dict = Depends(current_identity),
+) -> dict:
+    from app.services import maintenance_site_issue_line_correction as correction
+
+    return _site_issue_correction_result(
+        db=db, ident=ident, body=body, schema=SiteIssueDeliveryReview,
+        command_fn=correction.review_delivery_issue, issue_id=issue_id, issue_line_id=issue_line_id,
+    )
+
+
 def _site_issue_correction_result(*, db, ident, body, schema, command_fn, **target) -> dict:
     """Both stable commands use the same current-account guard and transaction."""
     from app import permissions
@@ -1936,6 +1983,8 @@ def _site_issue_correction_result(*, db, ident, body, schema, command_fn, **targ
         operator = _real_operator(db, ident)
         if user is None or int(user.token_version or 0) != int(ident.get("tv", 0)):
             raise HTTPException(403, "账号权限已变化，请重新登录")
+        if schema is SiteIssueDeliveryReview and user.role != "admin":
+            raise HTTPException(403, "仅管理员可核对仓库领用")
         current = UserContext(
             user_id=operator, role=user.role, salesperson_name=user.salesperson_name,
             permissions=permissions.runtime_safe(permissions.effective_for_user(user)),

@@ -15,6 +15,10 @@ export interface MaintenanceQuantities {
   unlinked_issue_qty: string | null;
   unlinked_receipt_qty: string | null;
   needs_review: boolean;
+  review_required_count?: number;
+  requirement_mismatch_count?: number;
+  pending_order_count?: number;
+  ownership_conflicts?: number;
 }
 
 /** 方案 A 数量摘要：当前累计整单数量，数量保持十进制字符串。 */

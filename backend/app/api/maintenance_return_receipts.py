@@ -111,6 +111,7 @@ class ReceiptCreate(BaseModel):
     pn: str = Field(min_length=1, max_length=128)
     qty: int = Field(gt=0, lt=10**11, strict=True)
     wbdd_no: str | None = Field(default=None, max_length=64)
+    source_order_id: str | None = Field(default=None, min_length=1, max_length=64)
     part_id: int | None = None
     description: str | None = Field(default=None, max_length=256)
     condition: Literal["成品", "坏品", "废品"] | None = None
@@ -129,6 +130,8 @@ class ReceiptUpdate(BaseModel):
     reason: str = Field(min_length=1, max_length=256)
     project_id: str | None = None
     wbdd_no: str | None = Field(default=None, max_length=64)
+    source_order_id: str | None = Field(default=None, min_length=1, max_length=64)
+    confirm_qty: bool = Field(default=False, strict=True)
     pn: str | None = Field(default=None, min_length=1, max_length=128)
     part_id: int | None = None
     description: str | None = Field(default=None, max_length=256)
@@ -222,16 +225,22 @@ def receipt_demand_candidates(
     q: str | None = Query(default=None, max_length=128),
     part_id: int | None = Query(default=None, ge=1),
     receipt_id: str | None = Query(default=None, max_length=36),
+    transfer_from_project_id: str | None = Query(default=None, min_length=1, max_length=36),
     db: Session = Depends(get_db),
     _page: None = Depends(require_page("page_maintenance")),
     ctx: UserContext = Depends(get_current_user_context),
 ) -> dict:
     enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
+    if transfer_from_project_id:
+        if not receipt_id:
+            raise HTTPException(422, "转移项目时请指定返还记录")
+        enforce_maintenance_project_access(db, project_id=transfer_from_project_id, ctx=ctx)
     try:
         # 容量过滤仅限返还录入；领用候选保持原查询口径。
         return receipts.demand_candidates(
             db, project_id=project_id, page=page, page_size=page_size, q=q,
             part_id=part_id, capacity_only=True, receipt_id=receipt_id,
+            transfer_from_project_id=transfer_from_project_id,
         )
     except (receipts.ReturnReceiptError, receipts.ReturnSummaryError) as exc:
         _raise_service_error(exc)
@@ -271,6 +280,7 @@ def search_receipts(
     page_size: int = 50,
     line_status: str = "active",
     q: str | None = None,
+    receipt_id: str | None = Query(default=None, min_length=1, max_length=36),
     source_order_id: str | None = None,
     source: str | None = None,
     unassigned: bool = False,
@@ -290,6 +300,7 @@ def search_receipts(
             page_size=min(max(page_size, 1), 100),
             line_status=line_status,
             q=q,
+            receipt_id=receipt_id,
             source_order_id=source_order_id,
             source=source,
             unassigned=unassigned,
@@ -335,6 +346,7 @@ def create_receipt(
             pn=body.pn,
             qty=body.qty,
             wbdd_no=body.wbdd_no,
+            source_order_id=body.source_order_id,
             part_id=body.part_id,
             description=body.description,
             condition=body.condition,
@@ -486,6 +498,28 @@ def void_receipt(
     return payload
 
 
+def _audit_project_ids(item: dict) -> set[str] | None:
+    """An import may preserve the edited owner while retaining the original source."""
+    projects = {item["project_id"]}
+    for snapshot in (item["before_json"], item["after_json"]):
+        if not snapshot:
+            continue
+        if snapshot.get("project_id"):
+            projects.add(snapshot["project_id"])
+        evidence = snapshot.get("source_evidence")
+        if evidence is None:
+            continue
+        if not isinstance(evidence, dict):
+            return None
+        if "canonical" in evidence:
+            source = evidence["canonical"]
+            owner = source.get("project_id") if isinstance(source, dict) else None
+            if not isinstance(owner, str) or not owner.strip():
+                return None
+            projects.add(owner)
+    return projects
+
+
 @router.get("/return-receipts/{receipt_id}/audit")
 def receipt_audit(
     receipt_id: str = Path(min_length=1),
@@ -502,10 +536,9 @@ def receipt_audit(
         access = {project_id: True}
         visible_items = []
         for item in items:
-            project_ids = {item["project_id"]}
-            for snapshot in (item["before_json"], item["after_json"]):
-                if snapshot and snapshot.get("project_id"):
-                    project_ids.add(snapshot["project_id"])
+            project_ids = _audit_project_ids(item)
+            if project_ids is None:
+                continue
             for historical_project in project_ids - access.keys():
                 access[historical_project] = can_access_project(
                     db, project_id=historical_project, user_ctx=ctx

@@ -891,6 +891,8 @@ def site_issue_line_dict(row: MaintenanceSiteIssueLine) -> dict:
         "no_return": row.no_return,
         "remark": row.remark,
         "demand_order_no": row.demand_order_no,
+        "demand_link_pending": row.demand_link_pending,
+        "warehouse_demand_order_id": row.warehouse_demand_order_id,
         "linked_purchase_line_id": row.linked_purchase_line_id,
         "manual_unit_cost": _money(row.manual_unit_cost),
         "manual_unit_cost_inc_tax": _money(row.manual_unit_cost_inc_tax),
@@ -1757,7 +1759,7 @@ def _normalize_site_issue_patch_lines(lines: list[dict]) -> list[dict]:
             {
                 "delivery_line_id": delivery_line_id,
                 "quantity": _quantity(raw_line["quantity"]),
-                "no_return": no_return,
+                **({"no_return": no_return} if "no_return" in raw_line else {}),
             }
         )
     return normalized
@@ -1853,6 +1855,7 @@ def patch_site_issue(
                     "delivery_line_id": line["delivery_line_id"],
                     "quantity": _qty(line["quantity"]),
                     "no_return": line.get("no_return"),
+                    **({"clear_no_return": True} if "no_return" in line and line["no_return"] is None else {}),
                 }
                 for line in normalized_lines
             ]
@@ -1930,6 +1933,11 @@ def patch_site_issue(
         delivery_line_ids=all_delivery_ids,
         lock=is_correction,
     )
+    # 仓库领用按发货明细身份更正。省略免返保留原值，显式 null 恢复默认。
+    if normalized_lines is not None:
+        previous_flags = {line.delivery_line_id: line.no_return for line in old_lines}
+        for requested in normalized_lines:
+            requested.setdefault("no_return", previous_flags.get(requested["delivery_line_id"]))
     replacement_lines = (
         _build_site_issue_lines(
             issue_id=issue_id,
@@ -1940,6 +1948,13 @@ def patch_site_issue(
         if normalized_lines is not None
         else old_lines
     )
+    if normalized_lines is not None:
+        reviewed = {line.delivery_line_id: line for line in old_lines if line.warehouse_demand_order_id}
+        for line in replacement_lines:
+            previous = reviewed.get(line.delivery_line_id)
+            if previous and previous.part_id == line.part_id:
+                line.warehouse_demand_order_id = previous.warehouse_demand_order_id
+                line.demand_order_no = previous.demand_order_no
     if (
         is_correction
         and _site_issue_is_production_blocked()
@@ -1963,10 +1978,10 @@ def patch_site_issue(
         else issue.site_location
     )
     old_line_signature = [
-        (line.delivery_line_id, _qty(Decimal(line.quantity))) for line in old_lines
+        (line.delivery_line_id, _qty(Decimal(line.quantity)), line.no_return) for line in old_lines
     ]
     candidate_line_signature = [
-        (line.delivery_line_id, _qty(Decimal(line.quantity)))
+        (line.delivery_line_id, _qty(Decimal(line.quantity)), line.no_return)
         for line in replacement_lines
     ]
     line_inputs_changed = candidate_line_signature != old_line_signature
@@ -2247,6 +2262,7 @@ def search_site_issues(
     page: int,
     page_size: int,
     issue_id: str | None = None,
+    issue_line_id: str | None = None,
     category_major: str | None = None,
     category_minor: str | None = None,
     category_state: str | None = None,
@@ -2266,13 +2282,16 @@ def search_site_issues(
         )
     except ValueError as exc:
         raise MaintenanceOperationError(str(exc)) from exc
+    if issue_line_id is not None:
+        exact = MaintenanceSiteIssueLine.issue_line_id == issue_line_id
+        part_match = and_(part_match, exact) if part_match is not None else exact
     filters = [
         MaintenanceSiteIssue.project_id == project_id,
         # 2026-08-18：search 是只读展示，须显示工作簿(workbook)/旧数据(legacy)/线上(site_issue_v2)
         # 全部来源的领用单；之前硬编码 site_issue_v2 导致工作簿上传的领用数据面板不显示
         # 2026-09-20：page_manual（页面人工登记）同列——06 人工领用的页面通道。
         MaintenanceSiteIssue.source.in_(
-            ["site_issue_v2", "workbook", "legacy", "page_manual"]
+            ["site_issue_v2", "workbook", "legacy", "page_manual", "direct_api"]
         ),
         MaintenanceSiteIssue.normalized_status.in_(workflow_statuses),
     ]

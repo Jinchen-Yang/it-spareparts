@@ -53,8 +53,24 @@ function QuantityBar({ label, title, total, completed, empty, segments, extra }:
 }
 
 /** 下单后的去向和旧件回收使用各自的分母，余额均以服务端汇总为准。 */
-export default function MaintenanceQuantityProgress({ summary: q }: { summary?: MaintenanceQuantities | null }) {
+export function reviewUrl(projectId: string, reason = "all", orderId?: string) {
+  const query = new URLSearchParams({ review: reason });
+  if (orderId) query.set("order", orderId);
+  return `/maintenance/projects/${encodeURIComponent(projectId)}?${query}`;
+}
+
+export default function MaintenanceQuantityProgress({ summary: q, projectId, orderId, onReview }: {
+  summary?: MaintenanceQuantities | null;
+  projectId?: string | null;
+  orderId?: string;
+  onReview?: (reason: string) => void;
+}) {
   if (!q) return <span style={{ color: COLORS.text3 }}>数量汇总暂不可用</span>;
+  const action = (reason: string, title: string) => onReview
+    ? <button type="button" className="quantity-review-action" onClick={() => onReview(reason)}>{title}</button>
+    : projectId ? <a className="quantity-review-action" href={reviewUrl(projectId, reason, orderId)}>{title}</a>
+      : <span>{title}</span>;
+  const unlinked = Number(q.unlinked_issue_qty) > 0 || Number(q.unlinked_receipt_qty) > 0;
   return (
     <div className="maintenance-quantities">
       <div className="maintenance-quantity-grid">
@@ -73,14 +89,17 @@ export default function MaintenanceQuantityProgress({ summary: q }: { summary?: 
             { label: "待返旧件", value: q.pending_return_qty, color: COLORS.border },
           ]} />
       </div>
-      {q.needs_review && <div className="maintenance-quantity-warning">
-        {Number(q.unclassified_qty) > 0 && <div>实收类型待核对 {qty(q.unclassified_qty)}</div>}
-        {Number(q.pending_requirement_qty) > 0 && <div>返还要求待判定 {qty(q.pending_requirement_qty)}</div>}
-        {!Number(q.unclassified_qty) && !Number(q.pending_requirement_qty) && "请核对单据数量"}
+      {(q.needs_review || unlinked) && <div className="maintenance-quantity-warning">
+        {Number(q.unclassified_qty) > 0 && action("classification", `实收类型待核对 ${qty(q.unclassified_qty)}`)}
+        {Number(q.pending_requirement_qty) > 0 && action("requirement", `返还要求待判定 ${qty(q.pending_requirement_qty)}`)}
+        {!!q.requirement_mismatch_count && action("requirement_mismatch", `冻结数量不符 ${q.requirement_mismatch_count} 条`)}
+        {!!q.review_required_count && action("quantity", `实收数量待审 ${q.review_required_count} 条`)}
+        {!!q.ownership_conflicts && action("ownership", `归属冲突 ${q.ownership_conflicts} 单`)}
+        {unlinked && action("unlinked", `未关联需求单 · 领用 ${qty(q.unlinked_issue_qty)} · 实收 ${qty(q.unlinked_receipt_qty)}`)}
+        {!orderId && !!q.pending_order_count && <div>仍有 {q.pending_order_count} 张需求单待返</div>}
+        {(projectId || onReview) ? action("all", "查看全部待核对记录")
+          : <div>请交由有项目明细权限的经办人核对</div>}
       </div>}
-      {(Number(q.unlinked_issue_qty) > 0 || Number(q.unlinked_receipt_qty) > 0) && (
-        <div>未关联需求单 · 领用 {qty(q.unlinked_issue_qty)} · 实收 {qty(q.unlinked_receipt_qty)}</div>
-      )}
     </div>
   );
 }

@@ -1733,3 +1733,160 @@ def test_return_rate_official_numerator_is_rkd_inbound(db):
     assert rate["required_quantity"] == "4.000"
     assert rate["rkd_imported"] is True
     assert "入库单坏件数" in rate["business_assumption"]
+
+
+def test_stable_site_issue_admin_resolves_pending_and_keeps_explicit_required(db):
+    project = _project(db, project_id="project-issue-frozen")
+    admin = _client(db, username="pending_admin")
+    category = _category(db, major="硬盘", minor="机械")
+    delivery = _delivery_source(db, project=project, delivery_line_id="pending-disk", quantity="4")
+    document = _confirm_issue(
+        admin, project_id=project.project_id,
+        lines=[{"delivery_line_id": delivery.delivery_line_id, "quantity": "4", "no_return": False}],
+        suffix="pending-disk",
+    )
+    prefix = "/api/maintenance/site-issues"
+    request = {"project_id": project.project_id, "issue_line_id": document["lines"][0]["issue_line_id"]}
+    row = admin.post(f"{prefix}/search", json=request).json()["rows"][0]["lines"][0]
+    pending = row["pending_obligation"]
+    assert row["return_requirement"]["requirement_status"] == "pending_category"
+    url = f"{prefix}/return-obligations/{pending['obligation_id']}/resolve-category"
+    body = {"project_id": project.project_id, "version": pending["version"], "category_id": category.id,
+            "idempotency_key": "site-issue-frozen-disk", "reason": "核对现场实物品类"}
+    assert admin.get(f"{prefix}/return-categories").status_code == 200
+    other = _client(db, username="pending_no_admin", role="boss", permissions={"page_maintenance": True})
+    assert other.get(f"{prefix}/return-categories").status_code == 403
+    assert other.post(url, json=body).status_code == 403
+    result = admin.post(url, json=body)
+    assert result.status_code == 200, result.text
+    assert result.json()["required_quantity"] == "4.000"
+    assert admin.post(url, json=body).json()["idempotent_replay"]
+    row = admin.post(f"{prefix}/search", json=request).json()["rows"][0]["lines"][0]
+    assert row.get("pending_obligation") is None
+    assert row["return_requirement"]["requirement_status"] == "required"
+
+
+def test_delivery_review_syncs_only_frozen_quantity_and_rejects_registered_underflow(db):
+    from decimal import Decimal
+
+    admin = _client(db, username="warehouse_sync")
+    doc, obligation = _one_required_obligation(
+        db, admin, project_id="project-issue-quantity", quantity="5", suffix="sync",
+    )
+    draft = admin.post("/api/maintenance/bad-returns", json={
+        "project_id": obligation.project_id, "idempotency_key": "freeze-draft",
+        "reason": "登记坏件", "lines": [{"obligation_id": obligation.obligation_id, "quantity": "2"}],
+    }).json()
+    submitted = admin.post(f"/api/maintenance/bad-returns/{draft['return_id']}/submit", json={
+        "project_id": obligation.project_id, "version": draft["version"],
+        "idempotency_key": "freeze-submit", "reason": "提交坏件",
+    })
+    assert submitted.status_code == 200, submitted.text
+    line = db.get(MaintenanceSiteIssueLine, obligation.issue_line_id)
+    line.quantity = Decimal("1")
+    db.commit()
+    url = f"/api/maintenance/site-issues/{doc['issue_id']}/lines/{line.issue_line_id}/delivery-review"
+    body = {
+        "project_id": obligation.project_id, "expected_issue_version": doc["version"],
+        "expected_line_version": line.version, "expected_obligation_version": obligation.version,
+        "action": "sync_quantity", "reason": "核对领用冻结量", "idempotency_key": "warehouse-sync",
+    }
+    before = obligation.category_id_snapshot
+    assert admin.post(url, json=body).status_code == 409
+    line.quantity = Decimal("3")
+    db.commit()
+    result = admin.post(url, json=body)
+    assert result.status_code == 200, result.text
+    assert admin.post(url, json=body).json()["idempotent_replay"]
+    db.expire_all()
+    assert obligation.source_quantity == obligation.required_quantity == line.quantity == 3
+    assert obligation.version == body["expected_obligation_version"] + 1
+    assert obligation.category_id_snapshot == before
+
+
+def test_same_part_added_to_correction_never_reclassifies_frozen_delivery(db):
+    admin = _client(db, username="warehouse_reclass")
+    doc, original = _one_required_obligation(db, admin, project_id="project-same-part", suffix="same-part")
+    project = db.get(MaintenanceProject, original.project_id)
+    new_source = _delivery_source(db, project=project, delivery_line_id="second-warehouse-delivery")
+    revised = _category(db, major="硬盘", minor="机械")
+    part = db.get(DimPart, original.part_id)
+    part.category_id = revised.id
+    new_source.part_id, new_source.pn = part.id, part.pn_std
+    db.commit()
+    result = admin.patch(f"/api/maintenance/site-issues/{doc['issue_id']}", json={
+        "project_id": original.project_id, "version": doc["version"],
+        "idempotency_key": "warehouse-classification", "reason": "追加同型号发货领用",
+        "lines": [
+            {"delivery_line_id": original.delivery_line_id, "quantity": "3"},
+            {"delivery_line_id": new_source.delivery_line_id, "quantity": "2"},
+        ],
+    })
+    assert result.status_code == 200, result.text
+    db.expire_all()
+    added = db.scalar(select(MaintenanceReturnObligation).where(
+        MaintenanceReturnObligation.delivery_line_id == new_source.delivery_line_id,
+    ))
+    assert original.classification == "required" and original.required_quantity == 3
+    assert added.classification == "exempt" and added.required_quantity == 0
+
+
+def test_admin_repairs_only_targeted_unconsumed_issue_event_and_classifies_it(db):
+    from app.services.maintenance_project_operations import _site_issue_return_payload
+    from tests.test_site_issue_v2_api import _create_draft
+
+    admin = _client(db, username="legacy_issue_reviewer")
+    project = _project(db, project_id="repair-outbox")
+    category = _category(db, major="服务器", minor="电源")
+
+    def pending(key):
+        delivery = _delivery_source(db, project=project, delivery_line_id=f"legacy-pending-{key}")
+        doc = _create_draft(admin, project_id=project.project_id, delivery_line_id=delivery.delivery_line_id,
+                            quantity="3", key=f"legacy-draft-{key}")
+        header = db.get(MaintenanceSiteIssue, doc["issue_id"])
+        line = db.get(MaintenanceSiteIssueLine, doc["lines"][0]["issue_line_id"])
+        header.raw_status = header.normalized_status = "confirmed"
+        header.version += 1
+        payload = _site_issue_return_payload(header, [line])
+        payload["lines"][0].pop("no_return")
+        event = MaintenanceSiteIssueReturnEvent(
+            event_id=str(uuid4()), project_id=project.project_id, issue_id=header.issue_id,
+            event_type="return_obligation_created", issue_version=header.version, payload=payload,
+        )
+        db.add(event)
+        db.commit()
+        return header, line, event
+
+    header, line, event = pending("first")
+    _, _, other = pending("other")
+    prefix = "/api/maintenance/site-issues"
+    request = {"project_id": project.project_id, "issue_line_id": line.issue_line_id}
+    row = admin.post(f"{prefix}/search", json=request).json()["rows"][0]["lines"][0]
+    assert row["needs_obligation_projection"] and not row.get("pending_obligation")
+    url = f"{prefix}/{header.issue_id}/lines/{line.issue_line_id}/delivery-review"
+    body = {"project_id": project.project_id, "expected_issue_version": header.version,
+            "expected_line_version": line.version, "action": "project_category",
+            "category_id": category.id, "reason": "补建历史应返义务",
+            "idempotency_key": "legacy-category"}
+    other_user = _client(db, username="legacy_nonadmin", role="boss", permissions={
+        "page_maintenance": True, "action_maintenance_site_issue_manage": True, "data_purchase_cost": True,
+    })
+    assert other_user.post(url, json=body).status_code == 403
+    assert admin.post(url, json={**body, "project_id": "other-project"}).status_code == 409
+    line.quantity = 2
+    db.commit()
+    assert admin.post(url, json=body).status_code == 409
+    line.quantity = 3
+    db.commit()
+    response = admin.post(url, json=body)
+    assert response.status_code == 200, response.text
+    assert admin.post(url, json=body).json()["idempotent_replay"] is True
+    db.expire_all()
+    assert event.consumed_at is not None and other.consumed_at is None
+    [row] = db.scalars(select(MaintenanceReturnObligation)).all()
+    assert row.issue_line_id == line.issue_line_id and row.required_quantity == 3
+    audit = db.scalar(select(MaintenanceProjectOperationAudit).where(
+        MaintenanceProjectOperationAudit.entity_id == line.issue_line_id,
+        MaintenanceProjectOperationAudit.action == "delivery_review_project_category",
+    ))
+    assert audit.reason == body["reason"]

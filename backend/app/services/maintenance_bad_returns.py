@@ -31,6 +31,7 @@ from app.models.maintenance_project import MaintenanceProject
 from app.models.maintenance_project_operations import (
     MaintenanceProjectOperationAudit,
     MaintenanceSiteIssue,
+    MaintenanceSiteIssueLine,
     MaintenanceSiteIssueReturnEvent,
 )
 from app.models.master_data import ProductCategory
@@ -661,20 +662,12 @@ def consume_return_event(
         else:
             if row.part_id != part_id or row.pn != pn:
                 raise BadReturnConflict("同一稳定发货明细的 PN 身份不能更改")
-            # 更正路径沿用行内冻结的品类证据（新分类仅用于新行；老行不因
-            # 本轮 categories 未重新加载而退化到 pending）
-            category_id, category_major, category_minor = categories.get(
-                part_id,
-                (
-                    row.category_id_snapshot,
-                    row.category_major_snapshot,
-                    row.category_minor_snapshot,
-                ),
-            )
+            # 同单追加相同型号时，重新查到的主档品类只用于新发货行。
+            # 既有行继续使用冻结证据，包括尚未补判的空品类。
             classification = classify_return_obligation(
-                category_id=category_id,
-                category_major=category_major,
-                category_minor=category_minor,
+                category_id=row.category_id_snapshot,
+                category_major=row.category_major_snapshot,
+                category_minor=row.category_minor_snapshot,
                 no_return_line=_no_return_flag(raw_line),
                 project_no_return_default=project_no_return_default,
             )
@@ -1551,10 +1544,24 @@ def resolve_obligation_category(
     category = db.get(ProductCategory, category_id)
     if category is None:
         raise BadReturnError("标准品类不存在")
+    # 补品类只能补充证据，不能覆盖已确认的行级返还要求。
+    source = db.scalar(select(MaintenanceSiteIssueLine).join(
+        MaintenanceSiteIssue, MaintenanceSiteIssue.issue_id == MaintenanceSiteIssueLine.issue_id,
+    ).where(
+        MaintenanceSiteIssue.project_id == project_id,
+        MaintenanceSiteIssue.issue_id == row.issue_id,
+        MaintenanceSiteIssue.normalized_status.in_(("confirmed", "corrected")),
+        MaintenanceSiteIssueLine.issue_line_id == row.issue_line_id,
+        MaintenanceSiteIssueLine.delivery_line_id == row.delivery_line_id,
+        MaintenanceSiteIssueLine.is_active.is_(True),
+    ).execution_options(populate_existing=True))
+    if source is None:
+        raise BadReturnConflict("来源领用行已变化，请刷新后核对")
     classification = classify_return_obligation(
         category_id=category.id,
         category_major=category.category_major,
         category_minor=category.category_minor,
+        no_return_line=source.no_return,
     )
     before = _obligation_dict(row)
     row.category_id_snapshot = classification["category_id_snapshot"]

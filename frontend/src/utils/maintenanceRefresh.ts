@@ -18,7 +18,7 @@ export function publishMaintenanceChange(): void {
 /** false 表示已有前台请求，稍后重试。changes 模式仅在收到业务变更时读回，适合无限滚动列表。 */
 export function useVisibleMaintenanceRefresh(
   refresh: () => Promise<boolean>,
-  mode: "auto" | "changes" = "auto",
+  mode: "auto" | "changes" | "external" = "auto",
 ): void {
   const latest = useRef(refresh);
   latest.current = refresh;
@@ -61,7 +61,8 @@ export function useVisibleMaintenanceRefresh(
       if (event.key === MAINTENANCE_CHANGED_STORAGE_KEY && event.newValue) request();
     };
     if (mode === "auto") window.addEventListener("focus", request);
-    window.addEventListener(MAINTENANCE_CHANGED_EVENT, request);
+    // 提交页已同步读回时，只监听其他标签页的通知，避免二次加载覆盖表单。
+    if (mode !== "external") window.addEventListener(MAINTENANCE_CHANGED_EVENT, request);
     window.addEventListener("storage", onStorage);
     document.addEventListener("visibilitychange", onVisibility);
     if (mode === "auto") schedule();

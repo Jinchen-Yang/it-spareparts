@@ -1624,6 +1624,14 @@ def _load_maintenance(session: Session, result: TransformResult, batch_id: int,
             row["customer_id"] = cust_id.get(name) if name else None
         planned = [remount_by_id[row["raw_order_id"]] for row in rows
                    if row["raw_order_id"] in remount_by_id]
+        if planned or (update_cols and "order_no" in update_cols):
+            from app.services.maintenance_issue_order_links import flag_legacy_issue_orders
+
+            flag_legacy_issue_orders(
+                session, incoming={row["raw_order_id"]: row["order_no"] for row in rows},
+                remounted=remount_by_id, locked_projects=prelocked_states,
+                operated_by=_import_operator(operated_by), batch_id=batch_id,
+            )
         for remount in planned:
             _deactivate_planned_assignment(
                 session, remount, batch_id=batch_id, operated_by=operated_by,

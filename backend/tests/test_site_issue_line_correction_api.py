@@ -515,3 +515,21 @@ def test_old_workbook_cannot_overwrite_web_return_requirement(db, monkeypatch):
     assert uploaded.status_code == 200, uploaded.text
     assert any(conflict.get("entity_id") == line.issue_line_id for conflict in uploaded.json()["conflicts"]), uploaded.json()
     assert response.json()["workbook_revision"] == 1
+
+
+def test_historical_workbook_detail_on_native_header_is_correctable_without_header_access(db):
+    _, issue, (line, other), _ = _facts(db, source="site_issue_v2")
+    line.issue_line_id = "manual-site:" + "0" * 40
+    db.commit()
+    client = _client(db, production_routes=True)
+    blocked = client.patch(_url(issue, other), json=_body())
+    assert blocked.status_code == 409
+    header = client.patch(f"/api/maintenance/site-issues/{issue.issue_id}/header",
+                          json={k: v for k, v in _body(changes={"receiver": "changed"}).items()
+                                if k != "expected_line_version"})
+    assert header.status_code == 409, header.text
+    response = client.patch(_url(issue, line), json=_body())
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert line.no_return is True and other.no_return is None
+    assert issue.receiver == "接收人"

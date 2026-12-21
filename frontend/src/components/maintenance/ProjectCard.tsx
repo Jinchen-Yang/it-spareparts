@@ -265,7 +265,8 @@ export function ProjectCard({ row }: ProjectCardProps) {
           </div>
           {!isBucket && (
             <div style={{ marginBlock: 8, borderBlock: "1px solid var(--mb-border)" }}>
-              <MaintenanceQuantityProgress summary={row.quantity_summary} />
+              <MaintenanceQuantityProgress summary={row.quantity_summary}
+                projectId={row.can_review_quantities === false ? undefined : row.project_id} />
             </div>
           )}
           <CollectionBar
@@ -278,7 +279,7 @@ export function ProjectCard({ row }: ProjectCardProps) {
                 ? "暂不可计算"
                 : `${row.receipt_return_rate.rate_pct}%`}</Text>
               <div style={{ fontSize: 11.5, color: COLORS.text3 }}>
-                同期实收 {row.receipt_return_rate ? qty(Number(row.receipt_return_rate.returned_qty)) : "—"}
+                同期实收 {row.receipt_return_rate?.returned_qty != null ? qty(Number(row.receipt_return_rate.returned_qty)) : "—"}
                 {" / 实际领用 "}{row.receipt_return_rate?.issued_qty == null
                   ? "—" : qty(Number(row.receipt_return_rate.issued_qty))}
                 {"（含所有返还类型）"}

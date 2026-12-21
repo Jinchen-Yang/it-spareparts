@@ -1,9 +1,10 @@
 import { Space, Typography } from "antd";
 import type { DemandReturnSummary, DemandReturnSummaryError } from "../../api/maintenanceReturnRequestSummary";
-import MaintenanceQuantityProgress from "./MaintenanceQuantityProgress";
+import MaintenanceQuantityProgress, { reviewUrl } from "./MaintenanceQuantityProgress";
 
 const SCOPE = "所选需求单截至当前累计，包含全部有效明细与精确关联的有效收货";
 const REASONS: Record<string, string> = {
+  invalid_receipt_qty: "实收数量无效",
   invalid_demand_qty: "下单数量格式无效",
   negative_demand_qty: "下单数量含负数",
   zero_demand_qty: "下单数量为零",
@@ -29,7 +30,8 @@ export default function ReturnStatusColumn({ summary, error }: {
   const reasons = summary?.reason_codes.map((code) => REASONS[code] ?? "数据待核对") ?? [];
   const over = summary?.over_received_qty;
   return <Space direction="vertical" size={0} title={SCOPE} style={{ width: "100%" }}>
-    {summary?.quantity_summary && <MaintenanceQuantityProgress summary={summary.quantity_summary} />}
+    {summary?.quantity_summary && <MaintenanceQuantityProgress
+      summary={summary.quantity_summary} projectId={summary.project_id} orderId={summary.source_order_id} />}
     {!summary || summary.basis_state !== "complete" ? <Typography.Text type="secondary">—（待核对）</Typography.Text> : null}
     {summary ? <Space size={8} wrap>
       <Typography.Text style={{ fontSize: 12 }}>已收 {quantity(summary.received_qty)} / 下单 {quantity(summary.demand_qty)}</Typography.Text>
@@ -37,6 +39,14 @@ export default function ReturnStatusColumn({ summary, error }: {
     </Space> : null}
     {over && /[1-9]/.test(over) ? <Typography.Text type="warning" style={{ fontSize: 12 }}>超额 {quantity(over)}</Typography.Text> : null}
     {reasons.length ? <Typography.Text type="secondary" style={{ fontSize: 12 }}>{[...new Set(reasons)].join("；")}</Typography.Text> : null}
+    {summary?.project_id && !summary.quantity_summary && summary.effective && (
+      <a href={reviewUrl(summary.project_id, "all", summary.source_order_id)}>核对这张需求单</a>
+    )}
+    {summary?.reason_codes.includes("inactive_project") && summary.project_id &&
+      <a href={`/maintenance/projects/${encodeURIComponent(summary.project_id)}`}>查看项目归档状态</a>}
+    {summary?.reason_codes.includes("tombstoned_order")
+      ? <Typography.Text type="secondary">误作废请由管理员在需求单列表恢复</Typography.Text>
+      : summary?.reason_codes.includes("inactive_order") && <a href="/maintenance/demands#wbdd-sync">核对源单并同步</a>}
     <Typography.Text type="secondary" style={{ fontSize: 11 }}>整单当前累计</Typography.Text>
   </Space>;
 }

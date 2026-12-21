@@ -7,7 +7,7 @@ import {
   updateReturnReceipt, voidReturnReceipt,
 } from "../../../api/maintenanceOperations";
 import { readError } from "./panelUtils";
-import { capacityQty, receiptCapacityError } from "./returnReceiptCapacity";
+import { capacityQty, receiptCapacityError, receiptDemandName } from "./returnReceiptCapacity";
 import { returnTypeLabel, returnTypeOptions } from "./returnReceiptType";
 
 const { Text } = Typography;
@@ -22,6 +22,7 @@ const QTY_MAX = 99999999999;
 interface EditRow {
   sourceOrderId?: string | null;
   orderNo?: string | null;
+  associationInvalid?: boolean;
   capacity?: ReturnReceiptDemandCandidate;
   capacityLoading?: boolean;
   capacityLoadError?: string;
@@ -76,15 +77,16 @@ const parseSerials = (text: string): string[] =>
 const toEditRow = (receipt: ReturnReceipt): EditRow => ({
   sourceOrderId: receipt.source_order_id,
   orderNo: receipt.order_no,
+  associationInvalid: receipt.association_invalid,
   capacityLoading: !!receipt.source_order_id,
   receiptId: receipt.receipt_id,
   pn: receipt.pn,
   version: receipt.version,
   kind: receipt.receipt_kind,
   hasSerials: !!receipt.serial_numbers?.length,
-  qtyText: receipt.qty,
+  qtyText: Number.isFinite(Number(receipt.qty)) ? receipt.qty : "待核对",
   qtyOriginal: Number(receipt.qty),
-  qty: Number(receipt.qty),
+  qty: Number.isFinite(Number(receipt.qty)) ? Number(receipt.qty) : null,
   qtyTouched: false,
   returnType: receipt.return_type,
   returnTypeOriginal: receipt.return_type,
@@ -430,7 +432,7 @@ export default function ReturnReceiptBatchMaintenance({ mode, receipts, onDone }
     {
       title: "需求单容量", width: 210,
       render: (_v, row) => row.sourceOrderId ? <Space direction="vertical" size={0}>
-        <Text>{row.orderNo ?? "当前关联需求单"}</Text>
+        <Text>{row.associationInvalid ? "未关联（原关联失效）" : receiptDemandName(row.orderNo ?? null, row.sourceOrderId, row.capacity?.duplicate_order_no)}</Text>
         {row.capacityLoading ? <Text type="secondary">容量加载中</Text> : row.capacity ? <>
           <Text>已收 {capacityQty(row.capacity.received_qty)} / 下单 {capacityQty(row.capacity.demand_qty)}</Text>
           <Text>剩余可录 {capacityQty(row.capacity.remaining_qty)}；本行最多可填 {capacityQty(row.capacity.max_qty)}</Text>
@@ -446,12 +448,12 @@ export default function ReturnReceiptBatchMaintenance({ mode, receipts, onDone }
       title: "数量", width: 100,
       render: (_v, row) => (
         <InputNumber
-          min={1}
+          min={Number.isFinite(row.qtyOriginal) && row.qtyOriginal < 1 ? row.qtyOriginal : 1}
           max={QTY_MAX}
           style={{ width: "100%" }}
           value={row.kind === "machine" ? 1 : row.qty}
           disabled={row.kind === "machine"}
-          onChange={(value) => patchRow(row.receiptId, { qty: value, qtyTouched: true })}
+          onChange={(value) => patchRow(row.receiptId, { qty: value, qtyTouched: value !== row.qtyOriginal })}
         />
       ),
     },

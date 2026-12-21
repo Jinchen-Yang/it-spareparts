@@ -42,6 +42,7 @@ from app.services.maintenance_expense_integrity import (
     normalize_contract_no,
     normalized_contract_no_sql,
 )
+from app.services.maintenance_quantity_review import quantity_review_scope
 from app.services.maintenance_quantity_summary import project_quantities, serialize_with_quantities
 from app.services.maintenance_return_request_summary import (
     ReturnSummaryError,
@@ -645,10 +646,10 @@ def _card_receipt_rates(
         issued = facts.get("issued_qty", Decimal("0"))
         returned = facts.get("returned_qty", Decimal("0"))
         result[pid] = {
-            "returned_qty": format(returned, ".3f"),
+            "returned_qty": format(returned, ".3f") if returned.is_finite() else None,
             "issued_qty": format(issued, ".3f"),
-            "rate_pct": rate_pct(returned, issued),
-            "state": "ready" if issued > 0 else "basis_incomplete",
+            "rate_pct": rate_pct(returned, issued) if returned.is_finite() else None,
+            "state": "ready" if returned.is_finite() and issued > 0 else "basis_incomplete",
         }
     return result
 
@@ -1426,6 +1427,7 @@ def projects(
     aliases = maintenance_project_identity.aliases_by_project(db, project_ids)
     peer_names = maintenance_project_identity.peer_names_by_project(db, project_ids)
 
+    review_projects = quantity_review_scope(db, user_ctx)
     out_rows = []
     for proj in rows:
         orders_n, lines_n = counts.get(proj.project_id, (0, 0))
@@ -1434,6 +1436,7 @@ def projects(
                 "project_id": proj.project_id,
                 "receipt_return_rate": receipt_rates[proj.project_id],
                 "quantity_summary": quantities[proj.project_id],
+                "can_review_quantities": review_projects is None or proj.project_id in review_projects,
                 "project_code": proj.project_code,
                 "display_name": proj.display_name,
                 # 原值 + 档位一起给：用户要能自证「这张卡为什么在 / 为什么不在」。
