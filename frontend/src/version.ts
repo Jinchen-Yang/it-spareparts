@@ -2,7 +2,7 @@
 // 发版规范：每次更新 → ① 升 APP_VERSION ② 在 CHANGELOG 顶部新增一条（最新在最前）。
 // 升版后用户首次打开会在主页看到一次「更新提示」，并可点版本号查看完整日志。
 
-export const APP_VERSION = "1.51.0";
+export const APP_VERSION = "1.52.0";
 
 export interface ChangelogEntry {
   version: string;
@@ -11,6 +11,15 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.52.0",
+    date: "2026-12-21",
+    items: [
+      "维保项目和需求单分别显示实际领用、未使用退回和旧件返还进度。点「待核对」可定位原单，补充或更正后重新计算。",
+      "登记返还时可查看权限范围内的收货地址。相同单号的需求单按原单 ID 区分，支持核实历史数量和更正归属项目。",
+      "机型备件池支持跨配件类型建组。每个机型可独立分组，支持多选分组、全选展示和按筛选结果导出。",
+    ],
+  },
   {
     version: "1.51.0",
     date: "2026-12-12",

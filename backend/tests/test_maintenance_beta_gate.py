@@ -350,6 +350,7 @@ def test_every_registered_beta_route_has_the_server_gate_dependency():
         # D-31 领用行更正与人工领用同属稳定面板，继续由下方 boss 依赖断言看守。
         maintenance_project_operations.correct_site_issue_line,
         maintenance_project_operations.correct_site_issue_header,
+        maintenance_project_operations.review_delivery_issue,
         # 领用「关联需求单」候选（PR #361）：与 manual 三端点同面板依赖，随 boss
         # 闸不随 beta 闸——beta 总闸生产恒 false，挂 beta 会建议功能整组 404。
         maintenance_project_operations.site_issue_demand_candidates,
@@ -375,12 +376,22 @@ def test_every_registered_beta_route_has_the_server_gate_dependency():
             )
         ]
 
-    beta_routes = [route for route in _routes(beta_endpoint_modules)
-                   if route.endpoint not in stable_operations]
+    # 两个管理员补判入口复用旧端点。仅稳定面板路径随 boss 闸，原路由仍逐一检查 beta 闸。
+    prefix = get_settings().api_prefix + "/maintenance/site-issues"
+    panel_paths = {
+        (maintenance_project_operations.list_return_categories, prefix + "/return-categories"),
+        (maintenance_project_operations.resolve_return_category,
+         prefix + "/return-obligations/{obligation_id}/resolve-category"),
+    }
+    registered = _routes(beta_endpoint_modules)
+    panel_routes = [route for route in registered if (route.endpoint, route.path) in panel_paths]
+    assert {(route.endpoint, route.path) for route in panel_routes} == panel_paths
+    beta_routes = [route for route in registered
+                   if route.endpoint not in stable_operations and route not in panel_routes]
     assert beta_routes
     assert _missing(beta_routes, require_maintenance_beta) == []
 
-    boss_routes = _routes(boss_endpoint_modules) + [
+    boss_routes = _routes(boss_endpoint_modules) + panel_routes + [
         route for route in _routes({"app.api.maintenance_project_operations", "app.api.maintenance_demands"})
         if route.endpoint in stable_operations
     ]

@@ -668,6 +668,8 @@ def test_raw_marker_is_exact_private_inode_and_symlink_safe(tmp_path):
         handle.marker_path.unlink()
         replacement = handle.run_dir / "replacement-marker"
         replacement.write_bytes(original_marker)
+        replacement.chmod(0o600)
+        assert replacement.stat().st_ino != handle.marker_ino
         handle.marker_path.symlink_to(replacement)
         with pytest.raises(RuntimeError, match="marker"):
             cleanup_raw_run(handle)
@@ -695,6 +697,7 @@ def test_raw_marker_is_exact_private_inode_and_symlink_safe(tmp_path):
                 marker_ino=restored.st_ino,
             )
         cleanup_raw_run(handle)
+        assert handle.marker_pin.closed
     assert canary_file.read_text(encoding="ascii") == "keep"
 
 

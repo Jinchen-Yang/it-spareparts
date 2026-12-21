@@ -443,7 +443,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "48cd34abdc7fd54bc4598c27f59812761e41c5e668e31a8f6a958d65acfa87d29ce1bf2999099bfde8287b1a8e02dd0884987bb34eb5be808559709435e41303"
+          "content": "8be1e446634b836461dc09d23107a505c18fa789b9be672d35e18088378cadbbf0666d7d9062649ed50ec3e59df7decee771bbdb6615292840e24da67f620108"
         }
       ],
       "name": "@spareparts/model-parts-workbench",

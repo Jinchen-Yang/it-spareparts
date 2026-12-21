@@ -863,6 +863,12 @@ def update_receipt(
         selected_id = _optional_text(updates.get("source_order_id"), "需求单身份", 64)
         if updates.get("source_order_id") is not None and not selected_id:
             raise ReturnReceiptValidation("需求单身份不能为空白")
+        # 旧页面只回传单号。原单已失效、改挂或未编号时，回显空值不代表主动解绑。
+        # 新页面显式传 source_order_id=null 仍可清空关联。
+        if (new_project_id == old_project_id and row.source_order_id
+                and "source_order_id" not in updates and not wbdd_no
+                and not (_order_no(db, row.source_order_id, project_id=old_project_id) or "").strip()):
+            selected_id = row.source_order_id
         # D-31 §3 retains historical links for non-increasing maintenance.
         # An unchanged displayed link is not a new association; any increase
         # still validates its stable identity/ownership in the locked summary.

@@ -1,16 +1,13 @@
 """Signed receipt editing: download, preview, confirm; existing action/scope gates."""
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.api.maintenance_bad_returns import _real_operator
 from app.api.maintenance_expense_collection_workbook import _read_upload
 from app.api.maintenance_project_scope import enforce_maintenance_project_access
-from app.api.maintenance_return_receipts import ReceiptAuditRoute, _raise_service_error
+from app.api.maintenance_return_receipts import ReceiptAuditRoute, _locked_receipt_editor, _raise_service_error
 from app.auth import current_identity
-from app import permissions
-from app.models.system import SysUser
 from app.db import get_db
 from app.maintenance_boss import require_maintenance_boss
 from app.security import UserContext, get_current_user_context, record_access_log, require_action, require_page
@@ -43,17 +40,8 @@ def download(project_id: str, db: Session = Depends(get_db),
 def _run(db: Session, project_id: str, ctx: UserContext, ident: dict, data: bytes, *, digest: str | None):
     operator = _real_operator(db, ident)
     def authorize():
-        # Same current-account reconstruction as master workbook reauthorization;
-        # shared user lock keeps revocation ordered after this committed operation.
-        user = db.scalar(select(SysUser).where(SysUser.username == operator)
-            .with_for_update(read=True).execution_options(populate_existing=True))
-        if user is None or not user.is_active or int(ident.get("tv", 0)) != int(user.token_version or 0):
-            raise HTTPException(401, "登录状态已失效，请重新登录")
-        fresh = UserContext(user_id=operator, role=user.role, salesperson_name=user.salesperson_name,
-            permissions=permissions.runtime_safe(permissions.effective_for_user(user)), is_authenticated=True)
         require_maintenance_boss()
-        require_page("page_maintenance")(fresh)
-        require_action("action_maintenance_bad_return_manage")(fresh)
+        fresh = _locked_receipt_editor(db, ident, operator)
         enforce_maintenance_project_access(db, project_id=project_id, ctx=fresh)
     try:
         args = dict(data=data, project_id=project_id, operator=operator, authorize=authorize)

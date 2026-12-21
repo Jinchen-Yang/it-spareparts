@@ -333,6 +333,25 @@ def test_existing_integration_keys_cannot_be_assigned_to_model_parts():
             Settings(_env_file=None, **fields)
 
 
+@pytest.mark.parametrize("commit_change", [False, True])
+def test_import_locks_matched_alias_until_membership_is_saved(setup, db, commit_change):
+    client, h, (a, _) = setup
+    mid = submit(client, h, command("create", 0, brand="A", name="T"))["modelId"]
+    request = command("import", 1, modelId=mid, rows=[row(1, "LAB-16", [a])])
+    alias = db.scalar(select(PartAlias).where(PartAlias.pn_raw == "LAB-16"))
+    alias.status = "rejected"
+    db.flush()
+    busy = client.post(URL + "/commands", headers=h, json=request)
+    assert busy.status_code == 423
+    if commit_change:
+        db.commit()
+        stale = client.post(URL + "/commands", headers=h, json=request)
+        assert stale.status_code == 409
+    else:
+        db.rollback()
+        assert submit(client, h, request)["added"] == 1
+
+
 def test_pending_returns_current_candidates_and_rechecks_before_confirming(setup, db):
     client, h, (a, b) = setup
     mid = submit(client, h, command("create", 0, brand="A", name="T", aliases=[]))["modelId"]

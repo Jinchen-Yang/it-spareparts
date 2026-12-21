@@ -333,6 +333,18 @@ def test_project_search_matches_the_displayed_salesperson_source(db, tmp_path):
     assert found_ids("旧销售丁") == []
 
 
+def _verdict_paths(value, path=()):
+    """只核对响应字段，单号、地址等自由文本中的单词不代表系统判定。"""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if "mismatch" in key or "diff" in key:
+                yield (*path, key)
+            yield from _verdict_paths(item, (*path, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _verdict_paths(item, (*path, index))
+
+
 def test_order_and_line_drilldown(db, tmp_path):
     proj = make_project(db)
     orders = import_wbdd(db, tmp_path, orders=1, lines_per_order=2)
@@ -345,9 +357,16 @@ def test_order_and_line_drilldown(db, tmp_path):
     row = od["rows"][0]
     assert row["order_no"] == orders[0].order_no
     assert row["line_count"] == 2
-    assert row["self_report"]["head_shipped_qty"] is not None
-    # M4-4：无判定并排——响应不含任何 mismatch/diff 键
-    assert "mismatch" not in str(row) and "diff" not in str(row)
+    # M4-4 要求自报四列原样展示，禁止将它们与事实比较后给出判定。
+    assert row["self_report"] == {
+        "head_demand_qty": "3.000", "head_purchase_qty": "2.000",
+        "head_shipped_qty": "2.000", "head_returned_qty": "1.000",
+    }
+    # D-0079 单独核对冻结应返义务与领用行的数量。
+    assert set(_verdict_paths(row)) == {
+        ("return_summary", "quantity_summary", "requirement_mismatch_count"),
+    }
+    assert row["return_summary"]["quantity_summary"]["requirement_mismatch_count"] == 0
     lines = client.get(
         f"/api/maintenance/boss-board/orders/{orders[0].raw_order_id}/lines").json()
     assert lines["total"] == 2
@@ -1186,6 +1205,8 @@ def test_bucket_row_has_the_same_card_keys(db, tmp_path):
         "/api/maintenance/boss-board/projects").json()["rows"]
     bucket = next(r for r in rows if r["project_id"] == board.UNASSIGNED_BUCKET)
     real = next(r for r in rows if r["project_id"] == proj.project_id)
+    assert bucket["can_review_quantities"] is False
+    assert bucket["quantity_summary"] is None
     assert set(bucket) == set(real)
     assert bucket["receipt_return_rate"] is None
     assert real["receipt_return_rate"]["state"] == "basis_incomplete"

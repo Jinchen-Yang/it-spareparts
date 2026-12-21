@@ -306,6 +306,42 @@ def test_invalid_later_row_rolls_back_preview_all_changes(db):
     assert all(r.qty == 2 and r.version == 1 for r in rows)
 
 
+@pytest.mark.parametrize("step", ["preview", "apply"])
+def test_workbook_does_not_hold_project_while_waiting_for_repair_part(db, monkeypatch, step):
+    from app.db import SessionLocal
+    from app.models.dimensions import DimPart
+    from app.models.maintenance_project import MaintenanceProject
+    from app.services import maintenance_repair
+
+    part = DimPart(pn_std="PN-TEST")
+    db.add(part)
+    db.flush()
+    project, _ = seed(db, part_id=part.id)
+    project_id = project.project_id
+    args = dict(data=edit(workbook.build(db, project_id=project_id), change),
+                project_id=project_id, operator="synthetic", authorize=lambda: None)
+    if step == "apply":
+        args["digest"] = workbook.preview(db, **args)["digest"]
+    db.rollback()
+    acquire_parts = maintenance_repair.lock_parts
+    checked = False
+
+    def check_lock_order(session, ids):
+        nonlocal checked
+        if not checked:
+            checked = True
+            # 另一事务按入库导入顺序持有型号锁，再锁项目。编辑不能先占住项目。
+            with SessionLocal() as importing:
+                acquire_parts(importing, ids)
+                importing.execute(select(MaintenanceProject.project_id).where(
+                    MaintenanceProject.project_id == project_id).with_for_update(nowait=True))
+        acquire_parts(session, ids)
+
+    monkeypatch.setattr(maintenance_repair, "lock_parts", check_lock_order)
+    getattr(workbook, step)(db, **args)
+    assert checked
+
+
 def test_replay_rechecks_current_authorization(db):
     project, _ = seed(db)
     data = edit(workbook.build(db, project_id=project.project_id), change)
