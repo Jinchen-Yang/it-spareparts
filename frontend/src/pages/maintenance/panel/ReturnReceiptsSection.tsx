@@ -53,6 +53,11 @@ interface DemandOption {
   capacity: import("../../../api/maintenanceOperations").ReturnReceiptDemandCandidate;
 }
 
+function demandAddress(demand?: DemandOption["capacity"]) {
+  const address = demand?.receiver_address?.trim();
+  return address ? <div className="receipt-demand-address">收货地址：{address}</div> : null;
+}
+
 interface ReceiptFormValues {
   project_id: string;
   return_type?: ReturnReceipt["return_type"];
@@ -340,10 +345,8 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
   // 失败静默降级为全量列表，不打断填单。竞态沿用组件内既有序号守卫。
   const loadPnMatchedDemands = useCallback(async (project: string, partId: number | null) => {
     const seq = ++pnDemandSeq.current;
-    if (partId == null) {
-      setPnMatchedDemands(null);
-      return;
-    }
+    setPnMatchedDemands(null);
+    if (partId == null) return;
     try {
       const response = await getReturnReceiptDemands(project, {
         part_id: partId, page_size: 50,
@@ -904,7 +907,12 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
           ) : null}
           <Form.Item
             name="source_order_id"
-            extra={selectedCapacity ? `已收 ${capacityQty(selectedCapacity.received_qty)} / 下单 ${capacityQty(selectedCapacity.demand_qty)}；剩余可录 ${capacityQty(selectedCapacity.remaining_qty)}${editing ? `；本行最多可填 ${capacityQty(selectedCapacity.max_qty)}` : ""}` : undefined}
+            extra={selectedCapacity ? (
+              <>
+                {demandAddress(selectedCapacity)}
+                {`已收 ${capacityQty(selectedCapacity.received_qty)} / 下单 ${capacityQty(selectedCapacity.demand_qty)}；剩余可录 ${capacityQty(selectedCapacity.remaining_qty)}${editing ? `；本行最多可填 ${capacityQty(selectedCapacity.max_qty)}` : ""}`}
+              </>
+            ) : undefined}
             label="维保需求单（可选——不选则计入项目「未关联需求单」）"
           >
             <Select
@@ -926,6 +934,8 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
                 && demandValue && demandValue === editing.source_order_id && !selectedCapacity
                 ? [{ value: demandValue, label: `原关联失效 · ID ${demandValue}`, disabled: true }, ...wbddOptions]
                 : wbddOptions}
+              classNames={{ popup: { root: "receipt-demand-popup" } }}
+              optionRender={({ label, data }) => <>{label}{demandAddress(data.capacity)}</>}
               loading={demandLoading}
             />
           </Form.Item>

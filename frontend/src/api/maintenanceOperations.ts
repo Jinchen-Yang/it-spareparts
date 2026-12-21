@@ -2122,6 +2122,7 @@ export interface ReturnReceiptDemandCandidate {
   order_no: string;
   duplicate_order_no?: boolean;
   order_date: string | null;
+  receiver_address?: string | null;
   demand_qty: string | null;
   received_qty: string | null;
   remaining_qty: string | null;

@@ -637,6 +637,7 @@ def demand_candidates(
     part_id: int | None = None, capacity_only: bool = False,
     receipt_id: str | None = None,
     transfer_from_project_id: str | None = None,
+    include_address: bool = False,
 ) -> dict:
     """Receipt selectors expose only effective WBDD identities in this project."""
     _get_project(db, project_id)
@@ -705,12 +706,16 @@ def demand_candidates(
     duplicate = FMaintenanceOrder.order_no.in_(
         select(effective.c.order_no).group_by(effective.c.order_no).having(func.count() > 1)
     ).label("duplicate_order_no")
-    rows = db.execute(stmt.add_columns(duplicate).order_by(*ordering)).all()
+    # 搜索过滤后补回的原单与普通候选共用字段和地址权限。
+    candidate_columns = [duplicate]
+    if include_address:
+        candidate_columns.append(FMaintenanceOrder.receiver_address)
+    rows = db.execute(stmt.add_columns(*candidate_columns).order_by(*ordering)).all()
     # Preserve historical selections for a non-increasing edit, but never
     # retrieve a demand now owned by another project as a local option.
     if current and current.source_order_id not in {row.raw_order_id for row in rows}:
         own_order = db.execute(select(FMaintenanceOrder.raw_order_id, FMaintenanceOrder.order_no,
-                                      FMaintenanceOrder.order_date, duplicate)
+                                      FMaintenanceOrder.order_date, *candidate_columns)
             .where(FMaintenanceOrder.raw_order_id == current.source_order_id,
                    ~select(1).where(
                        MaintenanceSourceOrderAssignment.source_order_id == current.source_order_id,
@@ -758,6 +763,8 @@ def demand_candidates(
             "source_order_id": row.raw_order_id, "order_no": row.order_no,
             "duplicate_order_no": row.duplicate_order_no,
             "order_date": row.order_date.isoformat() if row.order_date else None,
+            # 编辑时会补回历史单号，仅当前项目内仍生效的需求单可展示地址。
+            "receiver_address": row.receiver_address if include_address and summary and summary.effective else None,
             "demand_qty": _qty(summary.demand_qty) if summary and summary.demand_qty is not None else None,
             "received_qty": _qty(summary.received_qty) if summary and summary.received_qty is not None else None,
             "remaining_qty": _qty(summary.remaining_qty) if summary and summary.remaining_qty is not None else None,
