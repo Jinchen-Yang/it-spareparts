@@ -17,6 +17,7 @@ confidence：direct/window=high（校准中位偏差 0%）、month_avg=medium（
 """
 import hashlib
 import hmac
+import json
 import logging
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
@@ -24,7 +25,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import and_, case, func, or_, select, text, update
+from sqlalchemy import and_, case, func, inspect, or_, select, text
 from sqlalchemy.orm import Session, aliased
 
 from app import config, security, tax_policy
@@ -388,6 +389,42 @@ class WorkbookInvalidationConflictError(RuntimeError):
     """写后复核发现归属项目超出预锁集合（并发挂靠）——fail closed，本轮回滚。"""
 
 
+_WRITE_FIELDS = (*_TRACKED_COST_FIELDS, "anomaly_flags")
+_BATCH_UPDATE = text(
+    "UPDATE f_maintenance_line AS target SET "
+    + ", ".join(f"{name} = src.{name}" for name in _WRITE_FIELDS)
+    + " FROM jsonb_populate_recordset(NULL::f_maintenance_line, CAST(:rows AS jsonb)) AS src"
+    " WHERE target.id = src.id"
+)
+
+
+def _write_costs(db: Session, updates_by_id: dict, physical_ids: set[int]) -> None:
+    """按主键批量覆盖完整取价结果，起算日外的行只清零。由调用方预锁工作簿。"""
+    if not physical_ids:
+        return
+    db.flush()
+    clear_ids = physical_ids.difference(updates_by_id)
+    if clear_ids:
+        cleared = maintenance_cost_invalidation.invalidate_line_costs(
+            db,
+            condition=FMaintenanceLine.id.in_(sorted(clear_ids)),
+            pending_recompute=False,
+        )
+        if cleared != len(clear_ids):
+            raise WorkbookInvalidationConflictError("维保明细在重算期间发生变化，请重试")
+    ids = sorted(physical_ids - clear_ids)
+    for start in range(0, len(ids), 1000):
+        rows = [updates_by_id[key] for key in ids[start:start + 1000]]
+        # Decimal 与 date 用精确字符串交给 PostgreSQL 按目标列类型转换，数组保留原结构。
+        result = db.execute(_BATCH_UPDATE, {"rows": json.dumps(rows, default=str, allow_nan=False)})
+        if result.rowcount != len(rows):
+            raise WorkbookInvalidationConflictError("维保明细在重算期间发生变化，请重试")
+    # 原生 SQL 不同步身份映射。生成列也需刷新，避免同事务后续读取旧分类。
+    for row in list(db.identity_map.values()):
+        if isinstance(row, FMaintenanceLine) and inspect(row).identity[0] in physical_ids:
+            db.expire(row, [*_WRITE_FIELDS, "cost_bucket"])
+
+
 def recompute(
     db: Session,
     *,
@@ -398,13 +435,13 @@ def recompute(
 
     作用域 = 已生效 且 order_date ≥ MAINT_COST_START_DATE；起算日前/无日期 → 不计价（cost_source=NULL）；
     在期但 qty 缺失 → none + missing_qty 标记（可见可查，不静默丢）。
-    先尝试取得与导入共用的 advisory lock；忙时立即拒绝，取得后再整体清零，
+    先尝试取得与导入共用的 advisory lock，忙时立即拒绝，
     防止并发重算/导入交错且避免管理员请求无限排队。
 
     写序两阶段（K3 writer-side workbook revision invalidation）：阶段一纯读
     （取价在内存完成）并做「实际成本变化」判定；只有确有变化的行的归属项目
-    才进入阶段二——先排序预锁其 workbook state，再写行（失效清零 + 批量
-    回填），最后同事务各 bump 一次 revision。禁止 line→state 反序。
+    才更新 revision。阶段二按序预锁工作簿，再批量覆盖变化行，
+    只清空起算日外失效的取价结果。禁止 line→state 反序。
     """
     acquired = db.scalar(
         text("SELECT pg_try_advisory_xact_lock(:k)"),
@@ -441,11 +478,6 @@ def recompute(
     if line_ids is not None:
         q = q.where(FMaintenanceLine.id.in_(sorted(line_ids)))
     rows = db.execute(q).all()
-    before_costs = {
-        row.id: {c: row._mapping[c] for c in _TRACKED_COST_FIELDS}
-        for row in rows
-    }
-    before_flags = {row.id: list(row.anomaly_flags or []) for row in rows}
     line_order_raw = {row.id: row.raw_order_id for row in rows}
 
     start = config.MAINT_COST_START_DATE
@@ -501,7 +533,7 @@ def recompute(
              "purchase_history": 0, "sales_history": 0,
              "manual": 0, "none": 0, "cost_overflow": 0,
              "projects_workbook_bumped": 0}
-    updates = []
+    updates_by_id = {}
     for row in rows:
         lid, part, qty, rqty = row.id, row.part_id, row.qty, row.return_qty
         flags, order_no, odate = row.anomaly_flags, row.order_no, row.order_date
@@ -631,7 +663,7 @@ def recompute(
                 stats["cost_overflow"] += 1
 
         stats[source] += 1
-        updates.append({
+        updates_by_id[lid] = {
             "id": lid, "unit_cost": unit_cost, "cost_amount": cost_amount,
             "unit_cost_inc_tax": unit_cost_inc,
             "unit_cost_ex_tax": unit_cost_ex,
@@ -650,37 +682,32 @@ def recompute(
             "reference_to_date": reference_to_date,
             "reference_latest_date": reference_latest_date,
             "anomaly_flags": base_flags,
-        })
+        }
 
     # —— 阶段一收尾：实际成本变化判定（before 读库快照 vs 内存计算结果）——
     # 起算日外行的 after = 失效清零态（派生字段全 NULL + 仅导入期 flag）。
-    updates_by_id = {u["id"]: u for u in updates}
+    cleared = dict.fromkeys(_TRACKED_COST_FIELDS)
     changed_line_ids: set[int] = set()
     physical_write_line_ids: set[int] = set()
     for row in rows:
-        upd = updates_by_id.get(row.id)
-        if upd is None:
-            after = {c: None for c in _TRACKED_COST_FIELDS}
-            after_flags = [
-                fl for fl in (row.anomaly_flags or []) if fl in _IMPORT_FLAGS
-            ]
-        else:
-            after = {c: upd[c] for c in _TRACKED_COST_FIELDS}
-            after_flags = list(upd["anomaly_flags"])
-        before = before_costs[row.id]
+        before = row._mapping
+        before_flags = row.anomaly_flags or []
+        after = updates_by_id.get(row.id, cleared)
+        after_flags = (after["anomaly_flags"] if after is not cleared
+                       else [fl for fl in before_flags if fl in _IMPORT_FLAGS])
         # flag 只比较导入自有子集：派生 flag 是取价结果的纯函数（成本字段变化
         # 必然同步体现），且导入 upsert 会在同事务内先把派生 flag 剥掉再由
         # 本函数重挂——全量比较会让 no-op 重导产生假变化。
         tracked_changed = any(
             before[c] != after[c] for c in _TRACKED_COST_FIELDS
         )
-        if tracked_changed or before_flags[row.id] != after_flags:
+        if tracked_changed or before_flags != after_flags:
             # derived flag 被 loader 暂时剥离时，最终业务语义可能是 no-op，
             # 但仍需把它重挂；只物理写这些真正不同的行，避免每轮全表 WAL/行锁。
             physical_write_line_ids.add(row.id)
         if (
             tracked_changed
-            or _import_owned_flags(before_flags[row.id])
+            or _import_owned_flags(before_flags)
             != _import_owned_flags(after_flags)
         ):
             changed_line_ids.add(row.id)
@@ -732,20 +759,10 @@ def recompute(
         project_id: state.revision for project_id, state in locked_states.items()
     }
 
-    # 只清本轮阶段一真实读取到的 active 行。按“所有 active order”批量清会把
+    # 只写本轮阶段一真实读取到的 active 行。按“所有 active order”批量清会把
     # inactive line 的历史成本也抹掉；并且会写到未进入 before/after、未预锁
     # 归属项目的行，破坏 revision 证明。
-    if physical_write_line_ids:
-        invalidation_condition = FMaintenanceLine.id.in_(sorted(physical_write_line_ids))
-        maintenance_cost_invalidation.invalidate_line_costs(
-            db,
-            condition=invalidation_condition,
-            pending_recompute=False,
-        )
-
-    write_updates = [u for u in updates if u["id"] in physical_write_line_ids]
-    for i in range(0, len(write_updates), 1000):
-        db.execute(update(FMaintenanceLine), write_updates[i:i + 1000])
+    _write_costs(db, updates_by_id, physical_write_line_ids)
     db.flush()
 
     site_lines_repriced = 0

@@ -149,9 +149,12 @@ def test_production_scale_recompute_has_fixed_queries_and_bounded_runtime(db):
     db.commit()
 
     select_count = site_probes = assignment_probes = 0
+    cost_updates = []
 
     def capture(_conn, _cursor, statement, _params, _context, _many):
         nonlocal select_count, site_probes, assignment_probes
+        if statement.lstrip().lower().startswith("update f_maintenance_line "):
+            cost_updates.append(_many)
         if statement.lstrip().upper().startswith("SELECT"):
             select_count += 1
             tokens = " " + " ".join(statement.lower().split()) + " "
@@ -186,5 +189,7 @@ def test_production_scale_recompute_has_fixed_queries_and_bounded_runtime(db):
     assert site_probes == 1
     assert assignment_probes == 2
     assert select_count - site_probes - assignment_probes == 7
+    # 全在起算日内，每批直接覆盖，禁止恢复逐行 executemany 或先清零再回填。
+    assert cost_updates == [False] * ((_LINES + 999) // 1000)
     assert elapsed < _MAX_RECOMPUTE_SECONDS
     assert peak_rss_kib < _MAX_PEAK_RSS_KIB
