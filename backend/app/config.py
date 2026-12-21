@@ -111,6 +111,7 @@ class Settings(BaseSettings):
     xgj_open_api_province: int = Field(default=0, ge=0, le=999999)
     xgj_open_api_city: int = Field(default=0, ge=0, le=999999)
     xgj_open_api_district: int = Field(default=0, ge=0, le=999999)
+    xgj_listing_media_enabled: bool = False
     xgj_open_api_image_base: str = ""
     xgj_open_api_express_fee_cents: int = Field(default=-1, ge=-1)
     xgj_open_api_timeout_seconds: float = Field(default=10, ge=1, le=30)

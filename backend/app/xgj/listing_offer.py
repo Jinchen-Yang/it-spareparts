@@ -76,27 +76,34 @@ def gallery_images():
     )
 
 
-def default_image_ids(session, sku_ids):
+def default_gallery(session, sku_ids):
     if not sku_ids:
         return {}
     images_by_sku = {}
     preview_images = (
         gallery_images()
-        .with_only_columns(Image.id, Image.sort_order, Image.created_at)
+        .with_only_columns(Image.id, Image.sort_order, Image.created_at, Image.oss_key)
         .where(Image.pn_id == SKU.pn_id, or_(SKU.grade == "bad", Image.is_defect.is_(False)))
         .correlate(SKU)
         .limit(9)
         .lateral("preview_images")
     )
-    for sku, image_id in session.execute(
-        select(SKU.id, preview_images.c.id)
+    for row in session.execute(
+        select(SKU.id.label("sku_id"), preview_images.c.id, preview_images.c.oss_key)
         .select_from(SKU)
         .join(preview_images, true())
         .where(SKU.id.in_(sku_ids))
         .order_by(preview_images.c.sort_order, preview_images.c.created_at, preview_images.c.id)
     ):
-        images_by_sku.setdefault(sku, []).append(image_id)
+        images_by_sku.setdefault(row.sku_id, []).append(row)
     return images_by_sku
+
+
+def relist_image_blocked(saved: dict, keys: list[str]) -> str | None:
+    # 闲管家重上只调整原商品的价量，不能用图库新图代替远端原图。
+    if not keys or saved.get("image_keys") != keys:
+        return "原挂牌选图已变化，请先核对店铺图片再重新上架"
+    return None
 
 
 def preview_image(image_id: UUID):
@@ -137,7 +144,8 @@ def listing_images(
         for key, offer in offers.items()
         if offer.image_ids
     }
-    image_ids.update(default_image_ids(session, sku_ids - image_ids.keys()))
+    for sku_id, images in default_gallery(session, sku_ids - image_ids.keys()).items():
+        image_ids[sku_id] = [image.id for image in images]
     ids = {image_id for chosen in image_ids.values() for image_id in chosen}
     if not ids:
         return {sku.id: [] for sku in skus}
@@ -217,10 +225,7 @@ def listing_offer(
     elif not blocked and mode == "relist":
         # 重上沿用原商品。已撤图或被改为瑕疵图时不能继续使用原图。
         blocked = relist_copy_blocked(saved)
-        if not blocked and (
-            not images or saved.get("image_keys") != [image.oss_key for image in images]
-        ):
-            blocked = "原挂牌选图已变化，请先核对店铺图片再重新上架"
+        blocked = blocked or relist_image_blocked(saved, [image.oss_key for image in images])
     fingerprint = [
         str(sku.id),
         sku.grade,

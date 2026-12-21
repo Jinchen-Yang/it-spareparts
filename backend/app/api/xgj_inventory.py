@@ -32,12 +32,13 @@ from app.xgj.listing_description import (
 )
 from app.xgj.listing_offer import (
     balances_for_publication,
-    default_image_ids,
+    default_gallery,
     gallery_images,
     legacy_copy_revision,
     listing_offer,
     listing_sources,
     preview_image,
+    relist_image_blocked,
 )
 from app.xgj.open_api import OpenApi, OpenApiError
 from app.xgj.open_worker import sync_categories
@@ -275,7 +276,7 @@ def inventory(
     if settings.inventree_enabled:
         sources = listing_sources(session, [sku for sku, _, _, _ in rows])
     else:
-        images_by_sku = default_image_ids(session, sku_ids)
+        images_by_sku = default_gallery(session, sku_ids)
         managed_pns = set(
             session.scalars(
                 select(WarehouseBinding.pn_id).where(WarehouseBinding.pn_id.in_(pn_ids))
@@ -314,7 +315,12 @@ def inventory(
                 item["price"] = offer.default_price
         else:
             item["content_revision"] = legacy_copy_revision(pn, sku)
-            item["images"] = [preview_image(i) for i in images_by_sku.get(sku.id, [])]
+            images = images_by_sku.get(sku.id, [])
+            item["images"] = [preview_image(image.id) for image in images]
+            if item["publish_mode"] == "relist" and not item["publish_blocked"]:
+                item["publish_blocked"] = relist_image_blocked(
+                    listing.publish_detail.get("request", {}), [image.oss_key for image in images]
+                )
             if pn.id in managed_pns:
                 item.update(
                     stock=0, stock_known=False, publish_blocked="已由库房接管，请核对库存配置"
@@ -427,6 +433,64 @@ def inventory_image(image_id: UUID, admin: AdminDep, session: SessionDep, storag
             "Cache-Control": "private, no-store",
             "Referrer-Policy": "no-referrer",
         },
+    )
+
+
+@router.api_route("/listing-media/{key:path}", methods=["GET", "HEAD"], include_in_schema=False)
+def listing_media(key: str, request: Request, session: SessionDep, storage: StorageDep):
+    """闲管家反复抓取同一商品地址，每次只为这次挂牌已选中的图库原图签名。"""
+    headers = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"}
+    missing = HTTPException(404, "商品图片不存在", headers=headers)
+    settings = request.app.state.settings
+    if not settings.xgj_listing_media_enabled or len(key) > 512 or "\x00" in key:
+        raise missing
+
+    shops = available_shops(session, settings)
+    if not shops:
+        raise missing
+
+    job = XgjPublishJob
+    approved = {
+        "route": OPEN_ROUTE,
+        "mode": "create",
+        "image_keys": [key],
+    }
+    # 创建请求可能在官方返回商品 ID 前触发抓图。明确拒绝的请求不再授权，
+    # 回执不明及已取得商品 ID 的任务仍需支持核对、编辑和重新上架。
+    remotely_used = or_(
+        job.result["external_listing_id"].astext.is_not(None),
+        and_(
+            job.result["phase"].astext == "creating",
+            or_(job.status == "running", job.result.contains({"needs_review": True})),
+        ),
+    )
+    image = session.scalar(
+        gallery_images()
+        .join(CycleSellListing, CycleSellListing.pn_id == Image.pn_id)
+        .join(job, job.listing_id == CycleSellListing.id)
+        .where(
+            Image.oss_key == key,
+            or_(CycleSellListing.condition_bucket == "bad", Image.is_defect.is_(False)),
+            job.action == "publish",
+            job.publish_way == 1,
+            job.confirmed_by.is_not(None),
+            job.confirmed_at.is_not(None),
+            job.request.contains(approved),
+            job.request["shop"].astext.in_(shops),
+            job.request["shop"].astext == CycleSellListing.publish_detail["shop"].astext,
+            CycleSellListing.publish_detail["route"].astext == OPEN_ROUTE,
+            remotely_used,
+        )
+        .limit(1)
+    )
+    if image is None:
+        raise missing
+    if request.method == "HEAD":
+        return Response(
+            media_type=image.content_type, headers={**headers, "Content-Length": str(image.bytes)}
+        )
+    return RedirectResponse(
+        storage.signed_get(image.oss_key, expires_in=300), status_code=302, headers=headers
     )
 
 
@@ -562,6 +626,8 @@ def _queue_publish(session, sku_id, payload, admin_id, request, balance):
     changing_quantity = True
     if external_id:
         saved = listing.publish_detail.get("request", {})
+        if mode == "relist" and (blocked := relist_image_blocked(saved, image_keys)):
+            raise HTTPException(409, blocked)
         if saved.get("channel_cat_id") != category:
             raise HTTPException(409, "已建挂牌只支持改价和数量，请保留原类目")
         changing_quantity = mode != "update" or saved.get("qty") != payload.quantity

@@ -26,9 +26,11 @@ from app.xgj.listing_description import (
 )
 from app.xgj.listing_offer import (
     balances_for_publication,
+    default_gallery,
     legacy_copy_revision,
     listing_offer,
     queue_sold_out,
+    relist_image_blocked,
 )
 from app.xgj.open_api import OpenApi, OpenApiError, OpenApiRejected
 from app.xgj.order_inbox import has_shortage
@@ -298,6 +300,12 @@ def check_stock(
                 raise JobError("已由独立仓接管，请核对仓库配置")
             if sku.qty_on_hand < quantity:
                 raise JobError("当前商城库存不足，请重新填写挂出数量")
+            if job.request.get("mode") == "relist":
+                images = default_gallery(session, [sku.id]).get(sku.id, [])
+                if blocked := relist_image_blocked(
+                    listing.publish_detail.get("request", {}), [i.oss_key for i in images]
+                ):
+                    raise JobError(blocked)
             revision = job.request.get("legacy_content_revision")
             if revision and revision != legacy_copy_revision(pn, sku):
                 raise JobError("库存、选图或商品文案已变化，请核对确认后再上架")
