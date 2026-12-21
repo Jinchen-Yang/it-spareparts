@@ -161,6 +161,33 @@ def test_groups_follow_each_membership_across_models_and_filtered_exports():
     assert filtered["2-Rack-01"].max_row == 1
 
 
+@pytest.mark.parametrize(
+    ("major", "minor", "display"),
+    [("", "内存", "内存"), ("主机", "", "主机"), ("", "", "未分类")],
+)
+def test_grouped_export_compares_raw_categories_before_display_fallback(major, minor, display):
+    data = sample()
+    data["parts"][0].update(majorCategory=major, category=minor)
+    data["members"][0].update(groupName=None, membershipVersion="a" * 64)
+    key = {
+        "modelId": "a",
+        "partId": "1",
+        "membershipVersion": "a" * 64,
+        "majorCategory": major,
+        "category": minor,
+        "groupName": None,
+    }
+    book, _ = export(catalog=data, memberKeys=[key], partIds=["1"])
+    assert book["备件清单"]["G2"].value == display
+    for field in ("majorCategory", "category"):
+        with pytest.raises(ExportScopeChanged):
+            export(catalog=data, memberKeys=[{**key, field: "新分类"}])
+        with pytest.raises(ValidationError):
+            export(catalog=data, memberKeys=[{k: v for k, v in key.items() if k != field}])
+        with pytest.raises(ValidationError):
+            export(catalog=data, memberKeys=[{**key, field: "甲" * 257}])
+
+
 def test_filtered_export_validates_every_group_field_and_accepts_null():
     data = sample()
     data["parts"][0]["majorCategory"] = "主机"
