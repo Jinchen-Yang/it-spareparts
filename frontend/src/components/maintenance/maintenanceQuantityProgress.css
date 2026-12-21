@@ -65,5 +65,5 @@
 .quantity-review-action:last-child {
   margin-top: 3px;
   font-weight: 600;
-  color: var(--mb-accent, #2357b4);
+  color: var(--mb-accent);
 }
