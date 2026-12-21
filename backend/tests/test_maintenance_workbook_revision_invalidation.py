@@ -571,6 +571,49 @@ def test_recompute_bumps_only_on_actual_cost_change(db):
     assert _state(db, project.project_id).revision == 2
 
 
+def test_recompute_writes_costs_once_and_refreshes_loaded_lines_before_commit(db):
+    from sqlalchemy import event
+
+    _load_priced_maintenance(db, tag="RB", price="112.35")
+    line = db.scalar(select(FMaintenanceLine).where(FMaintenanceLine.raw_line_id == "ML-K3-RB1"))
+    assert line.cost_source is None and line.cost_bucket == 0
+    writes = []
+    connection = db.connection()
+
+    def capture(_conn, _cursor, sql, _params, _context, many):
+        if sql.lstrip().lower().startswith("update f_maintenance_line "):
+            writes.append(many)
+
+    event.listen(connection, "before_cursor_execute", capture)
+    try:
+        maintenance_cost.recompute(db, commit=False)
+        assert line.cost_source == "direct"
+        assert line.cost_amount == Decimal("224.70")
+        assert line.cost_bucket != 0
+        assert "no_cost" not in line.anomaly_flags
+        assert writes == [False]
+    finally:
+        event.remove(connection, "before_cursor_execute", capture)
+    db.rollback()
+    assert line.cost_source is None and line.cost_bucket == 0
+
+
+def test_recompute_clears_stale_costs_outside_scope_before_commit(db):
+    project = _load_priced_maintenance(db, tag="R0", price="112.35")
+    maintenance_cost.recompute(db)
+    revision = _state(db, project.project_id).revision
+    line = db.scalar(select(FMaintenanceLine).where(FMaintenanceLine.raw_line_id == "ML-K3-R01"))
+    assert line.cost_source == "direct" and line.cost_bucket != 0
+    db.get(FMaintenanceOrder, line.order_id).order_date = date(2000, 1, 1)
+    line.anomaly_flags = ["future_date", "cost_recompute_pending"]
+    db.flush()
+    maintenance_cost.recompute(db, commit=False)
+    assert all(getattr(line, name) is None for name in maintenance_cost._TRACKED_COST_FIELDS)
+    assert line.cost_bucket == 0
+    assert line.anomaly_flags == ["future_date"]
+    assert _state(db, project.project_id).revision == revision + 1
+
+
 def test_recompute_uses_verified_assignments_for_revisions(db, monkeypatch):
     first = _load_priced_maintenance(db, tag="R1", price="100")
     second = _load_priced_maintenance(db, tag="R2", price="110")
