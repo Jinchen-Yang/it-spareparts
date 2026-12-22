@@ -7,6 +7,7 @@ import {
   publishXgjInventory, syncXgjCategories, submitXgjBatch, updateXgjDescription, type XgjBatch, type XgjBatchOperation,
   type ShopOption, type XgjDelistInput, type XgjDescriptionInput, type XgjInventoryItem, type XgjListingInput,
 } from "../api/xgj-listings";
+import { useListingPrices, type ListingQuote } from "./xgjListingPrices";
 import { ApiError } from "../api/client";
 import { usePageCache } from "../cache/PageCache";
 import ShopAccounts, { useShops } from "./XgjShopAccounts";
@@ -43,6 +44,7 @@ type ListingValues = {
 };
 
 type ListingDraft = ListingValues & {
+  priceEdited?: boolean;
   baseRevision: XgjInventoryItem["listing_revision"];
   contentRevision?: string;
   baseMode: XgjInventoryItem["publish_mode"];
@@ -96,7 +98,7 @@ function descriptionLength(value: string) {
   return Array.from(normalizedDescription(value)).reduce((total, char) => total + (char.charCodeAt(0) < 128 ? 1 : 2), 0);
 }
 
-function listingDefaults(item: XgjInventoryItem): ListingDraft {
+function listingDefaults(item: XgjInventoryItem, priceCents = item.price): ListingDraft {
   const description = item.listing_description ?? item.description ?? "";
   const initial = item.stock_known === false ? null : Math.min(item.stock_known ? MAX_QUANTITY : 1, item.stock);
   // 售罄下架的历史挂量为 0，补货重上时按新可售量预填，仍须确认。
@@ -105,7 +107,7 @@ function listingDefaults(item: XgjInventoryItem): ListingDraft {
     shop: item.shop,
     title: item.title,
     quantity: restocked ? initial : item.quantity ?? initial,
-    price: item.price == null ? null : item.price / 100,
+    price: priceCents == null ? null : priceCents / 100,
     categoryId: item.category_id,
     description,
   };
@@ -121,7 +123,8 @@ function rebaseDraft(item: XgjInventoryItem, draft: ListingDraft, keep: "all" | 
     shop: keepPriceAndQuantity && !item.shop_locked && draft.shop !== draft.baseValues.shop ? draft.shop : defaults.shop,
     title: keep !== "publish" && item.category_locked && draft.title !== draft.baseValues.title ? draft.title : defaults.title,
     quantity: keepPriceAndQuantity && draft.quantity !== draft.baseValues.quantity ? draft.quantity : defaults.quantity,
-    price: keepPriceAndQuantity && draft.price !== draft.baseValues.price ? draft.price : defaults.price,
+    priceEdited: keepPriceAndQuantity && draft.priceEdited,
+    price: keepPriceAndQuantity && draft.priceEdited ? draft.price : defaults.price,
     categoryId: keepPriceAndQuantity && !item.category_locked && draft.categoryId !== draft.baseValues.categoryId ? draft.categoryId : defaults.categoryId,
     description: keep !== "publish" && draft.description !== draft.baseValues.description ? draft.description : defaults.description,
   };
@@ -129,7 +132,7 @@ function rebaseDraft(item: XgjInventoryItem, draft: ListingDraft, keep: "all" | 
 
 function keepEdited(draft: ListingDraft) {
   const { baseValues } = draft;
-  if (draft.title !== baseValues.title || draft.shop !== baseValues.shop || draft.quantity !== baseValues.quantity || draft.price !== baseValues.price || draft.categoryId !== baseValues.categoryId ||
+  if (draft.priceEdited || draft.title !== baseValues.title || draft.shop !== baseValues.shop || draft.quantity !== baseValues.quantity || draft.price !== baseValues.price || draft.categoryId !== baseValues.categoryId ||
       draft.description !== baseValues.description) return draft;
 }
 
@@ -246,10 +249,11 @@ function ListingPhotos({ images, product, size }: { images: XgjInventoryItem["im
   </Image.PreviewGroup>;
 }
 
-function ListingRow({ item, form, row, shops, categories, enabled, busy, isSubmitting, selected, onSelected, onEdit, onReset, onRebase, onConfirm, feedback }: {
+function ListingRow({ item, form, row, quote, shops, categories, enabled, busy, isSubmitting, selected, onSelected, onEdit, onReset, onRebase, onConfirm, feedback }: {
   item: XgjInventoryItem;
   form: ListingDraft;
   row: ReturnType<typeof listingActions>;
+  quote?: ListingQuote;
   categories: CategoryOption[];
   shops: ShopOption[];
   enabled: boolean;
@@ -315,6 +319,13 @@ function ListingRow({ item, form, row, shops, categories, enabled, busy, isSubmi
           <InputNumber aria-label="单价（元）" min={0.01} max={MAX_PRICE_CENTS / 100} precision={2} value={price} placeholder="填写单价"
             disabled={fieldsLocked} onChange={(value) => onEdit({ price: value })} />
         </label>
+        {quote && <div className="xgj-listing-category">
+          <Typography.Text type="secondary">{quote.status === "ready" ? `未税采购均价 × 60% · 建议 ¥${quote.yuan}` :
+            quote.status === "loading" ? "正在查询采购价…" :
+            quote.status === "skipped" ? "已跳过采购价查询" : quote.status === "unavailable" ? "采购价暂不可用" : "暂无可用未税采购价"}</Typography.Text>
+          {quote.status === "ready" && price !== quote.yuan && <Button disabled={fieldsLocked} type="link" size="small"
+            onClick={() => onEdit({ price: quote.yuan })}>采用建议价</Button>}
+        </div>}
         {lastPrice != null && <div className="xgj-listing-category">
           <Typography.Text type="secondary">同档上次成交 ¥{(lastPrice / 100).toFixed(2)}</Typography.Text>
           {price !== lastPrice / 100 && <Button disabled={fieldsLocked} type="link" size="small"
@@ -582,10 +593,20 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
   }, [listing.data, listing.isError, listing.isFetchedAfterMount, feedback, session]);
   // 旧服务没有 warehouse_enabled 字段，仅兼容本页逐项提交。新版两种库存来源都支持持久批次。
   const serverBatches = listing.data?.warehouse_enabled !== undefined;
+  const enabled = active && listing.isFetchedAfterMount && listing.data?.enabled === true && !listing.isError;
+  const { quoteFor, refreshPrices, skipPrices } = useListingPrices(
+    active && listing.data?.enabled !== false, enabled ? listing.data?.items : undefined, selected,
+  );
   const rowOf = (item: XgjInventoryItem) => {
-    const defaults = listingDefaults(item);
-    const form = drafts[item.sku_id] ?? defaults;
-    return { item, form, row: listingActions(item, form, categoryIds) };
+    const quote = quoteFor(item);
+    const defaults = listingDefaults(item, quote?.status === "ready" ? quote.yuan * 100 :
+      quote?.status === "loading" ? null : item.price);
+    const draft = drafts[item.sku_id];
+    // 改数量、店铺或文案不冻结未到达的建议价。手动改价（包括清空）始终保留。
+    const form = draft && !draft.priceEdited && quote
+      ? { ...draft, price: defaults.price, baseValues: { ...draft.baseValues, price: defaults.price } }
+      : draft ?? defaults;
+    return { item, form, quote, row: listingActions(item, form, categoryIds) };
   };
   const rows = (listing.data?.items ?? []).map(rowOf);
   const visible = new Map(rows.map((row) => [row.item.sku_id, row]));
@@ -599,7 +620,7 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
     if (actions.publish?.action === "publish" && actions.publish.input.mode !== "update") bulkPublish.push(actions.publish);
     if (actions.delist) bulkDelist.push(actions.delist);
   }
-  const enabled = active && listing.isFetchedAfterMount && listing.data?.enabled === true && !listing.isError;
+  const waitingPrices = checkedRows.filter(({ form, quote }) => quote?.status === "loading" && !form.priceEdited);
   const busy = !!progress || loadingSelection;
   const total = listing.data?.total ?? 0;
   const batchChanged = confirmation && (() => {
@@ -642,6 +663,7 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
     try {
       const [refreshed] = await Promise.all([listing.refetch({ throwOnError: true }), categories.refetch()]);
       if (sameView() && !mutation.current && refreshed.isSuccess && refreshed.data) {
+        refreshPrices();
         const refreshedIds = new Set(refreshed.data.items.map(({ sku_id }) => sku_id));
         session.feedback = Object.fromEntries(Object.entries(session.feedback).filter(([id, result]) =>
           result.status !== "unknown" || result !== previous[id] || !refreshedIds.has(id)));
@@ -829,7 +851,7 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
         }
         if (bulk) {
           const item = current.items.find(({ sku_id }) => sku_id === operation.skuId);
-          const currentOperation = item && listingActions(item, drafts[item.sku_id] ?? listingDefaults(item), categoryIds).actions[operation.action];
+          const currentOperation = item && rowOf(item).row.actions[operation.action];
           if (!sameOperation(operation, currentOperation)) {
             record({ operation, status: "rejected", text: "库存或挂牌信息已变化，请重新确认" });
             continue;
@@ -912,7 +934,11 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
           onSelect={value => { if (value) selectShop(value); }} options={shops.map(({ name, login }) => ({ value: login, label: name === login ? name : name + " · " + login }))} />}
         {serverBatches && checkedRows.length > 0 && <Button type="link" size="small" disabled={busy} onClick={() => setSelected(new Map())}>清空选择</Button>}
         <div className="xgj-bulk-actions">
-          <Button type="primary" disabled={busy || !enabled || !!pending || !bulkPublish.length}
+          {waitingPrices.length > 0 && <Button size="small" type="link" disabled={busy}
+            onClick={() => skipPrices(waitingPrices.map(({ item }) => item))}>
+            跳过 {waitingPrices.length} 项查询，沿用成交价或手填
+          </Button>}
+          <Button type="primary" disabled={busy || !enabled || !!pending || !!waitingPrices.length || !bulkPublish.length}
             onClick={() => confirmBatch(bulkPublish, "上架")}>批量上架</Button>
           <Button danger disabled={busy || !enabled || !!pending || !bulkDelist.length}
             onClick={() => confirmBatch(bulkDelist, "下架")}>批量下架</Button>
@@ -927,11 +953,12 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
           {batchResult.map(({ operation, text }) => <li key={operation.skuId}>{`${operation.product} · ${text}`}</li>)}
         </ul>} />}
       <div className="xgj-listing-results">
-        {rows.map(({ item, row, form }) => <ListingRow key={item.sku_id} item={item} form={form} row={row} categories={options} shops={shops}
+        {rows.map(({ item, row, form, quote }) => <ListingRow quote={quote} key={item.sku_id} item={item} form={form} row={row} categories={options} shops={shops}
           enabled={enabled} busy={busy || !!pending?.operations.some((op) => op.skuId === item.sku_id)} isSubmitting={() => mutation.current !== null}
           selected={(serverBatches || !row.locked) && selected.has(item.sku_id)} feedback={feedback[item.sku_id]}
           onSelected={(checked) => selectItems([item], checked)}
-          onEdit={(values) => saveDraft(item.sku_id, { ...(session.drafts[item.sku_id] ?? form), ...values })}
+          onEdit={(values) => saveDraft(item.sku_id, { ...(session.drafts[item.sku_id] ?? form), ...values,
+            ...("price" in values ? { priceEdited: true } : {}) })}
           onReset={() => saveDraft(item.sku_id)}
           onRebase={() => saveDraft(item.sku_id, rebaseDraft(item, form, "all"))}
           onConfirm={(operation) => setConfirmation(singleConfirmation(operation))} />)}

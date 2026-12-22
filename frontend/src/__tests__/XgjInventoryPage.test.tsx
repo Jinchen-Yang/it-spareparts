@@ -53,11 +53,13 @@ afterEach(() => {
 });
 
 function openInventory(snapshot: XgjInventoryItem | XgjInventoryItem[], enabled = true,
-  failure?: (sku: string) => Response | undefined | Promise<Response | undefined>, navigation = false) {
+  failure?: (sku: string) => Response | undefined | Promise<Response | undefined>, navigation = false,
+  reference?: (url: string, signal?: AbortSignal | null) => Response | Promise<Response>) {
   const writes: { path: string; body: unknown }[] = [];
   let current = Array.isArray(snapshot) ? [...snapshot] : [snapshot];
   let readResponse: Response | undefined;
   vi.stubGlobal("fetch", vi.fn(async (url: string, options: RequestInit) => {
+    if (url.endsWith("/price-ref") && reference) return reference(url, options.signal);
     if (url === "/api/cycle-sell/categories") return Response.json({ items: [{ id: "680108", name: "固态硬盘" }] });
     if (url.startsWith("/api/cycle-sell/inventory?")) return readResponse?.clone() ?? Response.json({ items: current, total: current.length, enabled });
     if (options.method === "POST" && url.startsWith("/api/cycle-sell/inventory/")) {
@@ -406,13 +408,15 @@ const damaged: XgjInventoryItem = {
   content_revision: "b".repeat(64),
 };
 
-function openWarehouse(rows: XgjInventoryItem[], warehouseEnabled = true, shops?: { login: string; name: string }[]) {
+function openWarehouse(rows: XgjInventoryItem[], warehouseEnabled = true, shops?: { login: string; name: string }[],
+  reference?: (url: string) => Promise<Response>) {
   const posts: { request_id: string; items: { sku_id: string; action: string; payload: unknown }[] }[] = [];
   const reads: string[] = [];
   const results = new Map<string, unknown>();
   const modes = { interrupt: false, drop: false, rejectLast: false };
   const path = "/api/cycle-sell/inventory/batches";
   vi.stubGlobal("fetch", vi.fn(async (url: string, options: RequestInit) => {
+    if (url.endsWith("/price-ref") && reference) return reference(url);
     if (url === "/api/cycle-sell/categories") return Response.json({ items: [{ id: "680108", name: "固态硬盘" }] });
     if (url.startsWith("/api/cycle-sell/inventory?")) {
       const params = new URL(url, "https://example.org").searchParams;
@@ -704,4 +708,125 @@ it("展示同档历史成交价但不直接改动在售价格", async () => {
   fireEvent.click(screen.getByText("采用成交价"));
   expect(Number(input.value)).toBe(80);
   expect(writes).toEqual([]);
+}, 30_000);
+
+function referenceFor(amount: string) {
+  return Response.json({ pn: item.pn, reference_only: true, purchase_restricted: false, prices: [
+    { kind: "sale", tax_basis: "ex_tax", amount: "900.00", currency: "CNY" },
+    { kind: "purchase", tax_basis: "inc_tax", amount: "98.88", currency: "CNY" },
+    { kind: "purchase", tax_basis: "ex_tax", amount, currency: "CNY" },
+  ] });
+}
+
+it("未税采购均价乘 60% 四舍五入到元，优先于同档成交价，只提交确认的分值", async () => {
+  const lookup = vi.fn(() => referenceFor("87.50"));
+  const { writes } = openInventory({ ...item, price_source: "last_sale" }, true, undefined, false, lookup);
+  expect(await screen.findByText(/未税采购均价 × 60%.*53/)).toBeTruthy();
+  const input = screen.getByRole("spinbutton", { name: "单价（元）" }) as HTMLInputElement;
+  expect(Number(input.value)).toBe(53);
+  expect(lookup).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText("采用成交价"));
+  expect(Number(input.value)).toBe(19.99);
+  fireEvent.click(screen.getByText("采用建议价"));
+  fireEvent.click(screen.getByRole("button", { name: /^上\s*架$/ }));
+  const modal = await screen.findByRole("dialog");
+  expect(modal.textContent).toContain("53.00");
+  fireEvent.click(within(modal).getByText("确认上架"));
+  await waitFor(() => expect(writes[0]?.body).toEqual({
+    quantity: 1, price: 5300, category_id: "680108", mode: "create", expected_revision: null,
+  }));
+}, 30_000);
+
+it("同 PN 两档只查一次，回价时保留手改价，编辑其他字段不妨碍预填，清空后刷新不回填", async () => {
+  let release!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { release = resolve; });
+  const lookup = vi.fn().mockReturnValueOnce(pending).mockImplementation(() => referenceFor("150"));
+  openInventory([{ ...available, price: null }, { ...damaged, price: null }], true, undefined, false, lookup);
+  const prices = await screen.findAllByRole("spinbutton", { name: "单价（元）" }) as HTMLInputElement[];
+  const quantities = screen.getAllByRole("spinbutton", { name: "上架数量" }) as HTMLInputElement[];
+  fireEvent.change(prices[0], { target: { value: "42.55" } });
+  fireEvent.change(quantities[1], { target: { value: "1" } });
+  await act(async () => release(referenceFor("100")));
+  await waitFor(() => expect(Number(prices[1].value)).toBe(60));
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(Number(prices[0].value)).toBe(42.55);
+  expect(quantities[1].value).toBe("1");
+  fireEvent.change(prices[1], { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: /^刷\s*新$/ }));
+  await waitFor(() => expect(screen.getAllByText(/建议 ¥90/)).toHaveLength(2));
+  expect(prices[1].value).toBe("");
+  expect(Number(prices[0].value)).toBe(42.55);
+  expect(lookup).toHaveBeenCalledTimes(2);
+}, 30_000);
+
+it("无未税采购价时沿用成交价，连成交价也没有时留空", async () => {
+  const reference = () => Response.json({ pn: item.pn, reference_only: true, purchase_restricted: false,
+    prices: [{ kind: "purchase", amount: "150.00", currency: "CNY", tax_basis: "inc_tax" }] });
+  openInventory([{ ...available, price_source: "last_sale" }, { ...damaged, price: null }], true, undefined, false, reference);
+  await screen.findAllByText("暂无可用未税采购价");
+  const prices = screen.getAllByRole("spinbutton", { name: "单价（元）" }) as HTMLInputElement[];
+  expect(Number(prices[0].value)).toBe(19.99);
+  expect(prices[1].value).toBe("");
+}, 30_000);
+
+it("查询出错仍允许沿用成交价，库房定价和在售商品不自动取价", async () => {
+  const lookup = vi.fn(() => Response.json({ detail: "价格暂不可用" }, { status: 503 }));
+  openInventory([available, { ...damaged, state: "published", publish_mode: "update", listing_id: "listed" },
+    { ...item, pn_id: "pn-2", price_source: "last_sale" }], true, undefined, false, lookup);
+  await screen.findByText("采购价暂不可用");
+  const prices = screen.getAllByRole("spinbutton", { name: "单价（元）" }) as HTMLInputElement[];
+  expect(prices.map(input => Number(input.value))).toEqual([19.99, 5.55, 19.99]);
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(lookup).toHaveBeenCalledWith("/api/pn/pn-2/price-ref", expect.anything());
+}, 30_000);
+
+it("跨页全选按 PN 限制并发，等建议价到齐再确认批量上架", async () => {
+  const rows = Array.from({ length: 21 }, (_, i) => ({
+    ...available, sku_id: "sku-" + i, pn_id: "pn-" + i, price: null,
+  }));
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let running = 0, peak = 0;
+  const lookup = vi.fn(async (url: string) => {
+    peak = Math.max(peak, ++running);
+    await pending;
+    running--;
+    return referenceFor(url === "/api/pn/pn-20/price-ref" ? "102.5000" : "102.4999");
+  });
+  const { posts } = openWarehouse(rows, true, undefined, lookup);
+  fireEvent.click(await screen.findByRole("button", { name: "选择全部 21 项" }));
+  await screen.findByText("共选 21 项");
+  const button = screen.getByRole("button", { name: "批量上架" }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  await act(async () => release());
+  await waitFor(() => expect(button.disabled).toBe(false));
+  expect(peak).toBe(3);
+  expect(lookup).toHaveBeenCalledTimes(21);
+  fireEvent.click(button);
+  fireEvent.click(await screen.findByRole("button", { name: "确认批量上架" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].items).toHaveLength(21);
+  expect(posts[0].items[0].payload).toMatchObject({ price: 6100 });
+  expect(posts[0].items[20].payload).toMatchObject({ price: 6200 });
+}, 30_000);
+
+it("逐项批量提交也沿用确认的建议价，不能回退至原空单价", async () => {
+  const { writes } = openInventory({ ...item, price: null }, true, undefined, false, () => referenceFor("108.80"));
+  await screen.findByText(/建议 ¥65/);
+  const approve = await confirmSelected();
+  fireEvent.click(approve);
+  await waitFor(() => expect(writes[0]?.body).toMatchObject({ price: 6500 }));
+}, 30_000);
+
+it("跳过慢查询后回退同档成交价，迟到的采购价不能替换确认单价", async () => {
+  let release!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { release = resolve; });
+  const { writes } = openInventory({ ...item, price_source: "last_sale" }, true, undefined, false, () => pending);
+  await screen.findByText("正在查询采购价…");
+  fireEvent.click(screen.getByRole("checkbox", { name: "全选本页" }));
+  fireEvent.click(screen.getByRole("button", { name: /跳过 1 项查询/ }));
+  fireEvent.click(screen.getByRole("button", { name: "批量上架" }));
+  await act(async () => release(referenceFor("155")));
+  fireEvent.click(await screen.findByRole("button", { name: "确认批量上架" }));
+  await waitFor(() => expect(writes[0]?.body).toMatchObject({ price: 1999 }));
 }, 30_000);
