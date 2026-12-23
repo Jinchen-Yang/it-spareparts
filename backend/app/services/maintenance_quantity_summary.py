@@ -1,7 +1,7 @@
 """D-0079 当前累计数量。拆开查询需求、领用和返还，避免多对多重复计数。"""
 
 from collections import defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 
 from sqlalchemy import and_, func, or_, select
@@ -14,10 +14,20 @@ from app.models.maintenance import FMaintenanceLine, FMaintenanceOrder
 from app.models.maintenance_bad_return import MaintenanceReturnObligation
 from app.models.maintenance_doc_import import MaintenanceRkdReturnLine
 from app.models.maintenance_project import MaintenanceProject
-from app.models.maintenance_project_operations import MaintenanceSiteIssue, MaintenanceSiteIssueLine
+from app.models.maintenance_project_operations import (
+    MaintenanceSiteIssue,
+    MaintenanceSiteIssueLine,
+)
 from app.models.master_data import ProductCategory
-from app.services.maintenance_demand_issue_comparison import project_order_candidates, resolve_issue_order
-from app.services.maintenance_return_request_summary import DemandReturnSummary, ReturnSummaryError
+from app.services.maintenance_demand_issue_comparison import (
+    project_order_candidates,
+    resolve_issue_order,
+    unresolved_issue_candidates,
+)
+from app.services.maintenance_return_request_summary import (
+    DemandReturnSummary,
+    ReturnSummaryError,
+)
 from app.services.maintenance_site_return_requirements import line_return_requirement
 
 ZERO = Decimal(0)
@@ -144,15 +154,29 @@ def _order_index(db, project_ids, selected):
     return by_id, by_number, totals
 
 
-def _actuals(db, project_ids, *, projects=None, selected=None, review=None):
+@dataclass
+class PartActuals:
+    # 未解析到备件主键的退回只在异常行显示原文，不能通过 PN 文本关联。
+    groups: dict[tuple[str | None, int | None, str | None], _Quantities] = field(default_factory=dict)
+    unresolved: set[tuple[str, int]] = field(default_factory=set)
+    conflicts: set[str] = field(default_factory=set)
+
+
+def _actuals(db, project_ids, *, projects=None, selected=None, review=None, parts: PartActuals | None = None):
     """Project totals include unlinked facts. Order totals require a proven link."""
     by_id, by_number, totals = _order_index(db, project_ids, selected)
 
     if review is not None:
         review.orders = {key: (by_id[pid][key].order_no, total) for (pid, key), total in totals.items()}
 
-    def target(project_id, order):
-        if order is not None and (project_id, order.raw_order_id) in totals:
+    def target(project_id, order, part_id=None, pn=None):
+        linked = order is not None and (project_id, order.raw_order_id) in totals
+        if parts is not None:
+            key = (order.raw_order_id if linked else None, part_id, pn if part_id is None else None)
+            if key not in parts.groups:
+                parts.groups[key] = _Quantities(demand_qty=None)
+            return parts.groups[key], linked
+        if linked:
             return totals[project_id, order.raw_order_id], True
         return (projects[project_id] if projects is not None else None), False
 
@@ -182,6 +206,8 @@ def _actuals(db, project_ids, *, projects=None, selected=None, review=None):
     ).where(receipt.project_id.in_(project_ids), receipt.line_status == "active").group_by(
         receipt.project_id, receipt.source_order_id, receipt.return_type,
     )
+    if parts is not None:
+        receipts = receipts.add_columns(receipt.part_id, receipt.pn).group_by(receipt.part_id, receipt.pn)
     if review is not None:
         issues = issues.add_columns(func.coalesce(issue.display_no, issue.issue_no), line.pn)
         receipts = receipts.add_columns(
@@ -199,7 +225,12 @@ def _actuals(db, project_ids, *, projects=None, selected=None, review=None):
         pid, source, default, actual, category, frozen, exact_order_id, _, *detail = row
         exact = {actual.source_line_id: row} if exact_order_id is not None else {}
         status, order, _ = resolve_issue_order(actual, source, by_id[pid], by_number[pid], exact)
-        total, linked = target(pid, order)
+        if parts is not None and order is None:
+            parts.unresolved.update(
+                (candidate.raw_order_id, actual.part_id)
+                for candidate in unresolved_issue_candidates(actual, by_id[pid], by_number[pid])
+            )
+        total, linked = target(pid, order, actual.part_id)
         if total is None:
             continue
         requirement = line_return_requirement(actual, category, frozen, default)
@@ -216,7 +247,8 @@ def _actuals(db, project_ids, *, projects=None, selected=None, review=None):
             review.issue(actual, *detail, order.raw_order_id if linked else None, status, requirement, mismatch)
 
     for pid, source_id, kind, qty, pending_count, *detail in db.execute(receipts):
-        total, linked = target(pid, by_id[pid].get(source_id))
+        part_id, pn = detail if parts is not None else (None, None)
+        total, linked = target(pid, by_id[pid].get(source_id), part_id, pn)
         if total is None:
             continue
         total.review_required_count += pending_count
@@ -232,6 +264,15 @@ def _actuals(db, project_ids, *, projects=None, selected=None, review=None):
             total.unlinked_receipt_qty += qty
 
     return totals
+
+
+def project_part_actuals(db: Session, project_id: str):
+    """D-0080 只改变归组粒度，原单认定、冻结义务和两类返还使用 D-0079 的同一条读取路径。"""
+    parts = PartActuals()
+    with db.no_autoflush:
+        orders = _actuals(db, [project_id], parts=parts)
+    parts.conflicts = {oid for (_, oid), order in orders.items() if order.ownership_conflicts}
+    return parts
 
 
 def project_quantities(db: Session, project_ids: list[str], *, wbdd_ready: bool, review=None) -> dict[str, dict]:

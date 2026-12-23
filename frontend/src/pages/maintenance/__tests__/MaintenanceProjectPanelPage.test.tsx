@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAINTENANCE_CHANGED_STORAGE_KEY } from "../../../utils/maintenanceRefresh";
 
 const getQuantityReview = vi.fn();
+const getProjectReturnSheet = vi.fn();
 const getBoardProject = vi.fn();
 const searchBoardProjects = vi.fn();
 const getBoardProjectOrders = vi.fn();
@@ -41,6 +42,7 @@ vi.mock("../../../api/maintenanceBossBoard", async () => {
   );
   return {
     ...actual,
+    getProjectReturnSheet: (...a: unknown[]) => getProjectReturnSheet(...a),
     getQuantityReview: (...a: unknown[]) => getQuantityReview(...a),
     getBoardProject: (...a: unknown[]) => getBoardProject(...a),
     searchBoardProjects: (...a: unknown[]) => searchBoardProjects(...a),
@@ -813,6 +815,56 @@ describe("项目面板", () => {
     for (const label of ["概览", "备件与需求单", "报销", "回款", "领用与返还"]) {
       expect(await screen.findByRole("tab", { name: label })).toBeInTheDocument();
     }
+  });
+
+  it("只有展示板权限的账号直达领用退回表时回到概览，不请求明细", async () => {
+    localStorage.setItem("permissions", JSON.stringify({ page_maintenance_boss: true }));
+    render(<MemoryRouter initialEntries={["/maintenance/projects/p1?tab=return-sheet"]}>
+      <Routes><Route path="/maintenance/projects/:projectId" element={<MaintenanceProjectPanelPage />} /></Routes>
+    </MemoryRouter>);
+    expect(await screen.findByRole("tab", { name: "概览" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("tab", { name: "领用退回表" })).toBeNull();
+    expect(getProjectReturnSheet).not.toHaveBeenCalled();
+  });
+
+  it("有维保菜单但不能核对该项目时不展示领用退回表", async () => {
+    localStorage.setItem("permissions", JSON.stringify({ page_maintenance: true }));
+    getBoardProject.mockResolvedValueOnce({ data: { ...projectRow, can_review_quantities: false } });
+    renderPanel();
+    await waitFor(() => expect(getBoardProject).toHaveBeenCalledWith("p1"));
+    expect(screen.queryByRole("tab", { name: "领用退回表" })).toBeNull();
+    expect(getProjectReturnSheet).not.toHaveBeenCalled();
+  });
+
+  it("按维保单和 PN 展示领用退回，核对时只查看选中的原单", async () => {
+    localStorage.setItem("permissions", JSON.stringify({ page_maintenance: true }));
+    getProjectReturnSheet.mockResolvedValue({ data: {
+      rows: [{
+        order_id: "o1", order_no: "WBDD-01", duplicate_order_no: true,
+        part_id: 15, pn: "SHEET-PN", matched_demand: true, can_review_order: true,
+        demand_qty: "10.000", issued_qty: "6", returned_qty: "5", unused_qty: "2", replaced_qty: "3",
+        required_qty: "4", pending_return_qty: "1", status: "review", status_label: "待核对",
+        review_reason: "返还要求待判定",
+      }],
+      total: 1, counts: { all: 1, pending: 1, complete: 0, review: 1 }, page: 1, page_size: 20,
+    } });
+    getQuantityReview.mockResolvedValue({ data: { rows: ["o1", "o2"].map(id => ({
+      kind: "receipt", id, order_id: id, order_no: "WBDD-01", duplicate_order_no: true,
+      reasons: ["classification"], number: "RKD-" + id, qty: "1",
+    })) } });
+    renderPanel();
+    expect(getProjectReturnSheet).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("tab", { name: "领用退回表" }));
+    const pn = await screen.findByText("SHEET-PN", {}, { timeout: 5000 });
+    expect(getProjectReturnSheet).toHaveBeenCalledWith("p1", { q: "", status: "all", page: 1, page_size: 20 });
+    const row = within(pn.closest("tr")!);
+    for (const value of ["10", "6", "5", "2", "3", "4", "1", "待核对"]) {
+      expect(row.getByText(value)).toBeVisible();
+    }
+    fireEvent.click(row.getByRole("button", { name: "核对原单" }));
+    expect(await screen.findByText("RKD-o1")).toBeVisible();
+    expect(screen.queryByText("RKD-o2")).toBeNull();
+    expect(downloadProjectMaster).not.toHaveBeenCalled();
   });
 
   it("出库明细并入「备件与需求单」tab：需求单列表 + 点击单号钻取行级明细", async () => {

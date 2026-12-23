@@ -105,6 +105,15 @@ def resolve_issue_order(line, source, orders_by_id, orders_by_number, exact_line
     return "matched", order, "order_and_part"
 
 
+def unresolved_issue_candidates(line, orders_by_id, orders_by_number):
+    """只用于暂停有歧义的同单同型号结论，不分配实际数量。"""
+    candidates = list(orders_by_number.get(line.demand_order_no, ()))
+    by_id = orders_by_id.get(_order_reference(line))
+    if by_id is not None:
+        candidates.append(by_id)
+    return candidates
+
+
 def _group_demand(order, demand_lines):
     active = [line.qty for line in demand_lines if line.is_active]
     known = bool(active) and all(qty is not None and qty.is_finite() and qty >= 0 for qty in active)
@@ -198,11 +207,10 @@ def compare_issue_lines(
             continue
         # An unresolved row with a candidate order might affect that group's total.
         # Do not turn the known subset into a correction recommendation.
-        candidates = {candidate.id for candidate in orders_by_number.get(line.demand_order_no, ())}
-        id_candidate = orders_by_id.get(_order_reference(line))
-        if id_candidate is not None:
-            candidates.add(id_candidate.id)
-        groups_with_unresolved_issues.update((order_id, line.part_id) for order_id in candidates)
+        groups_with_unresolved_issues.update(
+            (candidate.id, line.part_id)
+            for candidate in unresolved_issue_candidates(line, orders_by_id, orders_by_number)
+        )
 
     group_comparisons = {}
     for line, source in visible:

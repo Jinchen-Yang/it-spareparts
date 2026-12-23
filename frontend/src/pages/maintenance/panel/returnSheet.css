@@ -1,0 +1,63 @@
+.project-return-sheet .ant-card-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.return-sheet-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.return-sheet-toolbar .ant-input-search {
+  flex: 1 1 min(100%, 320px);
+  max-width: 440px;
+}
+
+.project-return-sheet button[aria-pressed="true"] {
+  color: var(--mb-accent-strong);
+  background: var(--mb-accent-soft);
+  border-color: var(--mb-accent);
+}
+
+.project-return-sheet .ant-typography {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-return-sheet .ant-table-cell {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.return-sheet-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.return-sheet-order {
+  color: var(--mb-text-2);
+}
+
+.return-sheet-quantities {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 6px;
+  color: var(--mb-text-2);
+}
+
+.return-sheet-quantities b {
+  display: block;
+  color: var(--mb-text);
+}
+
+@media (max-width: 575px) {
+  .project-return-sheet .ant-btn {
+    min-height: 36px;
+  }
+}
