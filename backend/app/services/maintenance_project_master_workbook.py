@@ -3052,11 +3052,15 @@ def _v2_build_site(wb, db, project_id: str) -> dict[str, str]:
     from app.services.maintenance_site_return_requirements import line_details
     details = line_details(db, [line for line, _ in rows], project=db.get(MaintenanceProject, project_id))
     base_hashes: dict[str, str] = {}
+    signed_fields = (*V2_SITE_ADDRESS_GUARD_FIELDS, "应返数量", "返还状态", "返还单号")
+    if V2_SHEET_PARTS in wb.sheetnames:
+        # 仅整本含 03 时，允许在 06 关联更正后回传无关明细。独立 06 沿用原约束。
+        signed_fields += ("关联需求单号",)
     for line, issue in rows:
         values = _v2_site_row_values(line, issue, details.get(line.issue_line_id))
         values[V2_BASE_COLUMN] = _v2_row_base_token(
             sheet="06_领用返还", entity_id=line.issue_line_id,
-            values={name: values.get(name) for name in (*V2_SITE_ADDRESS_GUARD_FIELDS, "应返数量", "返还状态", "返还单号")})
+            values={name: values.get(name) for name in signed_fields})
         base_hashes[str(line.issue_line_id)] = _v2_row_base_hash(
             _v2_site_identity_values(line, issue, details.get(line.issue_line_id)),
             V2_SITE_BASE_FIELDS)
@@ -3340,6 +3344,8 @@ def build_project_master_v2(
         meta_rows.append(("receipt_base_hashes",
                           _encode_base_hashes(base_hash_maps.get("receipt", {}))))
     if V2_SHEET_SITE in wanted:
+        if V2_SHEET_PARTS in wanted:
+            meta_rows.append(("site_demand_link_snapshot", "1"))
         site_line_ids = db.scalars(
             select(MaintenanceSiteIssueLine.issue_line_id)
             .join(MaintenanceSiteIssue,
@@ -3775,6 +3781,25 @@ def _v2_refill_for_existing_line(
         unit_cost_ex_tax=amount, unit_cost_inc_tax=inc,
         reason=reason, note=note,
     )
+
+
+def _check_part_actual_formulas(data: bytes, ws) -> None:
+    """data_only 会把没有缓存值的公式读成空白，重复明细和新增行都必须检查原格。"""
+    columns = [cell.column for cell in ws[1] if cell.value in V2_PART_ACTUAL_COLUMNS]
+    if not columns:
+        return
+    raw = load_workbook(io.BytesIO(data), read_only=True, data_only=False)
+    try:
+        sheet = raw[V2_SHEET_PARTS]
+        sheet.reset_dimensions()
+        start = min(columns)
+        for row_no, row in enumerate(sheet.iter_rows(
+                min_row=2, min_col=start, max_col=max(columns)), 2):
+            if any(row[column - start].data_type == "f" for column in columns):
+                raise WorkbookError("readonly_cell_modified",
+                                    f"第 {row_no} 行领用数量和退回数量由系统回填，不能使用公式")
+    finally:
+        raw.close()
 
 
 def _v2_parse_parts(
@@ -4400,9 +4425,13 @@ def _v2_collect_site_header_intents(db, project_id, ws, index, merge):
 
 def _v2_parse_site(
     db: Session, project_id: str, ws, merge: _V2MergeContext, *, export_id: str = "",
+    has_link_snapshot: bool = False,
 ) -> tuple[list[SiteReturnFlag], set[str]]:
     headers = [str(cell.value or "") for cell in ws[1]]
     index = {name: i for i, name in enumerate(headers)}
+    link = "关联需求单号"
+    if has_link_snapshot and headers.count(link) != 1:
+        raise WorkbookError("readonly_field_changed", "06_领用返还请保留唯一的关联需求单号列")
     if V2_BASE_COLUMN not in index:
         raise WorkbookError("template_version_mismatch",
                             "06_领用返还列定义不是当前 V2.7 版本，请重新下载当前项目总表")
@@ -4599,13 +4628,24 @@ def _v2_parse_site(
             if issue_no is not None and issue_no == issue.display_no:
                 # 导出单号列展示的是可读展示号：不是用户改号，回写 hash 身份（决策 0006）。
                 issue_no = issue.issue_no
-            if "关联需求单号" in index and str(_cell(row, index, "关联需求单号") or "").strip() != (existing_line.demand_order_no or ""):
-                raise WorkbookError("readonly_field_changed", f"第 {row_no} 行关联需求单号为只读来源，请重新下载")
             issue_id = existing_line.issue_id
             line_no = existing_line.line_no
             baseline = _parse_v2_row_base_token(
                 _cell(row, index, V2_BASE_COLUMN), sheet="06_领用返还",
                 entity_id=raw_id, row_no=row_no)
+            # 新整本只忽略服务端对未触碰领用行的重挂。旧模板和实际编辑
+            # 该领用行的回传仍需匹配当前关联，防止把旧意图应用到另一张需求单。
+            current_link = existing_line.demand_order_no or ""
+            if has_link_snapshot:
+                if _v2_hash_value(_cell(row, index, link)) != baseline.get(link):
+                    raise WorkbookError("readonly_field_changed", f"第 {row_no} 行关联需求单号为只读来源，请重新下载")
+                if current_link != baseline[link] and (
+                    address_patch.action != "keep" or _v2_touched_fields(
+                        row=row, index=index, base_fields=V2_SITE_BASE_FIELDS, baseline=baseline)
+                ):
+                    raise WorkbookError("readonly_field_changed", f"第 {row_no} 行需求关联已变化，请重新下载")
+            elif link in index and str(_cell(row, index, link) or "").strip() != current_link:
+                raise WorkbookError("readonly_field_changed", f"第 {row_no} 行关联需求单号为只读来源，请重新下载")
             # Compare to the signed export, so legitimate server changes do not
             # invalidate an untouched read-only cell in an older workbook.
             legacy_readonly = {"应返数量": "—", "返还状态": "待确认品类", "返还单号": "—"}
@@ -5987,6 +6027,7 @@ def validate_project_master_v2(
             confirmed_note_replay=confirmed_note_replay,
         )
     if V2_SHEET_PARTS in included:
+        _check_part_actual_formulas(data, wb[V2_SHEET_PARTS])
         (parsed_refills, uploaded_line_rows, uploaded_line_ids,
          assignment_changes) = _v2_parse_parts(
             db, project_id, wb[V2_SHEET_PARTS], merge)
@@ -5998,7 +6039,8 @@ def validate_project_master_v2(
                 "这份项目总表会更正统一 WBDD 的项目归属，仅管理员或全量项目账号可确认")
     if V2_SHEET_SITE in included:
         site_flags, uploaded_site_ids = _v2_parse_site(
-            db, project_id, wb[V2_SHEET_SITE], merge, export_id=meta["export_id"])
+            db, project_id, wb[V2_SHEET_SITE], merge, export_id=meta["export_id"],
+            has_link_snapshot=(V2_SHEET_PARTS in included and meta.get("site_demand_link_snapshot") == "1"))
         site_flags = list(site_flags)
         # 2026-08-23：06 缺行=作废（用户口径：Excel 删行覆盖上传，没有的默认作废）
         export_site_ids = _decode_row_ids(meta.get("site_row_ids"))
