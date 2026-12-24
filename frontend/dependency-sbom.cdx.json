@@ -784,11 +784,11 @@
       "version": "0.4.0"
     },
     {
-      "bom-ref": "pkg:npm/axios@1.20.0?path=node_modules%2Faxios",
+      "bom-ref": "pkg:npm/axios@1.22.0?path=node_modules%2Faxios",
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "afc68e87c8fd7062a981002aa73ad41e748873a6b9f58dd77ff72ff2ccb50eb1c29191f340612ea2ad6d01193aa92c8376d4064838296fd90596bbb33efae0c2"
+          "content": "9556aca04d18bc8e9ea7b8e8d5d02cba407b955e953bbbaa419bf4df294873883b63655a9a79741629be1013e0a76e2050f82a6c35d100cbf29c05b828ad75f6"
         }
       ],
       "name": "axios",
@@ -802,9 +802,9 @@
           "value": "false"
         }
       ],
-      "purl": "pkg:npm/axios@1.20.0",
+      "purl": "pkg:npm/axios@1.22.0",
       "type": "library",
-      "version": "1.20.0"
+      "version": "1.22.0"
     },
     {
       "bom-ref": "pkg:npm/bail@2.0.2?path=node_modules%2Fbail",
@@ -3243,29 +3243,6 @@
       "purl": "pkg:npm/property-information@7.2.0",
       "type": "library",
       "version": "7.2.0"
-    },
-    {
-      "bom-ref": "pkg:npm/proxy-from-env@2.1.0?path=node_modules%2Fproxy-from-env",
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "709fa81d35b554011af1c26c96099466b73eb2344a8002a5dd9cac7baf8f577f2165efd5e99d784db0ae5dc6a7f45f60865cf842b16bd9cf764cd17cd949181c"
-        }
-      ],
-      "name": "proxy-from-env",
-      "properties": [
-        {
-          "name": "it-spareparts:package-lock-path",
-          "value": "node_modules/proxy-from-env"
-        },
-        {
-          "name": "it-spareparts:development-only",
-          "value": "false"
-        }
-      ],
-      "purl": "pkg:npm/proxy-from-env@2.1.0",
-      "type": "library",
-      "version": "2.1.0"
     },
     {
       "bom-ref": "pkg:npm/rc-cascader@3.34.0?path=node_modules%2Frc-cascader",

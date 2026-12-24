@@ -383,6 +383,66 @@ export const getBoardProjectOrders = (
   params?: { page?: number; page_size?: number; contract_no?: string },
 ) => api.get<BoardOrders>(`${BASE}/projects/${encodeURIComponent(projectId)}/orders`, { params });
 
+export type ReturnSheetStatus = "none" | "partial" | "complete" | "exempt" | "not_issued" | "review";
+
+export interface ReturnSheetRow {
+  order_id: string | null;
+  order_no: string | null;
+  duplicate_order_no: boolean;
+  order_date: string | null;
+  linked_sales_order_no: string | null;
+  demand_type: string | null;
+  warehouse: string | null;
+  salesperson: string | null;
+  business_type: string | null;
+  part_id: number | null;
+  pn: string | null;
+  description: string | null;
+  matched_demand: boolean;
+  can_review_order: boolean;
+  demand_qty: string | null;
+  issued_qty: string | null;
+  returned_qty: string | null;
+  replaced_qty: string | null;
+  unused_qty: string | null;
+  required_qty: string | null;
+  pending_return_qty: string | null;
+  exempt_qty: string | null;
+  unclassified_qty: string | null;
+  pending_requirement_qty: string | null;
+  status: ReturnSheetStatus;
+  status_label: string;
+  review_reason: string | null;
+}
+
+export interface ReturnSheet {
+  rows: ReturnSheetRow[];
+  total: number;
+  counts: { all: number; pending: number; review: number; complete: number };
+  page: number;
+  page_size: number;
+}
+
+export interface ReturnSheetFilters {
+  q: string;
+  status: "all" | "pending" | ReturnSheetStatus;
+}
+
+const returnSheetPath = (projectId: string) =>
+  `${BASE}/projects/${encodeURIComponent(projectId)}/return-sheet`;
+
+export const getProjectReturnSheet = (
+  projectId: string, params: ReturnSheetFilters & { page: number; page_size: number },
+) => api.get<ReturnSheet>(returnSheetPath(projectId), { params });
+
+/** 按当前搜索与状态下载所有命中行，分页仅用于网页。 */
+export async function downloadProjectReturnSheet(projectId: string, { q, status }: ReturnSheetFilters) {
+  const { data } = await api.get<Blob>(`${returnSheetPath(projectId)}.xlsx`, {
+    params: { q, status }, responseType: "blob",
+  });
+  return data;
+}
+
 export const getBoardOrderLines = (
   sourceOrderId: string,
   params?: { page?: number; page_size?: number },

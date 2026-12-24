@@ -355,7 +355,7 @@ export function PartsOrdersTab({
             </Button>
           </Space>
         ) : undefined}
-        hint="成本只读展示；缺成本请使用下载→修改黄色覆盖列→上传"
+        hint="点击「下载备件成本」，在新版「03_备件明细」查看需求数量及自动回填的领用数量和退回数量（两列只读）。页面成本只读，补成本请填写表中黄色覆盖列后上传。"
       />
       <SourceCancelImpactPanel
         projectId={projectId}

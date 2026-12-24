@@ -28,6 +28,7 @@ import MaintenanceQuantityProgress from "../../components/maintenance/Maintenanc
 import ProjectArchiveControl from "../../components/maintenance/ProjectArchiveControl";
 import WorkbookRoundTrip from "../../components/maintenance/WorkbookRoundTrip";
 import { readPermissionMap } from "../../nav";
+import { useSessionOwner } from "../../utils/session";
 import { maintenanceAnalyticsReturnPath, readProjectPanelTab } from "./analysisNavigation";
 import { publishMaintenanceChange, useVisibleMaintenanceRefresh } from "../../utils/maintenanceRefresh";
 import { readMaintenanceCapabilities } from "../../components/maintenance/maintenancePermissions";
@@ -45,6 +46,7 @@ const { Text } = Typography;
 const QuantityReviewDrawer = lazy(() => import("./panel/QuantityReviewDrawer"));
 const OverviewTab = lazy(() => import("./panel/OverviewTab"));
 const PartsOrdersTab = lazy(() => import("./panel/PartsOrdersTab"));
+const ReturnSheetTab = lazy(() => import("./panel/ReturnSheetTab"));
 const ExpenseTab = lazy(() => import("./panel/ExpenseTab"));
 const CollectionTab = lazy(() => import("./panel/CollectionTab"));
 const SiteReturnTab = lazy(() => import("./panel/SiteReturnTab"));
@@ -193,6 +195,7 @@ function MaintenanceProjectPanelContent({ projectId }: { projectId: string }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = readProjectPanelTab(searchParams.get("tab"));
+  const owner = useSessionOwner();
   const analyticsReturn = maintenanceAnalyticsReturnPath(searchParams.get("return"));
   const [row, setRow] = useState<BoardProjectRow | null>(null);
   const [project, setProject] = useState<MaintenanceProject | null>(null);
@@ -220,6 +223,9 @@ function MaintenanceProjectPanelContent({ projectId }: { projectId: string }) {
   const canUpload = !!perms.action_maintenance_expense_collection_upload
     || !!row?.can_edit_master_workbook
     || !!project?.can_edit_master_workbook;
+  // 仅展示板权限可进项目卡，但不包含按 PN 的领用退回明细。
+  const canViewReturnSheet = !!project && row?.can_review_quantities !== false
+    && (localStorage.getItem("role") === "admin" || !!perms.page_maintenance);
   const canManageProject = !!perms.action_maintenance_project_manage;
   const canEditBasics = canManageProject && project?.is_active !== false && (
     localStorage.getItem("role") === "admin"
@@ -419,9 +425,10 @@ function MaintenanceProjectPanelContent({ projectId }: { projectId: string }) {
     return true;
   }, "external");
 
-  const changeReview = (reason?: string) => {
+  const changeReview = (reason?: string, orderId?: string) => {
     const params = new URLSearchParams(searchParams);
-    params.delete("order");
+    if (orderId) params.set("order", orderId);
+    else params.delete("order");
     if (reason) params.set("review", reason);
     else params.delete("review");
     setSearchParams(params, { replace: true });
@@ -478,7 +485,7 @@ function MaintenanceProjectPanelContent({ projectId }: { projectId: string }) {
             onSaved={refreshProject}
           />
           {project && canManageProject && (localStorage.getItem("role") === "admin" || !!perms.data_profit)
-            ? <ProjectArchiveControl key={projectId} project={project} onChanged={refreshProject} /> : null}
+            ? <ProjectArchiveControl key={`archive-${projectId}`} project={project} onChanged={refreshProject} /> : null}
           {operationsProject ? (
             <ProjectManagerAssignmentControl
               project={operationsProject}
@@ -492,7 +499,7 @@ function MaintenanceProjectPanelContent({ projectId }: { projectId: string }) {
           title="本项目总表"
           filename={`${exportBase}-总表.xlsx`}
           canUpload={canUpload}
-          hint="项目总表回填；收货编辑请进入领用与返还中的返还收货Excel编辑"
+          hint="新版「03_备件明细」在需求数量后自动回填领用数量和退回数量（两列只读）。修改收货请到「领用与返还」→「返还收货Excel编辑」。"
           onDownload={() => downloadProjectMaster(projectId)}
           onValidate={(file) => validateProjectMaster(projectId, file)}
           onApply={(file, opts) => applyProjectMaster(projectId, file, opts)}
@@ -519,7 +526,7 @@ function MaintenanceProjectPanelContent({ projectId }: { projectId: string }) {
       </Suspense>}
 
       <Tabs
-        activeKey={activeTab}
+        activeKey={activeTab === "return-sheet" && !canViewReturnSheet ? "overview" : activeTab}
         onChange={(tab) => {
           setSearchParams((previous) => {
             const next = new URLSearchParams(previous);
@@ -570,6 +577,19 @@ function MaintenanceProjectPanelContent({ projectId }: { projectId: string }) {
               />
             ),
           },
+          ...(canViewReturnSheet ? [{
+            key: "return-sheet",
+            label: "领用退回表",
+            children: (
+              <ReturnSheetTab
+                projectId={projectId}
+                owner={owner}
+                exportBase={exportBase}
+                registerRefresh={registerTabRefresh}
+                onReview={(orderId) => changeReview("all", orderId)}
+              />
+            ),
+          }] : []),
           {
             key: "expense",
             label: "报销",

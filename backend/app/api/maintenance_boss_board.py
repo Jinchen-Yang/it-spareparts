@@ -6,6 +6,7 @@
 （响应键集恒定、成本排序 422 而非静默降级）。
 """
 from datetime import date
+from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
@@ -20,11 +21,13 @@ from app.maintenance_boss import require_maintenance_boss
 from app.security import (
     UserContext,
     get_current_user_context,
+    is_field_hidden,
     record_access_log,
     require_page,
 )
 from app.services import maintenance_boss_board as board
 from app.services import maintenance_project_export as project_export
+from app.services import maintenance_return_sheet as return_sheet
 from app.services.maintenance_expense_integrity import normalize_contract_no
 
 router = APIRouter(
@@ -455,9 +458,11 @@ def board_quantity_review(
     _page: None = Depends(require_page("page_maintenance")),
     ctx: UserContext = Depends(require_board_view),
 ) -> dict:
-    from app.security import is_field_hidden
     from app.api.maintenance_project_scope import resolve_visible_project_ids
-    from app.services.maintenance_quantity_review import project_quantity_review, quantity_review_scope
+    from app.services.maintenance_quantity_review import (
+        project_quantity_review,
+        quantity_review_scope,
+    )
 
     response.headers["Cache-Control"] = "no-store"
     allowed = quantity_review_scope(db, ctx)
@@ -469,3 +474,69 @@ def board_quantity_review(
     )
     result["can_view_demands"] = demands is None or project_id in demands
     return result
+
+
+def _return_sheet_project(
+    db: Annotated[Session, Depends(get_db)],
+    _auth: Annotated[str, Depends(current_role)],
+    _page: Annotated[None, Depends(require_page("page_maintenance"))],
+    ctx: Annotated[UserContext, Depends(require_board_view)],
+    project_id: str = Path(..., min_length=1, max_length=36),
+) -> tuple[Session, UserContext, str]:
+    from app.services.maintenance_quantity_review import quantity_review_scope
+
+    # 权限、需求、领用、退回使用同一快照。避免并发改挂、作废或重导时读到半新半旧的数据。
+    if not db.in_transaction():
+        db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+    allowed = quantity_review_scope(db, ctx)
+    if (allowed is not None and project_id not in allowed) or not board.project_exists(db, project_id=project_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "项目不存在或无权查看")
+    return db, ctx, project_id
+
+
+ReturnSheetScope = Annotated[tuple[Session, UserContext, str], Depends(_return_sheet_project)]
+
+
+@router.get("/projects/{project_id}/return-sheet")
+def board_return_sheet(
+    response: Response,
+    scope: ReturnSheetScope,
+    q: str = Query("", max_length=128),
+    status: return_sheet.SheetStatus = "all",
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+) -> dict:
+    db, ctx, project_id = scope
+    response.headers["Cache-Control"] = "no-store"
+    return return_sheet.return_sheet(
+        db, project_id, q=q, status=status, page=page, page_size=page_size,
+        can_view_issues=not is_field_hidden(ctx, "unit_cost"),
+    )
+
+
+@router.get("/projects/{project_id}/return-sheet.xlsx")
+def board_return_sheet_export(
+    scope: ReturnSheetScope,
+    q: str = Query("", max_length=128),
+    status: return_sheet.SheetStatus = "all",
+) -> Response:
+    db, ctx, project_id = scope
+    result = return_sheet.return_sheet(db, project_id, q=q, status=status)
+    try:
+        content = return_sheet.export_return_sheet(result["rows"])
+    except project_export.ProjectExportTooLarge as exc:
+        raise HTTPException(422, str(exc)) from exc
+    record_access_log(ctx, "maintenance_return_sheet_export", "maintenance", {
+        "project_id": project_id, "status": status, "searched": bool(q.strip()), "rows": result["total"],
+    })
+    stamp = business_today().strftime("%Y%m%d")
+    filename = quote(f"领用退回表-{stamp}.xlsx")
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f"attachment; filename=\"return-sheet-{stamp}.xlsx\"; filename*=UTF-8''{filename}",
+            "X-Export-Row-Count": str(result["total"]),
+        },
+    )

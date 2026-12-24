@@ -116,6 +116,10 @@ def _parts_sheet(db, project_id: str):
     return content, wb, wb[master.V2_SHEET_PARTS]
 
 
+def _part_columns(ws) -> dict[str, int]:
+    return {cell.value: cell.column for cell in ws[1]}
+
+
 def _overview_values(db, project_id: str) -> dict:
     content = master.build_project_master_v2(
         db, project_id=project_id, sheets=(master.V2_SHEET_OVERVIEW,))
@@ -794,7 +798,8 @@ def test_v21_void_line_sets_inactive_and_excludes_from_export(db):
     data_rows = [r for r in ws2.iter_rows(min_row=2, values_only=True)
                  if any(v not in (None, "") for v in r)]
     # 只剩空白新增行（无实体ID）——没有真实行
-    assert all(r[21] in (None, "") for r in data_rows)
+    entity_index = _part_columns(ws2)["实体ID"] - 1
+    assert all(r[entity_index] in (None, "") for r in data_rows)
 
 
 def test_v21_void_excluded_from_assigned_lines_and_bundle(db):
@@ -837,8 +842,9 @@ def test_v24_second_manual_cost_edit_updates_the_materialized_line(db):
         db, unit_cost=None, cost_source=None)
 
     _content, wb, ws = _parts_sheet(db, project.project_id)
-    ws.cell(row=2, column=18, value=100)
-    ws.cell(row=2, column=19, value="首次补价")
+    columns = _part_columns(ws)
+    ws.cell(row=2, column=columns["人工未税单位成本"], value=100)
+    ws.cell(row=2, column=columns["人工成本原因"], value="首次补价")
     _reupload(db, project.project_id, wb)
     db.refresh(line)
     assert line.cost_source == "manual"
@@ -846,8 +852,9 @@ def test_v24_second_manual_cost_edit_updates_the_materialized_line(db):
     assert line.cost_amount_inc_tax == Decimal("226.00")
 
     _content2, wb2, ws2 = _parts_sheet(db, project.project_id)
-    ws2.cell(row=2, column=18, value=150)
-    ws2.cell(row=2, column=19, value="证据修正")
+    columns = _part_columns(ws2)
+    ws2.cell(row=2, column=columns["人工未税单位成本"], value=150)
+    ws2.cell(row=2, column=columns["人工成本原因"], value="证据修正")
     _reupload(db, project.project_id, wb2)
     db.refresh(line)
     override = db.scalar(select(MaintenanceManualCostOverride).where(
@@ -946,7 +953,7 @@ def test_v21_create_new_line_under_existing_order(db, monkeypatch):
     ws.cell(row=3, column=2, value=order.order_no)   # 维保单号
     ws.cell(row=3, column=9, value=part.pn_std)      # PN
     ws.cell(row=3, column=11, value=3)               # 需求数量
-    ws.cell(row=3, column=25, value="新增行备注")     # 备注（1-based：第 25 列）
+    ws.cell(row=3, column=_part_columns(ws)["备注"], value="新增行备注")
     _reupload(db, project.project_id, wb)
 
     new_line = db.scalar(
@@ -1174,7 +1181,7 @@ def test_v21_cannot_edit_already_voided_line(db):
     wb3 = load_workbook(io.BytesIO(_c2))
     ws3 = wb3[master.V2_SHEET_PARTS]
     ws3.cell(row=2, column=1, value="UPDATE")
-    ws3.cell(row=2, column=22, value=line.id)  # 实体ID（openpyxl 1-based；22=实体ID）
+    ws3.cell(row=2, column=_part_columns(ws3)["实体ID"], value=line.id)
     ws3.cell(row=2, column=11, value=9)        # 需求数量
     with pytest.raises(WorkbookError) as exc:
         master.validate_project_master_v2(
@@ -1758,7 +1765,7 @@ def test_review_p1_cross_project_line_is_rejected(db):
     ws = wb[master.V2_SHEET_PARTS]
     # 把 A 项目的实体ID 塞进 B 项目的空白新增行并标 UPDATE
     ws.cell(row=2, column=1, value="UPDATE")
-    ws.cell(row=2, column=22, value=line_a.id)
+    ws.cell(row=2, column=_part_columns(ws)["实体ID"], value=line_a.id)
     ws.cell(row=2, column=11, value=9)
     buf = io.BytesIO()
     wb.save(buf)
@@ -2577,7 +2584,7 @@ def test_v25_explicit_cross_project_entity_tamper_is_zero_write(
     ws = wb[sheet_by_kind[kind]]
     if kind == "parts":
         ws.cell(2, 1, operation)
-        ws.cell(2, 22, facts["line_b"].id)
+        ws.cell(2, _part_columns(ws)["实体ID"], facts["line_b"].id)
     elif kind == "site":
         ws.cell(2, 11, facts["site_b"].issue_line_id)
         ws.cell(2, 5, 99)
