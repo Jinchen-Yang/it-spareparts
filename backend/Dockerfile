@@ -12,10 +12,13 @@ ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
 
 # 依赖闭包由 committed uv.lock 导出的 requirements.lock 固定并校验 hash。
 COPY requirements.lock uv.lock pyproject.toml ./
-RUN pip install --no-cache-dir --require-hashes -r requirements.lock
+COPY scripts/pillow_runtime_guard.py scripts/
+RUN pip install --no-cache-dir --require-hashes --no-compile -r requirements.lock \
+    && ITSP_PILLOW_IMAGE_BUILD=1 python -I -B scripts/pillow_runtime_guard.py --remove
 
 COPY . .
-RUN pip install --no-cache-dir --no-deps --no-build-isolation .
+RUN pip install --no-cache-dir --no-deps --no-build-isolation . \
+    && python -I -B scripts/pillow_runtime_guard.py --check
 
 EXPOSE 8000
 

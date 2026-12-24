@@ -4,10 +4,16 @@
 
 后端与前端的生产依赖必须在合并前经过漏洞扫描：
 
-- 后端：`uv export --frozen --no-dev --no-hashes --no-emit-project | uvx pip-audit -r /dev/stdin`
+- 后端在已移除可选组件的构建环境运行 `uv export --frozen --no-dev --no-hashes --no-emit-project | .venv/bin/python -I -B scripts/audit_production.py`
 - 前端：`npm run audit:prod`
 
 开发依赖不进入生产镜像，按独立维护批次升级；生产依赖的新漏洞必须阻断合并。
+
+## Pillow 临时例外（2026-12-24）
+
+已获用户确认，仅限 [CVE-2026-137940](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9)。Excel 图片转换不再使用 ImageMath。构建生产镜像和 CI 临时环境时移除 `PIL.ImageMath` 与 `PIL._imagingmath`，全量测试后再独立核验模块确实不可加载，图像读写仍可用。生产发布时需对最终镜像执行 `python -I -B scripts/pillow_runtime_guard.py --check`。
+
+保留完整的 pip-audit 扫描及告警。以冻结清单比对所有适用包和版本。扫描不完整、存在其他漏洞、未能读取 PyPI、上游已标记可修复版本或 PyPI 已发布高于 13.0.0 的版本，均不能应用例外。官方修复包发布后，升级依赖并重新生成锁文件与 SBOM，同步移除本例外和构建期剔除步骤。
 
 ## React Router RSC 例外
 
