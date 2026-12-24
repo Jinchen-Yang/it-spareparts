@@ -10,7 +10,7 @@ export function maintenanceAnalyticsReturnPath(value: string | null): string | n
 }
 
 const PROJECT_PANEL_TABS = [
-  "overview", "parts-orders", "expense", "collection", "site", "acceptance", "analytics",
+  "overview", "parts-orders", "return-sheet", "expense", "collection", "site", "acceptance", "analytics",
 ] as const;
 
 export type ProjectPanelTab = typeof PROJECT_PANEL_TABS[number];

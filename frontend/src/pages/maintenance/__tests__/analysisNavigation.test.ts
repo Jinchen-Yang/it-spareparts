@@ -27,6 +27,7 @@ describe("项目页 URL 页签", () => {
   it("支持分析定位与原有页签；非法页签回到概览", () => {
     expect(readProjectPanelTab("analytics")).toBe("analytics");
     expect(readProjectPanelTab("parts-orders")).toBe("parts-orders");
+    expect(readProjectPanelTab("return-sheet")).toBe("return-sheet");
     expect(readProjectPanelTab("site")).toBe("site");
     expect(readProjectPanelTab("__proto__")).toBe("overview");
     expect(readProjectPanelTab(null)).toBe("overview");

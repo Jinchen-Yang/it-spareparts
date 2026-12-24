@@ -80,6 +80,7 @@ class ExportField:
     permission: PermissionGroup | None = None
     number_format: str | None = None
     width: int = 16
+    value_colors: dict[str, str] | None = None
 
 
 def _value(row: dict, key: str):
@@ -351,18 +352,20 @@ def _safe_excel_value(value: object) -> object:
             return value.replace(tzinfo=None)
         return value
     text = _INVALID_XML_CONTROL.sub("", str(value))
-    if len(text) > 32_767:
-        raise ProjectExportTooLarge("导出内容超过 Excel 单元格长度上限")
     if text[:1] in ("=", "+", "-", "@", "\t", "\r", "\n"):
         text = "'" + text
+    if len(text) > 32_767:
+        raise ProjectExportTooLarge("导出内容超过 Excel 单元格长度上限")
     return text
 
 
-def _build_xlsx(rows: list[dict], fields: list[ExportField]) -> bytes:
+def build_project_xlsx(
+    rows: list[dict], fields: list[ExportField], *, title: str = "维保项目清单", freeze: str = "A2",
+) -> bytes:
     workbook = Workbook(write_only=True)
     try:
-        worksheet = workbook.create_sheet("维保项目清单")
-        worksheet.freeze_panes = "A2"
+        worksheet = workbook.create_sheet(title)
+        worksheet.freeze_panes = freeze
         worksheet.auto_filter.ref = (
             f"A1:{get_column_letter(len(fields))}{len(rows) + 1}"
         )
@@ -392,6 +395,8 @@ def _build_xlsx(rows: list[dict], fields: list[ExportField]) -> bytes:
                 cell = WriteOnlyCell(worksheet, value=value)
                 if field.number_format:
                     cell.number_format = field.number_format
+                if field.value_colors and value in field.value_colors:
+                    cell.fill = PatternFill("solid", fgColor=field.value_colors[value])
                 cells.append(cell)
             worksheet.append(cells)
 
@@ -444,4 +449,4 @@ def build_project_export(
         if row.get("project_id") != board.UNASSIGNED_BUCKET
     ]
     _merge_master_facts(db, rows)
-    return _build_xlsx(rows, fields), len(rows)
+    return build_project_xlsx(rows, fields), len(rows)

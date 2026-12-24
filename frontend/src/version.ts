@@ -2,7 +2,7 @@
 // 发版规范：每次更新 → ① 升 APP_VERSION ② 在 CHANGELOG 顶部新增一条（最新在最前）。
 // 升版后用户首次打开会在主页看到一次「更新提示」，并可点版本号查看完整日志。
 
-export const APP_VERSION = "1.52.0";
+export const APP_VERSION = "1.53.0";
 
 export interface ChangelogEntry {
   version: string;
@@ -11,6 +11,14 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.53.0",
+    date: "2026-12-24",
+    items: [
+      "下载本项目总表或备件成本，在「03_备件明细」可并排查看需求、领用和退回数量。同一需求单同一 PN 分多行时，领用与退回合计只显示在首行。",
+      "进入维保项目的「领用退回表」，可按退回状态筛选并下载 Excel。退回总数包含已返旧件、未使用退回和未分类实收，未分类的记录可单独核对。",
+    ],
+  },
   {
     version: "1.52.0",
     date: "2026-12-21",
