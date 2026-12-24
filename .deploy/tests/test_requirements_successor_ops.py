@@ -733,6 +733,10 @@ class FetchContractTests(unittest.TestCase):
 
     def test_fresh_bare_fetch_includes_parents_trees_and_blobs(self):
         origin = subprocess.check_output(["git", "-C", str(REPO), "remote", "get-url", "origin"], text=True).strip()
+        # 私有发布在镜像仓库运行。临时裸仓库没有 checkout 凭据，直接从
+        # 冻结提交的公开原仓库拉取相同 SHA，保留浅克隆和全部对象校验。
+        if os.environ.get("GITHUB_REPOSITORY") == "Jinchen-Yang/spareparts-shop" and origin.startswith("https://github.com/"):
+            origin = "https://github.com/Jinchen-Yang/it-spareparts.git"
         with tempfile.TemporaryDirectory() as directory:
             subprocess.run(["git", "init", "--bare", directory], check=True, capture_output=True)
             subprocess.run(["git", "-C", directory, "remote", "add", "origin", origin], check=True)
