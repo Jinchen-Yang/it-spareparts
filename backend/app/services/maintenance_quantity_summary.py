@@ -51,6 +51,11 @@ class _Quantities:
     pending_order_count: int = 0
 
     @property
+    def returned_qty(self) -> Decimal:
+        """实收总数包括尚未分类的退回，只有已返旧件能抵扣应返旧件。"""
+        return self.replaced_qty + self.unused_qty + self.unclassified_qty
+
+    @property
     def remaining(self):
         if self.demand_qty is None or self.unclassified_qty or not self.unused_qty.is_finite():
             return None

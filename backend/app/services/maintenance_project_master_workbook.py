@@ -34,6 +34,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from uuid import uuid4
 
 from openpyxl import load_workbook
+from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils.datetime import WINDOWS_EPOCH, from_excel
 from openpyxl.worksheet.datavalidation import DataValidation
@@ -83,6 +84,7 @@ from app.services.maintenance_expense_collection_workbook import (
     WorkbookError,
 )
 from app.services.maintenance_issue_order_links import active_identity, demand_candidates_by_number
+from app.services.maintenance_quantity_summary import project_part_actuals
 from app.services.maintenance_site_issue_facts import (
     LegacySiteIssueEditContext,
     apply_locked_site_issue_edits,
@@ -144,16 +146,15 @@ V2_EDITABLE = PatternFill("solid", fgColor="FFE699")
 V2_READONLY = PatternFill("solid", fgColor="D9E2F3")
 V2_HEADER = PatternFill("solid", fgColor="1F4E78")
 V2_TITLE = PatternFill("solid", fgColor="17365D")
+V2_PART_ACTUAL_COLUMNS = ("领用数量", "退回数量")
+V2_PART_ACTUAL_HASH = "领用退回参考哈希"
 V2_PART_HEADERS = [
     "操作", "维保单号", "制单日期", "XSDD", "需求类型", "仓库", "销售人员", "业务类型",
-    "PN", "描述", "需求数量", "SN", "退货数量", "成本来源", "置信度",
+    "PN", "描述", "需求数量", *V2_PART_ACTUAL_COLUMNS, "SN", "退货数量", "成本来源", "置信度",
     "系统未税单位成本", "系统含税单位成本", "人工未税单位成本", "人工成本原因",
     "成本缺失类型", "可补价", "实体ID", "备件主键", "只读哈希",
     "备注", "来源", "基线令牌", "收货地址（只读）",
 ]
-# 2026-08-19 全字段可编辑（1-based 列号）：操作列 + 行级数据列（PN/描述/数量/SN/
-# 退货数量）+ 人工成本两列 + 备注。维保单号/制单日期/XSDD/头级字段/系统成本/来源仍锁。
-V2_PART_EDITABLE = {1, 9, 10, 11, 12, 13, 18, 19, 25}
 # 参与只读哈希的列（按表头名定位，避免插列后错位）：行级身份与系统事实。
 # 可编辑列一律不进哈希，改黄底列不再触发 readonly_cell_modified。
 V2_PART_HASH_COLUMNS = [
@@ -177,6 +178,7 @@ _V2_ROW_BASE_DOMAIN = b"ITDATA_MAINT_MASTER_ROW_BASE_V1\x00"
 V2_BASE_COLUMN = "基线令牌"
 V2_PART_BASE_FIELDS = ("PN", "描述", "需求数量", "SN", "退货数量",
                        "人工未税单位成本", "人工成本原因", "备注")
+V2_PART_EDITABLE = {V2_PART_HEADERS.index(name) + 1 for name in ("操作", *V2_PART_BASE_FIELDS)}
 V2_EXPENSE_BASE_FIELDS = ("报销日期", "报销人员", "报销类别", "费用分类", "支出事由",
                           "维保销售订单（归集键）", "原始报销金额", "未税金额", "流程状态", "备注")
 V2_RECEIPT_BASE_FIELDS = ("累计实收金额（含税）", "状态", "回款凭证号", "备注")
@@ -2759,6 +2761,12 @@ def _v2_part_row_values(line, order, override) -> dict[str, object]:
 def _v2_build_parts(wb, db, project_id: str, lines) -> None:
     ws = wb.create_sheet(V2_SHEET_PARTS)
     _v2_header(ws, V2_PART_HEADERS, editable=V2_PART_EDITABLE)
+    for name, source in (
+        ("领用数量", "已确认或更正的有效领用。"),
+        ("退回数量", "已返旧件、未使用退回和未分类实收之和，与成本退货数量分开计算。"),
+    ):
+        ws.cell(1, V2_PART_HEADERS.index(name) + 1).comment = Comment(
+            source + "仅统计已关联记录。同单同 PN 的合计只显示在首行，回传时请勿修改。", "ITSP")
     line_ids = [line.id for line, _order, _pid in lines]
     overrides = {
         item.line_id: item for item in db.scalars(select(MaintenanceManualCostOverride).where(
@@ -2766,9 +2774,21 @@ def _v2_build_parts(wb, db, project_id: str, lines) -> None:
             MaintenanceManualCostOverride.active.is_(True),
         ))
     } if line_ids else {}
+    # 同一需求单、备件可拆成多条 SN 明细。只在首行展示合计，不按 SN 猜测分摊。
+    actuals = project_part_actuals(db, project_id).groups if line_ids else {}
+    seen = set()
     base_hashes: dict[str, str] = {}
     for line, order, _pid in lines:
         values = _v2_part_row_values(line, order, overrides.get(line.id))
+        key = (order.raw_order_id, line.part_id, None)
+        issued = returned = None
+        if order.raw_order_id and line.part_id is not None and key not in seen:
+            seen.add(key)
+            quantities = actuals.get(key)
+            issued = quantities.issued_qty if quantities else Decimal(0)
+            returned = quantities.returned_qty if quantities else Decimal(0)
+        values["领用数量"] = issued if issued is not None and issued.is_finite() else None
+        values["退回数量"] = returned if returned is not None and returned.is_finite() else None
         if len(str(values["收货地址（只读）"])) > 32767:
             raise WorkbookError("text_too_long", "需求单收货地址超过Excel单元格上限，请核对原件后再下载")
         digest = _v2_hash([values[name] for name in V2_PART_HASH_COLUMNS])
@@ -2776,6 +2796,7 @@ def _v2_build_parts(wb, db, project_id: str, lines) -> None:
         values[V2_BASE_COLUMN] = _v2_row_base_token(
             sheet="03_备件明细", entity_id=line.id,
             values={**{name: values.get(name) for name in V2_PART_BASE_FIELDS},
+                    V2_PART_ACTUAL_HASH: _v2_hash([values[name] for name in V2_PART_ACTUAL_COLUMNS]),
                     "收货地址参考哈希": _v2_hash([values["收货地址（只读）"]])})
         base_hashes[str(line.id)] = _v2_row_base_hash(values, V2_PART_BASE_FIELDS)
         ws.append([values[name] for name in V2_PART_HEADERS])
@@ -2790,7 +2811,7 @@ def _v2_build_parts(wb, db, project_id: str, lines) -> None:
         "PN": ((sample_line[0].pn_std or sample_line[0].pn_raw or "") if sample_line
                else "（标准PN）"),
         "描述": "新增一行备件",
-        "需求数量": 2,
+        "需求数量": "2",  # 文本示例，整列求和不计入需求
         "退货数量": 0,
         "人工未税单位成本": 88.5,
         "人工成本原因": "采购价依据",
@@ -2798,9 +2819,8 @@ def _v2_build_parts(wb, db, project_id: str, lines) -> None:
     })
     _v2_finalize(ws, V2_PART_HEADERS,
                  editable=V2_PART_EDITABLE, operation_col=1)
-    # 仅隐藏技术列：实体ID(22)/备件主键(23)/只读哈希(24)/基线令牌(27)。
-    # 备注(25)/来源(26) 可见。
-    for col in (22, 23, 24, V2_PART_HEADERS.index(V2_BASE_COLUMN) + 1):
+    for name in ("实体ID", "备件主键", "只读哈希", V2_BASE_COLUMN):
+        col = V2_PART_HEADERS.index(name) + 1
         ws.column_dimensions[ws.cell(1, col).column_letter].hidden = True
     ws.column_dimensions[ws.cell(1, V2_PART_HEADERS.index("收货地址（只读）") + 1).column_letter].width = 54
     return base_hashes
@@ -3074,7 +3094,9 @@ def _v2_build_usage(wb) -> None:
         ("", "每个数据行的第 1 列是「操作」下拉框：留空=更新该行 / UPDATE=更新 / VOID=作废该行 / CREATE=新增行（只用于表尾空白行）。"),
         ("", ""),
         ("【03 备件明细】", ""),
-        ("改数量/退货数量", "直接改黄底单元格，回传后系统按 数量-退货数量×单价 重算金额。"),
+        ("领用数量、退回数量", "下载时自动回填，只读。同一需求单同一 PN 的合计只在第一行显示。0 表示暂无已关联的有效记录。"),
+        ("退回数量", "包含已返旧件、未使用退回和未分类实收。需核对的记录请查看项目中的领用退回表。"),
+        ("改需求数量/退货数量", "直接改黄底单元格，回传后系统按（需求数量－退货数量）× 单价重算成本。"),
         ("改 PN", "填新的标准 PN（必须能匹配备件主数据），回传后行会整体换绑新备件。"),
         ("新增一行", "在表尾空白行：操作列选 CREATE，填 维保单号（必须是本项目已有需求单）+ PN + 数量。"),
         ("删除一行", "两种等价方式：① 操作列选 VOID；② 直接把该行整行删掉。回传后该行作废，不再进入任何统计与导出。"),
@@ -3117,6 +3139,8 @@ def _v2_build_dictionary(wb) -> None:
     _v2_header(ws, headers)
     rows = [
         ("part_id", "备件主键", "f_maintenance_line.part_id → dim_part.id", "只读", "整数", "异常需治理", "关系身份不随 PN 文本改变"),
+        ("03 领用数量", "同单同备件已确认或更正的领用合计", "系统有效领用", "只读", "数量", "已在首行展示或无法匹配", "重新下载可刷新"),
+        ("03 退回数量", "已返旧件 + 未使用退回 + 未分类实收", "系统有效实收", "只读", "数量", "已在首行展示或无法匹配", "不影响成本退货数量"),
         ("人工未税单位成本", "缺成本时的人工补价", "maintenance_manual_cost_override.unit_cost_ex_tax", "可编辑", "非负金额", "不创建 override", "覆盖该行成本人工证据"),
         ("计划回款金额", "合同期次计划金额", "maintenance_collection_milestone.planned_amount", "可编辑", "正数", "节点 incomplete", "更新计划节点并触发提醒复核"),
         ("最新累计实收", "已确认回款快照累计额", "maintenance_collection_snapshot.cumulative_amount", "只读", "金额", "未上报，不等于0", "仅影响展示和到款状态"),
@@ -3771,6 +3795,9 @@ def _v2_parse_parts(
     if not required.issubset(index):
         raise WorkbookError("template_version_mismatch",
                             "03_备件明细列定义不是当前 V2.7 版本，请重新下载当前项目总表")
+    has_actuals = any(name in index for name in V2_PART_ACTUAL_COLUMNS)
+    if has_actuals and any(headers.count(name) != 1 for name in V2_PART_ACTUAL_COLUMNS):
+        raise WorkbookError("readonly_cell_modified", "请保留唯一的领用数量、退回数量两列")
     out: list[CostRefill] = []
     uploaded_entity_rows = 0
     uploaded_entity_ids: set[int] = set()
@@ -3779,16 +3806,20 @@ def _v2_parse_parts(
     for row_no, row in enumerate(ws.iter_rows(min_row=2, values_only=True), 2):
         if not row or all(value in (None, "") for value in row):
             continue
-        if _is_example_row(row):
-            continue
         raw_id = _cell(row, index, "实体ID")
         operation = str(_cell(row, index, "操作") or "").strip().upper()
         has_entity = raw_id not in (None, "")
+        if not has_entity and operation == "示例":
+            continue
+        actual_values = [_cell(row, index, name) for name in V2_PART_ACTUAL_COLUMNS]
         if has_entity:
             uploaded_entity_rows += 1
             uploaded_entity_ids.add(int(raw_id))
 
         if not has_entity:
+            if any(value not in (None, "") for value in actual_values):
+                raise WorkbookError("readonly_cell_modified",
+                                    f"第 {row_no} 行领用数量和退回数量由系统回填，新增行请留空")
             # 空实体行有两种明确语义：
             # - 操作留空：优先唯一识别全局 WBDD 的既有行（人工认证/幂等回传）；
             #   无匹配才新增。
@@ -3986,6 +4017,10 @@ def _v2_parse_parts(
             entity_id=line.id, row_no=row_no)
         # 新参考列独立签在原令牌内，不改变旧可编辑基线或缺行哈希。
         # 旧模板没有该键仍兼容；新模板删列/改值不能绕过只读约束。
+        actual_hash = _v2_hash(actual_values) if has_actuals else None
+        if actual_hash != baseline.get(V2_PART_ACTUAL_HASH):
+            raise WorkbookError("readonly_cell_modified",
+                                f"第 {row_no} 行领用数量和退回数量为只读，请在系统更正后重新下载")
         address_column = "收货地址（只读）"
         address_hash = "收货地址参考哈希"
         if address_hash in baseline or address_column in index:

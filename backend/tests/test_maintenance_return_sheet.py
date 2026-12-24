@@ -127,8 +127,15 @@ def test_same_number_orders_unknown_return_type_and_exempt(db):
     assert exempt["order_id"] == order.raw_order_id
     before = rows[second.raw_order_id]
     assert before["can_review_order"]
-    assert before["unclassified_qty"] == "1.250" and before["returned_qty"] == "0.000"
+    assert before["unclassified_qty"] == "1.250" and before["returned_qty"] == "1.250"
     assert before["pending_return_qty"] is None and before["status"] == "review"
+    response = client.get(url + "/return-sheet.xlsx", params={"status": "review"})
+    book = load_workbook(BytesIO(response.content))
+    header, row = list(book["领用退回表"].values)
+    result = dict(zip(header, row))
+    assert result["退回数量"] == result["未分类实收"] == 1.25
+    assert result["待返旧件"] is None
+    book.close()
     ret.return_type = "unused"
     db.commit()
     after, = _rows(client, url, status="none")["rows"]

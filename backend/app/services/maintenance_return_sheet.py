@@ -152,7 +152,7 @@ def _rows(db: Session, project_id: str, *, can_view_issues: bool):
             "part_id": part_id, "pn": demand["pn"], "matched_demand": matched,
             "description": " / ".join(demand["descriptions"]) or None,
             **{k: _number(getattr(q, k)) for k in QTY_FIELDS if k not in ("returned_qty", "pending_return_qty")},
-            "returned_qty": _number(q.replaced_qty + q.unused_qty),
+            "returned_qty": _number(q.returned_qty),
             "pending_return_qty": _number(pending),
             "status": state, "status_label": LABELS[state], "review_reason": reason,
             # 现有核对抽屉按整单计算超量，只有 PN 超量不能保证原单有核对记录。

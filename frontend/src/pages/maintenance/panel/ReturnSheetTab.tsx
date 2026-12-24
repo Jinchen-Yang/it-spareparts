@@ -204,7 +204,7 @@ export default function ReturnSheetTab({ projectId, owner, registerRefresh, expo
     </Space>
     <Typography.Paragraph type="secondary">
       同一维保单的相同 PN 合并显示。需求数量取自需求单，领用和退回按系统登记自动更新。
-      退回数量包含已返旧件和未使用退回。待返旧件只扣减已返旧件。
+      退回数量包含已返旧件、未使用退回和未分类实收。有未分类实收时，待返旧件显示「—」，核对后只扣减已返旧件。
       {query.status === "pending" && "待核对行中已有明确待返数量的也会显示。"}
       {unapplied && <Typography.Text type="warning">请先搜索再下载。</Typography.Text>}
     </Typography.Paragraph>

@@ -499,7 +499,7 @@ function MaintenanceProjectPanelContent({ projectId }: { projectId: string }) {
           title="本项目总表"
           filename={`${exportBase}-总表.xlsx`}
           canUpload={canUpload}
-          hint="项目总表回填；收货编辑请进入领用与返还中的返还收货Excel编辑"
+          hint="新版「03_备件明细」在需求数量后自动回填领用数量和退回数量（两列只读）。修改收货请到「领用与返还」→「返还收货Excel编辑」。"
           onDownload={() => downloadProjectMaster(projectId)}
           onValidate={(file) => validateProjectMaster(projectId, file)}
           onApply={(file, opts) => applyProjectMaster(projectId, file, opts)}

@@ -123,6 +123,21 @@ it("切换账号后丢弃在途下载，清空旧表", async () => {
   expect(screen.queryByText("PN-A")).toBeNull();
 });
 
+it("退回总量包含未分类实收，单列显示且不抵扣待返旧件", async () => {
+  read.mockResolvedValue(response([{
+    ...line, demand_qty: "14", issued_qty: "12", required_qty: "8", exempt_qty: "4",
+    returned_qty: "6", unclassified_qty: "1", pending_return_qty: null,
+    status: "review", status_label: "待核对", review_reason: "实收类型未分类",
+  }]));
+  show();
+  const row = (await screen.findByText("PN-A")).closest("tr")!;
+  expect(screen.getByText(/退回数量包含已返旧件、未使用退回和未分类实收.*待返旧件显示「—」/)).toBeVisible();
+  for (const [column, value] of [["退回数量", "6"], ["未分类实收", "1"], ["待返旧件", "—"]]) {
+    const index = screen.getByRole("columnheader", { name: column }).closest("th")!.cellIndex;
+    expect(row.cells[index].textContent).toBe(value);
+  }
+});
+
 it("单个 PN 需核对但整单无对应异常时显示原因，不能进入空抽屉", async () => {
   read.mockResolvedValue(response([{ ...line, status: "review", status_label: "待核对",
     can_review_order: false, review_reason: "已返旧件超过应返" }]));

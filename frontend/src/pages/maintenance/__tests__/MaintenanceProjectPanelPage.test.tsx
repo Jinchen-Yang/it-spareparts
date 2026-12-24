@@ -1094,18 +1094,20 @@ describe("项目面板", () => {
     expect(await screen.findByText("全部合同")).toBeInTheDocument();
   });
 
-  it("总表下载走六 sheet（不传 sheets 参数）", async () => {
+  it("总表下载包含 03 页的回填结果且不传 sheets 参数", async () => {
     downloadProjectMaster.mockResolvedValue(new Blob(["x"]));
     renderPanel();
     fireEvent.click(await screen.findByRole("button", { name: /下载本项目总表/ }));
+    expect(screen.getByText(/新版「03_备件明细」.*需求数量.*回填.*领用数量.*退回数量.*只读/)).toBeVisible();
     await waitFor(() => expect(downloadProjectMaster).toHaveBeenCalledWith("p1"));
   });
 
-  it("tab 内下载只取该 sheet（#38 在哪下载就在哪上传）", async () => {
+  it("备件成本可单独下载回填结果，沿用原有单页参数", async () => {
     downloadProjectMaster.mockResolvedValue(new Blob(["x"]));
     renderPanel();
     fireEvent.click(await screen.findByRole("tab", { name: "备件与需求单" }));
-    fireEvent.click(await screen.findByRole("button", { name: /下载备件成本/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /下载备件成本/ }, { timeout: 10_000 }));
+    expect(screen.getByText(/下载备件成本.*新版「03_备件明细」.*需求数量.*回填.*领用数量.*退回数量.*只读/)).toBeVisible();
     await waitFor(() =>
       expect(downloadProjectMaster).toHaveBeenCalledWith("p1", ["03_备件订单"]));
   });
