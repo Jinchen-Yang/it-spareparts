@@ -73,6 +73,9 @@ jobs:
           fi
       # 2026-09-03（阶段 0 护栏）：删除对 PR #251/#252 的硬编码豁免——那两个 PR
       # 早已合并，留着等于给「按 PR 号跳过全量后端测试」留了一条可复用的口子。
+      - name: 在临时环境中移除 Pillow 可选图像运算模块
+        working-directory: backend
+        run: .venv/bin/python -I -B scripts/pillow_runtime_guard.py --remove
       - name: 跑测试（conftest 会先 alembic upgrade head，迁移链一并验证）
         timeout-minutes: 140
         working-directory: backend
@@ -82,8 +85,9 @@ jobs:
       - name: 扫描后端生产依赖漏洞
         working-directory: backend
         run: |
+          set -o pipefail
           uv export --frozen --no-dev --no-hashes --no-emit-project |
-            uvx pip-audit -r /dev/stdin
+            .venv/bin/python -I -B scripts/audit_production.py
 
   frontend:
     name: 前端类型检查 + 构建

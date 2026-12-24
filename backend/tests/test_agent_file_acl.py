@@ -1,13 +1,15 @@
 """Agent 文件归属/越权（PR-C）：上传与生成文件归创建者，他人不可读/下，admin 例外。"""
-from io import BytesIO
 import struct
+import sys
 import xml.etree.ElementTree as ET
+from io import BytesIO
 from zipfile import ZIP_DEFLATED, ZipFile
 
+import PIL
+import pytest
 from openpyxl import Workbook, load_workbook
 from openpyxl.drawing.image import Image as ExcelImage
 from PIL import Image
-import pytest
 
 from app import security
 from app.agent import tools
@@ -96,7 +98,7 @@ def _template_with_image(payload: bytes, extension: str) -> bytes:
     return output.getvalue()
 
 
-def _refill_image_template(template: bytes):
+def _refill_image_template(template: bytes, *, expected_size=(10, 1)):
     uploaded = agent_files.save_upload(template, "template.xlsx", "alice")
     result = agent_files.write_excel(uploaded["file_id"], None,
                                     [{"row": 1, "col": 1, "value": "after"}], "filled.xlsx", "alice")
@@ -109,13 +111,16 @@ def _refill_image_template(template: bytes):
     image = wb["插图"]._images[0]
     assert (image.anchor._from.row, image.anchor._from.col) == (3, 2)
     assert (image.anchor.ext.cx, image.anchor.ext.cy) == (952500, 333375)
-    assert (image.width, image.height) == (10, 1)
+    assert (image.width, image.height) == expected_size
     wb.close()
     return output_path, image
 
 
 @pytest.mark.parametrize("mode", ["I", "I;32S", "F", "F-extreme"])
-def test_write_excel_preserves_numeric_tiff_image(mode):
+def test_write_excel_preserves_numeric_tiff_image(mode, monkeypatch):
+    # 模拟去掉可选子模块的生产镜像，即使其他用例此前已经加载过它。
+    monkeypatch.delattr(PIL, "ImageMath", raising=False)
+    monkeypatch.setitem(sys.modules, "PIL.ImageMath", None)
     values = [-2147483648, -1, 0, 1, 254, 255, 256, 65535, 65536, 2147483647]
     if mode == "I;32S":
         source = Image.frombytes("I", (10, 1), struct.pack("=10i", *values), "raw", mode)
@@ -145,10 +150,29 @@ def test_write_excel_preserves_numeric_tiff_image(mode):
             assert [saved.getpixel((x, 0)) for x in range(10)] == expected
 
 
-@pytest.mark.parametrize("format", ["PNG", "JPEG"])
-def test_write_excel_preserves_png_jpeg_image_bytes(format):
+def test_write_excel_preserves_float_tiff_tile_edges():
+    size = (1027, 1025)
+    source = Image.new("F", size, 12.75)
+    source.putpixel((1024, 0), float("inf"))
+    source.putpixel((0, 1024), float("nan"))
+    source.putpixel((1026, 1024), 4096.75)
     payload = BytesIO()
-    Image.new("RGB", (10, 1), (20, 100, 200)).save(payload, format=format)
+    source.save(payload, format="TIFF")
+    output_path, _ = _refill_image_template(
+        _template_with_image(payload.getvalue(), "tiff"), expected_size=size,
+    )
+    with ZipFile(output_path) as archive, Image.open(BytesIO(archive.read("xl/media/image1.png"))) as saved:
+        assert saved.getpixel((1023, 1023)) == 12
+        assert saved.getpixel((1024, 0)) == 65535
+        assert saved.getpixel((0, 1024)) == 0
+        assert saved.getpixel((1026, 1024)) == 4096
+
+
+@pytest.mark.parametrize(("format", "mode"), [("PNG", "RGB"), ("PNG", "RGBA"), ("JPEG", "RGB")])
+def test_write_excel_preserves_png_jpeg_image_bytes(format, mode):
+    payload = BytesIO()
+    color = (20, 100, 200, 73) if mode == "RGBA" else (20, 100, 200)
+    Image.new(mode, (10, 1), color).save(payload, format=format)
     template = _template_with_image(payload.getvalue(), format.lower())
     output_path, image = _refill_image_template(template)
     assert image.format == format.lower()
@@ -156,4 +180,4 @@ def test_write_excel_preserves_png_jpeg_image_bytes(format):
         saved_bytes = archive.read(f"xl/media/image1.{format.lower()}")
         assert saved_bytes == payload.getvalue()
         with Image.open(BytesIO(saved_bytes)) as saved:
-            assert saved.mode == "RGB" and saved.format == format
+            assert saved.mode == mode and saved.format == format

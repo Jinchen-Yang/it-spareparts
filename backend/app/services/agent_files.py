@@ -19,6 +19,7 @@ from pathlib import Path
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import column_index_from_string, get_column_letter
+from PIL import Image
 
 from app.config import get_settings
 
@@ -314,6 +315,28 @@ def _new_file(meta_extra: dict, operated_by: str | None, name: str) -> tuple[str
     return file_id, meta
 
 
+def _grayscale_u16(source: Image.Image) -> Image.Image:
+    """将 I/F 灰度图裁剪到 PNG 的无符号 16 位范围，小数向零截断。"""
+    if source.mode == "I":
+        return source.convert("I;16")
+
+    import numpy as np
+
+    # 整图只分配最终的 16 位输出，浮点临时数组限制在一个分块内。
+    pixels = np.empty((source.height, source.width), dtype="<u2")
+    tile = 1024
+    for top in range(0, source.height, tile):
+        bottom = min(top + tile, source.height)
+        for left in range(0, source.width, tile):
+            right = min(left + tile, source.width)
+            with source.crop((left, top, right, bottom)) as block:
+                # fmax 让 NaN 和负无穷归零；正无穷和超大浮点数在转整数前封顶。
+                values = np.fmax(np.asarray(block), 0)
+            np.minimum(values, 65535, out=values)
+            pixels[top:bottom, left:right] = values
+    return Image.fromarray(pixels)
+
+
 def write_excel(base_file_id: str | None, sheet: str | None,
                 cells: list[dict], output_name: str | None,
                 operated_by: str | None) -> dict:
@@ -349,8 +372,6 @@ def write_excel(base_file_id: str | None, sheet: str | None,
     name = output_name or (f"回填_{base_name}" if base_name else "结果.xlsx")
     file_id, meta = _new_file({"base_file_id": base_file_id}, operated_by, name)
     # Pillow 13 不再支持 I 模式直接存 PNG，整数/浮点灰度图先裁剪为 16 位。
-    from PIL import Image, ImageMath
-
     for worksheet in wb.worksheets:
         for image in worksheet._images:
             if image.format in {"gif", "jpeg", "png"}:
@@ -358,11 +379,9 @@ def write_excel(base_file_id: str | None, sheet: str | None,
             with Image.open(BytesIO(image.ref.getvalue())) as source:
                 if source.mode not in {"I", "F"}:
                     continue
-                if source.mode == "F":
-                    source = ImageMath.lambda_eval(
-                        lambda args: args["min"](args["max"](args["image"], 0), 65535), image=source)
                 converted = BytesIO()
-                source.convert("I").convert("I;16").save(converted, format="PNG")
+                with _grayscale_u16(source) as grayscale:
+                    grayscale.save(converted, format="PNG")
             converted.seek(0)
             image.ref = converted
             image.format = "png"
