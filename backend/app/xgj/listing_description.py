@@ -6,6 +6,7 @@ from unicodedata import category, normalize
 
 from app.services.catalog_display import catalog_parts
 
+DESCRIPTION_MIN = 5
 DESCRIPTION_MAX = 5000
 TITLE_MAX = 60
 COPY_REJECTION = "商品文案只写型号与规格"
@@ -65,7 +66,7 @@ def validate_listing_description(value: str) -> str:
     if any(map(_unsupported, content)):
         raise ValueError("商品简介含有不支持的控制字符")
     content = content.strip()
-    if not 5 <= sum(map(_weight, content)) <= DESCRIPTION_MAX:
+    if not DESCRIPTION_MIN <= sum(map(_weight, content)) <= DESCRIPTION_MAX:
         raise ValueError("商品简介需为 5 至 5000 个字符，中文按 2 个字符计算")
     if customer_copy_excluded(content):
         raise ValueError("商品简介只填写型号和规格，请去掉件况、承诺及来源说明")
@@ -109,36 +110,66 @@ def standard_listing_copy(pn) -> ListingCopy:
     return ListingCopy(title, description, structured)
 
 
-def listing_draft(pn, sku, standard: ListingCopy) -> ListingCopy:
-    """保留人工核对后的中性编辑，未经确认的 AI 草稿不参与上架。"""
+def _manual_field(pn, sku, key: str, structured: bool) -> str | None:
+    """None 表示取自动稿，空字符串保留人工清空的决定。"""
     revisions = pn.ai_field_revisions or {}
-    confirmed = sku.desc_status == "confirmed"
+    value = getattr(sku, key).strip()
+    if revisions.get(f"{sku.grade}_{key}") or (
+        sku.desc_status == "confirmed" and (not structured or not value)
+    ):
+        return value
+    return None
 
-    def customer_field(key: str, default: str) -> str:
-        value = getattr(sku, key).strip()
-        explicit = revisions.get(f"{sku.grade}_{key}")
-        if not value and (confirmed or explicit):
-            return ""  # 人工清空不能重新填充。
-        if explicit or (confirmed and not standard.structured):
-            if customer_copy_excluded(value):
-                return default if standard.structured else ""
-            return value
-        return default
+
+def legacy_listing_source(pn, sku, standard: ListingCopy) -> ListingCopy:
+    """仅复现旧发布进程的版本计算输入，不能作为对客文案。"""
+
+    def source(key: str, default: str) -> str:
+        value = _manual_field(pn, sku, key, standard.structured)
+        if value is None:
+            return default
+        if customer_copy_excluded(value):
+            return default if standard.structured else ""
+        return value
 
     return ListingCopy(
-        customer_field("title", standard.title),
-        customer_field("description", standard.description),
+        source("title", standard.title),
+        source("description", standard.description),
         standard.structured,
     )
 
 
-def copy_blocked(draft: ListingCopy, sku) -> str | None:
-    if (
-        not draft.title
-        or not draft.description
-        or (not draft.structured and sku.desc_status != "confirmed")
-    ):
-        return "请补齐 PN 品类或规格，或人工确认中性商品标题和简介"
+def listing_draft(pn, sku, standard: ListingCopy) -> ListingCopy:
+    """仅为本次上架补足文案，保留档案中的人工清空，不发布未经确认的 AI 草稿。"""
+    number = pn.pn_display.strip()
+    pn_description = number if sum(map(_weight, number)) >= DESCRIPTION_MIN else f"PN：{number}"
+
+    def customer_field(key: str, default: str, fallback: str, validate) -> str:
+        value = _manual_field(pn, sku, key, standard.structured)
+        if value == "":
+            return fallback
+        candidates = []
+        if value is not None:
+            candidates.append(value)
+        if standard.structured:
+            candidates.append(default)
+        for candidate in candidates:
+            try:
+                return validate(candidate)
+            except ValueError:
+                continue
+        return fallback
+
+    return ListingCopy(
+        customer_field("title", standard.title, number, validate_listing_title),
+        customer_field(
+            "description", standard.description, pn_description, validate_listing_description
+        ),
+        standard.structured,
+    )
+
+
+def copy_blocked(draft: ListingCopy) -> str | None:
     try:
         validate_listing_title(draft.title)
         validate_listing_description(draft.description)

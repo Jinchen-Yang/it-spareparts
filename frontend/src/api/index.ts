@@ -81,8 +81,17 @@ export const updatePn = endpoint(
 );
 
 export const listUsers = endpoint(
-  { method: "GET", path: "/api/users", summary: "管理员查看账号列表", pages: ["账号管理"], request: "query: page, page_size（默认 20，上限 100）", response: "PageResult<User>" },
-  (page = 1, pageSize = 20, signal?: AbortSignal) => request<PageResult<User>>(`/api/users?page=${page}&page_size=${pageSize}`, { signal }),
+  { method: "GET", path: "/api/users", summary: "管理员查看账号列表", pages: ["账号管理", "维修可买"], request: "query: page, page_size（默认 20，上限 100）, q?（账号或显示名）, role?（admin/user）, active?, newest_first?（默认 false）", response: "PageResult<User>" },
+  (page = 1, pageSize = 20, signal?: AbortSignal, filters: {
+    q?: string; role?: User["role"]; active?: boolean; newest_first?: boolean;
+  } = {}) => {
+    const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+    if (filters.q?.trim()) params.set("q", filters.q.trim());
+    if (filters.role) params.set("role", filters.role);
+    if (filters.active !== undefined) params.set("active", String(filters.active));
+    if (filters.newest_first) params.set("newest_first", "true");
+    return request<PageResult<User>>(`/api/users?${params}`, { signal });
+  },
 );
 
 export const createUser = endpoint(

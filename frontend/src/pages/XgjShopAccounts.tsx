@@ -14,10 +14,11 @@ export function useShops(active: boolean) {
 export default function ShopAccounts({ active }: { active: boolean }) {
   const cache = usePageCache();
   const shops = useShops(active);
+  const writable = active && shops.isSuccess && !shops.isFetching && shops.data.read_enabled;
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState<{ ok: boolean; text: string }>();
   async function update(id?: string) {
-    if (busy) return;
+    if (busy || !writable) return;
     setBusy(id ?? "sync");
     setMessage(undefined);
     try {
@@ -36,13 +37,15 @@ export default function ShopAccounts({ active }: { active: boolean }) {
   return <>
     <Typography.Paragraph>先在闲管家「销售管理 → 店铺」授权闲鱼账号并开通 ERP 权益，再同步到这里。新增店铺需单独添加，已有挂牌保留原店铺。</Typography.Paragraph>
     <div className="xgj-listing-toolbar">
-      <Button type="primary" loading={busy === "sync"} disabled={!!busy || !shops.data?.read_enabled}
+      <Button type="primary" loading={busy === "sync"} disabled={!!busy || !writable}
         onClick={() => void update()}>同步授权店铺</Button>
     </div>
     {shops.isPending && <Spin />}
-    {shops.isError && <Alert type="error" message={shops.error.message} />}
+    {shops.isError && <Alert type="error" message={shops.error.message} action={
+      <Button loading={shops.isFetching} onClick={() => { setMessage(undefined); void shops.refetch(); }}>重新读取店铺</Button>
+    } />}
     {shops.data && !shops.data.read_enabled && <Alert type="warning" message="当前环境未启用闲管家读取，请联系管理员。" />}
-    {message && <Alert type={message.ok ? "success" : "error"} showIcon message={message.text} />}
+    {!shops.isError && message && <Alert type={message.ok ? "success" : "error"} showIcon message={message.text} />}
     {shops.data?.items.length === 0 && <Empty description="尚未同步店铺" />}
     {shops.data?.items.map(row => <article className="xgj-account" key={row.login}>
       <div>
@@ -52,7 +55,7 @@ export default function ShopAccounts({ active }: { active: boolean }) {
           : "沿用原配置，待同步核实"}</Typography.Text></div>
       </div>
       {!row.valid ? <Tag color="warning">授权不可用</Tag> : row.enabled ? <Tag color="success">已添加</Tag> :
-        <Button disabled={!!busy || !row.authorize_id || !shops.data?.read_enabled} loading={busy === row.authorize_id}
+        <Button disabled={!!busy || !row.authorize_id || !writable} loading={busy === row.authorize_id}
           onClick={() => row.authorize_id && void update(row.authorize_id)}>添加店铺</Button>}
     </article>)}
   </>;

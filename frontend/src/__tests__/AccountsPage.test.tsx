@@ -5,6 +5,7 @@ import { ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import AccountsPage from "../pages/AccountsPage";
 import { AuthProvider, useAuth } from "../auth/AuthContext";
+import { mobileMediaQuery } from "../tokens";
 import { onUnauthorized, setCsrfToken, type User } from "../api";
 
 const administrator: User = {
@@ -33,7 +34,11 @@ function renderAccounts(props: { onCurrentUserPasswordReset?: () => void; onCurr
 }
 
 async function pickRole(dialog: HTMLElement, label: "管理员" | "普通员工") {
-  fireEvent.mouseDown(within(dialog).getByRole("combobox", { name: "角色" }));
+  await chooseOption(within(dialog).getByRole("combobox", { name: "角色" }), label);
+}
+
+async function chooseOption(select: HTMLElement, label: string) {
+  fireEvent.mouseDown(select);
   const option = await waitFor(() => {
     const dropdown = document.querySelector(".ant-select-dropdown:not(.ant-select-dropdown-hidden)");
     expect(dropdown).not.toBeNull();
@@ -49,8 +54,11 @@ beforeEach(() => {
     matches: false, media: query, onchange: null,
     addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
   })));
-  const getComputedStyle = window.getComputedStyle.bind(window);
-  vi.spyOn(window, "getComputedStyle").mockImplementation((element) => getComputedStyle(element));
+  // 这里验证表单与请求，避免 jsdom 为每个元素反复解析 AntD 样式表。
+  const hidden = document.createElement("div").style;
+  hidden.display = "none";
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element) =>
+    Array.from(element.classList).some((name) => name.endsWith("-hidden")) ? hidden : (element as HTMLElement).style);
 });
 
 afterEach(() => {
@@ -62,11 +70,96 @@ afterEach(() => {
 });
 
 describe("账号管理", () => {
+  it("手机上按账号分组显示状态和操作，编辑停用时明确提示撤销采购价授权和已有登录失效", async () => {
+    const matchMedia = window.matchMedia;
+    vi.stubGlobal("matchMedia", (query: string) => ({ ...matchMedia(query), matches: query === mobileMediaQuery }));
+    vi.stubGlobal("fetch", vi.fn(async () => userPage([administrator, { ...staffMember, can_view_purchase: true }])));
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    const card = within(screen.getByRole("article", { name: staffMember.username }));
+    expect(card.getByText("启用")).toBeTruthy();
+    expect(card.getByText("已授权")).toBeTruthy();
+    expect(card.getByRole("button", { name: `重置账号 ${staffMember.username} 的密码` })).toBeTruthy();
+    fireEvent.click(card.getByRole("button", { name: `编辑账号 ${staffMember.username}` }));
+    const dialog = within(await screen.findByRole("dialog", { name: "编辑账号" }));
+    fireEvent.click(dialog.getByRole("switch", { name: "账号状态" }));
+    expect(dialog.getByText(/已有登录将失效.*撤销采购价授权/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole("switch", { name: "账号状态" }));
+    expect(dialog.queryByText(/已有登录将失效/)).toBeNull();
+  }, 30_000);
+
+  it("按账号或显示名、角色和停用状态向服务端查询，重置后按最新创建排序", async () => {
+    const reads: URLSearchParams[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const query = new URL(String(input), "https://shop.example").searchParams;
+      reads.push(query);
+      return userPage(query.has("role") ? [{ ...staffMember, active: false }] : [administrator]);
+    }));
+    renderAccounts();
+    await screen.findByText(administrator.username);
+    const search = screen.getByLabelText("搜索账号或显示名");
+    await chooseOption(screen.getByRole("combobox", { name: "筛选角色" }), "普通员工");
+    await chooseOption(screen.getByRole("combobox", { name: "筛选状态" }), "停用");
+    fireEvent.change(search, { target: { value: " 员工+甲 " } });
+    fireEvent.click(screen.getByRole("button", { name: /搜\s*索/ }));
+    await screen.findByText(staffMember.username);
+    expect(Object.fromEntries(reads.at(-1)!)).toMatchObject({
+      q: "员工+甲", role: "user", active: "false", page: "1", newest_first: "true",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+    await screen.findByText(administrator.username);
+    expect((search as HTMLInputElement).value).toBe("");
+    expect(Object.fromEntries(reads.at(-1)!)).toEqual({ page: "1", page_size: "20", newest_first: "true" });
+  }, 30_000);
+
+  it("刷新期间和失败后移除旧账号操作，重试后只显示当前结果", async () => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(userPage([staffMember]))
+      .mockReturnValueOnce(pending).mockResolvedValueOnce(userPage([administrator])));
+    renderAccounts();
+    await screen.findByText(staffMember.username);
+    fireEvent.click(screen.getByRole("button", { name: /刷\s*新/ }));
+    expect(screen.queryByRole("button", { name: `编辑账号 ${staffMember.username}` })).toBeNull();
+    finish(jsonResponse({ detail: "列表读取失败" }, 503));
+    await screen.findByText("列表读取失败");
+    expect(screen.queryByRole("button", { name: `重置账号 ${staffMember.username} 的密码` })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /重\s*试/ }));
+    await screen.findByText(administrator.username);
+    expect(screen.queryByText(staffMember.username)).toBeNull();
+    expect(screen.queryByText("列表读取失败")).toBeNull();
+  }, 30_000);
+
+  it("筛选后末页账号减少，刷新时带着筛选条件自动回到有效页", async () => {
+    let total = 21;
+    const reads: URLSearchParams[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const query = new URL(String(input), "https://shop.example").searchParams;
+      reads.push(query);
+      const page = Number(query.get("page"));
+      const items = page === 1 ? [administrator] : total > 20 ? [staffMember] : [];
+      return jsonResponse({ items, total, page, page_size: 20 });
+    }));
+    renderAccounts();
+    await screen.findByText(administrator.username);
+    await chooseOption(screen.getByRole("combobox", { name: "筛选状态" }), "启用");
+    await screen.findByText(administrator.username);
+    fireEvent.click(screen.getByTitle("2"));
+    await screen.findByText(staffMember.username);
+    total = 20;
+    fireEvent.click(screen.getByRole("button", { name: /刷\s*新/ }));
+    await screen.findByText(administrator.username);
+    expect(Object.fromEntries(reads.at(-1)!)).toMatchObject({ active: "true", page: "1" });
+  }, 30_000);
+
   it("新建账号提交去首尾空格后的资料和 CSRF，成功后销毁密码表单", async () => {
     const users = [administrator];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
-      if (path.startsWith("/api/users?") && init?.method === "GET") return userPage(users);
+      if (path.startsWith("/api/users?") && init?.method === "GET") {
+        const query = new URL(path, "https://shop.example").searchParams;
+        return userPage(query.has("q") ? [administrator] : users);
+      }
       if (path === "/api/users" && init?.method === "POST") {
         const body = JSON.parse(String(init.body));
         const user: User = { id: "user-2", username: body.username, display_name: body.display_name, role: body.role, active: true, can_view_purchase: false, created_at: administrator.created_at };
@@ -78,6 +171,9 @@ describe("账号管理", () => {
     vi.stubGlobal("fetch", fetchMock);
     renderAccounts();
     await screen.findByText(administrator.username);
+    const keyword = screen.getByLabelText("搜索账号或显示名") as HTMLInputElement;
+    fireEvent.change(keyword, { target: { value: "管理员" } });
+    fireEvent.click(screen.getByRole("button", { name: /搜\s*索/ }));
     fireEvent.click(screen.getByRole("button", { name: "新建账号" }));
     const dialog = await screen.findByRole("dialog", { name: "新建账号" });
     fireEvent.change(within(dialog).getByLabelText("账号"), { target: { value: " 测试员工 " } });
@@ -85,6 +181,7 @@ describe("账号管理", () => {
     fireEvent.change(within(dialog).getByLabelText("初始密码"), { target: { value: "offline-pass-42" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "创建账号" }));
 
+    await waitFor(() => expect(keyword.value).toBe(""));
     await screen.findByText("测试员工");
     const createRequest = fetchMock.mock.calls.find(([path, init]) => path === "/api/users" && init?.method === "POST");
     expect(createRequest).toBeDefined();
@@ -181,7 +278,7 @@ describe("账号管理", () => {
   }, 30_000);
 
   it("账号列表区分采购价默认可见、已授权与未授权", async () => {
-    const granted = { ...staffMember, can_view_purchase: true };
+    const granted = { ...staffMember, id: "staff-2", username: "员工乙", can_view_purchase: true };
     vi.stubGlobal("fetch", vi.fn(async () => userPage([administrator, granted, staffMember])));
     renderAccounts();
     await screen.findByText(administrator.username);

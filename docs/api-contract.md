@@ -100,7 +100,7 @@
 | POST | `/api/pn` | 确认新建 PN | { pn_display } | 201，Pn | 归一后精确去重；新建状态为待填，好坏件各一份零库存 SKU。 | 商品列表、手机拍照建档 |
 | GET | `/api/pn/lookup` | 按完整 PN 精确查找已有资料 | query: raw | Pn，未找到为 404 | 用于手动确认 PN 和并发新建冲突恢复。未找到才提供明确新建按钮；网络失败不会被当作新 PN。 | 手机拍照建档 |
 | PATCH | `/api/pn/{id}` | 人工修改 PN 参数和好坏件描述 | PnUpdate { expected_catalog_revision, brand?, manufacturer?, category_major?, category_minor?, summary?, specs_patch?, skus?: [{ grade, title?, description? }] } | Pn | 必传打开编辑时的 expected_catalog_revision；缺失或过期返回409，保留输入供人工核对，不自动重试覆盖。通常仅提交实际变更字段，库房主动确认文案会同时提交本档标题和描述；specs_patch 仅含变更键，null 删除参数；SKU 仅含变更的标题/描述，保留并发补全的其他值。人工清空也保留意图。不在此调整库存。 | PN 详情、库房管理 |
-| GET | `/api/users` | 管理员查看账号列表 | query: page, page_size（默认 20，上限 100） | PageResult&lt;User&gt; | — | 账号管理 |
+| GET | `/api/users` | 管理员查看账号列表 | query: page, page_size（默认 20，上限 100）, q?（账号或显示名）, role?（admin/user）, active?, newest_first?（默认 false） | PageResult&lt;User&gt; | — | 账号管理、维修可买 |
 | POST | `/api/users` | 管理员创建账号 | { username, password, display_name, role, can_view_purchase? } | 201，User | 账号去首尾空白后长度 3–64；密码 8–128；显示名 1–100。can_view_purchase 默认 false，创建时授权会写审计。 | 账号管理 |
 | PATCH | `/api/users/{id}` | 修改账号显示名、角色、启停状态和采购价授权 | { display_name?, role?, active?, can_view_purchase? } | User | 仅管理员；后端保护最后一个有效管理员。can_view_purchase 授予/撤销写审计，对被授权账号的下一个请求立即生效；停用账号同时撤销授权（审计 reason=deactivated），停用状态不可授予，重新启用不自动恢复。前端仅发送被实际改动过的字段（含采购价开关），避免并发编辑时覆盖他人改动；无改动时不发请求；停用请求不携带授权 true，显式撤销的 false 仍发送。 | 账号管理 |
 | POST | `/api/users/{id}/reset-password` | 管理员重置账号密码 | { password } | 204，无响应体 | 重置后撤销该账号已有会话，需要重新登录。 | 账号管理 |
@@ -318,6 +318,7 @@
 
 ### 维修可买
 
+- `GET /api/users` — 管理员查看账号列表
 - `GET /api/cycle-sell/settings` — 查看维修入库经办人
 - `GET /api/cycle-sell/deliveries` — 查看维修送过来的可买货
 - `PUT /api/cycle-sell/settings` — 保存维修入库经办人

@@ -4,13 +4,13 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import AdminDep, SessionDep, hash_password, lock_admin_changes, revoke_sessions
 from app.models import AuditLog, User
-from app.schemas import PasswordReset, UserCreate, UserPage, UserResponse, UserUpdate
+from app.schemas import PasswordReset, Role, UserCreate, UserPage, UserResponse, UserUpdate
 
 router = APIRouter(prefix="/users", tags=["账号"])
 
@@ -47,11 +47,29 @@ def list_users(
     auth: AdminDep,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+    q: Annotated[str, Query(max_length=100, pattern=r"^[^\x00]*$")] = "",
+    role: Role | None = None,
+    active: bool | None = None,
+    newest_first: bool = False,
 ):
-    total = database.scalar(select(func.count()).select_from(User))
+    filters = []
+    if term := q.strip():
+        filters.append(
+            or_(
+                User.username.icontains(term.casefold(), autoescape=True),
+                User.display_name.icontains(term, autoescape=True),
+            )
+        )
+    if role is not None:
+        filters.append(User.role == role)
+    if active is not None:
+        filters.append(User.active.is_(active))
+    total = database.scalar(select(func.count()).select_from(User).where(*filters))
+    order = (User.created_at.desc(), User.id.desc()) if newest_first else (User.created_at, User.id)
     users = database.scalars(
         select(User)
-        .order_by(User.created_at, User.id)
+        .where(*filters)
+        .order_by(*order)
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
@@ -126,8 +144,10 @@ def update_user(user_id: UUID, payload: UserUpdate, database: SessionDep, auth: 
     was_admin = user.role == "admin"
     for key, value in changes.items():
         setattr(user, key, value)
-    if granted_before and "can_view_purchase" not in changes and (
-        new_role == "admin" or was_admin or deactivating
+    if (
+        granted_before
+        and "can_view_purchase" not in changes
+        and (new_role == "admin" or was_admin or deactivating)
     ):
         # 授权标志只对普通员工、且只对启用账号有意义：提升为目标 admin、admin 账号
         # （含降级）的更新、以及停用账号，都同事务清除标志并恰写一条 revoke，避免

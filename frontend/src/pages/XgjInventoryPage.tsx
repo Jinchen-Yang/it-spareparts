@@ -98,6 +98,15 @@ function descriptionLength(value: string) {
   return Array.from(normalizedDescription(value)).reduce((total, char) => total + (char.charCodeAt(0) < 128 ? 1 : 2), 0);
 }
 
+function pnDescription(pn: string) {
+  const number = pn.trim();
+  return descriptionLength(number) < descriptionMin ? `PN：${number}` : number;
+}
+
+function canChooseCategory(item: XgjInventoryItem) {
+  return !item.category_locked && (!item.category_source || item.category_source === "missing");
+}
+
 function listingDefaults(item: XgjInventoryItem, priceCents = item.price): ListingDraft {
   const description = item.listing_description ?? item.description ?? "";
   const initial = item.stock_known === false ? null : Math.min(item.stock_known ? MAX_QUANTITY : 1, item.stock);
@@ -125,7 +134,7 @@ function rebaseDraft(item: XgjInventoryItem, draft: ListingDraft, keep: "all" | 
     quantity: keepPriceAndQuantity && draft.quantity !== draft.baseValues.quantity ? draft.quantity : defaults.quantity,
     priceEdited: keepPriceAndQuantity && draft.priceEdited,
     price: keepPriceAndQuantity && draft.priceEdited ? draft.price : defaults.price,
-    categoryId: keepPriceAndQuantity && !item.category_locked && draft.categoryId !== draft.baseValues.categoryId ? draft.categoryId : defaults.categoryId,
+    categoryId: keepPriceAndQuantity && canChooseCategory(item) && draft.categoryId !== draft.baseValues.categoryId ? draft.categoryId : defaults.categoryId,
     description: keep !== "publish" && draft.description !== draft.baseValues.description ? draft.description : defaults.description,
   };
 }
@@ -155,10 +164,10 @@ function settleDraft(item: XgjInventoryItem, draft: ListingDraft, submission: Su
   return draft;
 }
 
-function listingActions(item: XgjInventoryItem, form: ListingDraft, categoryIds: Set<string>) {
+function listingActions(item: XgjInventoryItem, form: ListingDraft, categoryIds: Set<string>, shops?: ShopOption[]) {
   const listingConflict = form.baseRevision !== item.listing_revision || form.baseMode !== item.publish_mode;
   const conflict = listingConflict || form.contentRevision !== item.content_revision ||
-    (item.shop_locked && form.shop !== item.shop) || (!!item.category_source && form.categoryId !== item.category_id);
+    (item.shop_locked && form.shop !== item.shop) || (!!item.category_source && form.baseValues.categoryId !== item.category_id);
   const locked = ["queued", "running", "legacy", "needs_review"].includes(item.state);
   const { baseMode: mode, quantity, price, categoryId } = form;
   const cents = price == null ? 0 : Math.round(price * 100);
@@ -168,25 +177,32 @@ function listingActions(item: XgjInventoryItem, form: ListingDraft, categoryIds:
   const validQuantity = quantity != null && Number.isSafeInteger(quantity) && quantity >= 1 &&
     (quantity <= maxQuantity || priceOnly && item.stock_known === undefined);
   const validPrice = Number.isSafeInteger(cents) && cents >= 1 && cents <= MAX_PRICE_CENTS;
-  const validCategory = !!categoryId && (item.category_locked || !!item.category_source || categoryIds.has(categoryId));
-  const description = normalizedDescription(form.description);
+  const validCategory = !!categoryId && (canChooseCategory(item) ? categoryIds.has(categoryId) : categoryId === item.category_id);
+  const entered = normalizedDescription(form.description);
+  const invalidControl = /[\p{Cc}\p{Cf}\p{Surrogate}]/u.test(entered.replace(/[\n\t]/g, ""));
+  const enteredLength = descriptionLength(entered);
+  const pnFallback = mode === "create" && !invalidControl && enteredLength < descriptionMin ? pnDescription(item.pn) : undefined;
+  const description = pnFallback ?? entered;
   const titleChanged = form.title !== form.baseValues.title;
   const shop = form.shop ? { shop: form.shop } : {};
   const textChanged = titleChanged || description !== normalizedDescription(form.baseValues.description);
-  const length = descriptionLength(description);
-  const invalidControl = /[\p{Cc}\p{Surrogate}]/u.test(description.replace(/[\n\t]/g, ""));
+  const length = pnFallback ? descriptionLength(pnFallback) : enteredLength;
   const validDescription = length >= descriptionMin && length <= descriptionMax && !invalidControl;
   const publishedDescription = mode === "create" && textChanged ? description : undefined;
   const canEditDescription = !item.legacy_conflict && (mode === "create" || item.category_locked);
   const product = `${item.pn} ${item.quality === "good" ? "好件" : "坏件"}`;
   const operationBase = { skuId: item.sku_id, product };
   const writable = !locked && !conflict;
-  const block = item.publish_blocked || (item.stock_known === false ? "可售库存未知，请核对仓库" :
+  const shopUnavailable = shops !== undefined && !shops.some(option => option.login === form.shop);
+  const shopWarning = shopUnavailable && (shops?.length && !item.shop_locked
+    ? "所选店铺已不可用，请重新选择上架店铺" : "所属店铺不可用，请同步授权和 ERP 权益");
+  const block = item.publish_blocked || shopWarning || (item.stock_known === false ? "可售库存未知，请核对仓库" :
     item.stock_known === true && !item.content_revision ? "缺少商品版本，请刷新核对" : null);
   const needsDescription = mode === "create" && (textChanged || item.stock_known !== undefined);
   const reason = block || (item.legacy_conflict ? "请核对历史挂牌" : locked ? status[item.state].label :
-    conflict ? "库存或商品资料已变化" : !validQuantity ? "请核对上架数量" : !validPrice ? "请填写单价" :
-    !validCategory ? (item.category_source ? "请核对 PN 分类与闲鱼可发布类目" : "请选择闲鱼类目") : !item.category_locked && !item.images.length ? "请补充商品图片" :
+    conflict ? "库存或商品资料已变化" : !validQuantity ? "请核对上架数量" :
+    !item.category_locked && !item.images.length ? "请补充商品图片" : !validPrice ? "请填写单价" :
+    !validCategory ? (categoryIds.size ? "请选择闲鱼类目" : "请先同步闲鱼类目") :
     needsDescription && !validDescription ? "请核对商品简介" : null);
   const actions: { publish?: ListingOperation; delist?: ListingOperation; description?: ListingOperation } = {};
   if (!reason && quantity != null && categoryId) {
@@ -216,6 +232,7 @@ function listingActions(item: XgjInventoryItem, form: ListingDraft, categoryIds:
     };
   }
   return { actions, canEditDescription, conflict, invalidControl, length, locked, maxQuantity, product, reason, block,
+    pnFallback, shopUnavailable,
     invalidDescription: (textChanged || needsDescription) && !validDescription };
 }
 
@@ -288,16 +305,16 @@ function ListingRow({ item, form, row, quote, shops, categories, enabled, busy, 
             {item.quality === "good" ? "好件" : "坏件"}
           </Tag>
         </div>
-        {form.shop && <div className="xgj-account-select">
-          {item.shop_locked || shops.length < 2
+        {(form.shop || shops.length > 0) && <div className="xgj-account-select">
+          {item.shop_locked || !shops.length || (shops.length === 1 && !row.shopUnavailable)
             ? <Typography.Text type="secondary">店铺 · {shops.find(shop => shop.login === form.shop)?.name ?? form.shop}</Typography.Text>
-            : <Select aria-label="上架店铺" value={form.shop} disabled={fieldsLocked}
+            : <Select aria-label="上架店铺" placeholder="重新选择店铺" value={row.shopUnavailable ? undefined : form.shop} disabled={fieldsLocked}
                 options={shops.map(({ login, name }) => ({ value: login, label: name === login ? name : name + " · " + login }))}
                 onChange={(shop) => onEdit({ shop })} />}
         </div>}
         {form.title && <Typography.Paragraph strong>{form.title}</Typography.Paragraph>}
-        {(item.stock_known === undefined || item.description !== item.listing_description) &&
-          <Typography.Paragraph className="xgj-listing-summary" type="secondary">{item.description || "暂无描述"}</Typography.Paragraph>}
+        {item.description && (item.stock_known === undefined || item.description !== item.listing_description) &&
+          <Typography.Paragraph className="xgj-listing-summary" type="secondary">{item.description}</Typography.Paragraph>}
         <ListingPhotos images={item.images} product={item.pn} size={48} />
         {item.stock_known !== undefined && <Link className="xgj-warehouse-link" to={`/warehouse?q=${encodeURIComponent(item.pn)}`}
           aria-disabled={busy || undefined} onClick={(event) => { if (isSubmitting()) event.preventDefault(); }}>维护库存、图文和默认价</Link>}
@@ -333,9 +350,10 @@ function ListingRow({ item, form, row, quote, shops, categories, enabled, busy, 
         </div>}
         <div className="xgj-listing-category">
           <div>闲鱼类目</div>
-          {item.category_source ? <Typography.Text strong>{item.category_name || categoryId || (categories.length ? "无可用映射，请补齐 PN 品类或核对平台目录" : "请先同步闲鱼类目")}</Typography.Text> :
-          <Select aria-label="闲鱼类目" showSearch optionFilterProp="label" options={categories} value={categoryId ?? undefined}
-            placeholder="选择类目" disabled={fieldsLocked || item.category_locked} onChange={(value) => onEdit({ categoryId: value })} />}
+          {canChooseCategory(item) ?
+            <Select aria-label="闲鱼类目" showSearch optionFilterProp="label" options={categories} value={categoryId ?? undefined}
+              placeholder="选择类目" disabled={fieldsLocked || !categories.length} onChange={(value) => onEdit({ categoryId: value })} /> :
+            <Typography.Text strong>{item.category_name || categoryId}</Typography.Text>}
           {item.category_source === "rule" && <Typography.Text type="secondary" className="xgj-category-hint"> · 自动匹配</Typography.Text>}
         </div>
         {canEditDescription && <div className="xgj-listing-description">
@@ -348,7 +366,7 @@ function ListingRow({ item, form, row, quote, shops, categories, enabled, busy, 
             aria-invalid={invalidDescription || undefined} aria-describedby={`xgj-description-count-${item.sku_id}`}
             onChange={(event) => onEdit({ description: event.target.value })} />
           <Typography.Text id={`xgj-description-count-${item.sku_id}`} type={invalidDescription ? "danger" : "secondary"}>
-            {invalidDescription ? descriptionError : `${length} / ${descriptionMax}`}
+            {invalidDescription ? descriptionError : row.pnFallback ? `简介不足，上架时使用 ${row.pnFallback}` : `${length} / ${descriptionMax}`}
           </Typography.Text>
         </div>}
       </div>
@@ -365,7 +383,7 @@ function ListingRow({ item, form, row, quote, shops, categories, enabled, busy, 
           <Button disabled={busy} onClick={onReset}>载入最新值</Button>
           <Button disabled={busy} onClick={onRebase}>核对最新值并保留草稿</Button>
         </>}
-        {item.stock_known !== undefined && !conflict && !locked && row.reason && !item.legacy_conflict &&
+        {!conflict && !locked && row.reason && !item.legacy_conflict &&
           <Typography.Text type={row.block ? "warning" : "secondary"}>{row.reason}</Typography.Text>}
         {item.error && <Typography.Text type="danger">{item.error}</Typography.Text>}
         {feedback && <Typography.Text role={feedback.status === "queued" ? "status" : "alert"}
@@ -570,7 +588,14 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
     refetchInterval: (query) => query.state.data?.items.some(({ state }) => state === "queued" || state === "running") ? 3_000 : 15_000,
   }, cache);
   const categories = useQuery({ queryKey: ["xgj-categories"], queryFn: ({ signal }) => listXgjCategories(signal), staleTime: 60_000, enabled: active }, cache);
-  const options = useMemo(() => categories.data?.items.map(({ id, name }) => ({ value: id, label: name })) ?? [], [categories.data]);
+  const options = useMemo(() => {
+    const items = categories.data?.items ?? [];
+    const counts = new Map<string, number>();
+    for (const { name } of items) counts.set(name, (counts.get(name) ?? 0) + 1);
+    return items.map(({ id, name }) => ({
+      value: id, label: counts.get(name) === 1 ? name : `${name}（${id}）`,
+    }));
+  }, [categories.data]);
   const categoryIds = useMemo(() => new Set(options.map(({ value }) => value)), [options]);
   useEffect(() => {
     const items = listing.data?.items;
@@ -606,7 +631,7 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
     const form = draft && !draft.priceEdited && quote
       ? { ...draft, price: defaults.price, baseValues: { ...draft.baseValues, price: defaults.price } }
       : draft ?? defaults;
-    return { item, form, quote, row: listingActions(item, form, categoryIds) };
+    return { item, form, quote, row: listingActions(item, form, categoryIds, listing.data?.shops) };
   };
   const rows = (listing.data?.items ?? []).map(rowOf);
   const visible = new Map(rows.map((row) => [row.item.sku_id, row]));
