@@ -144,8 +144,10 @@ def update_user(user_id: UUID, payload: UserUpdate, database: SessionDep, auth: 
     was_admin = user.role == "admin"
     for key, value in changes.items():
         setattr(user, key, value)
-    if granted_before and "can_view_purchase" not in changes and (
-        new_role == "admin" or was_admin or deactivating
+    if (
+        granted_before
+        and "can_view_purchase" not in changes
+        and (new_role == "admin" or was_admin or deactivating)
     ):
         # 授权标志只对普通员工、且只对启用账号有意义：提升为目标 admin、admin 账号
         # （含降级）的更新、以及停用账号，都同事务清除标志并恰写一条 revoke，避免
