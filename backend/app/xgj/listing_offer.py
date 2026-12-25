@@ -14,6 +14,7 @@ from app.services import warehouse
 from app.warehouse_models import WarehouseBinding, WarehouseOffer, WarehouseSku
 from app.xgj.listing_description import (
     copy_blocked,
+    legacy_listing_source,
     listing_draft,
     relist_copy_blocked,
     standard_listing_copy,
@@ -184,21 +185,26 @@ class ListingOffer:
         return [image.oss_key for image in self.images]
 
 
-def legacy_copy_revision(pn, sku) -> str:
-    """未接管库存仍需防止从预览到排队、发布期间资料被替换。"""
-    draft = listing_draft(pn, sku, standard_listing_copy(pn))
+def legacy_copy_revision(pn, sku, *, preview: bool = False) -> str:
+    """队列沿用旧发布进程复核的来源版本。页面确认还需覆盖实际使用的兜底文案。"""
+    standard = standard_listing_copy(pn)
+    source = legacy_listing_source(pn, sku, standard)
     fingerprint = [
         str(sku.id),
         str(pn.id),
         sku.grade,
         sku.desc_status,
-        draft.title,
-        draft.description,
-        draft.structured,
+        source.title,
+        source.description,
+        source.structured,
         pn.gallery_revision,
         pn.catalog_revision,
         sku.qty_on_hand,
     ]
+    if preview:
+        draft = listing_draft(pn, sku, standard)
+        if draft != source:
+            fingerprint.extend([draft.title, draft.description])
     return sha256(json.dumps(fingerprint).encode()).hexdigest()
 
 

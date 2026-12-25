@@ -314,7 +314,7 @@ def inventory(
                 item["listing_description"] = offer.description
                 item["price"] = offer.default_price
         else:
-            item["content_revision"] = legacy_copy_revision(pn, sku)
+            item["content_revision"] = legacy_copy_revision(pn, sku, preview=True)
             images = images_by_sku.get(sku.id, [])
             item["images"] = [preview_image(image.id) for image in images]
             if item["publish_mode"] == "relist" and not item["publish_blocked"]:
@@ -615,7 +615,7 @@ def _queue_publish(session, sku_id, payload, admin_id, request, balance):
         require_legacy(session, [pn.id])
         if (
             payload.content_revision is not None
-            and payload.content_revision != legacy_copy_revision(pn, sku)
+            and payload.content_revision != legacy_copy_revision(pn, sku, preview=True)
         ):
             raise HTTPException(409, "库存来源、选图或商品文案已变化，请刷新后重新确认")
         image_query = gallery_images().where(Image.pn_id == pn.id)

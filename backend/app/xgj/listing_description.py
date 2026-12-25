@@ -110,20 +110,46 @@ def standard_listing_copy(pn) -> ListingCopy:
     return ListingCopy(title, description, structured)
 
 
+def _manual_field(pn, sku, key: str, structured: bool) -> str | None:
+    """None 表示取自动稿，空字符串保留人工清空的决定。"""
+    revisions = pn.ai_field_revisions or {}
+    value = getattr(sku, key).strip()
+    if revisions.get(f"{sku.grade}_{key}") or (
+        sku.desc_status == "confirmed" and (not structured or not value)
+    ):
+        return value
+    return None
+
+
+def legacy_listing_source(pn, sku, standard: ListingCopy) -> ListingCopy:
+    """仅复现旧发布进程的版本计算输入，不能作为对客文案。"""
+
+    def source(key: str, default: str) -> str:
+        value = _manual_field(pn, sku, key, standard.structured)
+        if value is None:
+            return default
+        if customer_copy_excluded(value):
+            return default if standard.structured else ""
+        return value
+
+    return ListingCopy(
+        source("title", standard.title),
+        source("description", standard.description),
+        standard.structured,
+    )
+
+
 def listing_draft(pn, sku, standard: ListingCopy) -> ListingCopy:
     """仅为本次上架补足文案，保留档案中的人工清空，不发布未经确认的 AI 草稿。"""
-    revisions = pn.ai_field_revisions or {}
-    confirmed = sku.desc_status == "confirmed"
     number = pn.pn_display.strip()
     pn_description = number if sum(map(_weight, number)) >= DESCRIPTION_MIN else f"PN：{number}"
 
     def customer_field(key: str, default: str, fallback: str, validate) -> str:
-        value = getattr(sku, key).strip()
-        explicit = revisions.get(f"{sku.grade}_{key}")
-        if not value and (confirmed or explicit):
+        value = _manual_field(pn, sku, key, standard.structured)
+        if value == "":
             return fallback
         candidates = []
-        if explicit or (confirmed and not standard.structured):
+        if value is not None:
             candidates.append(value)
         if standard.structured:
             candidates.append(default)

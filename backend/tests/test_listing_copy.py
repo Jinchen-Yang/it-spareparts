@@ -1,5 +1,7 @@
 """对客商品信息只说型号和规格，保留内部档位及既有挂牌。"""
 
+import json
+from hashlib import sha256
 from uuid import UUID
 
 import pytest
@@ -15,7 +17,7 @@ from app.xgj.listing_description import (
     validate_listing_description,
     validate_listing_title,
 )
-from app.xgj.open_worker import JobError, create_payload, process_one
+from app.xgj.open_worker import JobError, check_stock, claim, create_payload, process_one
 from app.xianguanjia_models import XgjPublishJob
 
 OLD = (
@@ -253,6 +255,78 @@ def test_cleared_description_defaults_to_pn_and_can_be_edited_for_listing(
         request = db.get(XgjPublishJob, UUID(queued.json()["job_id"])).request
         assert request["content"] == "手填的商品简介"
         assert db.get(SKU, sku_id).description == ""
+
+
+@pytest.mark.parametrize(
+    ("category", "status", "source_title", "source_body"),
+    [
+        ("内存", "pending", "TEST-PN 内存", "TEST-PN 内存\n细节详聊。"),
+        ("", "ai_filled", "TEST-PN", "TEST-PN\n细节详聊。"),
+        ("内存", "confirmed", "", ""),
+    ],
+)
+def test_legacy_worker_accepts_verified_pn_fallback_and_rejects_stale_copy(
+    category, status, source_title, source_body, login_client, postgres_database, users, monkeypatch
+):
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    sku_id = _seed_inventory(postgres_database, users)
+    sessions = postgres_database.sessions
+    with sessions.begin() as db:
+        sku = db.get(SKU, sku_id)
+        pn = db.get(PN, sku.pn_id)
+        sku.desc_status = status
+        pn.category_minor = category
+        # cc0af276 的队列版本使用兜底之前的文案，发布进程会按此格式重新计算。
+        source = [
+            str(sku.id),
+            str(pn.id),
+            "good",
+            status,
+            source_title,
+            source_body,
+            bool(category),
+            pn.gallery_revision,
+            pn.catalog_revision,
+            sku.qty_on_hand,
+        ]
+        worker_revision = sha256(json.dumps(source).encode()).hexdigest()
+
+    admin = login_client()
+    path = f"{INVENTORY_PATH}/{sku_id}/publish"
+    (row,) = admin.get(INVENTORY_PATH).json()["items"]
+    fallback = status != "pending"
+    if fallback:
+        assert row["title"] == row["listing_description"] == "TEST-PN"
+        assert row["content_revision"] != worker_revision
+        # 旧版指纹不能代替管理员对新稿的预览确认。
+        assert (
+            admin.post(path, json={**CREATE, "content_revision": worker_revision}).status_code
+            == 409
+        )
+    else:
+        assert row["content_revision"] == worker_revision
+    if status == "confirmed":
+        # 两个原始字段均被清空时，仅 PN 变化也必须让旧页面的提交失效。
+        with sessions.begin() as db:
+            db.get(PN, db.get(SKU, sku_id).pn_id).pn_display = "UPDATED-PN"
+        stale = admin.post(path, json={**CREATE, "content_revision": row["content_revision"]})
+        assert stale.status_code == 409
+        (row,) = admin.get(INVENTORY_PATH).json()["items"]
+        assert row["title"] == row["listing_description"] == "UPDATED-PN"
+    queued = admin.post(path, json={**CREATE, "content_revision": row["content_revision"]})
+    assert queued.status_code == 202, queued.text
+    job = claim(sessions)
+    assert job.request["legacy_content_revision"] == worker_revision
+    settings = provider_settings()
+    check_stock(sessions, settings, job)
+    shop = create_payload(job.request, settings)["publish_shop"][0]
+    assert (shop["title"], shop["content"]) == (row["title"], row["listing_description"])
+    with sessions.begin() as db:
+        sku = db.get(SKU, sku_id)
+        sku.description = "新确认的规格"
+        db.get(PN, sku.pn_id).ai_field_revisions = {"good_description": 1}
+    with pytest.raises(JobError, match="文案已变化"):
+        check_stock(sessions, settings, job)
 
 
 def test_legacy_preview_revision_blocks_changed_specs_before_and_after_queue(
