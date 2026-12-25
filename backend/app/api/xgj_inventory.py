@@ -384,7 +384,7 @@ def _inventory_item(sku, pn, listing, job, is_legacy, mapped_category):
     mode = _publish_mode(listing)
     standard = standard_listing_copy(pn)
     draft = listing_draft(pn, sku, standard)
-    blocked = copy_blocked(draft, sku) if mode in {"create", "relist"} else None
+    blocked = copy_blocked(draft) if mode in {"create", "relist"} else None
     if mode == "relist":
         blocked = blocked or relist_copy_blocked(snapshot)
     listing_description = (
@@ -660,7 +660,7 @@ def _queue_publish(session, sku_id, payload, admin_id, request, balance):
     manual_description = payload.description
     if not offer and mode in {"create", "relist"}:
         draft = listing_draft(pn, sku, standard_listing_copy(pn))
-        if blocked := copy_blocked(draft, sku):
+        if blocked := copy_blocked(draft):
             raise HTTPException(409, blocked)
         if mode == "relist" and (blocked := relist_copy_blocked(saved)):
             raise HTTPException(409, blocked)

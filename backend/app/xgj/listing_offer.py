@@ -219,7 +219,7 @@ def listing_offer(
     elif balance.available <= 0:
         blocked = "没有可售库存"
     elif mode in {"create", "relist"}:
-        blocked = copy_blocked(draft, sku)
+        blocked = copy_blocked(draft)
     if not blocked and mode == "create" and not images:
         blocked = "请先核对该件况的上架图片，选图为空或已失效"
     elif not blocked and mode == "relist":

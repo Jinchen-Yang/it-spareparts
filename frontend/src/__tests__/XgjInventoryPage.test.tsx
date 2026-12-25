@@ -60,7 +60,9 @@ function openInventory(snapshot: XgjInventoryItem | XgjInventoryItem[], enabled 
   let readResponse: Response | undefined;
   vi.stubGlobal("fetch", vi.fn(async (url: string, options: RequestInit) => {
     if (url.endsWith("/price-ref") && reference) return reference(url, options.signal);
-    if (url === "/api/cycle-sell/categories") return Response.json({ items: [{ id: "680108", name: "固态硬盘" }] });
+    if (url === "/api/cycle-sell/categories") return Response.json({ items: [
+      { id: "680108", name: "固态硬盘" }, { id: "901", name: "内存" }, { id: "902", name: "内存" },
+    ] });
     if (url.startsWith("/api/cycle-sell/inventory?")) return readResponse?.clone() ?? Response.json({ items: current, total: current.length, enabled });
     if (options.method === "POST" && url.startsWith("/api/cycle-sell/inventory/")) {
       const sku = url.split("/").at(-2) ?? "";
@@ -621,6 +623,50 @@ it("售罄后补货按新可售量预填重上，预览原挂牌文案，不夹�
     quantity: 4, price: 1999, category_id: "680108", mode: "relist", expected_revision: "offline",
     content_revision: available.content_revision,
   });
+}, 30_000);
+
+it("首次上架简介清空或过短时，批量预览和请求使用同一 PN，仍要求有效图片和单价", async () => {
+  const { posts } = openWarehouse([
+    { ...available, price: null, title: "A1 内存", pn: "A1", category_source: "rule" },
+    { ...damaged, images: [], publish_blocked: null },
+  ], true, undefined, () => new Promise<Response>(() => {}));
+  const row = within(await screen.findByRole("article", { name: "A1 好件" }));
+  const description = row.getByRole("textbox", { name: "商品简介" });
+  const publish = row.getByRole("button", { name: /^上\s*架$/ }) as HTMLButtonElement;
+  fireEvent.change(description, { target: { value: "" } });
+  expect(publish.disabled).toBe(true);
+  fireEvent.change(row.getByRole("spinbutton", { name: "单价（元）" }), { target: { value: "37.95" } });
+  expect(publish.disabled).toBe(false);
+  fireEvent.change(description, { target: { value: "短" } });
+  expect(row.getByText(/上架时使用 PN：A1/)).toBeTruthy();
+  expect(screen.getByText("请补充商品图片")).toBeTruthy();
+  const confirm = await confirmSelected();
+  expect(within(screen.getByRole("dialog")).getByText("PN：A1")).toBeTruthy();
+  fireEvent.click(confirm);
+  await waitFor(() => expect(posts[0]?.items).toHaveLength(1));
+  expect(posts[0].items[0].payload).toMatchObject({ description: "PN：A1", price: 3795 });
+}, 30_000);
+
+it("类目未匹配时可在上架行手选，手填价格后无需等采购价", async () => {
+  const { writes } = openInventory({
+    ...item, category_source: "missing", category_id: null, title: item.pn,
+    listing_description: item.pn, description: "", price: null,
+  }, true, undefined, false, () => new Promise<Response>(() => {}));
+  const price = await screen.findByRole("spinbutton", { name: "单价（元）" });
+  const publish = screen.getByRole("button", { name: /^上\s*架$/ }) as HTMLButtonElement;
+  expect(publish.disabled).toBe(true);
+  fireEvent.change(price, { target: { value: "28.65" } });
+  expect(publish.disabled).toBe(true);
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "闲鱼类目" }));
+  expect(await screen.findByText("固态硬盘")).toBeTruthy();
+  expect(screen.getByText("内存（901）")).toBeTruthy();
+  fireEvent.click(screen.getByText("内存（902）"));
+  await waitFor(() => expect(publish.disabled).toBe(false));
+  fireEvent.click(publish);
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getAllByText(item.pn)).toHaveLength(2);
+  fireEvent.click(dialog.getByText("确认上架"));
+  await waitFor(() => expect(writes[0]?.body).toMatchObject({ price: 2865, category_id: "902" }));
 }, 30_000);
 
 it("按真实类目和成交价预填，可修改单价并保留店铺", async () => {

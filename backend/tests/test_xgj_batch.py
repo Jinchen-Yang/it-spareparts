@@ -183,7 +183,7 @@ def test_batch_idempotency_partial_acceptance_and_owner(
 
 
 @pytest.mark.parametrize("stock", [False], indirect=True)
-def test_publication_requires_local_binding_latest_stock_and_confirmed_grade(
+def test_publication_requires_local_binding_latest_stock_and_valid_photos(
     stock, login_client, postgres_database, postgres_settings, monkeypatch
 ):
     admin = login_client()
@@ -209,24 +209,22 @@ def test_publication_requires_local_binding_latest_stock_and_confirmed_grade(
     assert admin.post(path, json=payload).status_code == 409
     with postgres_database.sessions.begin() as session:
         session.get(SKU, sku).desc_status = "ai_filled"
-    assert not good()["publish_blocked"]
-    assert good()["listing_description"] == "BATCH IBM 内存 16GB\n细节详聊。"
+    described = good()
+    assert not described["publish_blocked"]
+    assert described["listing_description"] == "BATCH IBM 内存 16GB\n细节详聊。"
     with postgres_database.sessions.begin() as session:
         pn = session.get(PN, UUID(original["pn_id"]))
         pn.category_minor, pn.specs = "", {}
-    assert good()["publish_blocked"]
-    assert (
-        admin.post(
-            path, json={**publish(good())["payload"], "description": "自定义简介"}
-        ).status_code
-        == 409
-    )
+    minimal = good()
+    assert not minimal["publish_blocked"]
+    assert minimal["title"] == minimal["listing_description"] == "BATCH"
+    assert admin.post(path, json=publish(described)["payload"]).status_code == 409
     with postgres_database.sessions.begin() as session:
         item = session.get(SKU, sku)
         item.desc_status = "confirmed"
         session.get(PN, item.pn_id).category_minor = "内存"
         item.description = ""
-    assert good()["listing_description"] == "" and good()["publish_blocked"]
+    assert good()["listing_description"] == "BATCH" and not good()["publish_blocked"]
     with postgres_database.sessions.begin() as session:
         session.get(SKU, sku).description = "核实好件文案"
         session.get(Image, UUID(original["images"][0]["id"])).is_defect = True
@@ -279,6 +277,38 @@ def make_due(sessions, job_id):
     with sessions.begin() as session:
         job = session.get(XgjPublishJob, job_id)
         job.available_at = job.locked_until = now_utc() - timedelta(seconds=1)
+
+
+def test_pn_only_batch_uses_manual_price_and_gallery_through_readback(
+    stock, login_client, postgres_database, postgres_settings
+):
+    sessions = postgres_database.sessions
+    with sessions.begin() as session:
+        pn = session.scalars(select(PN)).one()
+        pn.category_minor, pn.specs = "", {}
+        sku = session.scalar(select(SKU).where(SKU.grade == "bad"))
+        sku.desc_status = "pending"
+        session.get(WarehouseOffer, sku.id).price_cents = None
+        session.add(XianguanjiaCategory(category_id=0, channel_cat_id="parts", name="电脑配件"))
+    admin = login_client()
+    row = admin.get(INVENTORY).json()["items"][1]
+    assert row["title"] == row["listing_description"] == "BATCH"
+    assert row["price"] is None and not row["publish_blocked"]
+    assert row["category_id"] == "parts"
+    item = publish(row, price=2865, category_id=row["category_id"])
+    batch = {"request_id": str(uuid4()), "items": [item]}
+    (accepted,) = admin.post(BATCHES, json=batch).json()["items"]
+    assert accepted["status"] == "queued"
+    job_id = UUID(accepted["job_id"])
+    store = Store()
+    assert process_one(sessions, store, postgres_settings) == job_id
+    assert store.detail["price"] == 2865 and store.detail["channel_cat_id"] == "parts"
+    shop = store.detail["publish_shop"][0]
+    assert shop["title"] == shop["content"] == "BATCH"
+    assert shop["images"] == ["https://gallery.example/3.jpg"]
+    make_due(sessions, job_id)
+    assert process_one(sessions, store, postgres_settings) == job_id
+    assert admin.get(f"{BATCHES}/{batch['request_id']}").json()["items"][0]["status"] == "done"
 
 
 def test_batch_rechecks_before_create_and_clamps_after_publish(

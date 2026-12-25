@@ -168,8 +168,27 @@ def test_existing_listing_needs_explicit_title_and_live_revision(
         assert db.get(CycleSellListing, job.listing_id).publish_detail["request"] == request
 
 
-def test_unconfirmed_or_explicitly_cleared_copy_cannot_bypass_preview(
-    login_client, postgres_database, users, monkeypatch
+@pytest.mark.parametrize(
+    ("number", "status", "title", "description", "expected_title", "expected_body"),
+    [
+        ("TEST-PN", "ai_filled", "AI 自动标题", "AI 自动简介", "TEST-PN", "TEST-PN"),
+        ("A1", "confirmed", "", "", "A1", "PN：A1"),
+        ("TEST-PN", "confirmed", "好件", OLD, "TEST-PN", "TEST-PN"),
+        ("TEST-PN", "confirmed", "手填标题", "短", "手填标题", "TEST-PN"),
+        ("TEST-PN", "confirmed", "", "手填简介", "TEST-PN", "手填简介"),
+    ],
+)
+def test_listing_without_specs_uses_pn_and_keeps_valid_manual_fields(
+    number,
+    status,
+    title,
+    description,
+    expected_title,
+    expected_body,
+    login_client,
+    postgres_database,
+    users,
+    monkeypatch,
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
     sku_id = _seed_inventory(postgres_database, users)
@@ -179,19 +198,61 @@ def test_unconfirmed_or_explicitly_cleared_copy_cannot_bypass_preview(
         sku = db.get(SKU, sku_id)
         pn = db.get(PN, sku.pn_id)
         pn.category_minor, pn.summary, pn.brand = "", OLD, "IBM"
-        sku.title, sku.description, sku.desc_status = "AI 自动标题", "AI 自动简介", "ai_filled"
+        pn.pn_display = pn.pn_norm = number
+        sku.title, sku.description, sku.desc_status = title, description, status
     (row,) = admin.get(INVENTORY_PATH).json()["items"]
-    assert row["publish_blocked"]
-    assert admin.post(path, json={**CREATE, "description": "绕过校验"}).status_code == 409
+    assert row["images"] and not row["publish_blocked"]
+    assert (row["title"], row["listing_description"]) == (expected_title, expected_body)
+    payload = {**CREATE, "content_revision": row["content_revision"], "price": 2865}
+    assert admin.post(path, json={**payload, "price": 0}).status_code == 422
+    assert admin.post(path, json={**payload, "description": OLD}).status_code == 422
+    queued = admin.post(path, json=payload)
+    assert queued.status_code == 202, queued.text
+    with postgres_database.sessions() as db:
+        request = db.get(XgjPublishJob, UUID(queued.json()["job_id"])).request
+        assert (request["title"], request["content"]) == (expected_title, expected_body)
+        assert request["list_price_cents"] == 2865
+        sku = db.get(SKU, sku_id)
+        assert (sku.title, sku.description, sku.desc_status) == (title, description, status)
+
+
+def test_invalid_combination_of_catalog_fields_falls_back_to_safe_pn(
+    login_client, postgres_database, users, monkeypatch
+):
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    sku_id = _seed_inventory(postgres_database, users)
+    with postgres_database.sessions.begin() as db:
+        pn = db.get(PN, db.get(SKU, sku_id).pn_id)
+        # 合成后“123 新华三”会被成色过滤命中，PN 本身可用。
+        pn.pn_display = pn.pn_norm = "123"
+        pn.brand = "新华三"
+    admin = login_client()
+    (row,) = admin.get(INVENTORY_PATH).json()["items"]
+    assert not row["publish_blocked"]
+    assert (row["title"], row["listing_description"]) == ("123", "PN：123")
+    assert admin.post(f"{INVENTORY_PATH}/{sku_id}/publish", json=CREATE).status_code == 202
+
+
+def test_cleared_description_defaults_to_pn_and_can_be_edited_for_listing(
+    login_client, postgres_database, users, monkeypatch
+):
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    sku_id = _seed_inventory(postgres_database, users)
+    admin = login_client()
+    path = f"{INVENTORY_PATH}/{sku_id}/publish"
     with postgres_database.sessions.begin() as db:
         sku = db.get(SKU, sku_id)
         pn = db.get(PN, sku.pn_id)
-        pn.category_minor = "内存"
         sku.description = ""
         pn.ai_field_revisions = {"good_description": 5}
     (row,) = admin.get(INVENTORY_PATH).json()["items"]
-    assert row["publish_blocked"] and row["listing_description"] == ""
-    assert admin.post(path, json=CREATE).status_code == 409
+    assert not row["publish_blocked"] and row["listing_description"] == "TEST-PN"
+    queued = admin.post(path, json={**CREATE, "description": "手填的商品简介"})
+    assert queued.status_code == 202, queued.text
+    with postgres_database.sessions() as db:
+        request = db.get(XgjPublishJob, UUID(queued.json()["job_id"])).request
+        assert request["content"] == "手填的商品简介"
+        assert db.get(SKU, sku_id).description == ""
 
 
 def test_legacy_preview_revision_blocks_changed_specs_before_and_after_queue(
