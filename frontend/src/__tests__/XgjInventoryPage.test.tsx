@@ -728,6 +728,41 @@ it("同步店铺后按长整型授权号添加，已售页分别显示单价、�
   expect(screen.getByText("运费 ¥2.00")).toBeTruthy();
 }, 30_000);
 
+it("店铺账号读取失败后可重试，成功恢复再允许同步", async () => {
+  let failed = true;
+  vi.stubGlobal("fetch", vi.fn(async () => failed
+    ? Response.json({ detail: "授权列表读取失败" }, { status: 503 })
+    : Response.json({ read_enabled: true, items: [] })));
+  render(<MemoryRouter initialEntries={["/xgj-inventory?tab=shops"]}>
+    <PageCacheProvider><XgjInventoryPage /></PageCacheProvider>
+  </MemoryRouter>);
+  const retry = await screen.findByRole("button", { name: "重新读取店铺" });
+  const sync = screen.getByRole("button", { name: "同步授权店铺" }) as HTMLButtonElement;
+  expect(sync.disabled).toBe(true);
+  failed = false;
+  fireEvent.click(retry);
+  await waitFor(() => expect(sync.disabled).toBe(false));
+  expect(screen.queryByText("授权列表读取失败")).toBeNull();
+}, 30_000);
+
+it("草稿店铺失效时须手动重选唯一可用店铺，并保留手填价格", async () => {
+  const shops = [{ login: "A", name: "一店" }, { login: "B", name: "二店" }];
+  const { posts } = openWarehouse([{ ...available, shop: "A" }], true, shops);
+  const choose = async (name: string) => {
+    fireEvent.mouseDown(await screen.findByRole("combobox", { name: "上架店铺" }));
+    fireEvent.click((await screen.findAllByText(name)).find(node => node.classList.contains("ant-select-item-option-content"))!);
+  };
+  await choose("二店 · B");
+  fireEvent.change(screen.getByRole("spinbutton", { name: "单价（元）" }), { target: { value: "45.67" } });
+  shops.pop();
+  fireEvent.click(screen.getByRole("button", { name: /^刷\s*新$/ }));
+  expect(await screen.findByText("所选店铺已不可用，请重新选择上架店铺")).toBeTruthy();
+  expect((screen.getByRole("button", { name: /^上\s*架$/ }) as HTMLButtonElement).disabled).toBe(true);
+  await choose("一店 · A");
+  fireEvent.click(await confirmSelected());
+  await waitFor(() => expect(posts[0]?.items).toMatchObject([{ payload: { shop: "A", price: 4567 } }]));
+}, 30_000);
+
 it("追加选中行后再次选择同一店铺，批次每项均锁定该店", async () => {
   const { posts } = openWarehouse([{ ...available, shop: "A" }, { ...damaged, shop: "A" }], true,
     [{ login: "A", name: "一店" }, { login: "B", name: "二店" }]);

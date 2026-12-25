@@ -164,7 +164,7 @@ function settleDraft(item: XgjInventoryItem, draft: ListingDraft, submission: Su
   return draft;
 }
 
-function listingActions(item: XgjInventoryItem, form: ListingDraft, categoryIds: Set<string>) {
+function listingActions(item: XgjInventoryItem, form: ListingDraft, categoryIds: Set<string>, shops?: ShopOption[]) {
   const listingConflict = form.baseRevision !== item.listing_revision || form.baseMode !== item.publish_mode;
   const conflict = listingConflict || form.contentRevision !== item.content_revision ||
     (item.shop_locked && form.shop !== item.shop) || (!!item.category_source && form.baseValues.categoryId !== item.category_id);
@@ -193,7 +193,10 @@ function listingActions(item: XgjInventoryItem, form: ListingDraft, categoryIds:
   const product = `${item.pn} ${item.quality === "good" ? "好件" : "坏件"}`;
   const operationBase = { skuId: item.sku_id, product };
   const writable = !locked && !conflict;
-  const block = item.publish_blocked || (item.stock_known === false ? "可售库存未知，请核对仓库" :
+  const shopUnavailable = shops !== undefined && !shops.some(option => option.login === form.shop);
+  const shopWarning = shopUnavailable && (shops?.length && !item.shop_locked
+    ? "所选店铺已不可用，请重新选择上架店铺" : "所属店铺不可用，请同步授权和 ERP 权益");
+  const block = item.publish_blocked || shopWarning || (item.stock_known === false ? "可售库存未知，请核对仓库" :
     item.stock_known === true && !item.content_revision ? "缺少商品版本，请刷新核对" : null);
   const needsDescription = mode === "create" && (textChanged || item.stock_known !== undefined);
   const reason = block || (item.legacy_conflict ? "请核对历史挂牌" : locked ? status[item.state].label :
@@ -229,7 +232,7 @@ function listingActions(item: XgjInventoryItem, form: ListingDraft, categoryIds:
     };
   }
   return { actions, canEditDescription, conflict, invalidControl, length, locked, maxQuantity, product, reason, block,
-    pnFallback,
+    pnFallback, shopUnavailable,
     invalidDescription: (textChanged || needsDescription) && !validDescription };
 }
 
@@ -302,10 +305,10 @@ function ListingRow({ item, form, row, quote, shops, categories, enabled, busy, 
             {item.quality === "good" ? "好件" : "坏件"}
           </Tag>
         </div>
-        {form.shop && <div className="xgj-account-select">
-          {item.shop_locked || shops.length < 2
+        {(form.shop || shops.length > 0) && <div className="xgj-account-select">
+          {item.shop_locked || !shops.length || (shops.length === 1 && !row.shopUnavailable)
             ? <Typography.Text type="secondary">店铺 · {shops.find(shop => shop.login === form.shop)?.name ?? form.shop}</Typography.Text>
-            : <Select aria-label="上架店铺" value={form.shop} disabled={fieldsLocked}
+            : <Select aria-label="上架店铺" placeholder="重新选择店铺" value={row.shopUnavailable ? undefined : form.shop} disabled={fieldsLocked}
                 options={shops.map(({ login, name }) => ({ value: login, label: name === login ? name : name + " · " + login }))}
                 onChange={(shop) => onEdit({ shop })} />}
         </div>}
@@ -628,7 +631,7 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
     const form = draft && !draft.priceEdited && quote
       ? { ...draft, price: defaults.price, baseValues: { ...draft.baseValues, price: defaults.price } }
       : draft ?? defaults;
-    return { item, form, quote, row: listingActions(item, form, categoryIds) };
+    return { item, form, quote, row: listingActions(item, form, categoryIds, listing.data?.shops) };
   };
   const rows = (listing.data?.items ?? []).map(rowOf);
   const visible = new Map(rows.map((row) => [row.item.sku_id, row]));

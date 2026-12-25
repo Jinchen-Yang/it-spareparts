@@ -1,9 +1,17 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Form, Input, Modal, Select, Space, Switch, Table, Tag, Typography, message } from "antd";
+import { Alert, Button, Empty, Form, Input, Modal, Pagination, Select, Space, Spin, Switch, Table, Tag, Typography, message } from "antd";
 import type { TableColumnsType } from "antd";
 import { PlusOutlined, ReloadOutlined } from "@ant-design/icons";
 import { ApiError, createUser, listUsers, resetUserPassword, updateUser } from "../api";
 import type { User } from "../api";
+import useMobileViewport from "../components/useMobileViewport";
+import "./AccountsPage.css";
+
+interface AccountFilters {
+  q?: string;
+  role?: User["role"];
+  active?: boolean;
+}
 
 interface AccountsPageProps {
   currentUser: User;
@@ -104,7 +112,8 @@ function CreateUserModal({ onClose, onSaved }: { onClose: () => void; onSaved: (
           <Select options={roles} />
         </Form.Item>
         <Form.Item name="can_view_purchase" label="查看采购价" valuePropName="checked" extra={role === "admin" ? "管理员默认可查看采购价，无需单独授权。" : "历史采购价属于成本信息；授权后该员工可查看，可随时撤销。"}>
-          <Switch checkedChildren="已授权" unCheckedChildren="未授权" disabled={role === "admin"} />
+          <Switch checkedChildren={role === "admin" ? "默认可见" : "已授权"}
+            unCheckedChildren={role === "admin" ? "默认可见" : "未授权"} disabled={saving || role === "admin"} />
         </Form.Item>
         <Form.Item name="password" label="初始密码" rules={passwordRules} extra="8～128 个字符。">
           <Input.Password autoComplete="new-password" maxLength={128} />
@@ -202,8 +211,13 @@ function EditUserModal({ user, isCurrentUser, onClose, onSaved, onUnchanged }: {
         <Form.Item name="active" label="账号状态" valuePropName="checked">
           <Switch checkedChildren="启用" unCheckedChildren="停用" disabled={saving || isCurrentUser} />
         </Form.Item>
+        {user.active && !targetActive && <Alert type="warning" showIcon style={{ marginBottom: 16 }}
+          message={user.role === "admin" ? "停用后，该账号已有登录将失效。" :
+            "停用后，该账号已有登录将失效，同时撤销采购价授权。重新启用时需另行授权。"} />}
         <Form.Item name="can_view_purchase" label="查看采购价" valuePropName="checked" extra={purchaseExtra}>
-          <Switch checkedChildren="已授权" unCheckedChildren="未授权" disabled={saving || targetRole === "admin" || targetActive === false} />
+          <Switch checkedChildren={targetRole === "admin" ? "默认可见" : targetActive ? "已授权" : "不授权"}
+            unCheckedChildren={targetRole === "admin" ? "默认可见" : "未授权"}
+            disabled={saving || targetRole === "admin" || targetActive === false} />
         </Form.Item>
         <button type="submit" hidden disabled={saving}>保存</button>
       </Form>
@@ -261,11 +275,28 @@ function ResetPasswordModal({ user, isCurrentUser, onClose, onSaved }: { user: U
 
 type Dialog = { type: "create" } | { type: "edit" | "password"; user: User } | null;
 
+function createdTime(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" });
+}
+
+function purchaseTag(user: User) {
+  if (user.role === "admin") return <Tag>默认可见</Tag>;
+  return <Tag color={user.can_view_purchase ? "green" : "default"}>{user.can_view_purchase ? "已授权" : "未授权"}</Tag>;
+}
+
+function statusTag(active: boolean) {
+  return <Tag color={active ? "green" : "default"}>{active ? "启用" : "停用"}</Tag>;
+}
+
 export default function AccountsPage({ currentUser, onCurrentUserChanged, onCurrentUserPasswordReset }: AccountsPageProps) {
+  const mobile = useMobileViewport();
   const [users, setUsers] = useState<User[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [keyword, setKeyword] = useState("");
+  const [filters, setFilters] = useState<AccountFilters>({});
   const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -276,27 +307,53 @@ export default function AccountsPage({ currentUser, onCurrentUserChanged, onCurr
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    listUsers(page, pageSize, controller.signal)
+    setUsers([]);
+    listUsers(page, pageSize, controller.signal, { ...filters, newest_first: true })
       .then((result) => {
         if (controller.signal.aborted) return;
+        const lastPage = Math.max(1, Math.ceil(result.total / pageSize));
+        if (page > lastPage) {
+          setPage(lastPage);
+          return;
+        }
         setUsers(result.items);
         setTotal(result.total);
+        setLoading(false);
       })
       .catch((cause: unknown) => {
-        if (!controller.signal.aborted) setError(errorMessage(cause));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (controller.signal.aborted) return;
+        setTotal(0);
+        setError(errorMessage(cause));
+        setLoading(false);
       });
     return () => controller.abort();
-  }, [page, pageSize, reload]);
+  }, [page, pageSize, filters, reload]);
+
+  function applyFilters(next: AccountFilters) {
+    setFilters(next);
+    setPage(1);
+  }
+
+  function resetFilters() {
+    setKeyword("");
+    applyFilters({});
+  }
 
   function saved(user: User, created: boolean) {
     if (user.id === currentUser.id) onCurrentUserChanged?.(user);
     setDialog(null);
-    if (created) setPage(1);
-    setReload((value) => value + 1);
+    if (created) resetFilters();
+    else setReload((value) => value + 1);
     void notice.success(created ? "账号已创建" : "账号已更新");
+  }
+
+  function accountActions(user: User) {
+    return <div className="accounts-actions">
+      <Button size={mobile ? "middle" : "small"} onClick={() => setDialog({ type: "edit", user })}
+        aria-label={`编辑账号 ${user.username}`}>编辑</Button>
+      <Button size={mobile ? "middle" : "small"} onClick={() => setDialog({ type: "password", user })}
+        aria-label={`重置账号 ${user.username} 的密码`}>重置密码</Button>
+    </div>;
   }
 
   const columns: TableColumnsType<User> = [
@@ -311,33 +368,15 @@ export default function AccountsPage({ currentUser, onCurrentUserChanged, onCurr
     },
     { title: "显示名", dataIndex: "display_name", width: 160, ellipsis: true },
     { title: "角色", dataIndex: "role", width: 110, render: (role: User["role"]) => role === "admin" ? "管理员" : "普通员工" },
-    {
-      title: "查看采购价", dataIndex: "can_view_purchase", width: 110,
-      render: (granted: boolean, user) => user.role === "admin"
-        ? <Tag>默认可见</Tag>
-        : <Tag color={granted ? "green" : "default"}>{granted ? "已授权" : "未授权"}</Tag>,
-    },
-    { title: "状态", dataIndex: "active", width: 90, render: (active: boolean) => <Tag color={active ? "green" : "default"}>{active ? "启用" : "停用"}</Tag> },
-    {
-      title: "创建时间（北京）", dataIndex: "created_at", width: 180,
-      render: (value: string) => {
-        const date = new Date(value);
-        return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" });
-      },
-    },
-    {
-      title: "操作", key: "actions", width: 180,
-      render: (_, user) => (
-        <Space size={4}>
-          <Button size="small" onClick={() => setDialog({ type: "edit", user })} aria-label={`编辑账号 ${user.username}`}>编辑</Button>
-          <Button size="small" onClick={() => setDialog({ type: "password", user })} aria-label={`重置账号 ${user.username} 的密码`}>重置密码</Button>
-        </Space>
-      ),
-    },
+    { title: "查看采购价", dataIndex: "can_view_purchase", width: 110, render: (_, user) => purchaseTag(user) },
+    { title: "状态", dataIndex: "active", width: 90, render: statusTag },
+    { title: "创建时间（北京）", dataIndex: "created_at", width: 180, render: createdTime },
+    { title: "操作", key: "actions", width: 180, render: (_, user) => accountActions(user) },
   ];
+  const emptyText = error ? "账号列表暂时无法显示" : "暂无匹配的账号";
 
   return (
-    <section aria-labelledby="accounts-title" style={{ minWidth: 0, width: "100%" }}>
+    <section aria-labelledby="accounts-title" className="accounts-page">
       {noticeHolder}
       <div className="page-header">
         <div>
@@ -349,24 +388,49 @@ export default function AccountsPage({ currentUser, onCurrentUserChanged, onCurr
           <Button type="primary" icon={<PlusOutlined aria-hidden="true" />} onClick={() => setDialog({ type: "create" })}>新建账号</Button>
         </Space>
       </div>
+      <div className="accounts-filters" role="search" aria-label="筛选账号">
+        <Input.Search aria-label="搜索账号或显示名" placeholder="搜索账号或显示名" maxLength={100} allowClear enterButton="搜索"
+          value={keyword} onChange={(event) => setKeyword(event.target.value)}
+          onSearch={(value) => applyFilters({ ...filters, q: value.trim() })} />
+        <Select<User["role"]> aria-label="筛选角色" value={filters.role} allowClear placeholder="全部角色" options={roles}
+          onChange={(role) => applyFilters({ ...filters, q: keyword.trim(), role })} />
+        <Select aria-label="筛选状态" allowClear placeholder="全部状态"
+          options={[{ value: "active", label: "启用" }, { value: "inactive", label: "停用" }]}
+          value={filters.active === undefined ? undefined : filters.active ? "active" : "inactive"}
+          onChange={(value) => applyFilters({ ...filters, q: keyword.trim(), active: value === undefined ? undefined : value === "active" })} />
+        <Button aria-label="重置筛选" onClick={resetFilters}>{mobile ? "重置" : "重置筛选"}</Button>
+      </div>
       {error && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => setReload((value) => value + 1)}>重试</Button>} style={{ marginBottom: 16 }} />}
-      <Table<User>
+      {mobile ? <Spin spinning={loading}>
+        <div className="accounts-cards">
+          {!loading && !users.length && <Empty description={emptyText} />}
+          {users.map((user) => <article key={user.id} aria-label={user.username}>
+            <div className="accounts-identity">
+              <strong>{user.username}</strong>
+              {user.id === currentUser.id && <Tag color="blue">当前账号</Tag>}
+              {statusTag(user.active)}
+            </div>
+            <span>{user.display_name} · {user.role === "admin" ? "管理员" : "普通员工"}</span>
+            <span>查看采购价 {purchaseTag(user)}</span>
+            <Typography.Text type="secondary">创建于 {createdTime(user.created_at)}（北京）</Typography.Text>
+            {accountActions(user)}
+          </article>)}
+        </div>
+      </Spin> : <Table<User>
         rowKey="id"
         columns={columns}
         dataSource={users}
         loading={loading}
         scroll={{ x: 1020 }}
         style={{ maxWidth: "100%" }}
-        locale={{ emptyText: error ? "账号列表暂时无法显示" : "暂无账号" }}
-        pagination={{
-          current: page, pageSize, total,
-          responsive: true,
-          showSizeChanger: true,
-          pageSizeOptions: [20, 50, 100],
-          showTotal: (count) => `共 ${count} 个账号`,
-          onChange: (nextPage, nextPageSize) => { setPage(nextPageSize === pageSize ? nextPage : 1); setPageSize(nextPageSize); },
-        }}
-      />
+        locale={{ emptyText }}
+        pagination={false}
+      />}
+      {total > 0 && <Pagination className="accounts-pagination" current={page} pageSize={pageSize} total={total}
+        simple={mobile} showSizeChanger={!mobile} pageSizeOptions={[20, 50, 100]} disabled={loading}
+        showTotal={(count) => `共 ${count} 个账号`}
+        onChange={(nextPage, nextPageSize) => { setPage(nextPageSize === pageSize ? nextPage : 1); setPageSize(nextPageSize); }}
+      />}
       {dialog?.type === "create" && <CreateUserModal onClose={() => setDialog(null)} onSaved={(user) => saved(user, true)} />}
       {dialog?.type === "edit" && <EditUserModal user={dialog.user} isCurrentUser={dialog.user.id === currentUser.id} onClose={() => setDialog(null)} onUnchanged={() => { void notice.info("未修改"); }} onSaved={(user) => saved(user, false)} />}
       {dialog?.type === "password" && <ResetPasswordModal

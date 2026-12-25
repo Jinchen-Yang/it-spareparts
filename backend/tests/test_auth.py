@@ -4,6 +4,7 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
+from uuid import UUID
 
 import pytest
 from argon2 import PasswordHasher
@@ -182,6 +183,51 @@ def test_admin_creates_lists_and_updates_accounts(login_client, postgres_databas
         stored = session.scalar(select(User).where(User.username == "new-user"))
         assert stored.password_hash.startswith("$argon2id$")
         assert PasswordHasher().verify(stored.password_hash, PASSWORD)
+
+
+def test_account_search_combines_filters_and_paginates_with_stable_order(
+    login_client, postgres_database, password_hash
+):
+    with postgres_database.sessions.begin() as session:
+        for index, (username, name, role, active) in enumerate(
+            [
+                ("ops%_one", "旧员工", "user", False),
+                ("buyer", "采购 Ops%_二", "user", False),
+                ("ops-other", "同组员工", "user", False),
+                ("ops%_admin", "同组管理员", "admin", False),
+                ("ops%_new", "新员工", "user", True),
+            ],
+            start=1,
+        ):
+            session.add(
+                User(
+                    id=UUID(int=index),
+                    username=username,
+                    display_name=name,
+                    role=role,
+                    active=active,
+                    created_at=datetime(2030, 1, 1, tzinfo=UTC),
+                    password_hash=password_hash,
+                )
+            )
+
+    admin = login_client()
+    params = {"q": "  OPS%_ ", "role": "user", "active": False, "page_size": 1}
+    first = admin.get("/api/users", params=params).json()
+    assert first["total"] == 2
+    assert [u["username"] for u in first["items"]] == ["ops%_one"]
+    newest = {**params, "newest_first": True}
+    first = admin.get("/api/users", params=newest).json()
+    second = admin.get("/api/users", params={**newest, "page": 2}).json()
+    assert first["total"] == second["total"] == 2
+    assert [u["username"] for u in first["items"]] == ["buyer"]
+    assert [u["username"] for u in second["items"]] == ["ops%_one"]
+    assert admin.get("/api/users", params={"q": "   "}).json()["total"] == 7
+    assert admin.get("/api/users", params={"q": "同组", "role": "admin"}).json()["total"] == 1
+    assert admin.get("/api/users", params={"active": True}).json()["total"] == 3
+    for invalid in ({"q": "x" * 101}, {"role": "unknown"}, {"active": "unknown"}):
+        assert admin.get("/api/users", params=invalid).status_code == 422
+    assert login_client("staff").get("/api/users", params=params).status_code == 403
 
 
 @pytest.mark.parametrize(
