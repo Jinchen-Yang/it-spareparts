@@ -4748,7 +4748,9 @@ def apply_transfer(
         )
     sales = selected_by_type[SalesContractAmountAdapter.key]
     receipts = selected_by_type[ReceiptCollectionAdapter.key]
-    _enforce_project_scope(sales + receipts, current_scope())
+    # The early check uses the request snapshot. Never lock the account ahead
+    # of the project states, or manager assignment can take the inverse order.
+    _enforce_project_scope(sales + receipts, allowed_project_ids)
     # 经营事实写入门禁：新建 / 覆盖已确认快照、登记台账行都是经营事实，一律实名。
     if not real_operator and any(
         public_by_key[key].get("action") in _FACT_WRITING_ACTIONS

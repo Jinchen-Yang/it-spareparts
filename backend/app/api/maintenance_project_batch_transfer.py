@@ -405,13 +405,17 @@ def apply_transfer(
         """等待锁后按当前账号权限重读范围，兼容既有共享口令入口。"""
         current = ctx
         if ident.get("authn") == "sys_user" and not ident.get("fb"):
+            # 写入路径已持有工作簿状态锁，顺序与负责人变更一致。
+            # 共享锁允许其他项目同时导入，账号变更则须等到本次提交。
             user = db.scalar(select(SysUser).where(
                 SysUser.username == ident.get("sub"),
-            ).execution_options(populate_existing=True))
+            ).with_for_update(read=True).execution_options(populate_existing=True))
             if user is None or not user.is_active or user.deleted_at is not None:
                 raise bulk.BulkImportScopeDenied("账号已失效，请重新登录")
             if int(ident.get("tv", 0)) != int(user.token_version or 0):
                 raise bulk.BulkImportScopeDenied("登录状态已失效，请重新登录")
+            if config.ENABLE_RBAC and allow_admin and user.role not in {"admin", "boss"}:
+                raise bulk.BulkImportScopeDenied("账号角色已变化，请重新登录")
             current = UserContext(
                 user_id=user.username, role=user.role,
                 salesperson_name=user.salesperson_name,
