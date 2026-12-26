@@ -584,3 +584,68 @@ def test_sales_receipt_points_to_updated_relationship_after_later_historical_bac
     assert replay.json() == response.json()
     with SessionLocal() as fresh:
         assert _snapshot(fresh, batch_id) == before
+
+
+def test_mixed_contract_expense_scope_keeps_evidence_separate_by_contract_number(db, tmp_path):
+    _, ctx, _, _, project_id, _, _ = _case(db, tmp_path)
+    legacy_number = "HT-MIXED-SCOPE-A"
+    unrelated_history = _project(db, "MIXED-SCOPE-A-HISTORY")
+    explicit_target = _project(db, "MIXED-SCOPE-EXPLICIT-TARGET")
+    previous_owner = _project(db, "MIXED-SCOPE-PREVIOUS-OWNER")
+    for owner, source_id, start, end in (
+        (project_id, "MIXED-A-CURRENT", date(2026, 1, 1), None),
+        (unrelated_history.project_id, "MIXED-A-OLD", date(2024, 1, 1), date(2025, 1, 1)),
+    ):
+        db.add(Contract(
+            project_contract_id=str(uuid4()), project_id=owner, contract_id=source_id,
+            contract_no=legacy_number, amount_inc_tax=Decimal("77.00"),
+            included_in_total=True, status_mapping_state="mapped", status_mapping_version="v1",
+            effective_from=start, effective_to=end, source="ledger", version=1,
+        ))
+    batch = SysImportBatch(
+        filename="mixed-scope-expense.xlsx", file_type="expense",
+        file_hash=uuid4().hex, status="success",
+    )
+    db.add(batch)
+    db.flush()
+    raw_id = "MIXED-SCOPE-B-FEE"
+    db.add(FProjectExpense(
+        raw_line_id=raw_id, bxd_no="BXD-20260110-0001", line_no=1,
+        data_status="已结束", expense_date=date(2026, 1, 10),
+        linked_sales_order_no=ORDER_NO, amount=Decimal("10.00"),
+        amount_ex_tax=Decimal("10.00"), amount_inc_tax=Decimal("11.30"),
+        tax_basis="ex", import_batch_id=batch.id,
+    ))
+    b_contract = db.scalars(select(Contract).where(Contract.contract_no == ORDER_NO)).one()
+    attribution = MaintenanceProjectExpenseAttribution(
+        expense_id=f"bxd:{raw_id}", raw_expense_line_id=raw_id,
+        project_id=project_id, project_contract_id=b_contract.project_contract_id,
+        expense_ref="BXD-20260110-0001#1", expense_date=date(2026, 1, 10),
+        amount_ex_tax=Decimal("10.00"), amount_inc_tax=Decimal("11.30"),
+        raw_status="已结束", status_mapping_state="mapped", normalized_status="approved",
+        status_mapping_version="scope-test-v1", ownership_mapping_state="mapped",
+        ownership_mapping_version="scope-test-v1",
+    )
+    db.add(attribution)
+    db.commit()
+    assert resolve_visible_project_ids(db, ctx) == {project_id}
+    assert db.scalar(select(func.count()).select_from(FProjectExpense)) == 1
+    targets = {project_id, explicit_target.project_id}
+    raw_ids, project_ids = operations.prepare_contract_expense_scope(
+        db, contract_nos=[legacy_number, ORDER_NO], target_project_ids=targets,
+    )
+    assert raw_ids == [raw_id]
+    assert project_ids == targets
+    assert unrelated_history.project_id not in project_ids
+
+    # 费用 B 已存在的旧投影归属仍需保护，不能随着排除无费用 A 而被一起丢掉。
+    attribution.project_id = previous_owner.project_id
+    attribution.project_contract_id = None
+    attribution.ownership_mapping_state = "unmapped"
+    db.commit()
+    raw_ids, project_ids = operations.prepare_contract_expense_scope(
+        db, contract_nos=[legacy_number, ORDER_NO], target_project_ids=targets,
+    )
+    assert raw_ids == [raw_id]
+    assert project_ids == targets | {previous_owner.project_id}
+    assert unrelated_history.project_id not in project_ids

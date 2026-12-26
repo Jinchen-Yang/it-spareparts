@@ -15,6 +15,7 @@ from sqlalchemy import func, select, text
 
 from app import config
 from app.db import SessionLocal, engine
+from app.models.maintenance_ledger import MaintenanceLedgerImportBatch
 from app.models.maintenance_manager import MaintenanceCollectionMilestone as Milestone
 from app.models.maintenance_project import MaintenanceProjectContract as Contract
 from app.models.maintenance_project import MaintenanceProject, MaintenanceProjectAuditLog
@@ -29,6 +30,7 @@ from app.services import maintenance_bulk_import as bulk
 from app.services import maintenance_ledger as ledger
 from app.services import maintenance_project_master_workbook as master
 from app.services import maintenance_project_operations as operations
+from app.services import maintenance_project_identity as identity
 from tests.test_maintenance_bulk_import import _ordinary_sales_workbook
 from tests.test_maintenance_ledger import _ledger_workbook_with_rows, _occ_row
 from tests.test_maintenance_project_master_v2_editable import _make_project_with_line
@@ -619,3 +621,80 @@ def test_master_rejects_open_contract_window_overlapping_future_ledger(db, tmp_p
             )
         assert "合同" in str(rejected.value)
     assert _creator_business_snapshot(db, project_id, number) == before
+
+
+def test_waiting_ledger_reconciles_sales_after_identity_lock_owner_commits(db, tmp_path):
+    project_id, number, code, arguments, _data, _revision = _contract_creation_case(
+        db, tmp_path, ledger_period=True,
+    )
+    with SessionLocal() as sales:
+        _session_budget(sales)
+        assert bulk.apply_transfer(sales, **arguments)["applied"] == 1
+    original = _assert_one_normalized_current_contract(db, project_id, number)
+    assert original.version == 1 and original.amount_inc_tax == Decimal("113.00")
+    before = _creator_business_snapshot(db, project_id, number)
+    before.pop(FSalesOrder.__tablename__)  # The authorized sales correction is expected.
+    db.commit()
+    data = _ledger_workbook_with_rows([_occ_row(number, code, 113, plan_amount=50)])
+    file_hash = ledger.parse_ledger_workbook(data, "race-ledger.xlsx")["file_hash"]
+    changed, release = Event(), Event()
+    backend_pids = {}
+
+    def correct_sales():
+        with SessionLocal() as session:
+            backend_pids["sales"] = _session_budget(session)
+            identity.lock_xsdd_identities(session, {number})
+            sale = session.scalars(select(FSalesOrder).where(
+                FSalesOrder.order_no == number,
+            ).with_for_update()).one()
+            sale.amount_ex_tax, sale.tax_rate = Decimal("200.00"), Decimal("0.13")
+            session.flush()
+            changed.set()
+            assert release.wait(30), "销售更正提交屏障超时"
+            session.commit()
+
+    def import_ledger():
+        with SessionLocal() as session:
+            try:
+                return _apply_ledger_workbook(session, data, backend_pids=backend_pids)
+            except ledger.LedgerBatchError as error:
+                return error  # Database failures and other exceptions still propagate.
+
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as observer:
+        def blocked_by_correction():
+            return "ledger" in backend_pids and observer.scalar(text(
+                "SELECT :holder = ANY(pg_blocking_pids(:waiter))"
+            ), {"holder": backend_pids["sales"], "waiter": backend_pids["ledger"]})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            correction = pool.submit(correct_sales)
+            try:
+                assert _wait_until(lambda: changed.is_set() or correction.done())
+                if not changed.is_set():
+                    correction.result()
+                    pytest.fail("销售更正未到达真实提交屏障")
+                request = pool.submit(import_ledger)
+                assert _wait_until(lambda: blocked_by_correction() or request.done())
+                if request.done():
+                    request.result()
+                    pytest.fail("台账在销售更正提交前提前结束")
+                assert blocked_by_correction()
+            finally:
+                release.set()  # Join both bounded transactions even on failed coordination.
+    correction.result()
+    rejected = request.result()
+    assert isinstance(rejected, ledger.LedgerBatchError)
+    assert "金额对账失败" in str(rejected)
+    after = _creator_business_snapshot(db, project_id, number)
+    after.pop(FSalesOrder.__tablename__)
+    assert after == before
+    sale = db.scalars(select(FSalesOrder).where(FSalesOrder.order_no == number)).one()
+    assert (sale.amount_ex_tax, sale.tax_rate) == (Decimal("200.00"), Decimal("0.13"))
+    batch = db.scalars(select(MaintenanceLedgerImportBatch).where(
+        MaintenanceLedgerImportBatch.file_hash == file_hash,
+        MaintenanceLedgerImportBatch.uploaded_by == "race-ledger",
+    )).one()
+    assert batch.status == "failed"
+    assert batch.report_json["rejection_reason"] == "合同金额对账失败"
+    assert any("113" in failure and "226" in failure
+               for failure in batch.report_json["reconcile_failures"])
