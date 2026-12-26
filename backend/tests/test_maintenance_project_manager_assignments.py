@@ -1215,6 +1215,48 @@ def _project_write_snapshot(session, project_id):
     }
 
 
+def _wait_for_account_lock(holder, request):
+    # 持锁事务只锁一个账号。显式行锁和外键检查都会等待该事务结束。
+    deadline = monotonic() + 10
+    while monotonic() < deadline:
+        if request.done():
+            response = request.result()
+            pytest.fail(f"未等账号锁就返回 {response.status_code} {response.text}")
+        if holder.scalar(text("""
+            SELECT pid FROM pg_locks
+            WHERE locktype = 'transactionid' AND NOT granted
+              AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+        """)) is not None:
+            return
+        sleep(0.01)
+    pytest.fail("未观察到项目名单修改等待账号锁")
+
+
+def test_viewer_patch_rejects_account_created_while_waiting_for_operator_lock(db):
+    _, client, project_id, manager, _, _ = _scoped_project_case(db)
+    viewer = "late_created_viewer"
+    before = _project_write_snapshot(db, project_id)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with SessionLocal.begin() as holder:
+            assert holder.get(SysUser, manager.id, with_for_update=True) is not None
+            request = pool.submit(
+                client.patch, f"/api/maintenance/projects/stable/{project_id}",
+                json={"version": 1, "visible_usernames": [viewer], "reason": "新增可见账号"},
+            )
+            _wait_for_account_lock(holder, request)
+            # 账号锁定查询的快照中没有该账号。后续名单查询即使可见，也不能接纳未锁定的账号。
+            db.add(SysUser(
+                username=viewer, role="purchaser", display_name="等待期间新建账号",
+                password_hash=hash_password(_PASSWORD),
+            ))
+            db.commit()
+
+    response = request.result()
+    assert response.status_code == 400, response.text
+    assert viewer in response.json()["detail"]
+    assert _project_write_snapshot(db, project_id) == before
+
+
 def test_viewer_patch_locks_accounts_in_bulk_order_and_rechecks_active_status(db):
     _, client, project_id, manager, _, viewer = _scoped_project_case(
         db, username="z_scoped_patch_manager"
@@ -1237,21 +1279,7 @@ def test_viewer_patch_locks_accounts_in_bulk_order_and_rechecks_active_status(db
                 client.patch, f"/api/maintenance/projects/stable/{project_id}",
                 json={"version": 1, "visible_usernames": [viewer], "reason": "新增可见账号"},
             )
-            # 此事务只锁了目标账号。显式行锁和外键检查都会等待该事务结束。
-            deadline = monotonic() + 10
-            while monotonic() < deadline:
-                if request.done():
-                    response = request.result()
-                    pytest.fail(f"未等账号锁就返回 {response.status_code} {response.text}")
-                if holder.scalar(text("""
-                    SELECT pid FROM pg_locks
-                    WHERE locktype = 'transactionid' AND NOT granted
-                      AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
-                """)) is not None:
-                    break
-                sleep(0.01)
-            else:
-                pytest.fail("未观察到项目名单修改等待可见账号锁")
+            _wait_for_account_lock(holder, request)
 
             # 若请求已反向持有操作员共享锁，NOWAIT 会立即报错，避免制造真实死锁。
             assert holder.scalar(

@@ -135,18 +135,23 @@ def _recheck_project_write(
     if (user is None or not user.is_active or user.deleted_at is not None
             or int(ident.get("tv", 0)) != int(user.token_version or 0)):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "登录状态已失效，请重新登录")
-    if not config.ENABLE_RBAC:
-        return
-    current = UserContext(
-        user_id=user.username,
-        role=user.role,
-        salesperson_name=user.salesperson_name,
-        permissions=permissions.runtime_safe(permissions.effective_for_user(user)),
-        is_authenticated=True,
-    )
-    require_page("page_maintenance")(current)
-    require_action("action_maintenance_project_manage", require_data="data_profit")(current)
-    enforce_maintenance_project_access(db, project_id=project_id, ctx=current)
+    if config.ENABLE_RBAC:
+        current = UserContext(
+            user_id=user.username,
+            role=user.role,
+            salesperson_name=user.salesperson_name,
+            permissions=permissions.runtime_safe(permissions.effective_for_user(user)),
+            is_authenticated=True,
+        )
+        require_page("page_maintenance")(current)
+        require_action("action_maintenance_project_manage", require_data="data_profit")(current)
+        enforce_maintenance_project_access(db, project_id=project_id, ctx=current)
+    # 等待操作员锁时新建的账号可能在后续查询中出现，但不在本次已锁定的集合里。
+    missing = names - {a.username for a in accounts if a.is_active and a.deleted_at is None}
+    if missing:
+        raise assignments.MaintenanceProjectAssignmentError(
+            f"账号不存在或已停用：{', '.join(sorted(missing))}"
+        )
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
