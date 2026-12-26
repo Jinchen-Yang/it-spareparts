@@ -75,6 +75,7 @@ class TestPRDecision(unittest.TestCase):
             "决策: 无\n> **决策**：D-0083",
             "决策: D-0081\n## 决策: 无",
             "决策: 无\n- [x] **决策：** D-9999",
+            "决策: 无\n- [决策](#规则)：D-9999",
         ):
             with self.subTest(body=body):
                 self.assertFalse(self.accepts(body))
