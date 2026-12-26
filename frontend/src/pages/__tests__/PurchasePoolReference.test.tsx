@@ -305,6 +305,47 @@ describe("采购明细保持打开跨上海零点", () => {
     expectExpiredRowHidden();
   });
 
+  it.each(["桌面", "手机"])("%s近 7 天换日计时器延迟时拦截旧池链接，重查后才能跳转新链接", async (device) => {
+    vi.setSystemTime(new Date("2026-07-07T15:59:59Z"));
+    breakpoint.mockReturnValue({ md: device === "桌面" });
+    function PoolTarget() {
+      const { pathname, search } = useLocation();
+      return <output data-testid="pool-target">{pathname}{search}</output>;
+    }
+    render(<MemoryRouter initialEntries={["/purchases/records?days=7"]}>
+      <Routes>
+        <Route path="/purchases/records" element={<RecordsWithQuery />} />
+        <Route path="/pool-analysis/:groupId" element={<PoolTarget />} />
+      </Routes>
+    </MemoryRouter>);
+    await act(async () => {});
+    const poolLink = { name: "查看互通池 4T 硬盘池" };
+    const oldLink = screen.getByRole("link", poolLink);
+    expect(oldLink).toHaveAttribute("href",
+      "/pool-analysis/7?range=custom&from=2026-07-01&to=2026-07-07&pn=PN-4T&side=purchase");
+
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    listRecentPurchases.mockClear().mockImplementationOnce(async () => {
+      await pending;
+      return { data: { total: 1, page: 1, page_size: 50, days: 7, items: [purchaseRow] } };
+    });
+    vi.setSystemTime(new Date("2026-07-07T16:00:01Z"));
+    await act(async () => { fireEvent.click(oldLink); });
+    expect(screen.getByTestId("records-query")).toHaveTextContent("days=7");
+    expect(screen.queryByRole("link", poolLink)).toBeNull();
+    expect(listRecentPurchases).toHaveBeenCalledWith(expect.objectContaining({ days: 7 }));
+
+    await act(async () => { finish(); });
+    const newLink = screen.getByRole("link", poolLink);
+    const target = "/pool-analysis/7?range=custom&from=2026-07-02&to=2026-07-08&pn=PN-4T&side=purchase";
+    expect(newLink).toHaveAttribute("href", target);
+    await act(async () => { fireEvent.click(newLink); });
+    expect(screen.getByTestId("pool-target")).toHaveTextContent(target);
+    expect(listRecentPurchases).toHaveBeenCalledTimes(1);
+    expect(fetchPoolReference).not.toHaveBeenCalled();
+  });
+
   it.each(["桌面", "手机"])("%s自动换日后恢复仍在近 30 天内的已展开详情并重新加载参考卡", async (device) => {
     const expand = await mountBeforeMidnight(device, "2026-07-02");
     await act(async () => { fireEvent.click(expand); });
@@ -319,6 +360,29 @@ describe("采购明细保持打开跨上海零点", () => {
 });
 
 describe("采购页池身份与同源参考卡", () => {
+  it("桌面采购明细参考卡失败后收起不重试，重新展开时只重试当前行", async () => {
+    listRecentPurchases.mockResolvedValueOnce({ data: { total: 2, page: 1, page_size: 50, days: 30,
+      items: [purchaseRow, { ...purchaseRow, line_id: 10, part_id: 43, pn_std: "PN-8T" }],
+    } });
+    const { container } = routes("records");
+    await screen.findByText("PN-4T");
+    expect(fetchPoolReference).not.toHaveBeenCalled();
+    const toggle = () => fireEvent.click(container.querySelector(".ant-table-row-expand-icon")!);
+    fetchPoolReference.mockRejectedValueOnce(new Error("参考卡请求失败"));
+    toggle();
+    await screen.findByText("池价格参考加载失败，请稍后重试");
+    expect(fetchPoolReference).toHaveBeenCalledTimes(1);
+    toggle();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(fetchPoolReference).toHaveBeenCalledTimes(1);
+
+    toggle();
+    expect(await screen.findByTestId("pool-reference-42")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(fetchPoolReference.mock.calls.map(([id]) => id)).toEqual([42, 42]);
+    expect(listRecentPurchases).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["桌面", "手机"])("%s跨上海零点等待新列表时隐藏昨日明细、总数和详情，空结果返回后也不恢复", async (device) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

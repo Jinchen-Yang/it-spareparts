@@ -38,6 +38,42 @@ it("数据治理发起的重算结束后，已打开的利润页重读成功才�
   expect(screen.getByRole("button", { name: "导出 CSV" })).toBeEnabled();
 });
 
+it("利润重算中进入治理页，完成后重读摘要，迟到的旧摘要不能覆盖新行数", async () => {
+  let finishPost!: () => void;
+  let finishOld!: () => void;
+  const calculation = new Promise<void>((resolve) => { finishPost = resolve; });
+  const oldSummary = new Promise<void>((resolve) => { finishOld = resolve; });
+  let completed = false;
+  api.post.mockImplementationOnce(async () => {
+    await calculation;
+    completed = true;
+    return { data: { sales_lines: 100, no_cost: 0, neg_margin: 0 } };
+  });
+  api.get.mockImplementation(async (url) => {
+    if (url === "/profit") return { data: { rows: [] } };
+    if (url !== "/governance/summary") return new Promise(() => {});
+    if (completed) return { data: { sales_no_cost: 12, sales_neg_margin: 34 } };
+    await oldSummary;
+    return { data: { sales_no_cost: 91, sales_neg_margin: 92 } };
+  });
+  const page = render(<MemoryRouter><ProfitPage /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: /重\s*算/ }));
+  try {
+    await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith("/profit/recompute"));
+    page.rerender(<MemoryRouter><GovernancePage /></MemoryRouter>);
+    expect(screen.getByRole("button", { name: /重算利润/ })).toBeDisabled();
+  } finally {
+    await act(async () => { finishPost(); });
+  }
+  const expectFreshSummary = () => {
+    expect(screen.getByText("无成本行").parentElement).toHaveTextContent("12");
+    expect(screen.getByText("负毛利行").parentElement).toHaveTextContent("34");
+  };
+  await waitFor(expectFreshSummary);
+  await act(async () => { finishOld(); });
+  expectFreshSummary();
+});
+
 it.each([
   ["刷新主数据", "/governance/refresh?with_candidates=true"],
   ["自动分类", "/governance/classify-backfill"],

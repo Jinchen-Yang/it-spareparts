@@ -96,7 +96,9 @@ export default function ProfitPage() {
   const range = useMemo<[Dayjs, Dayjs] | null>(() => (
     dateFrom && dateTo ? [dayjs(dateFrom), dayjs(dateTo)] : null
   ), [dateFrom, dateTo]);
-  const { recomputing, revision } = useProfitRecompute();
+  const { recomputing, revision } = useProfitRecompute(() => {
+    if (isAdmin) message.error("利润重算失败，请稍后重试");
+  });
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -153,13 +155,9 @@ export default function ProfitPage() {
   }, [params, recomputing, revision, attempt]);
 
   const recompute = async () => {
-    try {
-      const data = await recomputeProfit();
-      if (!data || !mounted.current) return;
-      message.success(`重算完成：${data.sales_lines} 行，无成本 ${data.no_cost}，负毛利 ${data.neg_margin}`);
-    } catch {
-      if (mounted.current) message.error("重算失败（需要管理员权限）");
-    }
+    const data = await recomputeProfit();
+    if (!data || !mounted.current) return;
+    message.success(`重算完成：${data.sales_lines} 行，无成本 ${data.no_cost}，负毛利 ${data.neg_margin}`);
   };
 
   const exportCsv = async () => {
@@ -335,7 +333,7 @@ export default function ProfitPage() {
             size="small"
             loading={loading}
             columns={cols}
-            dataSource={rows}
+            dataSource={loading ? undefined : rows}
             scroll={{ x: basis === "both" ? 2100 : 1320 }}
             pagination={{ pageSize: 20, showSizeChanger: true }}
           />

@@ -50,7 +50,7 @@ function usePurchaseToday() {
       document.removeEventListener("visibilitychange", checkDay);
     };
   }, [dayKey]);
-  return today;
+  return { today, refresh };
 }
 
 function canExpand(row: RecentPurchaseRow) {
@@ -67,7 +67,7 @@ export default function PurchaseRecordsPage() {
   const [sp, setSp] = useSearchParams();
   const patch = useUrlPatch(sp, setSp);
   const days = readNum(sp, "days", 30);
-  const today = usePurchaseToday();
+  const { today, refresh: refreshDay } = usePurchaseToday();
   // 30/90/365 天预设的请求参数跨日不变，列表换日时也要刷新已打开的参考卡。
   const todayKey = today.format(ISO_DATE_FORMAT);
   const referenceRange: PoolAnalysisRange = days === 30 || days === 90 || days === 365
@@ -83,6 +83,13 @@ export default function PurchaseRecordsPage() {
   const canSeePool = isNavItemAllowed(
     { perm: "page_pool_analysis" }, localStorage.getItem("role") || "", permissions, {},
   );
+  // 链接点击不触发列表重绘，零点回调若有延迟，先阻止跳转并按新业务日重查。
+  function checkPoolLinkDay(event: React.MouseEvent<HTMLAnchorElement>) {
+    if (businessToday().format(ISO_DATE_FORMAT) !== todayKey) {
+      event.preventDefault();
+      refreshDay();
+    }
+  }
   const canSeeSupplier = permissions.data_supplier === true;
   const supplierParam = canSeeSupplier ? sp.get("supplier") || "" : "";
   useEffect(() => {
@@ -177,7 +184,7 @@ export default function PurchaseRecordsPage() {
     { title: "型号", dataIndex: "pn_std", width: 190,
       render: (v, r) => (
         <span>{v}{r.needs_review && <Tag style={{ marginLeft: 6 }} color="orange">待复核</Tag>}
-          {canSeePool && <PoolIdentityLink groupId={r.pool_group_id} name={r.pool_name} pn={r.pn_std}
+          {canSeePool && <PoolIdentityLink onClick={checkPoolLinkDay} groupId={r.pool_group_id} name={r.pool_name} pn={r.pn_std}
             range={referenceRange} dateFrom={referenceDateFrom} dateTo={referenceDateTo} side="purchase" />}
         </span>
       ) },
@@ -288,7 +295,7 @@ export default function PurchaseRecordsPage() {
                     <span style={{ color: "var(--mb-text-3)", fontSize: 12.5 }}>{r.order_date || "—"}</span>
                   </div>
                   {canSeePool && <div style={{ marginTop: 4 }}>
-                    <PoolIdentityLink groupId={r.pool_group_id} name={r.pool_name} pn={r.pn_std}
+                    <PoolIdentityLink onClick={checkPoolLinkDay} groupId={r.pool_group_id} name={r.pool_name} pn={r.pn_std}
                       range={referenceRange} dateFrom={referenceDateFrom} dateTo={referenceDateTo} side="purchase" />
                   </div>}
                   <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginTop: 4, fontSize: 13 }}>
@@ -313,9 +320,11 @@ export default function PurchaseRecordsPage() {
               // 受控展开让桌面端也先重绘页面，确认业务日和列表相符再挂载参考卡。
               expandedRowKeys: expandedKeys,
               onExpandedRowsChange: setExpandedKeys,
-              expandedRowRender: (row) => <PoolReferencePanel key={todayKey} partId={row.part_id}
-                side="purchase" range={referenceRange}
-                dateFrom={referenceDateFrom} dateTo={referenceDateTo} compact />,
+              expandedRowRender: (row, _index, _indent, expanded) => expanded && (
+                <PoolReferencePanel key={todayKey} partId={row.part_id}
+                  side="purchase" range={referenceRange}
+                  dateFrom={referenceDateFrom} dateTo={referenceDateTo} compact />
+              ),
               rowExpandable: canExpand,
             } : undefined}
           />

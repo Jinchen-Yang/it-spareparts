@@ -125,6 +125,7 @@ it.each(["有数据", "空结果"])("利润查询失败显示页内告警，原�
   fireEvent.click(page.getByRole("button", { name: /重\s*试/ }));
   await waitFor(() => expect(requests[1]).toEqual(requests[0]));
   expect(exportCsv()).toBeDisabled();
+  expect(page.queryAllByText(/暂无数据|No data/i)).toHaveLength(0);
   await act(async () => { retry.finish(); });
   expect(page.queryByRole("alert")).toBeNull();
   expect(page.queryByRole("button", { name: /重\s*试/ })).toBeNull();
@@ -175,6 +176,43 @@ it("重算回执丢失后按当前条件重读，读到新结果前禁止导出"
   expect(exportCsv()).toBeDisabled();
   await act(async () => { refresh.finish(); });
   expect(screen.getByText("重读结果")).toBeInTheDocument();
+  expect(exportCsv()).toBeEnabled();
+});
+
+it("手动重算中离页再返回，重算失败后重读成功仍要告知失败", async () => {
+  const { router } = renderUrlPage(
+    <Routes>
+      <Route path="/profit" element={<ProfitPage />} />
+      <Route path="/before" element={<div>其他页面</div>} />
+    </Routes>,
+    "/profit?dimension=part",
+  );
+  await screen.findByText("合成结果");
+  const calculation = deferredResponse();
+  let failed = false;
+  api.defaults.adapter = async (config) => {
+    requests.push({ url: config.url, params: config.params });
+    if (config.method === "post") {
+      await calculation.pending;
+      failed = true;
+      throw new Error("重算回执丢失");
+    }
+    return { status: 200, statusText: "OK", headers: {}, config,
+      data: { rows: [{ dimension: failed ? "失败后重读" : "旧结果", revenue: 222, lines: 1 }] } };
+  };
+  fireEvent.click(recompute());
+  try {
+    await waitFor(() => expect(requests[1]?.url).toBe("/profit/recompute"));
+    await act(() => router.navigate(-1));
+    expect(screen.getByText("其他页面")).toBeInTheDocument();
+    await act(() => router.navigate(1));
+    expect(exportCsv()).toBeDisabled();
+  } finally {
+    await act(async () => { calculation.finish(); });
+  }
+  await screen.findByText("失败后重读");
+  expect(await screen.findByText(/重算失败/)).toBeVisible();
+  expect(screen.queryByText(/重算完成|重算成功/)).toBeNull();
   expect(exportCsv()).toBeEnabled();
 });
 

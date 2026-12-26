@@ -2,7 +2,7 @@ import { useUrlState } from "../hooks/useUrlState";
 import PageHeader from "../components/PageHeader";
 import MergeHistory, { recomputeStatusText, type RecomputeJob } from "./governance/MergeHistory";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { recomputeProfit, useProfitRecompute } from "./profitRecompute";
+import { isCurrentProfitRevision, recomputeProfit, useProfitRecompute } from "./profitRecompute";
 import { App, Card, Row, Col, Statistic, Segmented, Tag, Button, Modal, Input, Space, Tooltip, Tabs, Select, Popconfirm, Descriptions } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import ResizableTable from "../components/ResizableTable";
@@ -377,7 +377,9 @@ export default function GovernancePage() {
   });
   const [sum, setSum] = useState<any>(null);
   const [metrics, setMetrics] = useState<any>(null);
-  const { recomputing } = useProfitRecompute();
+  const { recomputing, revision } = useProfitRecompute(() => {
+    if (isAdmin) message.error("利润重算失败，请稍后重试");
+  });
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -385,21 +387,33 @@ export default function GovernancePage() {
   }, []);
   const [refreshing, setRefreshing] = useState(false);
 
-  const loadTop = useCallback(() => {
-    api.get("/governance/summary").then((r) => setSum(r.data));
-    api.get("/governance/metrics").then((r) => setMetrics(r.data));
-  }, []);
-  useEffect(() => { loadTop(); }, [loadTop]);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const loadTop = useCallback(() => setRefreshVersion((value) => value + 1), []);
+  useEffect(() => {
+    if (recomputing) {
+      setSum(null);
+      setMetrics(null);
+      return;
+    }
+    let active = true;
+    const isCurrent = () => active && isCurrentProfitRevision(revision);
+    api.get("/governance/summary").then(({ data }) => {
+      if (isCurrent()) setSum(data);
+    }).catch(() => {
+      if (isCurrent()) message.error("治理摘要加载失败，请稍后重试");
+    });
+    api.get("/governance/metrics").then(({ data }) => {
+      if (isCurrent()) setMetrics(data);
+    }).catch(() => {
+      if (isCurrent()) message.error("主数据指标加载失败，请稍后重试");
+    });
+    return () => { active = false; };
+  }, [recomputing, revision, refreshVersion, message]);
 
   const recompute = async () => {
-    try {
-      const data = await recomputeProfit();
-      if (!data || !mounted.current) return;
-      message.success(`重算完成：排除型号行 ${data.excluded_part ?? 0}，负毛利 ${data.neg_margin}`);
-      loadTop();
-    } catch {
-      if (mounted.current) message.error("利润重算失败，请稍后重试");
-    }
+    const data = await recomputeProfit();
+    if (!data || !mounted.current) return;
+    message.success(`重算完成：排除型号行 ${data.excluded_part ?? 0}，负毛利 ${data.neg_margin}`);
   };
 
   const refresh = async () => {

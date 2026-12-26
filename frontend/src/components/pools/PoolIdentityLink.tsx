@@ -10,6 +10,7 @@ export default function PoolIdentityLink({
   dateFrom,
   dateTo,
   side,
+  onClick,
 }: {
   groupId: number | null | undefined;
   name: string | null | undefined;
@@ -18,6 +19,7 @@ export default function PoolIdentityLink({
   dateFrom?: string | null;
   dateTo?: string | null;
   side?: PoolAnalysisSide;
+  onClick?: React.MouseEventHandler<HTMLAnchorElement>;
 }) {
   if (!groupId || !name) return null;
   const qs = new URLSearchParams({ range });
@@ -31,7 +33,10 @@ export default function PoolIdentityLink({
     <Link
       to={`/pool-analysis/${groupId}?${qs.toString()}`}
       aria-label={`查看互通池 ${name}`}
-      onClick={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick?.(event);
+      }}
       onKeyDown={(event) => event.stopPropagation()}
     >
       <Tag color="geekblue" style={{ marginInlineStart: 6 }}>互通池：{name}</Tag>
