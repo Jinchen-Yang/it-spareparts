@@ -13,10 +13,6 @@ _KNOWN_API_IMPORTS = {
     ("app.services.maintenance_row_workbench", "app.api.maintenance_project_scope"),
     ("app.services.repair_order_sources", "app.api.maintenance_project_scope"),
 }
-_IDENTITY_EDGE = (
-    "app.services.maintenance_project_identity",
-    "app.services.maintenance_project_operations",
-)
 
 
 def _imports(node, package, modules, outer=True):
@@ -68,7 +64,7 @@ def test_services_do_not_gain_http_dependencies_or_startup_cycles():
                 target == "app.api" or target.startswith("app.api.")
             ):
                 reverse.add((name, target))
-            if outer and target in paths and target != name and (name, target) != _IDENTITY_EDGE:
+            if outer and target in paths and target != name:
                 startup.add(name, target)
     assert reverse == _KNOWN_API_IMPORTS
     # prepare() raises CycleError with the cycle's module names.

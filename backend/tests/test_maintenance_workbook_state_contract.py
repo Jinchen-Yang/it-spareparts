@@ -1,4 +1,4 @@
-"""工作簿状态提取前的 PostgreSQL 契约：锁序、根事务去重与调用方提交。"""
+"""工作簿状态的 PostgreSQL 契约，覆盖锁序、根事务去重与调用方提交。"""
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +11,15 @@ from app.db import SessionLocal
 from app.models.maintenance_project import MaintenanceProject
 from app.models.maintenance_project_operations import MaintenanceProjectWorkbookState
 from app.services import maintenance_project_operations as operations
+from app.services import maintenance_workbook_state as workbook_state
+
+
+def test_operations_reexports_the_shared_state_functions():
+    for name in (
+        "_workbook_data_version", "get_or_create_workbook_state", "lock_workbook_states",
+        "bump_workbook_revision", "bump_locked_workbook_revision",
+    ):
+        assert getattr(operations, name) is getattr(workbook_state, name)
 
 
 def _projects(db, *project_ids):
@@ -134,7 +143,7 @@ def test_bump_entry_points_share_registry_flush_and_leave_commit_to_caller(db):
         assert operations.bump_workbook_revision(db, project_id=project_ids[0]) is states[project_ids[0]]
         for project_id in project_ids:
             state = states[project_id]
-            assert operations.bump_locked_workbook_revision(db, state=state) is state
+            assert workbook_state.bump_locked_workbook_revision(db, state=state) is state
             assert operations.bump_workbook_revision(db, project_id=project_id) is state
             assert _stored(db, project_id) == (
                 1, operations._workbook_data_version(project_id, 1),
