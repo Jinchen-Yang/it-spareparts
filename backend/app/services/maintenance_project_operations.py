@@ -1051,8 +1051,7 @@ def mark_expense_readiness(
             "data_version": state.data_version,
         }
     state.expense_ready_through = ready_through
-    state.revision += 1
-    state.data_version = _workbook_data_version(project_id, state.revision)
+    bump_locked_workbook_revision(db, state=state)
     after = {
         "expense_ready_through": ready_through.isoformat(),
         "version": state.revision,

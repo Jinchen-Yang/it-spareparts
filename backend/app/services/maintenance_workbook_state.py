@@ -7,6 +7,7 @@ from collections.abc import Iterable
 
 from sqlalchemy import event, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session, SessionTransaction
 
 from app.models.maintenance_project_operations import MaintenanceProjectWorkbookState
@@ -15,23 +16,39 @@ from app.models.maintenance_project_operations import MaintenanceProjectWorkbook
 _REVISION_BUMPS_KEY = "_maintenance_workbook_revision_bumps"
 
 
-def _discard_rolled_back_revision_bumps(
-    db: Session,
-    transaction: SessionTransaction,
-) -> None:
-    registry = db.info.get(_REVISION_BUMPS_KEY)
-    if registry is None:
-        return
-    bumps = registry[1]
-    for project_id, origin in list(bumps.items()):
-        # A released inner savepoint still belongs to its outer savepoint;
-        # rolling that outer savepoint back also undoes the inner bump.
-        current = origin
-        while current is not None:
-            if current is transaction:
-                del bumps[project_id]
-                break
-            current = current.parent
+class _RevisionBumps:
+    """Mirror the database savepoints on this transaction's connection.
+
+    Session rollback events alone miss nested transaction close() and
+    connection-level savepoints. A savepoint remembers the length of the
+    ordered set, so releasing an inner one still permits an outer rollback.
+    """
+
+    def __init__(self, connection: Connection):
+        self.connection = connection
+        self.projects: dict[str, None] = {}
+        self.checkpoints: list[int] = []
+        event.listen(connection, "savepoint", self.savepoint)
+        event.listen(connection, "release_savepoint", self.release)
+        event.listen(connection, "rollback_savepoint", self.rollback)
+
+    def savepoint(self, connection, name):
+        self.checkpoints.append(len(self.projects))
+
+    def release(self, connection, name, context):
+        if self.checkpoints:
+            self.checkpoints.pop()
+
+    def rollback(self, connection, name, context):
+        # A savepoint already open at the first bump predates every marker.
+        retained = self.checkpoints.pop() if self.checkpoints else 0
+        while len(self.projects) > retained:
+            self.projects.popitem()
+
+    def detach(self):
+        event.remove(self.connection, "savepoint", self.savepoint)
+        event.remove(self.connection, "release_savepoint", self.release)
+        event.remove(self.connection, "rollback_savepoint", self.rollback)
 
 
 def _clear_finished_revision_bumps(
@@ -40,8 +57,7 @@ def _clear_finished_revision_bumps(
 ) -> None:
     registry = db.info.get(_REVISION_BUMPS_KEY)
     if registry is not None and registry[0] is transaction:
-        # Do not retain a finished root transaction and its savepoint chain
-        # in a long-lived Session after either commit or rollback.
+        registry[1].detach()
         db.info.pop(_REVISION_BUMPS_KEY, None)
 
 
@@ -116,27 +132,23 @@ def bump_locked_workbook_revision(
 ) -> MaintenanceProjectWorkbookState:
     """Bump a locked state at most once per root Session transaction.
 
-    Each first bump records its enclosing savepoint (or root transaction).
-    A savepoint rollback discards just the bumps it undoes; releasing it keeps
-    the markers for the rest of the root transaction.
+    A savepoint rollback discards just the bumps it undoes. Releasing it
+    keeps the markers for the rest of the root transaction.
     """
 
     transaction = db.get_transaction()
     registry = db.info.get(_REVISION_BUMPS_KEY)
     if registry is None or registry[0] is not transaction:
-        registry = (transaction, {})
+        registry = (transaction, _RevisionBumps(db.connection()))
         db.info[_REVISION_BUMPS_KEY] = registry
-        # Attach each handler once per Session. Neither captures the Session.
-        if not event.contains(db, "after_soft_rollback", _discard_rolled_back_revision_bumps):
-            event.listen(db, "after_soft_rollback", _discard_rolled_back_revision_bumps)
         if not event.contains(db, "after_transaction_end", _clear_finished_revision_bumps):
             event.listen(db, "after_transaction_end", _clear_finished_revision_bumps)
-    bumped_project_ids = registry[1]
+    bumped_project_ids = registry[1].projects
     if state.project_id in bumped_project_ids:
         return state
 
     state.revision += 1
     state.data_version = _workbook_data_version(state.project_id, state.revision)
     db.flush()
-    bumped_project_ids[state.project_id] = db.get_nested_transaction() or transaction
+    bumped_project_ids[state.project_id] = None
     return state
