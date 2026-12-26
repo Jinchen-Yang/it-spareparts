@@ -1027,19 +1027,25 @@ def _apply_project_master_in_worker(
                     },
                 )
             reauthorize = None
+            reauthorize_before_commit = None
             if plan.site_flags or plan.site_issue_merges or plan.project_note_change is not None:
-                # 与网页修改备注相同，账号共享锁必须晚于工作簿和项目锁。
-                if plan.site_flags or plan.site_issue_merges:
-                    _reauthorize_site_workbook(db, ident=ident, plan=plan, operated_by=operator)
-
                 def reauthorize():
                     return _reauthorize_site_workbook(
                         db, ident=ident, plan=plan, operated_by=operator,
-                        lock_note_author=plan.project_note_change is not None,
                     )
+                if plan.site_flags or plan.site_issue_merges:
+                    reauthorize()
+                if plan.project_note_change is not None:
+                    # 混合总表在后续回款等 sheet 仍可能等锁，不能提前阻塞账号撤权。
+                    def reauthorize_before_commit():
+                        return _reauthorize_site_workbook(
+                            db, ident=ident, plan=plan, operated_by=operator,
+                            lock_note_author=True,
+                        )
             result = master.apply_project_master_v2(
                 db, plan, operated_by=operator, import_batch_id=str(uuid.uuid4()),
                 user_ctx=ctx, reauthorize=reauthorize,
+                reauthorize_before_commit=reauthorize_before_commit,
             )
         else:
             plan = master.validate(db, project_id=project_id, data=data)

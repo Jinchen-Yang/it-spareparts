@@ -6578,6 +6578,7 @@ def apply_project_master_v2(
     import_batch_id: str,
     user_ctx: UserContext | None = None,
     reauthorize: Callable[[], UserContext] | None = None,
+    reauthorize_before_commit: Callable[[], UserContext] | None = None,
 ) -> dict:
     # 本服务拥有整本事务及 commit；所有写入/flush（含下游原语与回执）
     # 的约束失败都必须回滚，不能把 failed Session 或数据库 500 留给调用方。
@@ -6585,6 +6586,7 @@ def apply_project_master_v2(
         return _apply_project_master_v2(
             db, plan, operated_by=operated_by, import_batch_id=import_batch_id,
             user_ctx=user_ctx, reauthorize=reauthorize,
+            reauthorize_before_commit=reauthorize_before_commit,
         )
     except IntegrityError as exc:
         db.rollback()
@@ -6617,6 +6619,7 @@ def _apply_project_master_v2(
     import_batch_id: str,
     user_ctx: UserContext | None = None,
     reauthorize: Callable[[], UserContext] | None = None,
+    reauthorize_before_commit: Callable[[], UserContext] | None = None,
 ) -> dict:
     # 可信内部调用可省略回调；HTTP 06 修改由调用者提供当前授权核验。
     # All mutations deliberately happen on this one Session transaction.
@@ -7751,8 +7754,11 @@ def _apply_project_master_v2(
             operated_by=operated_by,
             operated_at=receipt.created_at,
         ))
-    if reauthorize is not None:
-        # 混合工作簿可能在后续 sheet 等锁，提交前再次核验；拒绝则整本回滚。
-        reauthorize()
+    # 等全部 sheet 和回执完成写入后才可锁账号，避免阻塞等待期间的撤权。
+    # 既有领用工作簿沿用同一回调。任一复核拒绝都由外层回滚整本。
+    final_check = reauthorize_before_commit or reauthorize
+    if final_check is not None:
+        db.flush()
+        final_check()
     db.commit()
     return result
