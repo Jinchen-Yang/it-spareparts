@@ -1,0 +1,241 @@
+"""真实 HTTP 批传在数据库等待后必须以当前项目权限决定写入和回执。"""
+
+from concurrent.futures import ThreadPoolExecutor
+from time import monotonic, sleep
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import func, select, text
+
+from app import config
+from app.api.maintenance_project_scope import resolve_visible_project_ids
+from app.db import SessionLocal, engine
+from app.models.maintenance_project import (
+    MaintenanceProjectContract as Contract,
+    MaintenanceProjectUserAssignment as Assignment,
+)
+from app.models.system import SysAuditLog, SysImportBatch, SysRawFile, SysUser
+from app.services import maintenance_project_assignments as assignments
+from app.services import maintenance_project_operations as operations
+from app.services.maintenance_repair_orders import account_context
+from tests.boss_board_helpers import client_for
+from tests.test_maintenance_batch_mixed_concurrency import setup_files
+from tests.test_maintenance_bulk_lock_order import _business_snapshot
+from tests.test_maintenance_receipt_ledger_import import ORDER_NO
+
+
+BASE = "/api/maintenance/project-batch-transfer"
+
+
+def _until(predicate, timeout=10):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        if predicate():
+            return True
+        sleep(0.01)
+    return False
+
+
+def _case(db, tmp_path):
+    sales, payment, _ = setup_files(db, tmp_path, same=False)
+    project_id = db.scalar(select(Contract.project_id).where(Contract.contract_no == ORDER_NO))
+    overrides = dict.fromkeys((
+        "page_maintenance", "page_maintenance_beta", "data_purchase_cost",
+        "data_profit", "action_maintenance_ledger_import",
+    ), True)
+    client = client_for(db, username="batch-scope-owner", overrides=overrides)
+    account = db.scalar(select(SysUser).where(SysUser.username == "batch-scope-owner"))
+    ctx, account_id = account_context(account), account.id
+    assignment_id = str(uuid4())
+    db.add(Assignment(
+        assignment_id=assignment_id, project_id=project_id, user_id=account_id,
+        responsibility_type="primary_manager", assigned_by="test",
+        assignment_reason="批传并发权限测试", version=1,
+    ))
+    db.commit()
+    assert resolve_visible_project_ids(db, ctx) == {project_id}
+    db.commit()
+    return client, ctx, account_id, assignment_id, project_id, sales, payment
+
+
+def _preview(client, files):
+    response = client.post(BASE + "/preview", files=[("files", file) for file in files])
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert len(preview["rows"]) == len(files)
+    assert all(row["row_status"] == "ready" for row in preview["rows"])
+    data = {key: preview[key] for key in ("preview_token", "data_version", "payload_hash")}
+    data["row_keys"] = [row["row_key"] for row in preview["rows"]]
+    return int(preview["preview_id"]), data
+
+
+def _wait_for_request(observer, future, holder_pid, *, table=None, global_lock=False):
+    """确认 HTTP 的数据库连接正在等待指定持锁者，禁止用线程启动代替锁证据。"""
+    found = {}
+
+    def blocked():
+        statement = (
+            "SELECT pid FROM pg_stat_activity WHERE datname=current_database() "
+            "AND :holder=ANY(pg_blocking_pids(pid))"
+        )
+        params = {"holder": holder_pid}
+        if table is not None:
+            statement += " AND query ILIKE :table"
+            params["table"] = f"%{table}%"
+        pid = observer.scalar(text(statement), params)
+        if pid is None:
+            return False
+        if global_lock and not observer.scalar(text(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid=:pid AND NOT granted "
+            "AND locktype='advisory' AND objsubid=1 "
+            "AND (classid::bigint << 32) + objid::bigint=:key)"
+        ), {"pid": pid, "key": config.DATA_CHANGE_ADVISORY_LOCK_KEY}):
+            return False
+        found["pid"] = pid
+        return True
+
+    assert _until(lambda: blocked() or future.done()), "HTTP 未进入预期的真实数据库等待"
+    if future.done():
+        response = future.result()
+        pytest.fail(f"HTTP 在预期锁等待前结束：{response.status_code} {response.text}")
+    assert "pid" in found
+    return found["pid"]
+
+
+def _archive(session, assignment_id, *, commit=True):
+    assert assignments.archive_primary_manager(
+        session, assignment_id=assignment_id, version=1,
+        reason="应用等待期间撤销项目权限", operated_by="scope-manager",
+    )
+    if commit:
+        session.commit()
+
+
+def _snapshot(session, batch_id):
+    session.flush()
+    session.expire_all()
+    batch = session.get(SysImportBatch, batch_id)
+    return {
+        **_business_snapshot(session),
+        "batch": (batch.status, batch.rows_inserted, dict(batch.report_json or {})),
+        "raw_files": session.scalar(select(func.count()).select_from(SysRawFile).where(
+            SysRawFile.batch_id == batch_id,
+        )),
+        "success_audits": session.scalar(select(func.count()).select_from(SysAuditLog).where(
+            SysAuditLog.entity_type == "maintenance_bulk_import",
+            SysAuditLog.entity_id == batch_id, SysAuditLog.action == "apply",
+        )),
+    }
+
+
+def _assert_denied(response, batch_id, before):
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "permission_denied"
+    with SessionLocal() as fresh:
+        assert _snapshot(fresh, batch_id) == before
+        batch = fresh.get(SysImportBatch, batch_id)
+        assert batch.status == "processing" and batch.rows_inserted == 0
+        assert not batch.report_json.get("result")
+        assert not batch.report_json.get("selection_hash")
+        assert before["receipts"] == before["collections"] == before["raw_files"] == 0
+        assert before["success_audits"] == 0
+
+
+@pytest.mark.parametrize("first", ["receipt", "sales"])
+def test_mixed_apply_rechecks_committed_revocation_after_global_wait(db, tmp_path, first):
+    client, ctx, _, assignment_id, project_id, sales, payment = _case(db, tmp_path)
+    files = [payment, sales] if first == "receipt" else [sales, payment]
+    batch_id, payload = _preview(client, files)
+
+    def revoke():
+        with SessionLocal() as changing:
+            changing.execute(text("SET LOCAL lock_timeout='8s'"))
+            _archive(changing, assignment_id)
+
+    with SessionLocal() as holder, engine.connect().execution_options(
+        isolation_level="AUTOCOMMIT"
+    ) as observer, ThreadPoolExecutor(max_workers=2) as pool:
+        holder_pid = holder.scalar(text("SELECT pg_backend_pid()"))
+        holder.execute(select(func.pg_advisory_xact_lock(config.DATA_CHANGE_ADVISORY_LOCK_KEY)))
+        try:
+            request = pool.submit(client.post, BASE + "/apply", json=payload)
+            _wait_for_request(observer, request, holder_pid, global_lock=True)
+            change = pool.submit(revoke)
+            # 撤权必须在 G 放锁前提交；旧的反向等待不是可接受的另一种结果。
+            assert _until(change.done), "撤权被等待 G 的应用阻塞，未能先行提交"
+            change.result()
+            with SessionLocal() as fresh:
+                assert resolve_visible_project_ids(fresh, ctx) == set()
+                before = _snapshot(fresh, batch_id)
+                assert fresh.scalar(select(Contract.amount_inc_tax).where(
+                    Contract.project_id == project_id, Contract.contract_no == ORDER_NO,
+                )) == 100000
+            assert not request.done(), "G 未释放前应用不得完成"
+        finally:
+            holder.rollback()
+        response = request.result(timeout=20)
+    _assert_denied(response, batch_id, before)
+    fresh_preview = client.post(BASE + "/preview", files=[("files", file) for file in files])
+    assert fresh_preview.status_code == 403, fresh_preview.text
+
+
+def test_receipt_apply_rechecks_revocation_after_workbook_state_wait(db, tmp_path):
+    client, ctx, _, assignment_id, project_id, _, payment = _case(db, tmp_path)
+    batch_id, payload = _preview(client, [payment])
+    with SessionLocal() as changing, engine.connect().execution_options(
+        isolation_level="AUTOCOMMIT"
+    ) as observer, ThreadPoolExecutor(max_workers=1) as pool:
+        holder_pid = changing.scalar(text("SELECT pg_backend_pid()"))
+        operations.lock_workbook_states(changing, project_ids=[project_id])
+        try:
+            request = pool.submit(client.post, BASE + "/apply", json=payload)
+            _wait_for_request(
+                observer, request, holder_pid, table="maintenance_project_workbook_state",
+            )
+            _archive(changing, assignment_id, commit=False)
+            # 仍持状态锁时记录撤权后的事实/版本；应用尚不可能越过等待。
+            before = _snapshot(changing, batch_id)
+            changing.commit()
+        finally:
+            changing.rollback()
+        response = request.result(timeout=20)
+    with SessionLocal() as fresh:
+        assert resolve_visible_project_ids(fresh, ctx) == set()
+    _assert_denied(response, batch_id, before)
+
+
+def test_success_replay_rechecks_restored_scope_after_batch_row_wait(db, tmp_path):
+    client, ctx, account_id, assignment_id, project_id, _, payment = _case(db, tmp_path)
+    batch_id, payload = _preview(client, [payment])
+    original = client.post(BASE + "/apply", json=payload)
+    assert original.status_code == 200, original.text
+    assert original.json()["applied"] == 1
+    with SessionLocal() as changing:
+        _archive(changing, assignment_id)
+        assert resolve_visible_project_ids(changing, ctx) == set()
+
+    with SessionLocal() as holder, engine.connect().execution_options(
+        isolation_level="AUTOCOMMIT"
+    ) as observer, ThreadPoolExecutor(max_workers=1) as pool:
+        holder_pid = holder.scalar(text("SELECT pg_backend_pid()"))
+        holder.execute(select(SysImportBatch.id).where(SysImportBatch.id == batch_id).with_for_update())
+        try:
+            request = pool.submit(client.post, BASE + "/apply", json=payload)
+            _wait_for_request(observer, request, holder_pid, table="sys_import_batch")
+            with SessionLocal() as granting:
+                assert assignments.assign_primary_manager(
+                    granting, project_id=project_id, user_id=account_id,
+                    expected_assignment_id=None, expected_assignment_version=None,
+                    reason="重放等待期间恢复项目权限", operated_by="scope-manager",
+                )
+                granting.commit()
+                assert resolve_visible_project_ids(granting, ctx) == {project_id}
+                before = _snapshot(granting, batch_id)
+            assert not request.done(), "批次行锁释放前重放不得完成"
+        finally:
+            holder.rollback()
+        replay = request.result(timeout=20)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == original.json()
+    with SessionLocal() as fresh:
+        assert _snapshot(fresh, batch_id) == before

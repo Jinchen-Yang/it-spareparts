@@ -1,0 +1,254 @@
+"""Mixed sales/receipt batches preserve order and share the receipt lock order."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from decimal import Decimal
+from threading import Event
+from time import monotonic, sleep
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import event, func, select, text
+from sqlalchemy.exc import DBAPIError
+
+from app import config
+from app.db import SessionLocal, engine
+from app.models.maintenance_project import MaintenanceProjectContract as Contract
+from app.models.maintenance_project_operations import (
+    MaintenanceCollectionReceipt as Receipt,
+    MaintenanceCollectionSnapshot as Collection,
+    MaintenanceProjectWorkbookState as WorkbookState,
+)
+from app.models.system import SysAuditLog, SysImportBatch, SysRawFile
+from app.services import maintenance_bulk_import as bulk
+from tests.test_maintenance_bulk_lock_order import (
+    _apply_transfer,
+    _business_snapshot,
+    _sales_case,
+)
+from tests.test_maintenance_receipt_ledger_import import ORDER_NO, _receipt_xlsx
+
+
+def _receipt(number, label):
+    return label + ".xlsx", _receipt_xlsx([
+        (number, label, date(2026, 1, 10), "10.00"),
+    ])
+
+
+def setup_files(db, tmp_path, same=False):
+    """Shared synthetic fixture: two contracts in one project unless same=True."""
+    project, _contract, _sales, data = _sales_case(db, tmp_path)
+    other = ORDER_NO if same else "XSDD-20240101-0002"
+    if not same:
+        db.add(Contract(
+            project_contract_id=str(uuid4()), project_id=project.project_id,
+            contract_id="C-OTHER", contract_no=other,
+            amount_inc_tax=Decimal("100000.00"), included_in_total=True,
+            status_mapping_state="mapped", status_mapping_version="v1",
+            effective_from=date(2026, 1, 1), source="ledger", version=1,
+        ))
+        db.commit()
+    return (
+        ("sales.xlsx", data),
+        _receipt(other, "SK-REVIEW-01"),
+        _receipt(other, "SK-REVIEW-02"),
+    )
+
+
+def _preview(db, files):
+    preview = bulk.preview_transfer(db, files, operated_by="lock-order-test")
+    assert len(preview["rows"]) == len(files)
+    assert all(row["row_status"] == "ready" for row in preview["rows"])
+    return preview
+
+
+def _rows_in_file_order(preview, files):
+    return [row for filename, _data in files
+            for row in preview["rows"] if row["filename"] == filename]
+
+
+def _facts(db):
+    db.expire_all()
+    return (
+        _business_snapshot(db),
+        list(db.execute(select(
+            Receipt.receipt_no, Receipt.actual_amount, Receipt.import_batch_id,
+        ).order_by(Receipt.receipt_no))),
+        list(db.execute(select(
+            Collection.project_contract_id, Collection.cumulative_amount,
+            Collection.version, Collection.import_batch_id,
+        ).order_by(Collection.project_contract_id))),
+        db.scalar(select(func.count()).select_from(SysRawFile)),
+        db.scalar(select(func.count()).select_from(SysAuditLog)),
+    )
+
+
+def _assert_success(db, preview, result, selected):
+    assert result["status"] == "done" and result["applied"] == len(selected)
+    assert [row["row_key"] for row in result["rows"]] == [row["row_key"] for row in selected]
+    assert [row["source_file"] for row in result["rows"]] == [row["filename"] for row in selected]
+    batch = db.get(SysImportBatch, int(preview["preview_id"]))
+    assert batch.status == "success" and batch.report_json["result"] == result
+    assert batch.report_json["selected_row_keys"] == [row["row_key"] for row in selected]
+    assert db.scalar(select(func.count()).select_from(SysRawFile).where(
+        SysRawFile.batch_id == batch.id,
+    )) == len(preview["files"])
+
+
+def _assert_order_and_replay(db, files):
+    preview = _preview(db, files)
+    selected = _rows_in_file_order(preview, files)
+    result = _apply_transfer(db, preview, selected)
+    _assert_success(db, preview, result, selected)
+    assert db.scalar(select(func.count()).select_from(Receipt)) == 1
+    assert db.scalar(select(Collection.cumulative_amount)) == Decimal("10.00")
+    sales_contract = db.scalars(select(Contract).where(Contract.contract_no == ORDER_NO)).one()
+    assert sales_contract.amount_inc_tax == Decimal("113.00")
+    assert db.get(WorkbookState, sales_contract.project_id).revision == 1
+    before = _facts(db)
+    db.commit()
+    assert _apply_transfer(db, preview, selected) == result
+    assert _facts(db) == before
+
+
+@pytest.mark.parametrize("first", ["receipt", "sales"])
+def test_p1_same_contract_mixed_batch_succeeds_in_either_order_and_replays(db, tmp_path, first):
+    sales, receipt, _receipt2 = setup_files(db, tmp_path, same=True)
+    _assert_order_and_replay(db, [sales, receipt] if first == "sales" else [receipt, sales])
+
+
+def test_different_contract_mixed_batch_preserves_selection_order_and_replay(db, tmp_path):
+    sales, receipt, _receipt2 = setup_files(db, tmp_path)
+    _assert_order_and_replay(db, [sales, receipt])
+
+
+def _until(predicate, timeout=12):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        if predicate():
+            return True
+        sleep(0.01)
+    return False
+
+
+def test_mixed_batch_and_receipt_batch_share_lock_order_without_deadlock(db, tmp_path):
+    sales, receipt, receipt2 = setup_files(db, tmp_path)
+    mixed = _preview(db, [sales, receipt])
+    pure = _preview(db, [receipt2])
+    mixed_rows = _rows_in_file_order(mixed, [sales, receipt])
+    project_id = db.scalars(select(Contract.project_id).distinct()).one()
+    db.commit()
+    entered, release = Event(), Event()
+    pids, executed = {}, {"mixed": [], "receipt": []}
+    marker = "maintenance_mixed_concurrency_worker"
+
+    def observe(conn, _cursor, statement, parameters, _context, _executemany):
+        name = conn.info.get(marker)
+        if name not in executed:
+            return
+        sql = statement.lower()
+        values = list(parameters.values()) if isinstance(parameters, dict) else parameters
+        if "pg_advisory_xact_lock(" in sql:
+            if config.DATA_CHANGE_ADVISORY_LOCK_KEY in values:
+                executed[name].append("global")
+            if any(isinstance(value, str) and value.startswith("maintenance-receipt-ledger:")
+                   for value in values):
+                executed[name].append("ledger")
+        if "f_sales_order" in sql and "for update" in sql:
+            executed[name].append("sales")
+        if "maintenance_project_workbook_state" in sql and "for update" in sql:
+            executed[name].append("state")
+            # Pause only after the database granted the shared project state.
+            # Earlier receipt prelocking is allowed and changes where B queues.
+            if name == "mixed" and not entered.is_set():
+                entered.set()
+                assert release.wait(30), "混合批项目状态屏障超时"
+
+    def worker(name):
+        with SessionLocal() as session:
+            connection_info = session.connection().info
+            connection_info[marker] = name
+            try:
+                session.execute(text("SET LOCAL statement_timeout = '20s'"))
+                session.execute(text("SET LOCAL lock_timeout = '15s'"))
+                pids[name] = session.scalar(text("SELECT pg_backend_pid()"))
+                preview = mixed if name == "mixed" else pure
+                selected = mixed_rows if name == "mixed" else pure["rows"]
+                return {"result": _apply_transfer(session, preview, selected)}
+            except bulk.BulkImportConflict as exc:
+                session.rollback()
+                return {"conflict": exc.code}
+            except DBAPIError as exc:
+                session.rollback()
+                return {"sqlstate": getattr(exc.orig, "sqlstate", None)}
+            finally:
+                connection_info.pop(marker, None)
+
+    event.listen(engine, "after_cursor_execute", observe)
+    cycle_seen = False
+    try:
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as observer:
+            def blocked(waiter, holder):
+                return waiter in pids and holder in pids and observer.scalar(text(
+                    "SELECT :holder = ANY(pg_blocking_pids(:waiter))"
+                ), {"holder": pids[holder], "waiter": pids[waiter]})
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = {"mixed": pool.submit(worker, "mixed")}
+                try:
+                    assert _until(lambda: entered.is_set() or futures["mixed"].done())
+                    if not entered.is_set():
+                        pytest.fail(f"混合批未取得项目状态：{futures['mixed'].result()}")
+                    futures["receipt"] = pool.submit(worker, "receipt")
+                    assert _until(lambda: blocked("receipt", "mixed") or futures["receipt"].done())
+                    assert not futures["receipt"].done(), futures["receipt"].result()
+                    assert pids["mixed"] != pids["receipt"]
+                    release.set()
+
+                    def finished():
+                        nonlocal cycle_seen
+                        cycle_seen |= bool(blocked("mixed", "receipt") and blocked("receipt", "mixed"))
+                        return all(future.done() for future in futures.values())
+
+                    assert _until(finished, timeout=22), "两笔真实事务未按时完成"
+                finally:
+                    release.set()
+    finally:
+        event.remove(engine, "after_cursor_execute", observe)
+
+    outcomes = {name: future.result() for name, future in futures.items()}
+    assert not cycle_seen, (outcomes, executed)
+    assert all("sqlstate" not in outcome for outcome in outcomes.values()), outcomes
+    assert "result" in outcomes["mixed"], outcomes
+    assert "global" not in executed["receipt"], executed
+    assert executed["mixed"].index("global") < executed["mixed"].index("sales"), executed
+    for name in executed:
+        assert executed[name].index("ledger") < executed[name].index("state"), executed
+
+    db.expire_all()
+    _assert_success(db, mixed, outcomes["mixed"]["result"], mixed_rows)
+    receipts = list(db.scalars(select(Receipt).order_by(Receipt.receipt_no)))
+    if "result" in outcomes["receipt"]:
+        _assert_success(db, pure, outcomes["receipt"]["result"], pure["rows"])
+        assert [row.receipt_no for row in receipts] == ["SK-REVIEW-01", "SK-REVIEW-02"]
+        assert db.scalar(select(Collection.cumulative_amount)) == Decimal("20.00")
+        assert db.get(WorkbookState, project_id).revision == 2
+    else:
+        assert outcomes["receipt"] == {"conflict": "stale_preview"}, outcomes
+        failed_batch = db.get(SysImportBatch, int(pure["preview_id"]))
+        assert failed_batch.status == "processing" and not failed_batch.report_json.get("result")
+        assert [row.receipt_no for row in receipts] == ["SK-REVIEW-01"]
+        assert db.scalar(select(Collection.cumulative_amount)) == Decimal("10.00")
+        assert db.get(WorkbookState, project_id).revision == 1
+        assert db.scalar(select(func.count()).select_from(SysRawFile).where(
+            SysRawFile.batch_id == failed_batch.id,
+        )) == 0
+    assert all(row.actual_amount == Decimal("10.00") for row in receipts)
+    amounts = dict(db.execute(select(Contract.contract_no, Contract.amount_inc_tax)).all())
+    assert amounts == {ORDER_NO: Decimal("113.00"), "XSDD-20240101-0002": Decimal("100000.00")}
+    before = _facts(db)
+    db.commit()
+    assert _apply_transfer(db, mixed, mixed_rows) == outcomes["mixed"]["result"]
+    if "result" in outcomes["receipt"]:
+        assert _apply_transfer(db, pure) == outcomes["receipt"]["result"]
+    assert _facts(db) == before

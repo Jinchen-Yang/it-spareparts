@@ -8,8 +8,9 @@ import pytest
 from sqlalchemy import event, select, text
 
 from app.db import SessionLocal
-from app.models.maintenance_project import MaintenanceProject
+from app.models.maintenance_project import MaintenanceProject, MaintenanceProjectAuditLog
 from app.models.maintenance_project_operations import MaintenanceProjectWorkbookState
+from app.services import maintenance_project_catalog as catalog
 from app.services import maintenance_project_operations as operations
 from app.services import maintenance_workbook_state as workbook_state
 
@@ -217,3 +218,96 @@ def test_released_savepoint_shares_root_transaction_bump(db, first_in_savepoint)
     db.commit()
     with SessionLocal() as reader:
         assert _stored(reader, project_id).revision == 1
+
+
+def _edit_project_note(db, project_id, version, note):
+    result = catalog.update_project(
+        db, project_id=project_id, version=version,
+        updates={"project_note": note}, reason="保存点回归", operated_by="state-test",
+    )
+    assert result["version"] == version + 1
+
+
+@pytest.mark.parametrize("scope", ["root", "savepoint", "nested_savepoint"])
+def test_catalog_edit_after_rollback_advances_workbook_revision(db, scope):
+    project_id = "state-catalog-retry"
+    _projects(db, project_id)
+    initial = operations.get_or_create_workbook_state(db, project_id=project_id)
+    initial_token = initial.data_version
+    db.commit()
+
+    operations.lock_workbook_states(db, project_ids=[project_id])
+    root = db.get_transaction()
+    point = root if scope == "root" else db.begin_nested()
+    inner = db.begin_nested() if scope == "nested_savepoint" else None
+    _edit_project_note(db, project_id, 1, "discarded")
+    assert _stored(db, project_id).revision == 1
+    if inner is not None:
+        inner.commit()
+    point.rollback()
+
+    assert db.get_transaction() is (None if scope == "root" else root)
+    assert _stored(db, project_id) == (0, initial_token)
+    project = db.get(MaintenanceProject, project_id)
+    assert (project.project_note, project.version) == (None, 1)
+    _edit_project_note(db, project_id, 1, "committed")
+    db.commit()
+
+    with SessionLocal() as reader:
+        project = reader.get(MaintenanceProject, project_id)
+        assert (project.project_note, project.version) == ("committed", 2)
+        audits = reader.scalars(select(MaintenanceProjectAuditLog).where(
+            MaintenanceProjectAuditLog.project_id == project_id,
+        )).all()
+        assert [audit.after_json["project_note"] for audit in audits] == ["committed"]
+        current = _stored(reader, project_id)
+        assert current.revision == 1
+        assert current.data_version != initial_token
+
+
+@pytest.mark.parametrize("release_inner", [False, True])
+def test_savepoint_rollback_preserves_root_bump_and_allows_other_project_retry(db, release_inner):
+    root_project, retry_project = "state-root-bump", "state-other-retry"
+    project_ids = [root_project, retry_project]
+    _projects(db, *project_ids)
+    states = operations.lock_workbook_states(db, project_ids=project_ids)
+    initial_tokens = {project_id: state.data_version for project_id, state in states.items()}
+    db.commit()
+
+    operations.lock_workbook_states(db, project_ids=project_ids)
+    root = db.get_transaction()
+    _edit_project_note(db, root_project, 1, "root-kept")
+    point = db.begin_nested()
+    inner = db.begin_nested() if release_inner else None
+    _edit_project_note(db, root_project, 2, "discarded-root-edit")
+    _edit_project_note(db, retry_project, 1, "discarded-other-edit")
+    assert [_stored(db, project_id).revision for project_id in project_ids] == [1, 1]
+    if inner is not None:
+        inner.commit()
+    point.rollback()
+
+    assert db.get_transaction() is root
+    assert [_stored(db, project_id).revision for project_id in project_ids] == [1, 0]
+    kept = db.get(MaintenanceProject, root_project)
+    reverted = db.get(MaintenanceProject, retry_project)
+    assert (kept.project_note, kept.version) == ("root-kept", 2)
+    assert (reverted.project_note, reverted.version) == (None, 1)
+    _edit_project_note(db, root_project, 2, "root-final")
+    _edit_project_note(db, retry_project, 1, "retry-final")
+    db.commit()
+
+    with SessionLocal() as reader:
+        for project_id, note, version, expected_notes in (
+            (root_project, "root-final", 3, ["root-kept", "root-final"]),
+            (retry_project, "retry-final", 2, ["retry-final"]),
+        ):
+            project = reader.get(MaintenanceProject, project_id)
+            assert (project.project_note, project.version) == (note, version)
+            audits = reader.scalars(select(MaintenanceProjectAuditLog).where(
+                MaintenanceProjectAuditLog.project_id == project_id,
+            )).all()
+            notes = [audit.after_json["project_note"] for audit in audits]
+            assert sorted(notes) == sorted(expected_notes)
+            current = _stored(reader, project_id)
+            assert current.revision == 1
+            assert current.data_version != initial_tokens[project_id]
