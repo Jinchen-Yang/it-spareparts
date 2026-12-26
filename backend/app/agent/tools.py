@@ -506,16 +506,18 @@ def _get_profit_ranking(db: Session, args: dict, ctx: security.UserContext) -> d
     if security.is_scoped_sales(ctx):
         return {"error": "无权限：销售角色不能查看按客户/销售员的经营排名（防恶性竞争）。"
                           "可以问某个型号的行情价或你自己的成交。"}
+    if not security.page_allowed(ctx, "page_profit"):
+        return {"error": "无权限：当前账号不能查看利润分析。"}
     dim = args.get("dimension", "part")
     if dim not in ("part", "salesperson", "customer"):
         dim = "part"
-    data = profit.aggregate(db, dim, _parse_date(args.get("date_from")),
-                            _parse_date(args.get("date_to")), False, ctx)
-    rows = data.get("rows", [])
-    if len(rows) > _RANK_ROWS:
-        data = {**data, "rows": rows[:_RANK_ROWS],
-                "note": f"共 {len(rows)} 行，仅返回营收前 {_RANK_ROWS} 行"}
-    return security.apply_field_visibility(data, ctx)
+    try:
+        return profit.aggregate_for_user(
+            db, dim, _parse_date(args.get("date_from")), _parse_date(args.get("date_to")),
+            False, ctx, top=_RANK_ROWS,
+        )
+    except PermissionError:
+        return {"error": "无权限：当前账号不能按客户或销售员查看利润排名。"}
 
 
 def _owns(ctx: security.UserContext, file_id: str | None) -> bool:
@@ -583,14 +585,24 @@ def _lookup_prices_bulk(db: Session, args: dict, ctx: security.UserContext) -> d
     return security.apply_field_visibility({"results": results, "summary": counts}, ctx)
 
 
+def _purchase_access_error(ctx: security.UserContext, supplier: str | None = None) -> str | None:
+    if not security.page_allowed(ctx, "page_purchases"):
+        return "无权限：当前账号不能查看采购记录。"
+    if purchase_query.supplier_filter_denied(ctx, supplier):
+        return "无权限：当前账号不能按供应商筛选。"
+    return None
+
+
 def _list_recent_purchases(db: Session, args: dict, ctx: security.UserContext) -> dict:
+    if error := _purchase_access_error(ctx, args.get("supplier")):
+        return {"error": error}
     limit = min(int(args.get("limit") or 20), _RECENT_LIMIT_MAX)
     days = min(int(args.get("days") or 30), _RECENT_DAYS_MAX)
     data = purchase_query.recent_purchases(
         db, ctx, q=args.get("query"), days=days,
         supplier=args.get("supplier"), page=1, page_size=limit)
     if data["total"] > limit:
-        data["note"] = f"共 {data['total']} 条，仅返回最近 {limit} 条；可加 query/supplier 过滤"
+        data["note"] = f"共 {data['total']} 条，仅返回最近 {limit} 条，可加 query 过滤"
     return security.apply_field_visibility(data, ctx)
 
 
@@ -631,6 +643,8 @@ _MAINT_PAGE_ERR = {"error": "无权限：你的账号未开通「项目成本（
 
 
 def _get_purchase_analysis(db: Session, args: dict, ctx: security.UserContext) -> dict:
+    if error := _purchase_access_error(ctx, args.get("supplier")):
+        return {"error": error}
     days = min(int(args.get("days") or 30), 365)
     top = min(int(args.get("top") or 20), 50)
     excl = args.get("exclude_designated")
@@ -643,6 +657,8 @@ def _get_purchase_analysis(db: Session, args: dict, ctx: security.UserContext) -
 
 
 def _get_inventory(db: Session, args: dict, ctx: security.UserContext) -> dict:
+    if not security.page_allowed(ctx, "page_inventory"):
+        return {"error": "无权限：当前账号不能查询库存。"}
     limit = min(int(args.get("limit") or 20), 50)
     data = inventory.list_dynamic(db, args.get("query"), page=1, page_size=limit, user_ctx=ctx)
     if data.get("total", 0) > limit:
@@ -701,6 +717,8 @@ def _get_maintenance_lines(db: Session, args: dict, ctx: security.UserContext) -
 
 
 def _get_cancellation_stats(db: Session, args: dict, ctx: security.UserContext) -> dict:
+    if error := _purchase_access_error(ctx):
+        return {"error": error}
     gran = args.get("granularity") or "month"
     days = args.get("days")
     data = purchase_analysis.cancellation_stats(

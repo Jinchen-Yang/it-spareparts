@@ -19,6 +19,11 @@ MAX_PAGE_SIZE = 200
 MAX_DAYS = 3660  # 上限十年：days 参数防呆
 
 
+def supplier_filter_denied(ctx: security.UserContext, supplier: str | None) -> bool:
+    """即使供应商列已脱敏，筛选后的命中数也能泄露采购关系。"""
+    return bool(supplier and supplier.strip()) and security.is_field_hidden(ctx, "supplier")
+
+
 def apply_keyword(stmt, q: str | None):
     """采购明细关键词召回（part_id 主口径单一真值源；analysis 与 recent 共用，防口径漂移）。
 

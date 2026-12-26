@@ -13,6 +13,7 @@ import { listRecentPurchases } from "../../api";
 import type { RecentPurchaseRow } from "../../api";
 import type { PoolAnalysisRange } from "../../api/poolAnalysis";
 import { useTaxBasis } from "../../context/TaxBasis";
+import { readPermissionMap } from "../../nav";
 import {
   DAY_OPTIONS, STATUS_FILTER, STATUS_COLOR, fmtMoney, byTax, readNum,
   useUrlPatch, activatableProps, mobileUnitPrice,
@@ -37,7 +38,12 @@ export default function PurchaseRecordsPage() {
   const referenceDateTo = referenceRange === "custom" ? dayjs().format("YYYY-MM-DD") : undefined;
   const status = sp.get("status") || "已生效";
   const qParam = sp.get("q") || "";
-  const supplierParam = sp.get("supplier") || "";
+  // 页面准入不授予字段权限。旧链接首个请求也不能携带无权使用的筛选。
+  const canSeeSupplier = readPermissionMap()?.data_supplier === true;
+  const supplierParam = canSeeSupplier ? sp.get("supplier") || "" : "";
+  useEffect(() => {
+    if (!canSeeSupplier && sp.has("supplier")) patch({ supplier: undefined });
+  }, [canSeeSupplier, sp, patch]);
   const page = readNum(sp, "page", 1);
   const pageSize = readNum(sp, "pageSize", 50);
 
@@ -45,7 +51,7 @@ export default function PurchaseRecordsPage() {
   const [q, setQ] = useState(qParam);
   const [supplier, setSupplier] = useState(supplierParam);
   useEffect(() => { setQ(qParam); }, [qParam]);
-  useEffect(() => { setSupplier(supplierParam); }, [supplierParam]);
+  useEffect(() => { setSupplier(supplierParam); }, [supplierParam, canSeeSupplier]);
 
   const [total, setTotal] = useState(0);
   const [rows, setRows] = useState<RecentPurchaseRow[]>([]);
@@ -68,7 +74,7 @@ export default function PurchaseRecordsPage() {
       })
       .catch(() => { if (seq === loadSeqRef.current) message.error("查询失败，请稍后重试"); })
       .finally(() => { if (seq === loadSeqRef.current) setLoading(false); });
-  }, [days, status, qParam, supplierParam, page, pageSize]);
+  }, [days, status, qParam, supplierParam, canSeeSupplier, page, pageSize]);
 
   // 单价/金额双列：按订单税口径解释原值，缺失侧统一按 13% 补齐。
   const priceColumns: ColumnsType<RecentPurchaseRow> = [
@@ -99,7 +105,7 @@ export default function PurchaseRecordsPage() {
     { title: "品牌", dataIndex: "brand", width: 110, ellipsis: true },
     { title: "数量", dataIndex: "qty", width: 80, align: "right", render: (v) => (v == null ? "—" : Number(v)) },
     ...priceColumns,
-    { title: "供应商", dataIndex: "supplier", width: 160, ellipsis: true },
+    ...(canSeeSupplier ? [{ title: "供应商", dataIndex: "supplier", width: 160, ellipsis: true }] : []),
     { title: "采购类型", dataIndex: "source_type", width: 100, render: (v) => v ? <Tag>{v}</Tag> : "—" },
     { title: "流程状态", dataIndex: "data_status", width: 96,
       render: (v: string | null) => v ? <Tag color={STATUS_COLOR[v] || "default"}>{v}</Tag> : "—" },
@@ -135,7 +141,7 @@ export default function PurchaseRecordsPage() {
       { label: "数量", value: r.qty == null ? null : Number(r.qty) },
       { label: "价格口径", value: taxLabel },
       ...taxFields,
-      { label: "供应商", value: r.supplier },
+      ...(canSeeSupplier ? [{ label: "供应商", value: r.supplier }] : []),
       { label: "采购类型", value: r.source_type },
       { label: "采购员", value: r.purchaser },
       { label: "单号", value: r.order_no },
@@ -150,7 +156,9 @@ export default function PurchaseRecordsPage() {
 
   return (
     <>
-      <PageHeader title="采购明细" subtitle="按时间 / 型号 / 供应商 / 状态查询逐笔采购记录" />
+      <PageHeader title="采购明细" subtitle={canSeeSupplier
+        ? "按时间 / 型号 / 供应商 / 状态查询逐笔采购记录"
+        : "按时间 / 型号 / 状态查询逐笔采购记录"} />
       <Card>
         <div style={{ display: "flex", gap: 12, marginBottom: 16, flexWrap: "wrap", alignItems: "center" }}>
           <Segmented options={DAY_OPTIONS} value={days} onChange={(v) => patch({ days: v as number, page: 1 })} />
@@ -163,14 +171,16 @@ export default function PurchaseRecordsPage() {
             // 用 onSearch 回调提供的新值（清除时为 ""）→ patch 把 q 从 URL 删掉，条件真正下线
             onSearch={(val) => patch({ q: val.trim() || undefined, page: 1 })}
           />
-          <Input.Search
-            placeholder="供应商"
-            style={{ width: isMobile ? "100%" : 200 }}
-            allowClear
-            value={supplier}
-            onChange={(e) => setSupplier(e.target.value)}
-            onSearch={(val) => patch({ supplier: val.trim() || undefined, page: 1 })}
-          />
+          {canSeeSupplier && (
+            <Input.Search
+              placeholder="供应商"
+              style={{ width: isMobile ? "100%" : 200 }}
+              allowClear
+              value={supplier}
+              onChange={(e) => setSupplier(e.target.value)}
+              onSearch={(val) => patch({ supplier: val.trim() || undefined, page: 1 })}
+            />
+          )}
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <span style={{ fontSize: 13, color: "var(--mb-text-3)" }}>状态</span>
             <Segmented options={STATUS_FILTER} value={status} onChange={(v) => patch({ status: v as string, page: 1 })} />

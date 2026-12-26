@@ -1,7 +1,9 @@
 """智能体工具层单测：不依赖 LLM key，直接验证派发与返回结构（对本地真库）。"""
+from unittest.mock import Mock
+
 import pytest
 
-from app import permissions, security
+from app import config, permissions, security
 from app.agent import tools
 from app.db import SessionLocal
 
@@ -48,6 +50,14 @@ def test_profit_ranking_truncated(db, ctx):
     assert len(r["rows"]) <= 50
 
 
+def test_profit_ranking_preserves_top_rows_and_total(db, ctx, monkeypatch):
+    rows = [{"dimension": str(i)} for i in range(51)]
+    monkeypatch.setattr(tools.profit, "aggregate", Mock(return_value={"rows": rows}))
+    r = tools.dispatch(db, "get_profit_ranking", {"dimension": "salesperson"}, ctx)
+    assert r["rows"] == rows[:50]
+    assert "共 51 行" in r["note"]
+
+
 def test_unknown_tool(db, ctx):
     r = tools.dispatch(db, "rm_rf", {}, ctx)
     assert "error" in r
@@ -63,6 +73,73 @@ def test_empty_query_error(db, ctx):
 def _role_ctx(role, perms=None):
     return security.UserContext(user_id="u1", role=role, permissions=perms,
                                 is_authenticated=True)
+
+
+@pytest.mark.parametrize("name, page, query", [
+    ("get_inventory", "page_inventory", "inventory.list_dynamic"),
+    ("get_profit_ranking", "page_profit", "profit.aggregate"),
+    ("list_recent_purchases", "page_purchases", "purchase_query.recent_purchases"),
+    ("get_purchase_analysis", "page_purchases", "purchase_analysis.analysis"),
+    ("get_cancellation_stats", "page_purchases", "purchase_analysis.cancellation_stats"),
+])
+def test_chat_does_not_grant_page_access(db, monkeypatch, name, page, query):
+    monkeypatch.setattr(config, "ENABLE_RBAC", True)
+    call = Mock(return_value={"total": 0, "rows": []})
+    monkeypatch.setattr(f"app.agent.tools.{query}", call)
+    ctx = _role_ctx("readonly", {"page_chat": True, page: False})
+    assert "无权限" in tools.dispatch(db, name, {}, ctx).get("error", "")
+    call.assert_not_called()
+    ctx.permissions[page] = True
+    assert "error" not in tools.dispatch(db, name, {}, ctx)
+    call.assert_called_once()
+
+
+@pytest.mark.parametrize("name, query", [
+    ("list_recent_purchases", "purchase_query.recent_purchases"),
+    ("get_purchase_analysis", "purchase_analysis.analysis"),
+])
+def test_agent_supplier_filter_checks_visibility_before_query(db, monkeypatch, name, query):
+    monkeypatch.setattr(config, "ENABLE_RBAC", True)
+    call = Mock(return_value={"total": 0, "rows": []})
+    monkeypatch.setattr(f"app.agent.tools.{query}", call)
+    ctx = _role_ctx("readonly", {"page_purchases": True, "data_supplier": False})
+    args = {"supplier": " 甲 "}
+    assert "供应商" in tools.dispatch(db, name, args, ctx).get("error", "")
+    call.assert_not_called()
+    assert "error" not in tools.dispatch(db, name, {"supplier": " "}, ctx)
+    ctx.permissions["data_supplier"] = True
+    assert "error" not in tools.dispatch(db, name, args, ctx)
+    assert call.call_args.kwargs["supplier"] == args["supplier"]
+
+
+def test_agent_profit_customer_dimension_checked_before_aggregation(db, monkeypatch):
+    monkeypatch.setattr(config, "ENABLE_RBAC", True)
+    call = Mock(return_value={"rows": [{"dimension": "甲公司"}]})
+    monkeypatch.setattr(tools.profit, "aggregate", call)
+    ctx = _role_ctx("readonly", {"page_profit": True, "data_customer": False})
+    args = {"dimension": "customer"}
+    assert "客户" in tools.dispatch(db, "get_profit_ranking", args, ctx).get("error", "")
+    call.assert_not_called()
+    ctx.permissions["data_customer"] = True
+    assert tools.dispatch(db, "get_profit_ranking", args, ctx)["rows"][0]["dimension"] == "甲公司"
+
+
+@pytest.mark.parametrize("hidden", ["data_purchase_cost", "data_profit", None])
+def test_agent_profit_and_cost_are_visible_together(db, monkeypatch, hidden):
+    monkeypatch.setattr(config, "ENABLE_RBAC", True)
+    perms = {"page_profit": True, "data_purchase_cost": True, "data_profit": True}
+    if hidden:
+        perms[hidden] = False
+    sensitive = {"cost_moving_avg": 60, "gross_profit_moving_inc": 45.2,
+                 "cost_fifo_ex": 60, "gross_margin_fifo": 0.4,
+                 "revenue_costed_inc": 113, "no_cost": 0}
+    call = Mock(return_value={"rows": [{"revenue": 100, **sensitive}]})
+    monkeypatch.setattr(tools.profit, "aggregate", call)
+    result = tools.dispatch(db, "get_profit_ranking", {}, _role_ctx("readonly", perms))
+    row = result["rows"][0]
+    assert row["revenue"] == 100
+    for key, value in sensitive.items():
+        assert row[key] == (None if hidden else value)
 
 
 def test_schema_registry_consistent():

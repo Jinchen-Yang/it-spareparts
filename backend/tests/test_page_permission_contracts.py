@@ -519,6 +519,15 @@ def test_page_governance_denial_blocks_read_and_write(db, admin_client):
     }).status_code == 403
 
 
+@pytest.mark.parametrize("path", ["/api/purchases/recent", "/api/purchases/analysis"])
+def test_supplier_filter_requires_supplier_visibility(admin_client, path):
+    sales = _account(admin_client, "supplier-hidden", "sales")
+    assert sales.get(path, params={"supplier": "  "}).status_code == 200
+    assert sales.get(path, params={"supplier": " 甲 "}).status_code == 403
+    buyer = _account(admin_client, "supplier-visible", "purchaser")
+    assert buyer.get(path, params={"supplier": "甲"}).status_code == 200
+
+
 def test_page_profit_allows_reports_but_keeps_recompute_admin_only(db, admin_client):
     boss = _account(admin_client, "profit-boss", "boss")
     assert boss.get("/api/profit", params={"dimension": "part"}).status_code == 200

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "../../test/antdRender";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { Grid } from "antd";
 
 const fetchPurchaseAnalysis = vi.fn();
@@ -82,6 +82,49 @@ function routes(page: "analysis" | "records", withPolicy = false) {
   return render(withPolicy ? <TaxBasisProvider>{content}</TaxBasisProvider> : content);
 }
 
+function RecordsWithQuery() {
+  const { search } = useLocation();
+  return <><output data-testid="records-query">{search}</output><PurchaseRecordsPage /></>;
+}
+
+describe("采购明细供应商权限", () => {
+  const records = () => (
+    <MemoryRouter initialEntries={["/purchases/records?q=PN&supplier=Acme&days=90"]}>
+      <RecordsWithQuery />
+    </MemoryRouter>
+  );
+
+  it.each([{ data_supplier: false }, {}])("无权限时首个请求即忽略旧链接的供应商，并清理地址 %j", async (permissions) => {
+    localStorage.setItem("permissions", JSON.stringify(permissions));
+    render(records());
+    await screen.findByText("PN-4T");
+    expect(listRecentPurchases).toHaveBeenCalled();
+    for (const [params] of listRecentPurchases.mock.calls) {
+      expect(params).toMatchObject({ q: "PN", days: 90 });
+      expect(params.supplier).toBeUndefined();
+    }
+    expect(screen.getByTestId("records-query")).toHaveTextContent("?q=PN&days=90");
+    expect(screen.queryByPlaceholderText("供应商")).toBeNull();
+    expect(screen.queryByText("供应商甲")).toBeNull();
+  });
+
+  it("授权时恢复筛选，撤权后停止发送并隐藏原有供应商信息", async () => {
+    localStorage.setItem("permissions", JSON.stringify({ data_supplier: true }));
+    const { rerender } = render(records());
+    await screen.findByText("供应商甲");
+    expect(screen.getByPlaceholderText("供应商")).toHaveValue("Acme");
+    expect(listRecentPurchases).toHaveBeenCalledWith(expect.objectContaining({ supplier: "Acme" }));
+
+    localStorage.setItem("permissions", JSON.stringify({ data_supplier: false }));
+    rerender(records());
+    await waitFor(() => expect(listRecentPurchases).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: "PN", supplier: undefined }),
+    ));
+    expect(screen.queryByPlaceholderText("供应商")).toBeNull();
+    expect(screen.queryByText("供应商甲")).toBeNull();
+  });
+});
+
 describe("采购页池身份与同源参考卡", () => {
   it("采购分析型号行显示池标签，展开后在逐笔记录前显示采购侧参考卡", async () => {
     const { container } = routes("analysis");
@@ -131,6 +174,7 @@ describe("采购页池身份与同源参考卡", () => {
     expect(await screen.findByText("单价(含税)")).toBeInTheDocument();
     expect(screen.queryByText("单价(不含税)")).toBeNull();
     expect(screen.queryByText("金额(不含税)")).toBeNull();
+    expect(screen.queryByText("供应商甲")).toBeNull();
   });
 
   it("移动端采购逐笔下钻按管理员未税口径隐藏含税价格", async () => {
