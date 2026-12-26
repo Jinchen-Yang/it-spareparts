@@ -305,10 +305,10 @@ def _profit_summary(db: Session, part_id: int) -> dict:
         return round(float((crev - cost) / crev), 4) if cost is not None and crev else None
 
     return {
-        "avg_purchase_cost": _d(avg_cost.quantize(Decimal("0.01"))) if avg_cost is not None else None,
-        "avg_sale_price": _d(avg_sale.quantize(Decimal("0.01"))) if avg_sale is not None else None,
-        "avg_cost_moving": _d(avg_cost_moving.quantize(Decimal("0.01"))) if avg_cost_moving is not None else None,
-        "avg_cost_fifo": _d(avg_cost_fifo.quantize(Decimal("0.01"))) if avg_cost_fifo is not None else None,
+        "avg_purchase_cost": _d(tax_policy.round_money(avg_cost)) if avg_cost is not None else None,
+        "avg_sale_price": _d(tax_policy.round_money(avg_sale)) if avg_sale is not None else None,
+        "avg_cost_moving": _d(tax_policy.round_money(avg_cost_moving)) if avg_cost_moving is not None else None,
+        "avg_cost_fifo": _d(tax_policy.round_money(avg_cost_fifo)) if avg_cost_fifo is not None else None,
         "avg_margin_moving": _mgn(cma),
         "avg_margin_fifo": _mgn(cff),
         "total_qty_sold": _d(sqty) if sqty is not None else 0,
@@ -480,7 +480,7 @@ def _weighted_recent_sale_price(db: Session, part_id: int, *, as_of: date | None
         den += w
     ref = num / Decimal(den)
     return {
-        "ref_sale_price": _d(ref.quantize(Decimal("0.01"))),
+        "ref_sale_price": _d(tax_policy.round_money(ref)),
         "ref_sale_samples": k,
         "ref_window_days": config.REF_PRICE_DAYS,
     }
@@ -557,11 +557,11 @@ def quick_pricing(db: Session, pn_std: str) -> dict:
         "last_purchase_type": last[2] if last else None,
         # 近 N 天采购价窗口；窗口内无采购时各值为 None，回退看 last_purchase_*
         "recent_purchase_days": config.RECENT_PURCHASE_DAYS,
-        "recent_purchase_avg": _d(r_avg.quantize(Decimal("0.01"))) if r_avg else None,
+        "recent_purchase_avg": _d(tax_policy.round_money(r_avg)) if r_avg else None,
         "recent_purchase_min": _d(r_min) if r_min else None,
         "recent_purchase_max": _d(r_max) if r_max else None,
         "recent_purchase_count": r_cnt or 0,
-        "avg_sale_price_90d": _d((samt / sqty).quantize(Decimal("0.01"))) if samt and sqty else None,
+        "avg_sale_price_90d": _d(tax_policy.round_money(samt / sqty)) if samt and sqty else None,
         "stock_total": _d(stock),
         # 近期加权成交价参考（销售出价用，越近权重越高）
         **_weighted_recent_sale_price(db, pid, as_of=today),

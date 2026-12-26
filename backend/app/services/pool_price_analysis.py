@@ -20,6 +20,7 @@ from app.models.purchase import FPurchaseLine, FPurchaseOrder
 from app.models.sales import FSalesLine, FSalesOrder
 from app import security
 from app.services import pool, pool_metrics
+from app.services.pool_metrics import round_metric as _r
 from app.services.pool_price_rules import (
     apply_price_window as _window,
     purchase_priced_condition as _purchase_priced_condition,
@@ -42,10 +43,6 @@ _MAP_EMPTY_EXCLUDED = {
 
 class WindowValidationError(ValueError):
     """统计窗口不完整或无有效日期。"""
-
-
-def _r(value, digits: int = 2):
-    return round(float(value), digits) if value is not None else None
 
 
 def resolve_window(range_: str | None, date_from: date | None, date_to: date | None,
@@ -80,9 +77,8 @@ def _purchase_type_filter(stmt, purchase_type: str | None):
 def _stats(row) -> dict:
     if row is None:
         return dict(_EMPTY_STATS)
-    qty = float(row.qty or 0)
     return {
-        "weighted_avg": _r(float(row.amount) / qty) if row.amount is not None and qty else None,
+        "weighted_avg": pool_metrics.weighted_average(row.amount, row.qty),
         "median": _r(row.median), "min": _r(row.minimum), "max": _r(row.maximum),
         "latest": _r(row.latest), "total_amount": _r(row.amount),
         "total_qty": _r(row.qty, 3), "order_count": int(row.orders or 0),
@@ -97,9 +93,8 @@ def _price_map_stats(row) -> dict | None:
     """DEV-09A 的精简统计形状；无正式样本必须返回 null 而不是伪造 0。"""
     if row is None or int(row.lines or 0) == 0:
         return None
-    qty = float(row.qty or 0)
     return {
-        "weighted_avg": _r(float(row.amount) / qty) if row.amount is not None and qty else None,
+        "weighted_avg": pool_metrics.weighted_average(row.amount, row.qty),
         "median": _r(row.median), "min": _r(row.minimum), "max": _r(row.maximum),
         "latest": _r(row.latest), "total_qty": _r(row.qty, 3),
         "order_count": int(row.orders or 0), "line_count": int(row.lines or 0),
@@ -354,7 +349,7 @@ def _map_current_reference(side: str, stats: dict | None, constraint: dict) -> d
     if stats is None or constraint["value"] is None:
         return None
     average, limit = stats["weighted_avg"], constraint["value"]
-    delta = _r(average - limit)
+    delta = pool_metrics.price_delta(average, limit)
     if side == "purchase":
         relation = "above" if average > limit else "below" if average < limit else "equal"
     else:
@@ -646,8 +641,8 @@ def _reference_side(side: str, pool_stats: dict | None, part_stats: dict | None,
     pool_avg = (pool_stats or {}).get("weighted_avg")
     part_avg = (part_stats or {}).get("weighted_avg")
     limit = constraint["value"]
-    delta_pool = _r(part_avg - pool_avg) if part_avg is not None and pool_avg is not None else None
-    delta_limit = _r(part_avg - limit) if part_avg is not None and limit is not None else None
+    delta_pool = pool_metrics.price_delta(part_avg, pool_avg)
+    delta_limit = pool_metrics.price_delta(part_avg, limit)
     if constraint["status"] == "unset":
         relation = "unset"
     elif part_avg is None:
@@ -697,13 +692,11 @@ def _compat_member_metrics(stats: dict | None, pool_avg: float | None,
                            limit: float | None) -> dict:
     result = _compat_pool_metrics(stats)
     average = result["weighted_avg_unit_price"]
-    result["pool_avg_delta"] = (
-        _r(average - pool_avg) if average is not None and pool_avg is not None else None)
+    result["pool_avg_delta"] = pool_metrics.price_delta(average, pool_avg)
     result["pool_avg_delta_pct"] = (
         round((average - pool_avg) / pool_avg, 4)
         if average is not None and pool_avg else None)
-    result["manual_limit_delta"] = (
-        _r(average - limit) if average is not None and limit is not None else None)
+    result["manual_limit_delta"] = pool_metrics.price_delta(average, limit)
     result["manual_limit_delta_pct"] = (
         round((average - limit) / limit, 4)
         if average is not None and limit else None)

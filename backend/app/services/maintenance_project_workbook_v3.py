@@ -326,7 +326,8 @@ def build_project_workbook(db: Session, project_id: str) -> bytes | None:
     for snapshot in collections:
         latest_by_contract[snapshot.project_contract_id] = snapshot
     site_issues = _site_issue_rows(db, project_id)
-    balance = front_stock.balance_rows(db, project_id)
+    stock = front_stock.balance_summary(db, project_id)
+    balance = stock.rows
 
     wb = Workbook()
     wb.remove(wb.active)
@@ -350,8 +351,7 @@ def build_project_workbook(db: Session, project_id: str) -> bytes | None:
                "前置库种类数", "前置库件数", "前置库金额(含税)"]
     _style_header(ws, headers, [_READONLY] * len(headers))
     primary = contracts[0] if contracts else None
-    values_inc = [row["value_inc_tax"] for row in balance]
-    complete_inc = all(v is not None for v in values_inc) if values_inc else True
+    stock_value = stock.total_value_inc_tax if stock.total_value_inc_tax is not None else ""
     _append_safe(ws, [
         project.project_code,
         project.display_name,
@@ -368,7 +368,7 @@ def build_project_workbook(db: Session, project_id: str) -> bytes | None:
             project.period_from, project.period_to, business_today()),
         len({row["warehouse_name"] for row in balance}),
         round(sum(row["qty"] for row in balance), 3),
-        round(sum(v for v in values_inc if v is not None), 2) if complete_inc else "",
+        stock_value,
     ])
     _set_widths(ws, [14, 38, 10, 14, 13, 13, 13, 11, 10, 17, 10, 11, 10, 16])
 
@@ -479,7 +479,7 @@ def build_project_workbook(db: Session, project_id: str) -> bytes | None:
         or contract_card.get("contract_shared")
     ):
         completeness_notes.append("当前合同存在未映射、重复或跨项目共享冲突")
-    if not values_inc or not complete_inc:
+    if not balance or stock.total_value_inc_tax is None:
         completeness_notes.append("前置库存在缺成本件")
     if missing_site_cost_lines:
         completeness_notes.append(f"{missing_site_cost_lines} 行领用缺成本")
@@ -508,7 +508,7 @@ def build_project_workbook(db: Session, project_id: str) -> bytes | None:
             else ""
         )),
         ("缺失成本行数", missing_cost_lines),
-        ("前置库存金额(含税)", round(sum(v for v in values_inc if v is not None), 2) if complete_inc else ""),
+        ("前置库存金额(含税)", stock_value),
         ("超90天未领用备件行数", sum(1 for row in balance if row["stale_90d"])),
         ("数据完整性提示", "；".join(completeness_notes) or "数据完整"),
     ]

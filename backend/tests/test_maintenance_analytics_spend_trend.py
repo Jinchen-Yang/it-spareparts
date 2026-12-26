@@ -12,7 +12,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from app.models.maintenance import FMaintenanceOrder
+from app.models.maintenance import FMaintenanceOrder, MaintenanceManualCostOverride
 from app.models.maintenance_project import MaintenanceProjectUserAssignment
 from app.models.maintenance_source_assignment import MaintenanceSourceOrderAssignment
 from app.models.system import SysUser
@@ -107,6 +107,38 @@ def test_granularity_buckets_day_week_month_year_with_boundaries(db):
     week = ana.spend_trend(db, range_="all", granularity="week", can_cost=True)
     cross_year_week = next(b for b in week["buckets"] if b["bucket"] == "2025-12-29")
     assert _qty(cross_year_week["qty"]) == 3
+
+
+def test_manual_half_cents_round_at_pn_and_trend_boundaries(db):
+    """D-0082：排名先按 PN 取分，趋势保留原值计算合计和占比。"""
+    for tag, business_type, count in (("A", "整体维保", 1), ("B", "备件维保", 3)):
+        project = _project_with_type(db, f"HALF-{tag}", business_type)
+        part = _part(db, f"HALF-{tag}")
+        for index in range(count):
+            line = _line(
+                db, project, part, order_no=f"WBDD-HALF-{tag}-{index}",
+                order_date=date(2026, 6, 1), qty=Decimal("0.500"),
+            )
+            db.add(MaintenanceManualCostOverride(
+                line_id=line.id, unit_cost_inc_tax=Decimal("0.01"),
+                unit_cost_ex_tax=Decimal("0.01"), active=True, updated_by="test",
+            ))
+    db.commit()
+
+    # A 为 0.005，B 为三笔 0.005 先加到 0.015。逐行取分会把 B 算成 0.03。
+    ranking = ana.pn_ranking(db, range_="all", sort="pn", can_cost=True)
+    trend = ana.spend_trend(db, range_="all", can_cost=True)
+    overall = _category(trend, "overall")
+    spare = _category(trend, "spare")
+    for field in ("cost_inc", "cost_ex"):
+        assert [row[field]["value"] for row in ranking["rows"]] == ["0.01", "0.02"]
+        assert ranking["summary"][f"total_{field}"]["value"] == "0.03"
+        assert overall[field]["value"] == "0.01"
+        assert spare[field]["value"] == "0.02"
+        assert trend["summary"][f"total_{field}"]["value"] == "0.02"
+    assert [row["cost_share_pct"] for row in ranking["rows"]] == [33.3, 66.7]
+    assert (overall["cost_share_pct"], spare["cost_share_pct"]) == (25.0, 75.0)
+    assert _qty(overall["effective_qty"]) == Decimal("0.500")
 
 
 def test_category_split_unassigned_unlabeled_other_and_reconcile(db):

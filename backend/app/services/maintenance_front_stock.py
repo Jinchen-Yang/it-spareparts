@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from datetime import datetime, time, timezone
 from decimal import Decimal
 from uuid import uuid4
@@ -21,6 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app import tax_policy
 from app.models.maintenance_front_stock import (
     SOURCE_TYPES,
     MaintenanceFrontStock,
@@ -257,7 +259,18 @@ def apply_movement(
     return ledger
 
 
+@dataclass(frozen=True)
+class StockBalance:
+    rows: list[dict]
+    total_value_ex_tax: float | None
+    total_value_inc_tax: float | None
+
+
 def balance_rows(db: Session, project_id: str) -> list[dict]:
+    return balance_summary(db, project_id).rows
+
+
+def balance_summary(db: Session, project_id: str) -> StockBalance:
     """项目前置库结存（含库龄天数与金额估值；缺成本不按 0）。
 
     附加 F3 字段：该 PN 在本项目最近领用日期与「超 90 天未领用」标记
@@ -307,7 +320,13 @@ def balance_rows(db: Session, project_id: str) -> list[dict]:
             ).replace(tzinfo=timezone.utc)
     now = datetime.now(timezone.utc)
     result = []
+    total_ex = total_inc = Decimal(0)
     for stock, pn, description in rows:
+        # D-0082 按税基分别累计原始乘积，合计后才取分。任一行缺价时该侧合计未知。
+        value_ex = stock.qty * stock.unit_cost_ex_tax if stock.unit_cost_ex_tax is not None else None
+        value_inc = stock.qty * stock.unit_cost_inc_tax if stock.unit_cost_inc_tax is not None else None
+        total_ex = total_ex + value_ex if total_ex is not None and value_ex is not None else None
+        total_inc = total_inc + value_inc if total_inc is not None and value_inc is not None else None
         age_days = None
         if stock.last_inbound_at is not None:
             age_days = max(0, (now - stock.last_inbound_at).days)
@@ -343,16 +362,8 @@ def balance_rows(db: Session, project_id: str) -> list[dict]:
                     if stock.unit_cost_inc_tax is not None
                     else None
                 ),
-                "value_ex_tax": (
-                    float(stock.qty * stock.unit_cost_ex_tax)
-                    if stock.unit_cost_ex_tax is not None
-                    else None
-                ),
-                "value_inc_tax": (
-                    float(stock.qty * stock.unit_cost_inc_tax)
-                    if stock.unit_cost_inc_tax is not None
-                    else None
-                ),
+                "value_ex_tax": float(value_ex) if value_ex is not None else None,
+                "value_inc_tax": float(value_inc) if value_inc is not None else None,
                 "last_inbound_at": (
                     stock.last_inbound_at.isoformat()
                     if stock.last_inbound_at is not None
@@ -368,7 +379,11 @@ def balance_rows(db: Session, project_id: str) -> list[dict]:
                 "stale_90d": stale_90d,
             }
         )
-    return result
+    return StockBalance(
+        rows=result,
+        total_value_ex_tax=float(tax_policy.round_money(total_ex)) if total_ex is not None else None,
+        total_value_inc_tax=float(tax_policy.round_money(total_inc)) if total_inc is not None else None,
+    )
 
 
 def ledger_entries(db: Session, project_id: str, *, limit: int = 200) -> list[dict]:

@@ -23,7 +23,6 @@ from app.models import DimPart, DimSupplier, FPurchaseLine, FPurchaseOrder
 from app.services import pool_metrics
 from app.services.purchase_query import apply_keyword
 
-_CENT = Decimal("0.01")
 _TAX_FACTOR = tax_policy.TAX_FACTOR
 
 
@@ -229,7 +228,7 @@ def analysis(db: Session, user_ctx: security.UserContext | None = None, *,
             advice = "普通"
         channels = sorted(
             ({"channel": ch, "times": len(c["orders"]), "qty": _f(c["qty"]),
-              "amount": _f(c["amount"].quantize(_CENT)),
+              "amount": _f(tax_policy.round_money(c["amount"])),
               "price_ex_last": (
                   _f(tax_policy.round_money(c["ex_last"]))
                   if c["ex_last"] is not None else None
@@ -296,7 +295,7 @@ def analysis(db: Session, user_ctx: security.UserContext | None = None, *,
             total_inc += inc
             comp_amt[a_ch]["inc"] += inc
     kpi = {
-        "total_amount": _f(total_amount.quantize(_CENT)),
+        "total_amount": _f(tax_policy.round_money(total_amount)),
         "total_amount_inc": _f(tax_policy.round_money(total_inc)),
         "total_amount_ex": _f(tax_policy.round_money(total_ex)),
         "order_count": len(all_orders),
@@ -308,7 +307,7 @@ def analysis(db: Session, user_ctx: security.UserContext | None = None, *,
         "over_limit": len(rows) >= config.ANALYSIS_MAX_LINES,
     }
     source_composition = sorted(
-        ({"channel": ch, "amount": _f(co["amount"].quantize(_CENT)),
+        ({"channel": ch, "amount": _f(tax_policy.round_money(co["amount"])),
           "amount_inc": _f(tax_policy.round_money(comp_amt[ch]["inc"])),
           "amount_ex": _f(tax_policy.round_money(comp_amt[ch]["ex"])),
           "order_count": len(co["orders"]), "line_count": co["lines"]}

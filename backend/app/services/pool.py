@@ -8,16 +8,18 @@
 """
 from collections import defaultdict
 from datetime import date, timedelta
+from decimal import Decimal
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from app import business_time, config, security
+from app import business_time, config, security, tax_policy
 from app.models.dimensions import DimCustomer, DimPart, DimSupplier
 from app.models.inventory import PartPool, PartPoolMember
 from app.models.purchase import FPurchaseLine, FPurchaseOrder
 from app.models.sales import FSalesLine, FSalesOrder
 from app.services import pool_metrics
+from app.services.pool_metrics import round_metric as _r
 from app.services.pricing import (
     purchase_ex_tax_expr as _purchase_ex_tax_expr,
     purchase_ex_unit as _purchase_ex_unit,
@@ -28,8 +30,10 @@ from app.services.query_filters import active_orders
 _MIN_RELIABLE_SAMPLES = 2   # 加权均价样本≥2 才作降本标杆（避免一次异常低价，甲方修正②）
 
 
-def _r(x, n=2):
-    return round(float(x), n) if x is not None else None
+def _member_saving(price, benchmark, qty) -> tuple[Decimal, Decimal]:
+    """详情和清单共用已取分的均价，单个成员的节省额取分后再累加。"""
+    unit_saving = Decimal(str(price)) - Decimal(str(benchmark))
+    return unit_saving, tax_policy.round_money(unit_saving * Decimal(str(qty)))
 
 
 def _purchase_member_stats(db, part_ids, date_from, upper):
@@ -170,13 +174,13 @@ def _member_metrics(stats: dict | None, pool_avg: float | None, limit: float | N
     """成员窗口指标块 + 与池均值/人工约束价的差额与比例（成员加权均价为比较基准）。"""
     base = dict(stats) if stats else dict(_EMPTY_METRICS)
     wavg = base.get("weighted_avg_unit_price")
-    base["pool_avg_delta"] = _r(wavg - pool_avg) if wavg is not None and pool_avg is not None else None
+    base["pool_avg_delta"] = pool_metrics.price_delta(wavg, pool_avg)
     base["pool_avg_delta_pct"] = (round((wavg - pool_avg) / pool_avg, 4)
                                   if wavg is not None and pool_avg else None)
     if manual_restricted or limit is None or wavg is None:
         base["manual_limit_delta"] = base["manual_limit_delta_pct"] = None
     else:
-        base["manual_limit_delta"] = _r(wavg - limit)
+        base["manual_limit_delta"] = pool_metrics.price_delta(wavg, limit)
         base["manual_limit_delta_pct"] = round((wavg - limit) / limit, 4) if limit else None
     return base
 
@@ -316,15 +320,14 @@ def analyze(db: Session, group_id: int, date_from: date | None = None, date_to: 
             (s.get("purchase_orders") or 0) >= config.POOL_SUPPLY_MIN_ORDERS
             and (s.get("suppliers") or 0) >= config.POOL_SUPPLY_MIN_SUPPLIERS
             and recent)
-    theoretical = supply_upper = 0.0
+    theoretical = supply_upper = Decimal(0)
     opps = []
     for m in members:
         pw = m["purchase_price"]["wavg"] if m["purchase_price"] else None
         qty = m["sale_price"]["qty_sold"] if m["sale_price"] else None
         if pw is None or cost_bench is None or qty is None or pw <= cost_bench or qty <= 0:
             continue
-        unit_saving = pw - cost_bench
-        t = round(unit_saving * qty, 2)
+        unit_saving, t = _member_saving(pw, cost_bench, qty)
         theoretical += t
         block = None
         if not bench_supply_ok:
@@ -337,7 +340,7 @@ def analyze(db: Session, group_id: int, date_from: date | None = None, date_to: 
         opps.append({
             "from_part_id": m["part_id"], "from_pn": m["pn_std"], "from_brand": m["brand"],
             "to_part_id": cost_bench_pid, "to_pn": parts[cost_bench_pid].pn_std if cost_bench_pid in parts else None,
-            "unit_saving": _r(unit_saving), "qty_sold": qty, "theoretical_saving": t,
+            "unit_saving": _r(unit_saving), "qty_sold": qty, "theoretical_saving": float(t),
             "supply_available": supply_available, "block_reason": block,
             # 兼容性/客户指定品牌/合同系统无证据 → 一律待核实，永不判定为"可执行"
             "verification_status": "待核实",
@@ -360,8 +363,8 @@ def analyze(db: Session, group_id: int, date_from: date | None = None, date_to: 
                       "low_confidence": cost_lowconf, "supply_ok": bench_supply_ok,
                       "sale_part_id": sale_bench_pid, "sale_ex_tax": _r(sale_bench)},
         "members": members,
-        "savings": {"theoretical_max": round(theoretical, 2),
-                    "supply_available_upper": round(supply_upper, 2),
+        "savings": {"theoretical_max": _r(theoretical),
+                    "supply_available_upper": _r(supply_upper),
                     "executable": None,   # 无兼容性/指定品牌/合同证据 → 无可执行金额
                     "label": "潜在降本机会（只读）——所有替换均「待核实」兼容性/客户指定品牌/合同，"
                              "当前无可执行金额；金额仅为供应层面潜在上限",
@@ -496,14 +499,14 @@ def _batch_list_summaries(db: Session, pools: list[PartPool], date_from: date | 
                 and (supply.get("suppliers") or 0) >= config.POOL_SUPPLY_MIN_SUPPLIERS
                 and recent)
 
-        theoretical = supply_upper = 0.0
+        theoretical = supply_upper = Decimal(0)
         for m in members:
             purchase = m["purchase_price"] or {}
             sale = m["sale_price"] or {}
             pw, qty = purchase.get("wavg"), sale.get("qty_sold")
             if pw is None or cost_bench is None or qty is None or pw <= cost_bench or qty <= 0:
                 continue
-            saving = round((pw - cost_bench) * qty, 2)
+            _, saving = _member_saving(pw, cost_bench, qty)
             theoretical += saving
             if bench_supply_ok and (purchase.get("samples") or 0) >= 1:
                 supply_upper += saving
@@ -513,8 +516,8 @@ def _batch_list_summaries(db: Session, pools: list[PartPool], date_from: date | 
         out[p.group_id] = {
             "demand": {"total_qty": _r(demand_qty, 3),
                        "total_revenue_ex_tax": _r(demand_rev)},
-            "savings": {"theoretical_max": round(theoretical, 2),
-                        "supply_available_upper": round(supply_upper, 2)},
+            "savings": {"theoretical_max": _r(theoretical),
+                        "supply_available_upper": _r(supply_upper)},
         }
     return out
 

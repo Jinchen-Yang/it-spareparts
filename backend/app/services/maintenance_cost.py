@@ -55,7 +55,6 @@ from app.services.maintenance_row_filter_registry import RowFilter, apply_row_fi
 from app.services.query_filters import active_orders, col_matches_any, keyword_groups_or_substr
 
 _log = logging.getLogger("maintenance_cost")
-_CENT = Decimal("0.01")
 _ZERO = Decimal("0")
 # Money 列为 Numeric(14,2)：绝对值上限 10^12（含）会溢出，回填前守卫
 _MONEY_MAX = Decimal(10) ** 12
@@ -1072,17 +1071,17 @@ def _normalized_cost_summary(
         if estimated_lines
         else "actual_only"
     )
-    actual_inc = Decimal(actual_cost_inc or 0).quantize(_CENT)
-    estimated_inc = Decimal(estimated_cost_inc or 0).quantize(_CENT)
+    actual_inc = tax_policy.round_money(Decimal(actual_cost_inc or 0))
+    estimated_inc = tax_policy.round_money(Decimal(estimated_cost_inc or 0))
     return {
         "actual_cost_inc": actual_inc,
-        "actual_cost_ex": Decimal(actual_cost_ex or 0).quantize(_CENT),
+        "actual_cost_ex": tax_policy.round_money(Decimal(actual_cost_ex or 0)),
         "estimated_cost_inc": estimated_inc,
-        "estimated_cost_ex": Decimal(estimated_cost_ex or 0).quantize(_CENT),
+        "estimated_cost_ex": tax_policy.round_money(Decimal(estimated_cost_ex or 0)),
         "actual_lines": actual_lines,
         "estimated_lines": estimated_lines,
         "missing_cost_lines": missing_lines,
-        "known_cost_total": (actual_inc + estimated_inc).quantize(_CENT),
+        "known_cost_total": tax_policy.round_money(actual_inc + estimated_inc),
         "cost_quality": quality,
     }
 
@@ -1979,7 +1978,7 @@ def board(db: Session, date_from: date | None = None, date_to: date | None = Non
             if g["missing_detail_orders"]:
                 dual_summary[f"{prefix}_complete"] = False
                 dual_summary[f"{prefix}_quality"] = "incomplete"
-        expense = (expenses.get(cno) or _ZERO).quantize(_CENT)
+        expense = tax_policy.round_money(expenses.get(cno) or _ZERO)
         budget = contracts.get(cno) if cno else None
         contract_revenue = revenue_evidence.get(cno)
         contract_expense = expense_evidence.get(cno)

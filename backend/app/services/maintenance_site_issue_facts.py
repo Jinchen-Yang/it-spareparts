@@ -14,12 +14,13 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import tax_policy
 from app.models.dimensions import DimPart
 from app.models.maintenance_project import MaintenanceProject
 from app.models.maintenance_project_operations import (
@@ -134,11 +135,9 @@ def _assign_line(
         line.manual_evidence = None
     if profile != "v1" and "quantity" in changed and line.unit_cost_ex_tax is not None:
         # Synchronize CHECK-constrained amounts before any correction can flush.
-        rounding = {} if profile == "manual" else {"rounding": ROUND_HALF_UP}
-        line.cost_amount_ex_tax = (Decimal(line.quantity) * line.unit_cost_ex_tax).quantize(
-            Decimal("0.01"), **rounding)
-        line.cost_amount_inc_tax = (Decimal(line.quantity) * line.unit_cost_inc_tax).quantize(
-            Decimal("0.01"), **rounding)
+        quantity = Decimal(line.quantity)
+        line.cost_amount_ex_tax = tax_policy.round_money(quantity * line.unit_cost_ex_tax)
+        line.cost_amount_inc_tax = tax_policy.round_money(quantity * line.unit_cost_inc_tax)
         line.cost_amount = line.cost_amount_ex_tax
     return changed
 

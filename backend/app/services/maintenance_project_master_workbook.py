@@ -1055,13 +1055,20 @@ def _parse_cost_refills(
                 if require_active_assignment
                 else f"第 {row_no} 行的备件行已不存在，请重新下载",
             )
+        # D-0082：全局补价有签名基线。旧 03 表无基线，继续按原规则解析；
+        # 06 领用数量也使用 _decimal，不能随金额一起改变。
+        parse_cost = ec._manual_money if base is not None else _decimal
         if has_ex:
-            ex_tax = _decimal(raw_ex, label="未税单位成本", row_no=row_no)
+            ex_tax = parse_cost(raw_ex, label="未税单位成本", row_no=row_no)
+            if (base is not None and ex_tax == base["unit_cost_ex_tax"]
+                    and reason == base["reason"]):
+                # 有未税价时含税列仅供展示。未修改的价格不从两位未税价反推。
+                continue
             inc_tax = (ex_tax * (Decimal("1") + TAX_RATE)).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP)
         elif has_inc:
             # 只填含税 → 推算未税
-            inc_val = _decimal(raw_inc, label="含税单位成本", row_no=row_no)
+            inc_val = parse_cost(raw_inc, label="含税单位成本", row_no=row_no)
             inc_tax = inc_val
             ex_tax = (inc_val / (Decimal("1") + TAX_RATE)).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -1075,6 +1082,16 @@ def _parse_cost_refills(
                 and reason == base["reason"]
             ):
                 continue
+            if inc_tax is not None:
+                ec._check_money_limit(inc_tax, label="含税单位成本", row_no=row_no)
+                # manual_cost_override 要求未税价正算得到相同含税价，反推未必可逆。
+                if not has_ex and (ex_tax * (Decimal("1") + TAX_RATE)).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                ) != inc_tax:
+                    raise WorkbookError(
+                        "invalid_amount",
+                        f"第 {row_no} 行含税单位成本无法按两位未税价还原，请填写未税单位成本",
+                    )
             if ex_tax is None and base["override_version"] is None:
                 raise WorkbookError(
                     "missing_amount",

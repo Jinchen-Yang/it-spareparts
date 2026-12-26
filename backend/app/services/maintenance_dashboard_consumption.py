@@ -32,6 +32,7 @@ from typing import Any
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session
 
+from app import tax_policy
 from app.models.dimensions import DimPart
 from app.models.maintenance import (
     FMaintenanceLine,
@@ -52,7 +53,6 @@ from app.services.maintenance_dashboard_units import (
 
 _ZERO = Decimal("0")
 _QUANT = Decimal("0.001")
-_MONEY = Decimal("0.01")
 _COST_NOTE = (
     "只读既有已计成本（可能含估算，原取价证据可能晚于领用日）；"
     "不回算、不减返件估值、不覆盖成本链"
@@ -65,7 +65,7 @@ def _qty(value: Decimal) -> str:
 
 
 def _money(value: Decimal) -> str:
-    return format(value.quantize(_MONEY), "f")
+    return format(tax_policy.round_money(value), "f")
 
 
 def _qty_field(_field: str, value: Decimal) -> str:

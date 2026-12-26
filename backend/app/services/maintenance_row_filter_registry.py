@@ -76,14 +76,8 @@ _project_name = select(MaintenanceProject.display_name).join(
 
 
 def _round_cent(amount):
-    """Match Decimal.quantize(.01): PostgreSQL round alone rounds ties away."""
-    return case(
-        (
-            func.mod(func.abs(amount * 100), 2) == Decimal("0.5"),
-            func.trunc(amount, 2),
-        ),
-        else_=func.round(amount, 2),
-    )
+    """PostgreSQL round(numeric, 2) matches tax_policy.round_money at ties."""
+    return func.round(amount, 2)
 
 
 def _pool(column):

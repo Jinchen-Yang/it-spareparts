@@ -25,7 +25,6 @@ from app.models.purchase import FPurchaseLine, FPurchaseOrder
 from app.models.sales import FSalesLine, FSalesOrder
 from app.services import cost
 
-_CENT = Decimal("0.01")
 _RATE = Decimal("0.0001")
 
 
@@ -143,8 +142,8 @@ def recompute(db: Session, *, commit: bool = True) -> dict:
             flags.append("no_cost")
             stats["no_cost"] += 1
         else:
-            cost_amount = (active * qty).quantize(_CENT)
-            gross_profit = (revenue - cost_amount).quantize(_CENT)
+            cost_amount = cost.round_sales_cost(active * qty)
+            gross_profit = tax_policy.round_money(revenue - cost_amount)
             gross_margin = (gross_profit / revenue).quantize(_RATE) if revenue > 0 else None
             if gross_margin is not None and gross_margin < 0:
                 flags.append("neg_margin")
