@@ -12,6 +12,7 @@ import json
 import secrets
 import zipfile
 from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -275,6 +276,74 @@ def _load(db: Session, batch_id: str, *, lock=False) -> Batch:
 
 def _state(batch: Batch, **changes) -> None:
     batch.report_json = {**batch.report_json, **changes}
+
+
+@dataclass(frozen=True)
+class ApplyPreview:
+    batch_id: str
+    owner: str
+    generation: int
+    preview_token: str = field(repr=False)
+    plan_hash: str
+
+    def matches(self, batch: Batch) -> bool:
+        report = batch.report_json
+        return (
+            batch.uploaded_by == self.owner
+            and report.get("status") == "ready"
+            and report.get("generation") == self.generation
+            and report.get("plan_hash") == self.plan_hash
+            and secrets.compare_digest(
+                (report.get("preview_token") or "").encode(), self.preview_token.encode()
+            )
+        )
+
+
+def capture_apply_preview(
+    batch: Batch, *, preview_token: str, plan_hash: str
+) -> ApplyPreview | None:
+    # Keep only scalars from the authorized read. Rollback expires the ORM row.
+    generation = batch.report_json.get("generation")
+    if generation is None:
+        return None
+    preview = ApplyPreview(
+        batch.batch_id, batch.uploaded_by, generation, preview_token, plan_hash
+    )
+    return preview if preview.matches(batch) else None
+
+
+def is_apply_busy(exc: Exception) -> bool:
+    return isinstance(exc, DBAPIError) and getattr(exc.orig, "sqlstate", None) in {
+        "55P03",
+        "40P01",
+        "40001",
+    }
+
+
+def record_apply_failure(
+    db: Session, preview: ApplyPreview | None, *, stale: ImportError | None = None
+) -> None:
+    """After rollback, fail only the exact preview that the request observed."""
+    if preview is None:
+        return
+    try:
+        batch = _load(db, preview.batch_id, lock=True)
+    except ImportError as exc:
+        db.rollback()
+        if exc.code == "not_found":
+            return
+        raise
+    if not preview.matches(batch):
+        db.rollback()
+        return
+    error = (
+        {"code": stale.code, "message": str(stale)}
+        if stale is not None
+        else {"code": "apply_failed", "message": "应用失败，整批已回滚，请重新预览"}
+    )
+    _state(batch, status="failed", preview_token=None, error=error)
+    batch.status = "failed"
+    db.commit()
 
 
 def control(db: Session, batch_id: str, action: str) -> Batch:

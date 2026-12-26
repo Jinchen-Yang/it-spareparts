@@ -11,7 +11,9 @@ from app.api import maintenance_return_receipt_import as api
 from app.db import SessionLocal
 from app.models.system import SysAuditLog
 from app.services import maintenance_doc_import as legacy
-from sqlalchemy import func, select
+from psycopg.errors import LockNotAvailable
+from sqlalchemy import event, func, select
+from sqlalchemy.exc import DBAPIError
 
 from tests.test_maintenance_return_receipts_api import _client
 from tests.test_return_receipt_import import (
@@ -162,6 +164,86 @@ def test_stale_http_apply_has_failed_state_and_can_retry(db, project):
     assert c.get(f"{BASE}/{second}").json()["status"] == "failed"
     assert c.post(f"{BASE}/{second}/retry").status_code == 202
     assert c.get(f"{BASE}/{second}").json()["status"] == "ready"
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("stale_preview", 409), ("apply_failed", 500)],
+)
+@pytest.mark.parametrize("successor", ["retry", "same_plan", "applied"])
+def test_apply_failure_preserves_successor_after_rollback(
+    db, project, monkeypatch, code, status, successor
+):
+    c = client(db)
+    batch_id = upload(c)
+    frozen = payload(c, batch_id)
+    original_apply = imports.apply
+    expected = {}
+
+    def finish_successor(session, transaction):
+        # Run between the failed request releasing its locks and recording failure.
+        with SessionLocal() as writer:
+            if successor == "applied":
+                original_apply(writer, batch_id, "tester", **frozen)
+            elif successor == "retry":
+                queued = imports.control(writer, batch_id, "retry")
+                imports.run_job(batch_id, queued.report_json["generation"])
+            else:
+                # Reissue the same plan without regenerating raw row IDs.
+                batch = imports._load(writer, batch_id, lock=True)
+                imports._state(
+                    batch,
+                    generation=batch.report_json["generation"] + 1,
+                    preview_token="next-generation-token-" * 2,
+                )
+                writer.commit()
+            expected.update(imports._load(writer, batch_id).report_json)
+
+    def fail_apply(request_db, *args, **kwargs):
+        event.listen(request_db, "after_soft_rollback", finish_successor, once=True)
+        if code == "stale_preview":
+            raise imports.ImportError(code, "preview expired")
+        raise RuntimeError("simulated write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(imports, "apply", fail_apply)
+        response = c.post(f"{BASE}/{batch_id}/apply", json=frozen)
+    assert response.status_code == status, response.text
+    if status == 500:
+        assert response.json()["detail"] == "返还台账操作失败，请稍后重试"
+    else:
+        assert response.json()["detail"]["code"] == code
+    assert imports._load(db, batch_id).report_json == expected
+    if successor == "applied":
+        assert expected["status"] == "applied"
+        assert db.scalar(select(func.count()).select_from(Receipt)) == 1
+        return
+    assert db.scalar(select(func.count()).select_from(Receipt)) == 0
+    assert expected["generation"] == 2
+    assert expected["preview_token"] != frozen["preview_token"]
+    if successor == "same_plan":
+        assert expected["plan_hash"] == frozen["plan_hash"]
+    current = payload(c, batch_id)
+    assert current == {key: expected[key] for key in frozen}
+    applied = c.post(f"{BASE}/{batch_id}/apply", json=current)
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["applied_lines"] == 1
+
+
+def test_busy_apply_preserves_ready_preview(db, project, monkeypatch):
+    c = client(db)
+    batch_id = upload(c)
+    frozen = payload(c, batch_id)
+
+    def busy(*args, **kwargs):
+        raise DBAPIError(None, None, LockNotAvailable())
+
+    monkeypatch.setattr(imports, "apply", busy)
+    response = c.post(f"{BASE}/{batch_id}/apply", json=frozen)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "repair_part_busy"
+    assert payload(c, batch_id) == frozen
+    assert db.scalar(select(func.count()).select_from(Receipt)) == 0
 
 
 def test_mid_apply_exception_rolls_back_entire_batch_and_fails_job(
