@@ -45,9 +45,16 @@ jobs:
           from pathlib import Path
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
           body = event["pull_request"]["body"] or ""
-          decision = re.compile(r"决策[:：]\s*(?:无|D-[0-9]{4}(?:[ ,，、]+D-[0-9]{4})*)")
+          # 历史短号须按原编号引用。D-25 与 D-0025 是不同的决策。
+          legacy_ids = [
+              f"D-{number:02d}"
+              for group in (range(1, 18), range(25, 29), range(31, 45))
+              for number in group
+          ]
+          decision_id = rf"(?:D-[0-9]{{4}}|{'|'.join(legacy_ids)})"
+          decision = re.compile(rf"决策[:：]\s*(?:无|{decision_id}(?:[ ,，、]+{decision_id})*)")
           if not any(decision.fullmatch(line.strip()) for line in body.splitlines()):
-              raise SystemExit("请在 PR 描述中单独填写「决策: D-NNNN」或「决策: 无」")
+              raise SystemExit("请在 PR 描述中单独填写决策编号（含已登记历史编号）或「决策: 无」")
           PY
       - name: 发布控制器与 Caddy 切流契约
         env:
