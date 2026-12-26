@@ -15,6 +15,57 @@ _STATE_CALLERS = {
     "app.services.maintenance_workbook_state",
 }
 
+# 包括局部导入与仅用于类型检查的导入。已有循环可拆小或消失，不能扩大，
+# 也不能靠拆掉一组来抵消另一组新增的循环。
+_KNOWN_CYCLES = (
+    {"app.auth", "app.security"},
+    {"app.etl.reader", "app.etl.xlsx_stream"},
+    {"app.etl.pipeline", "app.services.maintenance_bulk_import",
+     "app.services.maintenance_doc_import", "app.services.maintenance_return_receipt_import",
+     "app.services.maintenance_source_assignments"},
+    {"app.services.maintenance_bad_returns", "app.services.maintenance_consumption_cost",
+     "app.services.maintenance_demands", "app.services.maintenance_expense_collection_workbook",
+     "app.services.maintenance_project_operations", "app.services.maintenance_quantity_summary",
+     "app.services.maintenance_site_return_requirements"},
+    {"app.services.maintenance_collection_evidence", "app.services.maintenance_collection_reminders"},
+    {"app.services.maintenance_manual_site_issue", "app.services.maintenance_site_issue_facts"},
+    {"app.services.maintenance_repair", "app.services.maintenance_return_receipts"},
+    {"app.services.presales." + name for name in
+     ("answers", "common", "inquiries", "library", "offers", "registration", "visibility")},
+    {"app.services.purchase_analytics", "app.services.purchase_analytics_cube"},
+)
+
+
+def _new_cycles(graph, allowed):
+    def reachable(start):
+        seen, stack = set(), [start]
+        while stack:
+            node = stack.pop()
+            if node not in seen:
+                seen.add(node)
+                stack.extend(graph[node] - seen)
+        return seen
+
+    reach = {name: reachable(name) for name in graph}
+    remaining = set(graph)
+    while remaining:
+        name = remaining.pop()
+        component = {target for target in reach[name] if name in reach[target]}
+        remaining.difference_update(component)
+        if len(component) > 1 and not any(component <= group for group in allowed):
+            yield sorted(component)
+
+
+def test_existing_cycles_can_shrink_but_not_merge_or_move():
+    allowed = [{"a", "b", "c"}]
+    graph = {"a": {"b"}, "b": {"a", "c"}, "c": {"d"}, "d": set()}
+    assert list(_new_cycles(graph, allowed)) == []
+    graph["d"].add("a")
+    assert list(_new_cycles(graph, allowed)) == [["a", "b", "c", "d"]]
+    graph["a"].clear()
+    graph["d"] = {"c"}
+    assert list(_new_cycles(graph, allowed)) == [["c", "d"]]
+
 
 def _imports(node, package, modules, outer=True):
     if isinstance(node, ast.Import):
@@ -57,6 +108,7 @@ def test_services_do_not_gain_http_dependencies_or_startup_cycles():
     assert "app.services.maintenance_project_operations" in paths
     reverse = set()
     startup = TopologicalSorter()
+    graph = {name: set() for name in paths}
     for name, path in paths.items():
         package = name if path.name == "__init__.py" else name.rpartition(".")[0]
         tree = ast.parse(path.read_bytes(), filename=str(path))
@@ -70,8 +122,12 @@ def test_services_do_not_gain_http_dependencies_or_startup_cycles():
                 target == "app.api" or target.startswith("app.api.")
             ):
                 reverse.add((name, target))
-            if outer and target in paths and target != name:
-                startup.add(name, target)
+            if target in paths and target != name:
+                graph[name].add(target)
+                if outer:
+                    startup.add(name, target)
     assert not reverse
     # prepare() raises CycleError with the cycle's module names.
     startup.prepare()
+    unexpected = list(_new_cycles(graph, _KNOWN_CYCLES))
+    assert not unexpected, unexpected
