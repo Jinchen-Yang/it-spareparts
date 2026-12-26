@@ -19,8 +19,10 @@ from app.models.maintenance_project_operations import (
     MaintenanceCollectionSnapshot as Collection,
     MaintenanceProjectWorkbookState as WorkbookState,
 )
+from app.models.sales import FSalesOrder
 from app.models.system import SysAuditLog, SysImportBatch, SysRawFile
 from app.services import maintenance_bulk_import as bulk
+from app.services import maintenance_project_operations as operations
 from tests.test_maintenance_bulk_lock_order import (
     _apply_transfer,
     _business_snapshot,
@@ -118,9 +120,37 @@ def _assert_order_and_replay(db, files):
 
 
 @pytest.mark.parametrize("first", ["receipt", "sales"])
-def test_p1_same_contract_mixed_batch_succeeds_in_either_order_and_replays(db, tmp_path, first):
+def test_same_contract_mixed_batch_succeeds_in_either_order_and_replays(db, tmp_path, first):
     sales, receipt, _receipt2 = setup_files(db, tmp_path, same=True)
     _assert_order_and_replay(db, [sales, receipt] if first == "sales" else [receipt, sales])
+
+
+@pytest.mark.parametrize("changed", ["contract", "sales"])
+def test_same_contract_mixed_batch_keeps_external_version_checks(db, tmp_path, changed):
+    sales, receipt, _ = setup_files(db, tmp_path, same=True)
+    preview = _preview(db, [sales, receipt])
+    with SessionLocal() as writer:
+        if changed == "contract":
+            contract = writer.scalars(select(Contract)).one()
+            operations.update_contract(
+                writer, project_contract_id=contract.project_contract_id,
+                version=contract.version, updates={"contract_amount": Decimal("120.00")},
+                reason="独立合同变更", operated_by="other",
+            )
+        else:
+            writer.scalars(select(FSalesOrder)).one().amount_ex_tax = Decimal("101.00")
+        writer.commit()
+    before = _facts(db)
+    with pytest.raises(bulk.BulkImportConflict) as conflict:
+        _apply_transfer(db, preview)
+    assert conflict.value.code == ("stale_preview" if changed == "contract" else "apply_conflict")
+    db.rollback()
+    assert _facts(db) == before
+    batch = db.get(SysImportBatch, int(preview["preview_id"]))
+    assert batch.status == "processing" and not batch.report_json.get("result")
+    assert db.scalar(select(func.count()).select_from(SysRawFile).where(
+        SysRawFile.batch_id == batch.id,
+    )) == 0
 
 
 def test_different_contract_mixed_batch_preserves_selection_order_and_replay(db, tmp_path):

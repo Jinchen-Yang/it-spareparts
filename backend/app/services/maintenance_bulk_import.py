@@ -4797,7 +4797,21 @@ def apply_transfer(
     project_ids: set[str] = set()
     details_by_key: dict[str, dict] = {}
     audit_reason = f"全项目批量传输 batch={batch.id} payload={payload_hash}"
-    for plan_index in sorted(selected_by_plan):
+    # A receipt checks the frozen contract version but does not change it.
+    # Run dependent receipt plans before our own amount update, without
+    # relaxing the version check or reordering the user's receipt below.
+    changing = {
+        item["project_contract_id"] for item in sales if item["action"] == "update_contract"
+    }
+    dependent_receipts = {
+        index for index, mappings in selected_by_plan.items()
+        if plans[index]["form_type"] == ReceiptCollectionAdapter.key
+        and any(
+            plans[index]["plan"]["operations"][op_index]["project_contract_id"] in changing
+            for _key, op_index in mappings
+        )
+    }
+    for plan_index in sorted(selected_by_plan, key=lambda i: (i not in dependent_receipts, i)):
         plan_wrapper = plans[plan_index]
         adapter = _ADAPTERS.get(plan_wrapper["form_type"])
         if adapter is None:
