@@ -1150,6 +1150,7 @@ def _upsert_contract(
     版本噪声。no-op / 纯 provenance 变化不改变 ``changed``。
     """
     from app.services import maintenance_project_operations as operations
+    from app.services.maintenance_expense_integrity import normalize_contract_no
 
     sales_amount_inc_tax = _sales_order_inc_tax(sales_order)
     effective_from = row.project_period_from or row.order_date
@@ -1158,12 +1159,28 @@ def _upsert_contract(
     if effective_from is None:
         summary["skipped_rows"] += 1
         return None, False, False
-    contract = db.execute(
+    # The batch already owns the normalized identities and project states.
+    # Use that same identity for the upsert: a prior sales upload may have
+    # stored the bare number. Preserve disjoint historical [from, to) windows.
+    matching = (
         select(MaintenanceProjectContract).where(
             MaintenanceProjectContract.project_id == project.project_id,
-            MaintenanceProjectContract.contract_no == row.order_no,
-        ).with_for_update().execution_options(populate_existing=True)
-    ).scalar_one_or_none()
+            _normalized_contract_sql(MaintenanceProjectContract.contract_no)
+            == normalize_contract_no(row.order_no),
+            or_(
+                MaintenanceProjectContract.effective_to.is_(None),
+                MaintenanceProjectContract.effective_to > effective_from,
+            ),
+        )
+    )
+    if row.project_period_to is not None:
+        matching = matching.where(MaintenanceProjectContract.effective_from < row.project_period_to)
+    matches = list(db.scalars(
+        matching.with_for_update().execution_options(populate_existing=True)
+    ))
+    if len(matches) > 1:
+        raise LedgerBatchError("同号合同的有效期与多条历史关系重叠，整批未应用")
+    contract = matches[0] if matches else None
     if contract is None:
         # 台账未给含税额时，只有销售单税率明确才可换算；未知税率保持 NULL。
         inc_from_sales = (

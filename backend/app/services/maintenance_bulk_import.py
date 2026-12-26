@@ -26,6 +26,7 @@ import re
 import secrets
 import unicodedata
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -52,6 +53,7 @@ from app.models.system import SysAuditLog, SysImportBatch, SysImportError, SysRa
 from app.services import maintenance_project_catalog as catalog
 from app.services import maintenance_project_identity
 from app.services import maintenance_project_operations as operations
+from app.services import project_names
 
 PROTOCOL_VERSION = "maintenance-bulk-import-v1"
 MAX_PREVIEW_BYTES = 16 * 1024 * 1024
@@ -145,6 +147,7 @@ class FormAdapter(Protocol):
         operated_by: str,
         audit_reason: str,
         provenance: dict | None = None,
+        prelocked_project_ids: set[str] | None = None,
     ) -> dict:
         """``provenance``：``{"batch_id": sys_import_batch.id, "source_sha256": 原件 sha256}``，
         让写出的事实行直接指向批次与原件，而不只靠审计 reason 文本。"""
@@ -302,6 +305,49 @@ def _lock_sales_data_change(db: Session) -> None:
     """Match the master workbook's lock order. PostgreSQL allows re-entry."""
 
     db.execute(select(func.pg_advisory_xact_lock(config.DATA_CHANGE_ADVISORY_LOCK_KEY)))
+
+
+def _lock_selected_operations(
+    db: Session, *, sales: list[dict], receipts: list[dict],
+) -> set[str]:
+    """Acquire shared identities for the whole selection before any project state.
+
+    A file-local order is insufficient. A later file might need a ledger key
+    held by a concurrent receipt writer already waiting on our first project.
+    The independent maintenance ledger skips the global lock, so sales must
+    also take its contract identities *before* checking that a row is absent.
+    """
+    project_ids = {
+        item["project_id"] for item in (*sales, *receipts) if item.get("project_id")
+    }
+    if sales:
+        _lock_sales_data_change(db)
+        contract_nos = {item["sales_order_no"] for item in sales if item["action"] != "noop"}
+        # An existing contract can store a different spelling from the sheet.
+        # update_contract will lock that exact spelling as well as both aliases.
+        update_ids = [
+            item["project_contract_id"] for item in sales if item["action"] == "update_contract"
+        ]
+        if update_ids:
+            contract_nos.update(db.scalars(
+                select(MaintenanceProjectContract.contract_no).where(
+                    MaintenanceProjectContract.project_contract_id.in_(update_ids)
+                )
+            ))
+        maintenance_project_identity.lock_xsdd_identities(db, contract_nos)
+        if contract_nos:
+            _, project_ids = operations.prepare_contract_expense_scope(
+                db, contract_nos=contract_nos, target_project_ids=project_ids,
+            )
+        project_names.lock_display_name_identities(db, [
+            item["new_project"]["display_name"] for item in sales
+            if item["action"] == "create_project"
+        ])
+
+    for contract_id in sorted({item["project_contract_id"] for item in receipts}):
+        _advisory_lock(db, f"maintenance-receipt-ledger:{contract_id}")
+    operations.lock_workbook_states(db, project_ids=project_ids)
+    return project_ids
 
 
 class HeaderAdapter:
@@ -599,10 +645,18 @@ def _all_contracts_by_order(
 ) -> dict[str, list[MaintenanceProjectContract]]:
     if not order_variants:
         return {}
+    normalized = {maintenance_project_identity.normalize_xsdd(value) for value in order_variants}
+    normalized.discard("")
+    matched = MaintenanceProjectContract.contract_no.in_(sorted(order_variants))
+    if normalized:
+        matched = or_(matched, maintenance_project_identity.normalized_xsdd_sql(
+            MaintenanceProjectContract.contract_no
+        ).in_(sorted(normalized)))
     rows = list(
         db.scalars(
             select(MaintenanceProjectContract)
-            .where(MaintenanceProjectContract.contract_no.in_(sorted(order_variants)))
+            .where(matched)
+            .execution_options(populate_existing=True)
             .order_by(
                 MaintenanceProjectContract.contract_no,
                 MaintenanceProjectContract.effective_from,
@@ -1558,11 +1612,12 @@ class SalesContractAmountAdapter(HeaderAdapter):
         operated_by: str,
         audit_reason: str,
         provenance: dict | None = None,
+        prelocked_project_ids: set[str] | None = None,
     ) -> dict:
-        if plan["operations"]:
-            # Amount-noop rows may still change periods/aliases and take state
-            # locks.  Serialize them before sales identity/row locks as well.
-            _lock_sales_data_change(db)
+        if prelocked_project_ids is None:
+            prelocked_project_ids = _lock_selected_operations(
+                db, sales=plan["operations"], receipts=[],
+            )
         writes = 0
         noops = 0
         project_ids: set[str] = set()
@@ -1581,6 +1636,7 @@ class SalesContractAmountAdapter(HeaderAdapter):
                     select(FSalesOrder)
                     .where(FSalesOrder.id == item["sales_order_id"])
                     .with_for_update()
+                    .execution_options(populate_existing=True)
                 )
                 if sales is None:
                     raise BulkImportConflict("预览后的销售订单已不存在")
@@ -1606,6 +1662,7 @@ class SalesContractAmountAdapter(HeaderAdapter):
                         )
                         .order_by(FSalesOrder.id)
                         .with_for_update()
+                        .execution_options(populate_existing=True)
                     )
                 )
                 if _sales_fingerprint(candidates) != item[
@@ -1615,17 +1672,20 @@ class SalesContractAmountAdapter(HeaderAdapter):
                         "预览后销售事实匹配状态已变化，请重新预览"
                     )
             new_inc = Decimal(item["new_contract_amount_inc_tax"])
-            if item["action"] == "noop":
+            if item["action"] in {"noop", "update_contract"}:
                 contract = db.get(
-                    MaintenanceProjectContract, item["project_contract_id"]
+                    MaintenanceProjectContract, item["project_contract_id"], populate_existing=True,
                 )
                 if (
                     contract is None
+                    or contract.project_id != item["project_id"]
+                    or normalize_order_no(contract.contract_no) != norm
                     or contract.version != item["expected_contract_version"]
                     or _jsonable(contract.amount_inc_tax)
                     != item["expected_contract_amount_inc_tax"]
                 ):
                     raise BulkImportConflict("预览后的合同金额已变化，请重新预览")
+            if item["action"] == "noop":
                 _apply_sales_project_period(
                     db,
                     item=item,
@@ -1649,18 +1709,9 @@ class SalesContractAmountAdapter(HeaderAdapter):
 
             project_id: str
             if item["action"] == "update_contract":
-                contract = db.get(
-                    MaintenanceProjectContract, item["project_contract_id"]
-                )
-                if (
-                    contract is None
-                    or contract.version != item["expected_contract_version"]
-                    or _jsonable(contract.amount_inc_tax)
-                    != item["expected_contract_amount_inc_tax"]
-                ):
-                    raise BulkImportConflict("预览后的合同金额已变化，请重新预览")
                 payload = operations.update_contract(
                     db,
+                    prelocked_project_ids=prelocked_project_ids,
                     project_contract_id=contract.project_contract_id,
                     version=contract.version,
                     updates={"contract_amount": new_inc},
@@ -1681,7 +1732,7 @@ class SalesContractAmountAdapter(HeaderAdapter):
                 ]:
                     raise BulkImportConflict("预览后的 WBDD 项目挂靠已变化")
                 project_id = item["project_id"]
-                project = db.get(MaintenanceProject, project_id)
+                project = db.get(MaintenanceProject, project_id, populate_existing=True)
                 if (
                     project is None
                     or not project.is_active
@@ -1690,6 +1741,7 @@ class SalesContractAmountAdapter(HeaderAdapter):
                     raise BulkImportConflict("预览后的目标项目已变化")
                 payload = operations.create_contract(
                     db,
+                    prelocked_project_ids=prelocked_project_ids,
                     project_id=project_id,
                     contract_id=item["contract_id"],
                     contract_no=item["sales_order_no"],
@@ -1741,6 +1793,8 @@ class SalesContractAmountAdapter(HeaderAdapter):
                     operated_by=operated_by,
                 )
                 project_id = created["project_id"]
+                # A project created in this transaction cannot be held by another writer.
+                prelocked_project_ids.add(project_id)
                 # 期限可缺可单侧（D-05）：只写销售订单上确实给了的那一侧，
                 # 两侧都没有就完全不发 update，项目保持 NULL 待人工补。
                 period_updates = {
@@ -1761,6 +1815,7 @@ class SalesContractAmountAdapter(HeaderAdapter):
                         raise BulkImportConflict("维保项目在创建期间消失")
                 payload = operations.create_contract(
                     db,
+                    prelocked_project_ids=prelocked_project_ids,
                     project_id=project_id,
                     contract_id=item["contract_id"],
                     contract_no=item["sales_order_no"],
@@ -2727,6 +2782,7 @@ class ReceiptCollectionAdapter(HeaderAdapter):
         operated_by: str,
         audit_reason: str,
         provenance: dict | None = None,
+        prelocked_project_ids: set[str] | None = None,
     ) -> dict:
         actionable = {"create", "update", "record_receipts", "noop"}
         selected = [item for item in plan["operations"] if item["action"] in actionable]
@@ -2762,27 +2818,22 @@ class ReceiptCollectionAdapter(HeaderAdapter):
                     + "、".join(f"{date.fromisoformat(v):%Y-%m}" for v in missing_updates)
                     + " 的覆盖行，否则会与现有已确认值矛盾或被单调性校验拒绝"
                 )
-        # 台账唯一键是 DB 兜底；先按合同串行化，避免并发同单入账撞唯一约束变 500。
-        for project_contract_id in target_contracts:
-            _advisory_lock(db, f"maintenance-receipt-ledger:{project_contract_id}")
-        # 再按项目取工作簿并发状态锁（与 update_collection / create_collection / 05 表
-        # 同一把、同一顺序），**然后**才读快照与台账：否则读完到第一次写入之间，
-        # 走正规入口的并发改值能在窗口里提交，逐项 CAS 与指纹复算全部按旧值通过。
-        operations.lock_workbook_states(
-            db, project_ids=[item["project_id"] for item in selected]
-        )
+        # Legacy callers also need ledger and state locks before reading any
+        # snapshots, checking versions or recomputing the ledger fingerprint.
+        if prelocked_project_ids is None:
+            _lock_selected_operations(db, sales=[], receipts=selected)
         contracts = {
             row.project_contract_id: row for row in db.scalars(
                 select(MaintenanceProjectContract).where(
                     MaintenanceProjectContract.project_contract_id.in_(target_contracts or [""])
-                )
+                ).execution_options(populate_existing=True)
             )
         }
         snapshots = {
             (row.project_contract_id, row.report_month): row for row in db.scalars(
                 select(MaintenanceCollectionSnapshot).where(
                     MaintenanceCollectionSnapshot.project_contract_id.in_(target_contracts or [""])
-                )
+                ).execution_options(populate_existing=True)
             )
         }
         norms = sorted({item["normalized_order_no"] for item in selected})
@@ -2797,7 +2848,12 @@ class ReceiptCollectionAdapter(HeaderAdapter):
         }
         for item in selected:
             contract = contracts.get(item["project_contract_id"])
-            if contract is None or contract.version != item["expected_contract_version"]:
+            if (
+                contract is None
+                or contract.project_id != item["project_id"]
+                or normalize_order_no(contract.contract_no) != item["normalized_order_no"]
+                or contract.version != item["expected_contract_version"]
+            ):
                 raise BulkImportConflict(
                     "预览后的项目合同关系已变化，请重新预览", code="stale_preview"
                 )
@@ -2812,6 +2868,7 @@ class ReceiptCollectionAdapter(HeaderAdapter):
             else:
                 if (
                     current is None
+                    or current.project_id != item["project_id"]
                     or current.collection_id != item["expected_collection_id"]
                     or current.version != item["expected_collection_version"]
                     or _jsonable(current.cumulative_amount)
@@ -4598,6 +4655,7 @@ def apply_transfer(
     allow_admin: bool = False,
     allowed_project_ids: set[str] | None = None,
     real_operator: bool = False,
+    refresh_scope: Callable[[], set[str] | None] | None = None,
 ) -> dict:
     """应用冻结预览。
 
@@ -4607,11 +4665,24 @@ def apply_transfer(
     事实写入同一门禁；缺省 False 即失败关闭。
     """
 
+    def current_scope() -> set[str] | None:
+        return refresh_scope() if refresh_scope is not None else allowed_project_ids
+
+    def replay(result: dict) -> dict:
+        # Both the batch row and the cross-batch selection lock can wait for
+        # another transaction. Re-authorize the actual result after either.
+        _enforce_project_scope(
+            [{"project_id": row.get("project_id")} for row in result.get("rows") or []],
+            current_scope(),
+        )
+        return result
+
     batch_id = _batch_id_from_transfer_token(preview_token)
     batch = db.scalar(
         select(SysImportBatch)
-        .where(SysImportBatch.id == batch_id)
+        .where(SysImportBatch.id == batch_id, SysImportBatch.file_type == TRANSFER_BATCH_TYPE)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if batch is None or batch.file_type != TRANSFER_BATCH_TYPE:
         raise BulkImportNotFound("批量预览不存在")
@@ -4641,18 +4712,7 @@ def apply_transfer(
             expected_selection_hash,
         ):
             raise BulkImportConflict("已应用批次的选择证据不完整")
-        result = dict(report.get("result") or {})
-        _enforce_project_scope(
-            [
-                {
-                    "action": "replay",
-                    "project_id": row.get("project_id"),
-                }
-                for row in result.get("rows") or []
-            ],
-            allowed_project_ids,
-        )
-        return result
+        return replay(dict(report.get("result") or {}))
     if batch.status != "processing":
         raise BulkImportConflict("该预览已失败或失效，请重新上传预览")
     expires_at = datetime.fromisoformat(str(report["expires_at"]))
@@ -4678,12 +4738,17 @@ def apply_transfer(
             (row_key, int(mapping["operation_index"]))
         )
 
-    selected_operations = [
-        plans[plan_index]["plan"]["operations"][operation_index]
-        for plan_index, mappings in selected_by_plan.items()
-        for _row_key, operation_index in mappings
-    ]
-    _enforce_project_scope(selected_operations, allowed_project_ids)
+    selected_by_type: dict[str, list[dict]] = defaultdict(list)
+    for index, mappings in selected_by_plan.items():
+        wrapper = plans[index]
+        if wrapper["form_type"] not in {SalesContractAmountAdapter.key, ReceiptCollectionAdapter.key}:
+            raise BulkImportConflict("预览使用的表单适配器已不存在")
+        selected_by_type[wrapper["form_type"]].extend(
+            wrapper["plan"]["operations"][op_index] for _key, op_index in mappings
+        )
+    sales = selected_by_type[SalesContractAmountAdapter.key]
+    receipts = selected_by_type[ReceiptCollectionAdapter.key]
+    _enforce_project_scope(sales + receipts, current_scope())
     # 经营事实写入门禁：新建 / 覆盖已确认快照、登记台账行都是经营事实，一律实名。
     if not real_operator and any(
         public_by_key[key].get("action") in _FACT_WRITING_ACTIONS
@@ -4699,6 +4764,7 @@ def apply_transfer(
     already = min(
         db.scalars(
             _applied_selection_statement(batch_id=batch.id, selection_hash=selection_hash)
+            .execution_options(populate_existing=True)
         ).all(),
         key=lambda row: row.id,
         default=None,
@@ -4716,15 +4782,15 @@ def apply_transfer(
             )
         ):
             raise BulkImportConflict("幂等批次的已应用行选择证据不一致")
-        return dict(already_report.get("result") or {})
+        return replay(dict(already_report.get("result") or {}))
 
-    if any(
-        plans[plan_index]["form_type"] == SalesContractAmountAdapter.key
-        for plan_index in selected_by_plan
-    ):
-        # A receipt plan may run first and hold workbook/project locks.  Take
-        # the sales outer lock before executing any plan in a mixed selection.
-        _lock_sales_data_change(db)
+    prelocked = _lock_selected_operations(db, sales=sales, receipts=receipts)
+    # Manager changes hold the same project states through commit. Re-read
+    # membership here, including every project in the expense projection.
+    scope = current_scope()
+    _enforce_project_scope(sales + receipts, scope)
+    if scope is not None and not prelocked.issubset(scope):
+        raise BulkImportScopeDenied("批次包含当前账号无权访问的项目，整批拒绝")
 
     project_ids: set[str] = set()
     details_by_key: dict[str, dict] = {}
@@ -4743,6 +4809,7 @@ def apply_transfer(
         result = adapter.apply_plan(
             db,
             subplan,
+            prelocked_project_ids=prelocked,
             operated_by=operated_by,
             audit_reason=f"{audit_reason} file={plan_wrapper['file_id']}",
             provenance={

@@ -3348,13 +3348,19 @@ def _normalized_contract_sql(column):
     )
 
 
-def _prepare_contract_expense_resync(
+def prepare_contract_expense_scope(
     db: Session,
     *,
     contract_nos: Iterable[str | None],
     target_project_ids: Iterable[str],
-) -> dict:
-    """Lock the full contract→BXD projection envelope before contract writes."""
+) -> tuple[list[str], set[str]]:
+    """Serialize contracts and discover the full expense projection scope.
+
+    This acquires the data-change and contract-ledger advisory locks before
+    reading the current projection owners, without taking workbook-state,
+    project, or contract row locks.  Batch callers can combine scopes before
+    locking all workbook states in canonical order.
+    """
 
     from app.services.maintenance_expense_integrity import (
         expense_id_for,
@@ -3438,6 +3444,30 @@ def _prepare_contract_expense_resync(
     project_ids = {
         str(value) for value in target_project_ids if str(value or "").strip()
     } | existing_owner_ids | matching_contract_project_ids
+    return raw_ids, project_ids
+
+
+def _prepare_contract_expense_resync(
+    db: Session,
+    *,
+    contract_nos: Iterable[str | None],
+    target_project_ids: Iterable[str],
+    prelocked_project_ids: set[str] | None = None,
+) -> dict:
+    """Lock the full contract→BXD projection envelope before contract writes."""
+
+    raw_ids, project_ids = prepare_contract_expense_scope(
+        db,
+        contract_nos=contract_nos,
+        target_project_ids=target_project_ids,
+    )
+    if (
+        prelocked_project_ids is not None
+        and not project_ids.issubset(prelocked_project_ids)
+    ):
+        raise MaintenanceOperationConflict(
+            "合同变更产生了预锁范围外的项目，请刷新后重试"
+        )
     states = lock_workbook_states(db, project_ids=project_ids)
     projects: dict[str, MaintenanceProject] = {}
     for project_id in sorted(project_ids):
@@ -3679,6 +3709,7 @@ def create_contract(
     source: str,
     reason: str,
     operated_by: str,
+    prelocked_project_ids: set[str] | None = None,
 ) -> dict | None:
     if db.scalar(select(MaintenanceProject.project_id).where(
         MaintenanceProject.project_id == project_id
@@ -3702,6 +3733,7 @@ def create_contract(
         db,
         contract_nos={contract_no},
         target_project_ids={project_id},
+        prelocked_project_ids=prelocked_project_ids,
     )
     project = envelope["projects"].get(project_id)
     if project is None:
@@ -3766,6 +3798,7 @@ def update_contract(
     updates: dict,
     reason: str,
     operated_by: str,
+    prelocked_project_ids: set[str] | None = None,
 ) -> dict | None:
     probe = db.execute(
         select(
@@ -3782,6 +3815,7 @@ def update_contract(
         db,
         contract_nos={old_contract_no, updates.get("contract_no")},
         target_project_ids={project_id},
+        prelocked_project_ids=prelocked_project_ids,
     )
     project = envelope["projects"].get(project_id)
     if project is None:
