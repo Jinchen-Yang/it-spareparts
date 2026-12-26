@@ -1,5 +1,7 @@
 """Atomic project master and viewer updates in the caller's transaction."""
 
+from collections.abc import Callable
+
 from sqlalchemy.orm import Session
 
 from app.services import maintenance_project_assignments as assignments
@@ -16,12 +18,13 @@ def patch_project(
     visible_usernames: list[str] | None,
     reason: str,
     operated_by: str,
+    reauthorize: Callable[[], None],
 ) -> dict | None:
     if updates:
         # 改名时先锁新名称，再锁工作簿状态和项目。同步名单复用这两行。
         result = catalog.apply_master_updates(
             db, project_id=project_id, version=version, updates=updates,
-            reason=reason, operated_by=operated_by,
+            reason=reason, operated_by=operated_by, reauthorize=reauthorize,
         )
         if result is None:
             return None
@@ -30,7 +33,9 @@ def patch_project(
             return catalog.project_dict(project)
     elif visible_usernames is not None:
         # 单改名单也要在持锁后刷新已有实体，再核对提交版本。
-        project, state = catalog._lock_project_for_master_write(db, project_id=project_id)
+        project, state = catalog._lock_project_for_master_write(
+            db, project_id=project_id, reauthorize=reauthorize,
+        )
         if project is None or state is None:
             return None
         if project.version != version:

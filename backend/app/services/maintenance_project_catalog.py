@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -107,6 +108,7 @@ def _lock_project_for_master_write(
     db: Session,
     *,
     project_id: str,
+    reauthorize: Callable[[], None] | None = None,
 ) -> tuple[MaintenanceProject | None, MaintenanceProjectWorkbookState | None]:
     """Lock the workbook state before the project master row.
 
@@ -134,6 +136,8 @@ def _lock_project_for_master_write(
         # 锁前的权限/调用者可能已读入旧实体；锁只序列化数据库，不刷新 identity map。
         .execution_options(populate_existing=True)
     )
+    if project is not None and reauthorize is not None:
+        reauthorize()
     return project, state
 
 
@@ -224,6 +228,7 @@ def apply_master_updates(
     updates: dict,
     reason: str,
     operated_by: str,
+    reauthorize: Callable[[], None] | None = None,
 ) -> tuple[MaintenanceProject, MaintenanceProjectWorkbookState, bool] | None:
     """Apply master fields and return both locked rows and whether they changed."""
     allowed = {key: value for key, value in updates.items() if key in {
@@ -258,7 +263,9 @@ def apply_master_updates(
         # 新名称 identity 必须在 state/project 之前锁，避免与 auto-create
         # 形成 name→state / state→name 反序。
         project_names.lock_display_name_identities(db, [allowed["display_name"]])
-    project, state = _lock_project_for_master_write(db, project_id=project_id)
+    project, state = _lock_project_for_master_write(
+        db, project_id=project_id, reauthorize=reauthorize,
+    )
     if project is None or state is None:
         return None
     if not project.is_active:
@@ -355,8 +362,11 @@ def set_project_active(
     active: bool,
     reason: str,
     operated_by: str,
+    reauthorize: Callable[[], None] | None = None,
 ) -> dict | None:
-    project, state = _lock_project_for_master_write(db, project_id=project_id)
+    project, state = _lock_project_for_master_write(
+        db, project_id=project_id, reauthorize=reauthorize,
+    )
     if project is None or state is None:
         return None
     if project.version != version:

@@ -1,11 +1,14 @@
 """Project-manager account assignments through their public APIs (#205)."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
+from time import monotonic, sleep
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 
 from app import auth
 from app.api import maintenance_manager_directory
@@ -15,11 +18,13 @@ from app.auth import hash_password
 from app.db import SessionLocal, get_db
 from app.models.maintenance_project import (
     MaintenanceProject,
+    MaintenanceProjectAlias,
     MaintenanceProjectAuditLog,
     MaintenanceProjectUserAssignment,
 )
 from app.models.system import SysAccessLog, SysUser
 from app.models.maintenance_project_operations import MaintenanceProjectWorkbookState
+from app.services import maintenance_project_assignments as assignments
 from app.services import maintenance_project_catalog
 from app.services import maintenance_project_operations as operations_service
 from app.services import maintenance_workbook_state
@@ -1121,6 +1126,166 @@ def _viewer_patch_case(db):
     return _admin_client(db, username="viewer_tx_admin"), target, viewer.username
 
 
+def _wait_for_workbook_lock(holder, request):
+    deadline = monotonic() + 10
+    while monotonic() < deadline:
+        if request.done():
+            response = request.result()
+            pytest.fail(f"请求未等待工作簿锁就返回 {response.status_code} {response.text}")
+        # 持锁事务不提交，主动清除 pg_stat_activity 的事务内快照。
+        holder.execute(text("SELECT pg_stat_clear_snapshot()"))
+        if holder.scalar(text("""
+            SELECT pid FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+              AND query ILIKE '%maintenance_project_workbook_state%'
+        """)) is not None:
+            return
+        sleep(0.01)
+    pytest.fail("未观察到请求等待当前事务持有的工作簿锁")
+
+
+def _scoped_project_case(db):
+    admin, target, viewer = _viewer_patch_case(db)
+    project_id = target.project_id
+    path = f"/api/maintenance/projects/stable/{project_id}"
+    manager = SysUser(
+        username="scoped_patch_manager",
+        role="purchaser",
+        display_name="合成受限项目负责人",
+        password_hash=hash_password(_PASSWORD),
+        permissions={
+            "page_maintenance": True,
+            "data_purchase_cost": True,
+            "data_profit": True,
+            "action_maintenance_project_manage": True,
+            "own_maintenance_projects_only": True,
+        },
+    )
+    db.add(manager)
+    db.commit()
+    client = _existing_user_client(db, username=manager.username)
+    assigned = admin.post(
+        f"{path}/manager-assignment",
+        json={"user_id": manager.id, "reason": "授予项目范围"},
+    )
+    assert assigned.status_code == 201, assigned.text
+    return admin, client, project_id, manager, assigned.json()["assignment_id"], viewer
+
+
+@contextmanager
+def _waiting_project_write(client, project_id, payload, *, lifecycle=None):
+    path = f"/api/maintenance/projects/stable/{project_id}"
+    method = "PATCH"
+    if lifecycle:
+        method = "POST"
+        path += f"/{lifecycle}"
+
+    # 先退出持锁事务再等待线程，观察失败时也会释放锁。
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with SessionLocal.begin() as holder:
+            holder.execute(text("SET LOCAL lock_timeout = '3s'"))
+            maintenance_workbook_state.lock_workbook_states(holder, project_ids=[project_id])
+            request = pool.submit(client.request, method, path, json=payload)
+            _wait_for_workbook_lock(holder, request)
+            yield holder, request
+
+
+def _archive_manager(holder, assignment_id):
+    archived = assignments.archive_primary_manager(
+        holder, assignment_id=assignment_id, version=1,
+        reason="等待期间撤销负责人关系", operated_by="viewer_tx_admin",
+    )
+    assert archived["version"] == 2
+    assert archived["archived_at"] is not None
+
+
+def _project_write_snapshot(session, project_id):
+    # 读数据库实际列值，避免 ORM 缓存掩盖并发提交。名单和审计包含全部历史行。
+    return {
+        model: session.execute(
+            select(model.__table__)
+            .where(model.project_id == project_id)
+            .order_by(*model.__table__.primary_key)
+        ).all()
+        for model in (
+            MaintenanceProject, MaintenanceProjectAlias, MaintenanceProjectWorkbookState,
+            MaintenanceProjectUserAssignment, MaintenanceProjectAuditLog,
+        )
+    }
+
+
+@pytest.mark.parametrize("change", ["master", "viewers", "mixed", "archive", "restore"])
+def test_project_patch_rechecks_scope_after_waiting_for_workbook_lock(db, change):
+    admin, client, project_id, _, assignment_id, viewer = _scoped_project_case(db)
+    version = 1
+    if change == "restore":
+        archived = admin.post(
+            f"/api/maintenance/projects/stable/{project_id}/archive",
+            json={"version": 1, "reason": "先归档项目，再验证恢复权限"},
+        )
+        assert archived.status_code == 200, archived.text
+        version = 2
+    payload = {"version": version, "reason": "负责人修改项目"}
+    if change in ("master", "mixed"):
+        payload["project_note"] = "撤权后不可写入"
+    if change in ("viewers", "mixed"):
+        payload["visible_usernames"] = [viewer]
+    lifecycle = change if change in ("archive", "restore") else None
+    with _waiting_project_write(
+        client, project_id, payload, lifecycle=lifecycle
+    ) as (holder, request):
+        _archive_manager(holder, assignment_id)
+        assert holder.get(MaintenanceProject, project_id).version == version
+        assert holder.get(MaintenanceProjectWorkbookState, project_id).revision == version + 1
+        expected = _project_write_snapshot(holder, project_id)
+
+    response = request.result()
+    assert response.status_code == 403, response.text
+    assert _project_write_snapshot(db, project_id) == expected
+
+
+def test_project_patch_accepts_remaining_viewer_scope_after_waiting_for_workbook_lock(db):
+    admin, client, project_id, manager, assignment_id, _ = _scoped_project_case(db)
+    granted = admin.patch(
+        f"/api/maintenance/projects/stable/{project_id}",
+        json={"version": 1, "visible_usernames": [manager.username], "reason": "保留可见账号"},
+    )
+    assert granted.status_code == 200, granted.text
+    payload = {"version": 2, "project_note": "仍可修改", "reason": "仍有项目范围和编辑权限"}
+    with _waiting_project_write(client, project_id, payload) as (holder, request):
+        _archive_manager(holder, assignment_id)
+
+    response = request.result()
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    project = db.get(MaintenanceProject, project_id)
+    assert (project.version, project.project_note) == (3, "仍可修改")
+    assert db.get(MaintenanceProjectWorkbookState, project_id).revision == 4
+    assert db.get(MaintenanceProjectUserAssignment, assignment_id).archived_at is not None
+    assert [row["username"] for row in assignments.project_viewers(db, project_id=project_id)] == [
+        manager.username
+    ]
+
+
+def test_project_patch_rejects_revoked_token_after_waiting_for_workbook_lock(db):
+    _, client, project_id, manager, _, viewer = _scoped_project_case(db)
+    payload = {
+        "version": 1, "project_note": "旧登录不可写入",
+        "visible_usernames": [viewer], "reason": "联合修改",
+    }
+    expected = _project_write_snapshot(db, project_id)
+    old_token_version = manager.token_version
+    with _waiting_project_write(client, project_id, payload) as (holder, request):
+        holder.get(SysUser, manager.id).token_version += 1
+
+    response = request.result()
+    assert response.status_code == 401, response.text
+    db.refresh(manager)
+    assert manager.token_version == old_token_version + 1
+    assert _project_write_snapshot(db, project_id) == expected
+
+
 def test_viewer_only_patch_rechecks_preloaded_project_version_under_lock(db):
     admin, target, username = _viewer_patch_case(db)
     # 仅此请求复用已读主档的会话。保留对象强引用，确保加锁时仍有旧版本。
@@ -1181,6 +1346,44 @@ def test_mixed_project_patch_rolls_back_master_and_audit_on_invalid_viewer(db):
     assert db.scalar(select(MaintenanceProjectAuditLog).where(
         MaintenanceProjectAuditLog.project_id == project_id
     )) is None
+
+
+def test_mixed_project_patch_rolls_back_on_commit_failure(db):
+    admin, target, viewer = _viewer_patch_case(db)
+    project_id = target.project_id
+    viewer_id = db.scalar(select(SysUser.id).where(SysUser.username == viewer))
+    before = _project_write_snapshot(db, project_id)
+
+    def fail_before_commit(session):
+        session.flush()
+        rows = _project_write_snapshot(session, project_id)
+        project, = rows[MaintenanceProject]
+        assert (project.display_name, project.version) == ("提交前新名称", 2)
+        assert rows[MaintenanceProjectWorkbookState][0].revision == 1
+        assignment, = rows[MaintenanceProjectUserAssignment]
+        assert (assignment.user_id, assignment.responsibility_type, assignment.archived_at) == (
+            viewer_id, "viewer", None
+        )
+        assert sorted(row.entity_type for row in rows[MaintenanceProjectAuditLog]) == [
+            "project", "viewer_assignment"
+        ]
+        raise RuntimeError("模拟项目联合更新提交故障")
+
+    with SessionLocal() as writer:
+        admin.app.dependency_overrides[get_db] = lambda: writer
+        event.listen(writer, "before_commit", fail_before_commit)
+        with pytest.raises(RuntimeError, match="模拟项目联合更新提交故障"):
+            admin.patch(
+                f"/api/maintenance/projects/stable/{project_id}",
+                json={
+                    "version": 1,
+                    "display_name": "提交前新名称",
+                    "visible_usernames": [viewer],
+                    "reason": "验证提交前全部回滚",
+                },
+            )
+        assert not writer.in_transaction()
+    assert _project_write_snapshot(db, project_id) == before
 
 
 def test_mixed_project_and_viewer_patch_applies_both_and_bumps_once(db):

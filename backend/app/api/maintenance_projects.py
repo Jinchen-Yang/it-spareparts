@@ -8,7 +8,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.services.excel_text_safety import has_illegal_excel_chars
-from app.api.maintenance_project_scope import require_maintenance_project_access
+from app import config, permissions
+from app.api.maintenance_project_scope import (
+    enforce_maintenance_project_access,
+    require_maintenance_project_access,
+)
 from app.auth import current_identity, current_role
 from app.business_time import business_today
 from app.db import get_db
@@ -113,6 +117,33 @@ def _real_operator(db: Session, ident: dict) -> str:
     return username
 
 
+def _recheck_project_write(
+    db: Session, project_id: str, ident: dict, operated_by: str,
+) -> None:
+    """已按工作簿、项目顺序持锁，重新读取实名账号并保护到事务结束。"""
+    user = db.scalar(
+        select(SysUser)
+        .where(SysUser.username == operated_by)
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    )
+    if (user is None or not user.is_active or user.deleted_at is not None
+            or int(ident.get("tv", 0)) != int(user.token_version or 0)):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "登录状态已失效，请重新登录")
+    if not config.ENABLE_RBAC:
+        return
+    current = UserContext(
+        user_id=user.username,
+        role=user.role,
+        salesperson_name=user.salesperson_name,
+        permissions=permissions.runtime_safe(permissions.effective_for_user(user)),
+        is_authenticated=True,
+    )
+    require_page("page_maintenance")(current)
+    require_action("action_maintenance_project_manage", require_data="data_profit")(current)
+    enforce_maintenance_project_access(db, project_id=project_id, ctx=current)
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_stable_project(
     body: StableProjectCreate,
@@ -173,6 +204,7 @@ def patch_stable_project(
             visible_usernames=body.visible_usernames,
             reason=body.reason,
             operated_by=operated_by,
+            reauthorize=lambda: _recheck_project_write(db, project_id, ident, operated_by),
         )
         if payload is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "维保项目不存在")
@@ -212,6 +244,7 @@ def _set_project_active(
             active=active,
             reason=body.reason,
             operated_by=operated_by,
+            reauthorize=lambda: _recheck_project_write(db, project_id, ident, operated_by),
         )
         if payload is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "维保项目不存在")
