@@ -3431,18 +3431,28 @@ def prepare_contract_expense_scope(
         if raw_ids
         else set()
     )
+    # Match each expense to its own contract identity and historical window.
+    # Existing owners above stay protected even when the match has changed.
     matching_contract_project_ids = (
         set(
             db.scalars(
-                select(MaintenanceProjectContract.project_id).where(
-                    _normalized_contract_sql(
-                        MaintenanceProjectContract.contract_no
-                    ).in_(sorted(identities))
+                select(MaintenanceProjectContract.project_id)
+                .join(
+                    FProjectExpense,
+                    _normalized_contract_sql(MaintenanceProjectContract.contract_no)
+                    == _normalized_contract_sql(FProjectExpense.linked_sales_order_no),
                 )
+                .where(
+                    FProjectExpense.raw_line_id.in_(raw_ids),
+                    MaintenanceProjectContract.effective_from <= FProjectExpense.expense_date,
+                    or_(
+                        MaintenanceProjectContract.effective_to.is_(None),
+                        MaintenanceProjectContract.effective_to > FProjectExpense.expense_date,
+                    ),
+                )
+                .distinct()
             )
         )
-        # With no expense rows, no historic owner can be changed. Including
-        # such owners would reject an otherwise authorized amount update.
         if raw_ids
         else set()
     )

@@ -1737,6 +1737,13 @@ def apply_batch(db: Session, batch_id: str, operated_by: str) -> dict:
     contract_order_nos = {
         row.order_no for row in contract_rows if row.order_no is not None
     }
+    # Acquire the shared identities before reading any sales evidence. A
+    # concurrent writer can commit a different sales amount while we wait.
+    # Order: batch -> XSDD -> contract -> project code -> state -> project.
+    from app.services import maintenance_project_identity
+
+    maintenance_project_identity.lock_xsdd_identities(db, contract_order_nos)
+    _lock_contract_evidence_identities(db, contract_order_nos)
     sales_orders, sales_conflicts = _load_sales_order_evidence(
         db, contract_order_nos
     )
@@ -1870,22 +1877,6 @@ def apply_batch(db: Session, batch_id: str, operated_by: str) -> dict:
         .all()
     )
     _validate_contract_row_windows(contract_rows, sales_orders)
-    # Global order for contract evidence writers/readers:
-    # import batch -> XSDD advisory -> contract advisory -> project-code
-    # advisory -> workbook states (one sorted pass) -> projects (sorted) ->
-    # contracts/milestones.  Direct contract writes use the same XSDD ->
-    # contract-advisory order, avoiding an AB-BA deadlock on the two identities.
-    # The remediation utility uses the same advisory identities after it has
-    # locked the matching batch/row evidence envelope, so neither side can hold
-    # workbook state while waiting for the other's batch lock.
-    from app.services import maintenance_project_identity
-
-    # XSDD identity must be locked before workbook/project rows.  Otherwise
-    # the database trigger would first acquire it during contract INSERT while
-    # this transaction already holds project locks, inverting the lock order
-    # used by manual assignment and master-workbook apply.
-    maintenance_project_identity.lock_xsdd_identities(db, contract_order_nos)
-    _lock_contract_evidence_identities(db, contract_order_nos)
     locked_project_ids, workbook_states, related_by_contract = _lock_target_projects(
         db,
         contract_rows,
