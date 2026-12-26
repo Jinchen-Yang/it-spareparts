@@ -715,6 +715,6 @@ def sync_project_viewers(
             )
         )
     db.flush()
-    # project.version 与 workbook revision 由 API 与同次主档 PATCH 聚合：
+    # project.version 与 workbook revision 由项目 PATCH 命令统一处理：
     # 混合修改最多 +1，viewer-only 真实变化 +1，全 no-op +0。
     return project_viewers(db, project_id=project_id), True

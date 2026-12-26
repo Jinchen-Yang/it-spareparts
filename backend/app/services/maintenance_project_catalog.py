@@ -209,6 +209,23 @@ def update_project(
     reason: str,
     operated_by: str,
 ) -> dict | None:
+    result = apply_master_updates(
+        db, project_id=project_id, version=version, updates=updates,
+        reason=reason, operated_by=operated_by,
+    )
+    return project_dict(result[0]) if result is not None else None
+
+
+def apply_master_updates(
+    db: Session,
+    *,
+    project_id: str,
+    version: int,
+    updates: dict,
+    reason: str,
+    operated_by: str,
+) -> tuple[MaintenanceProject, MaintenanceProjectWorkbookState, bool] | None:
+    """Apply master fields and return both locked rows and whether they changed."""
     allowed = {key: value for key, value in updates.items() if key in {
         "display_name", "salesperson", "project_manager_id", "period_from",
         "period_to", "business_type",
@@ -299,7 +316,7 @@ def update_project(
             raise MaintenanceProjectCatalogError(str(exc)) from exc
     changed = project_dict(project) != before
     if not changed:
-        return before
+        return project, state, False
     if project.display_name != previous_display_name:
         maintenance_project_identity.record_alias(
             db,
@@ -327,7 +344,7 @@ def update_project(
     )
     maintenance_workbook_state.bump_locked_workbook_revision(db, state=state)
     db.flush()
-    return after
+    return project, state, True
 
 
 def set_project_active(

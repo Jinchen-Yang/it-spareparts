@@ -12,6 +12,7 @@ from app.api import maintenance_manager_directory
 from app.api import maintenance_project_assignments, maintenance_project_operations
 from app.api import maintenance_projects
 from app.auth import hash_password
+from app.db import SessionLocal, get_db
 from app.models.maintenance_project import (
     MaintenanceProject,
     MaintenanceProjectAuditLog,
@@ -19,6 +20,7 @@ from app.models.maintenance_project import (
 )
 from app.models.system import SysAccessLog, SysUser
 from app.models.maintenance_project_operations import MaintenanceProjectWorkbookState
+from app.services import maintenance_project_catalog
 from app.services import maintenance_project_operations as operations_service
 from app.services import maintenance_workbook_state
 
@@ -1095,6 +1097,90 @@ def test_viewer_only_patch_enforces_optimistic_lock(db):
     )
     assert repeated_noop.status_code == 200, repeated_noop.text
     assert repeated_noop.json()["version"] == 1
+
+
+def _viewer_patch_case(db):
+    target = MaintenanceProject(
+        project_id="project-viewer-transaction",
+        project_code="PM-VTX",
+        display_name="可见账号事务项目",
+        lifecycle_status="missing",
+    )
+    viewer = SysUser(
+        username="transaction_viewer",
+        role="purchaser",
+        display_name="合成可见账号",
+        password_hash=hash_password(_PASSWORD),
+    )
+    db.add_all([target, viewer])
+    db.flush()
+    maintenance_workbook_state.get_or_create_workbook_state(
+        db, project_id=target.project_id
+    )
+    db.commit()
+    return _admin_client(db, username="viewer_tx_admin"), target, viewer.username
+
+
+def test_viewer_only_patch_rechecks_preloaded_project_version_under_lock(db):
+    admin, target, username = _viewer_patch_case(db)
+    # 仅此请求复用已读主档的会话。保留对象强引用，确保加锁时仍有旧版本。
+    admin.app.dependency_overrides[get_db] = lambda: db
+    db.refresh(target)
+    project_id = target.project_id
+    assert target.version == 1
+    with SessionLocal.begin() as writer:
+        updated = maintenance_project_catalog.update_project(
+            writer,
+            project_id=project_id,
+            version=1,
+            updates={"project_note": "另一会话已提交"},
+            reason="并发修改项目备注",
+            operated_by="viewer_tx_admin",
+        )
+        assert updated["version"] == 2
+    assert target.version == 1
+
+    stale = admin.patch(
+        f"/api/maintenance/projects/stable/{project_id}",
+        json={"version": 1, "visible_usernames": [username], "reason": "旧版本提交"},
+    )
+    assert stale.status_code == 409, stale.text
+    db.refresh(target)
+    assert target.version == 2
+    assert target.project_note == "另一会话已提交"
+    assert db.get(MaintenanceProjectWorkbookState, project_id).revision == 1
+    assert db.scalar(select(MaintenanceProjectUserAssignment).where(
+        MaintenanceProjectUserAssignment.project_id == project_id
+    )) is None
+    assert db.scalars(select(MaintenanceProjectAuditLog.entity_type).where(
+        MaintenanceProjectAuditLog.project_id == project_id
+    )).all() == ["project"]
+
+
+def test_mixed_project_patch_rolls_back_master_and_audit_on_invalid_viewer(db):
+    admin, target, username = _viewer_patch_case(db)
+    project_id = target.project_id
+    rejected = admin.patch(
+        f"/api/maintenance/projects/stable/{project_id}",
+        json={
+            "version": 1,
+            "display_name": "应回滚的新名称",
+            "visible_usernames": [username, "ghost-user"],
+            "reason": "混合修改中包含无效账号",
+        },
+    )
+    assert rejected.status_code == 400, rejected.text
+    assert "ghost-user" in rejected.json()["detail"]
+    db.refresh(target)
+    assert target.display_name == "可见账号事务项目"
+    assert target.version == 1
+    assert db.get(MaintenanceProjectWorkbookState, project_id).revision == 0
+    assert db.scalar(select(MaintenanceProjectUserAssignment).where(
+        MaintenanceProjectUserAssignment.project_id == project_id
+    )) is None
+    assert db.scalar(select(MaintenanceProjectAuditLog).where(
+        MaintenanceProjectAuditLog.project_id == project_id
+    )) is None
 
 
 def test_mixed_project_and_viewer_patch_applies_both_and_bumps_once(db):
