@@ -373,9 +373,13 @@ def _current_contract_by_no(
     *,
     lock: bool = False,
 ) -> MaintenanceProjectContract | None:
+    xsdd_norm = maintenance_project_identity.normalize_xsdd(contract_no)
     matches = [
         contract for contract in _current_contracts(db, project_id, lock=lock)
-        if contract.contract_no == contract_no
+        if (
+            maintenance_project_identity.normalize_xsdd(contract.contract_no) == xsdd_norm
+            if xsdd_norm else contract.contract_no == contract_no
+        )
     ]
     if len(matches) > 1:
         raise WorkbookError(
@@ -5133,6 +5137,12 @@ def _ensure_contract_for_xsdd_apply(
 ) -> tuple[MaintenanceProjectContract, bool]:
     """Create one current fallback relation inside the locked apply transaction."""
 
+    xsdd_norm = maintenance_project_identity.normalize_xsdd(contract_no)
+    same_contract_no = (
+        maintenance_project_identity.normalized_xsdd_sql(
+            MaintenanceProjectContract.contract_no) == xsdd_norm
+        if xsdd_norm else MaintenanceProjectContract.contract_no == contract_no
+    )
     contract_id = f"xsdd-{contract_no}"
     try:
         maintenance_project_identity.claim_xsdd_project(
@@ -5155,7 +5165,7 @@ def _ensure_contract_for_xsdd_apply(
         select(MaintenanceProjectContract.project_contract_id)
         .where(
             (
-                (MaintenanceProjectContract.contract_no == contract_no)
+                same_contract_no
                 | (
                     MaintenanceProjectContract.contract_id
                     == (current.contract_id if current is not None else contract_id)
@@ -5181,7 +5191,11 @@ def _ensure_contract_for_xsdd_apply(
     # The caller took order -> active-assignment locks for every referenced
     # XSDD before any detail row or contract lock.  Use that locked snapshot;
     # do not reopen a TOCTOU window with an unlocked ownership query here.
-    if contract_no not in assigned_xsdd_nos:
+    if not any(
+        maintenance_project_identity.normalize_xsdd(value) == xsdd_norm
+        if xsdd_norm else value == contract_no
+        for value in assigned_xsdd_nos
+    ):
         raise WorkbookError(
             "contract_not_found",
             f"合同 {contract_no} 已不再由本项目当前 WBDD 挂靠，请重新下载",
@@ -5191,6 +5205,24 @@ def _ensure_contract_for_xsdd_apply(
             "contract_effective_date_missing",
             "项目缺少业务开始日期，无法建立 XSDD 合同关系；请先补齐项目日期",
         )
+    effective_from = max(project.period_from, today)
+    # A future relation also overlaps the open-ended fallback window.
+    overlapping = db.scalar(
+        select(MaintenanceProjectContract.project_contract_id)
+        .where(
+            same_contract_no,
+            MaintenanceProjectContract.effective_to.is_(None)
+            | (MaintenanceProjectContract.effective_to > effective_from),
+        )
+        .order_by(MaintenanceProjectContract.project_contract_id)
+        .limit(1)
+        .with_for_update()
+    )
+    if overlapping is not None:
+        raise WorkbookError(
+            "contract_interval_overlap",
+            f"合同 {contract_no} 已有关系与拟建生效区间重叠，请先核对合同期间",
+        )
     sales_candidates = list(db.execute(
         select(
             FSalesOrder.id,
@@ -5199,7 +5231,11 @@ def _ensure_contract_for_xsdd_apply(
         )
         .join(SysImportBatch, SysImportBatch.id == FSalesOrder.import_batch_id)
         .where(
-            FSalesOrder.order_no == contract_no,
+            (
+                maintenance_project_identity.normalized_xsdd_sql(
+                    FSalesOrder.order_no) == xsdd_norm
+                if xsdd_norm else FSalesOrder.order_no == contract_no
+            ),
             FSalesOrder.data_status == config.ACTIVE_STATUS,
             FSalesOrder.amount_ex_tax.is_not(None),
             SysImportBatch.file_type == "sales",
@@ -5249,7 +5285,7 @@ def _ensure_contract_for_xsdd_apply(
         status_mapping_state="mapped",
         status_mapping_version="workbook-v2-xsdd",
         included_in_total=True,
-        effective_from=max(project.period_from, today),
+        effective_from=effective_from,
         source="sales_fallback",
         version=1,
     )
@@ -5304,7 +5340,12 @@ def _resolve_plan_contract(db: Session, project_id: str, contract_no: str, row_n
     if current is not None:
         return current
     xsdd = _assigned_xsdd_nos(db, project_id)
-    if contract_no in xsdd:
+    xsdd_norm = maintenance_project_identity.normalize_xsdd(contract_no)
+    if any(
+        maintenance_project_identity.normalize_xsdd(value) == xsdd_norm
+        if xsdd_norm else value == contract_no
+        for value in xsdd
+    ):
         return None
     available = sorted({contract.contract_no for contract in current_contracts} | xsdd)
     raise WorkbookError(
@@ -5523,11 +5564,19 @@ def _v2_assert_entity_scope(
         ).all()) if requested_parts else []
         order_ids = {int(order_id) for _line_id, order_id in line_edges}
         if requested_contract_nos:
+            requested_xsdd_nos = {
+                normalized
+                for value in requested_contract_nos
+                if (normalized := maintenance_project_identity.normalize_xsdd(value))
+            }
             order_ids.update(db.scalars(
                 select(FMaintenanceOrder.id).where(
                     FMaintenanceOrder.linked_sales_order_no.in_(
                         requested_contract_nos
                     )
+                    | maintenance_project_identity.normalized_xsdd_sql(
+                        FMaintenanceOrder.linked_sales_order_no
+                    ).in_(requested_xsdd_nos)
                 )
             ).all())
         locked_orders = list(db.scalars(
@@ -6843,7 +6892,12 @@ def _apply_project_master_v2(
         )
     needed_contract_nos = sorted(plan_contract_nos | locked_void_contract_nos)
     current_contract_by_no: dict[str, MaintenanceProjectContract] = {}
+    contracts_by_identity: dict[str, MaintenanceProjectContract] = {}
     for contract_no in needed_contract_nos:
+        identity = maintenance_project_identity.normalize_xsdd(contract_no) or contract_no
+        if identity in contracts_by_identity:
+            current_contract_by_no[contract_no] = contracts_by_identity[identity]
+            continue
         contract, contract_created = _ensure_contract_for_xsdd_apply(
             db,
             project=project,
@@ -6852,6 +6906,7 @@ def _apply_project_master_v2(
             assigned_xsdd_nos=assigned_xsdd_nos,
         )
         current_contract_by_no[contract_no] = contract
+        contracts_by_identity[identity] = contract
         operating_fact_changed = contract_created or operating_fact_changed
     receipt_ops = tuple(
         ec.CollectionOp(

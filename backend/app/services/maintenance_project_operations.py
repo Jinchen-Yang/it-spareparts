@@ -3379,6 +3379,10 @@ def prepare_contract_expense_scope(
     # identity locks additionally serialize ledger apply, which intentionally
     # does not take the broad data-change lock.
     db.execute(select(func.pg_advisory_xact_lock(DATA_CHANGE_ADVISORY_LOCK_KEY)))
+    # A contract number correction takes both old and new identities here.
+    # Waiting until the UPDATE trigger would invert the independent ledger's
+    # XSDD -> contract advisory order.
+    maintenance_project_identity.lock_xsdd_identities(db, original_nos)
     advisory_names = set(original_nos)
     for identity in identities:
         advisory_names.update({identity, f"XSDD-{identity}"})
@@ -3438,7 +3442,9 @@ def prepare_contract_expense_scope(
                 )
             )
         )
-        if identities
+        # With no expense rows, no historic owner can be changed. Including
+        # such owners would reject an otherwise authorized amount update.
+        if raw_ids
         else set()
     )
     project_ids = {

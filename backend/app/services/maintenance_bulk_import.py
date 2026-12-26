@@ -334,7 +334,6 @@ def _lock_selected_operations(
                     MaintenanceProjectContract.project_contract_id.in_(update_ids)
                 )
             ))
-        maintenance_project_identity.lock_xsdd_identities(db, contract_nos)
         if contract_nos:
             _, project_ids = operations.prepare_contract_expense_scope(
                 db, contract_nos=contract_nos, target_project_ids=project_ids,
@@ -4655,7 +4654,7 @@ def apply_transfer(
     allow_admin: bool = False,
     allowed_project_ids: set[str] | None = None,
     real_operator: bool = False,
-    refresh_scope: Callable[[], set[str] | None] | None = None,
+    refresh_scope: Callable[[bool], set[str] | None] | None = None,
 ) -> dict:
     """应用冻结预览。
 
@@ -4665,8 +4664,8 @@ def apply_transfer(
     事实写入同一门禁；缺省 False 即失败关闭。
     """
 
-    def current_scope() -> set[str] | None:
-        return refresh_scope() if refresh_scope is not None else allowed_project_ids
+    def current_scope(*, lock_account: bool = True) -> set[str] | None:
+        return refresh_scope(lock_account) if refresh_scope is not None else allowed_project_ids
 
     def replay(result: dict) -> dict:
         # Both the batch row and the cross-batch selection lock can wait for
@@ -4748,9 +4747,9 @@ def apply_transfer(
         )
     sales = selected_by_type[SalesContractAmountAdapter.key]
     receipts = selected_by_type[ReceiptCollectionAdapter.key]
-    # The early check uses the request snapshot. Never lock the account ahead
-    # of the project states, or manager assignment can take the inverse order.
-    _enforce_project_scope(sales + receipts, allowed_project_ids)
+    # The batch row may have waited across a change in membership. Refresh
+    # without locking the account ahead of the project states.
+    _enforce_project_scope(sales + receipts, current_scope(lock_account=False))
     # 经营事实写入门禁：新建 / 覆盖已确认快照、登记台账行都是经营事实，一律实名。
     if not real_operator and any(
         public_by_key[key].get("action") in _FACT_WRITING_ACTIONS
@@ -4848,21 +4847,15 @@ def apply_transfer(
         report_month = operation.get("report_month")
         aggregate_key = None
         if wrapper["form_type"] == "sales_contract_amount":
-            relation = db.scalar(
-                select(MaintenanceProjectContract)
-                .where(
-                    MaintenanceProjectContract.contract_id
-                    == operation["contract_id"],
-                    MaintenanceProjectContract.contract_no
-                    == operation["sales_order_no"],
-                )
-                .order_by(MaintenanceProjectContract.created_at.desc())
-                .limit(1)
-            )
-            if relation is not None:
+            # Updates and no-ops already have a verified relationship ID. A
+            # later historical backfill may have a newer creation timestamp.
+            if project_contract_id is None:
+                relation = db.scalars(select(MaintenanceProjectContract).where(
+                    MaintenanceProjectContract.contract_id == operation["contract_id"],
+                    MaintenanceProjectContract.contract_no == operation["sales_order_no"],
+                )).one()
                 project_id = relation.project_id
-                project_contract_id = relation.project_contract_id
-                entity_id = relation.project_contract_id
+                project_contract_id = entity_id = relation.project_contract_id
         else:
             aggregate_key = f"{operation['project_contract_id']}:{operation['report_month']}"
             snapshot = db.scalar(
