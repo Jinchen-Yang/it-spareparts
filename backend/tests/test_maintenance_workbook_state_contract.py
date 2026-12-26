@@ -97,6 +97,36 @@ def test_concurrent_creators_return_one_revision_zero_state(db):
     assert len(db.scalars(select(MaintenanceProjectWorkbookState)).all()) == 1
 
 
+@pytest.mark.parametrize("lock_entry", ["get_or_create", "lock_states"])
+def test_locking_refreshes_cached_state_after_another_session_bumps(db, lock_entry):
+    project_id = "state-stale-reader"
+    _projects(db, project_id)
+    operations.get_or_create_workbook_state(db, project_id=project_id)
+    db.commit()
+
+    cached = db.get(MaintenanceProjectWorkbookState, project_id)
+    assert cached.revision == 0
+    transaction = db.get_transaction()
+    with SessionLocal() as writer:
+        assert operations.bump_workbook_revision(writer, project_id=project_id).revision == 1
+        writer.commit()
+    assert cached.revision == 0
+
+    if lock_entry == "get_or_create":
+        locked = operations.get_or_create_workbook_state(db, project_id=project_id, lock=True)
+    else:
+        locked = operations.lock_workbook_states(db, project_ids=[project_id])[project_id]
+    assert db.get_transaction() is transaction
+    assert locked.revision == 1
+    operations.bump_locked_workbook_revision(db, state=locked)
+    db.commit()
+
+    with SessionLocal() as reader:
+        assert _stored(reader, project_id) == (
+            2, operations._workbook_data_version(project_id, 2),
+        )
+
+
 def test_lock_states_normalizes_deduplicates_and_locks_one_project_at_a_time(db):
     project_ids = ["state-lock-a", "state-lock-b", "state-lock-c"]
     _projects(db, *project_ids)
@@ -209,9 +239,11 @@ def test_released_savepoint_shares_root_transaction_bump(db, first_in_savepoint)
     transaction = db.get_transaction()
     if not first_in_savepoint:
         operations.bump_locked_workbook_revision(db, state=state)
-    with db.begin_nested():
-        assert db.get_transaction() is transaction
-        operations.bump_workbook_revision(db, project_id=project_id)
+    point = db.begin_nested()
+    assert db.get_transaction() is transaction
+    operations.bump_workbook_revision(db, project_id=project_id)
+    point.commit()
+    assert db.get_nested_transaction() is None
     operations.bump_locked_workbook_revision(db, state=state)
     assert _stored(db, project_id).revision == 1
     assert db.get_transaction() is transaction

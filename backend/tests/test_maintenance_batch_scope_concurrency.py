@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 
 from app import config
 from app.api.maintenance_project_scope import resolve_visible_project_ids
@@ -14,6 +15,7 @@ from app.models.maintenance_project import (
     MaintenanceProjectContract as Contract,
     MaintenanceProjectUserAssignment as Assignment,
 )
+from app.models.maintenance_project_operations import MaintenanceProjectWorkbookState as WorkbookState
 from app.models.system import SysAuditLog, SysImportBatch, SysRawFile, SysUser
 from app.services import maintenance_project_assignments as assignments
 from app.services import maintenance_project_operations as operations
@@ -304,5 +306,79 @@ def test_authorized_mixed_apply_holds_scope_through_commit_then_denies_replay(
     replay = client.post(BASE + "/apply", json=payload)
     assert replay.status_code == 403, replay.text
     assert replay.json()["detail"]["code"] == "permission_denied"
+    with SessionLocal() as fresh:
+        assert _snapshot(fresh, batch_id) == before
+
+
+@pytest.mark.parametrize("account_change", ["disable", "token-version"])
+def test_authorized_batch_blocks_account_revocation_until_commit(db, tmp_path, account_change):
+    client, _, account_id, _, project_id, sales, payment = _case(db, tmp_path)
+    # 先提交 state，让独立连接可用 NOWAIT 精确证明应用已持有其行锁。
+    operations.lock_workbook_states(db, project_ids=[project_id])
+    initial_token_version = db.get(SysUser, account_id).token_version
+    db.commit()
+    batch_id, payload = _preview(client, [payment, sales])
+    pids = {}
+
+    def revoke_account():
+        with SessionLocal() as changing:
+            changing.execute(text("SET LOCAL lock_timeout='8s'"))
+            pids["account"] = changing.scalar(text("SELECT pg_backend_pid()"))
+            statement = (
+                "UPDATE sys_user SET is_active=false WHERE id=:account_id"
+                if account_change == "disable" else
+                "UPDATE sys_user SET token_version=token_version+1 WHERE id=:account_id"
+            )
+            assert changing.execute(text(statement), {"account_id": account_id}).rowcount == 1
+            changing.commit()
+
+    with SessionLocal() as holder, engine.connect().execution_options(
+        isolation_level="AUTOCOMMIT"
+    ) as observer, ThreadPoolExecutor(max_workers=2) as pool:
+        holder_pid = holder.scalar(text("SELECT pg_backend_pid()"))
+        holder.execute(text("LOCK TABLE sys_raw_file IN SHARE MODE"))
+        try:
+            request = pool.submit(client.post, BASE + "/apply", json=payload)
+            request_pid = _wait_for_request(observer, request, holder_pid, table="sys_raw_file")
+            with SessionLocal() as probe:
+                with pytest.raises(DBAPIError) as locked:
+                    probe.execute(select(WorkbookState.project_id).where(
+                        WorkbookState.project_id == project_id,
+                    ).with_for_update(nowait=True)).all()
+                assert locked.value.orig.sqlstate == "55P03"
+
+            change = pool.submit(revoke_account)
+
+            def account_update_waits_for_apply():
+                return "account" in pids and observer.scalar(text(
+                    "SELECT :holder=ANY(pg_blocking_pids(:waiter))"
+                ), {"holder": request_pid, "waiter": pids["account"]})
+
+            assert _until(lambda: account_update_waits_for_apply() or change.done())
+            if change.done():
+                change.result()
+                pytest.fail("批传已获授权但尚未提交，实名账号撤销不应先行提交")
+            assert account_update_waits_for_apply(), "账号更新必须真实等待批传持有的账号保护"
+            assert not request.done()
+            with SessionLocal() as fresh:
+                account = fresh.get(SysUser, account_id)
+                assert account.is_active and account.token_version == initial_token_version
+        finally:
+            holder.rollback()
+        response = request.result(timeout=20)
+        change.result(timeout=20)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "done" and response.json()["applied"] == 2
+    with SessionLocal() as fresh:
+        account = fresh.get(SysUser, account_id)
+        assert account.is_active == (account_change != "disable")
+        assert account.token_version == initial_token_version + int(account_change == "token-version")
+        before = _snapshot(fresh, batch_id)
+        assert before["receipts"] == before["collections"] == before["success_audits"] == 1
+        assert before["raw_files"] == 2
+        assert before["batch"][2]["result"] == response.json()
+    replay = client.post(BASE + "/apply", json=payload)
+    assert replay.status_code == 401, replay.text
     with SessionLocal() as fresh:
         assert _snapshot(fresh, batch_id) == before
