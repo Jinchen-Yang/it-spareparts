@@ -11,8 +11,7 @@ from datetime import date, timedelta, timezone
 
 import pandas as pd
 
-from app import config, tax_policy
-from app.business_time import BUSINESS_TZ
+from app import business_time, config, tax_policy
 from app.etl import anomaly, cleaner, mapping
 from app.etl.maintenance_addresses import AddressPatch, collect_addresses
 from app.services.maintenance_expense_integrity import content_key_digest
@@ -289,7 +288,7 @@ def _collect_sales_reconciliation(res, row, row_no, raw_order_id, inv_head,
             # 氚云导出是北京时间：naive 视为北京时间、aware 原样，折算成 UTC 交给
             # 快照 canonical_time/落库——导入与回填共用本路径，哈希口径一致。
             if modified.tzinfo is None:
-                modified = modified.replace(tzinfo=BUSINESS_TZ)
+                modified = modified.replace(tzinfo=business_time.BUSINESS_TZ)
             _merge_recon_value(res, slot, raw_order_id, "source_modified_at",
                                modified.astimezone(timezone.utc), row_no)
 
@@ -704,7 +703,7 @@ def _transform_maintenance(df: pd.DataFrame) -> TransformResult:
             if source in df.columns
         ),
     }
-    future_cutoff = date.today() + timedelta(days=_FUTURE_TOLERANCE_DAYS)
+    future_cutoff = business_time.business_today() + timedelta(days=_FUTURE_TOLERANCE_DAYS)
     bad_order_ids: set[str] = set()
 
     def head_text(current_row, field_name: str) -> str | None:

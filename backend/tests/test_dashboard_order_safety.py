@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
 
-from app import permissions, security
+from app import business_time, permissions, security
 from app.api import dashboard as dashboard_api
 from app.db import engine, get_db
 from app.etl import loader
@@ -62,9 +62,10 @@ def _query_count():
 
 
 @pytest.fixture()
-def seeded(db):
+def seeded(db, monkeypatch):
     """22 张前缀相似单 + 销采各 1 张未来单。"""
-    today = date.today()
+    today = date(2026, 7, 1)
+    monkeypatch.setattr(business_time, "business_today", lambda: today)
     batch = SysImportBatch(filename="order-safety.xlsx", file_type="purchase",
                            file_hash="h-order-safety")
     db.add(batch)
@@ -96,6 +97,22 @@ def seeded(db):
     db.commit()
     profit.recompute(db)
     return today
+
+
+def test_dashboard_windows_share_business_day_and_respect_as_of(db, seeded):
+    before_orders = seeded - timedelta(days=11)
+    for as_of in (None, before_orders):
+        expected = (as_of or seeded).isoformat()
+        kpi = dashboard.kpi(db, None, None, as_of=as_of)
+        ranking = dashboard.part_ranking(db, None, None, as_of=as_of)
+        trend = dashboard.trend(db, None, None, as_of=as_of)
+        assert kpi["window"]["as_of"] == ranking["window"]["as_of"] == expected
+        assert trend["as_of"] == expected
+        assert len(trend["series"]) == (2 if as_of is None else 0)
+        for service in (dashboard.sales_orders, dashboard.purchase_orders):
+            result = service(db, as_of=as_of)
+            assert result["as_of"] == expected
+            assert result["total"] == (22 if as_of is None else 0)
 
 
 def _client(db, ctx):

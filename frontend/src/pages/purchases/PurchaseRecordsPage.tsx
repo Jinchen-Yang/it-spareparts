@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { App, Card, Grid, Input, List, Segmented, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import dayjs from "dayjs";
+import { businessToday, ISO_DATE_FORMAT } from "../../utils/date";
 import ResizableTable from "../../components/ResizableTable";
 import PageHeader from "../../components/PageHeader";
 import MobileDetailDrawer from "../../components/MobileDetailDrawer";
@@ -30,12 +30,15 @@ export default function PurchaseRecordsPage() {
   const [sp, setSp] = useSearchParams();
   const patch = useUrlPatch(sp, setSp);
   const days = readNum(sp, "days", 30);
+  const today = businessToday();
+  // 30/90/365 天预设的请求参数跨日不变，列表换日时也要刷新已打开的参考卡。
+  const todayKey = today.format(ISO_DATE_FORMAT);
   const referenceRange: PoolAnalysisRange = days === 30 || days === 90 || days === 365
     ? `${days}d` as PoolAnalysisRange
     : "custom";
   const referenceDateFrom = referenceRange === "custom"
-    ? dayjs().subtract(days - 1, "day").format("YYYY-MM-DD") : undefined;
-  const referenceDateTo = referenceRange === "custom" ? dayjs().format("YYYY-MM-DD") : undefined;
+    ? today.subtract(days - 1, "day").format(ISO_DATE_FORMAT) : undefined;
+  const referenceDateTo = referenceRange === "custom" ? todayKey : undefined;
   const status = sp.get("status") || "已生效";
   const qParam = sp.get("q") || "";
   // 页面准入不授予字段权限。旧链接首个请求也不能携带无权使用的筛选。
@@ -74,7 +77,7 @@ export default function PurchaseRecordsPage() {
       })
       .catch(() => { if (seq === loadSeqRef.current) message.error("查询失败，请稍后重试"); })
       .finally(() => { if (seq === loadSeqRef.current) setLoading(false); });
-  }, [days, status, qParam, supplierParam, canSeeSupplier, page, pageSize]);
+  }, [days, status, qParam, supplierParam, canSeeSupplier, page, pageSize, todayKey]);
 
   // 单价/金额双列：按订单税口径解释原值，缺失侧统一按 13% 补齐。
   const priceColumns: ColumnsType<RecentPurchaseRow> = [
@@ -227,7 +230,7 @@ export default function PurchaseRecordsPage() {
             pagination={pagination}
             columns={desktopColumns}
             expandable={{
-              expandedRowRender: (row) => <PoolReferencePanel partId={row.part_id}
+              expandedRowRender: (row) => <PoolReferencePanel key={todayKey} partId={row.part_id}
                 side="purchase" range={referenceRange}
                 dateFrom={referenceDateFrom} dateTo={referenceDateTo} compact />,
               rowExpandable: (row) => Number.isInteger(row.part_id) && row.part_id > 0,
@@ -242,7 +245,7 @@ export default function PurchaseRecordsPage() {
         fields={detail ? detailFields(detail) : []}
         onClose={() => setDetail(null)}
       >
-        {detail && <PoolReferencePanel partId={detail.part_id}
+        {detail && <PoolReferencePanel key={todayKey} partId={detail.part_id}
           side="purchase" range={referenceRange}
           dateFrom={referenceDateFrom} dateTo={referenceDateTo} compact />}
       </MobileDetailDrawer>

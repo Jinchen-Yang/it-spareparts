@@ -256,6 +256,26 @@ describe("页面信息层级", () => {
 });
 
 describe("深链与取数", () => {
+  it("跨上海零点后点击近 30 天预设，池详情与价格图使用同一闭区间", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-31T15:59:59Z"));
+      const { container } = renderAt("/pool-analysis/12");
+      await waitFor(() => expect(fetchPoolAnalysis).toHaveBeenCalled());
+      const input = container.querySelector<HTMLInputElement>(".ant-picker input")!;
+      fireEvent.focus(input);
+      fireEvent.click(input);
+      const preset = await screen.findByText("近30天");
+      vi.setSystemTime(new Date("2026-12-31T16:00:00Z"));
+      fireEvent.click(preset);
+      const dates = expect.objectContaining({ date_from: "2026-12-03", date_to: "2027-01-01" });
+      await waitFor(() => expect(fetchPoolAnalysis).toHaveBeenLastCalledWith(12, dates));
+      await waitFor(() => expect(fetchPoolPriceMap).toHaveBeenLastCalledWith(12, dates));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("没有自定义日期时按 range 深链重放统计窗口", async () => {
     renderAt("/pool-analysis/12?range=365d");
     await waitFor(() => expect(fetchPoolAnalysis).toHaveBeenCalledWith(12, {

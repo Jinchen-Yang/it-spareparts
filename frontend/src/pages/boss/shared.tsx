@@ -8,10 +8,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Tag, Tooltip } from "antd";
-import dayjs from "dayjs";
 import type { ReferenceStatus } from "../../api";
 import {
-  ISO_DATE_FORMAT, strictIsoDateOrNull, strictIsoDateRange,
+  businessToday, ISO_DATE_FORMAT, strictIsoDateOrNull, strictIsoDateRange,
 } from "../../utils/date";
 import { EMPTY, moneyExact } from "../../utils/format";
 
@@ -38,8 +37,8 @@ export interface DateRange { date_from?: string; date_to?: string }
 const D = ISO_DATE_FORMAT;
 
 /** rangeKey → 实际统计窗口（custom 缺参时退回 30d，绝不产出半开窗口） */
-export function rangeToDates(key: RangeKey, from: string | null, to: string | null): DateRange {
-  const today = dayjs();
+export function rangeToDates(key: RangeKey, from: string | null, to: string | null,
+                            today = businessToday()): DateRange {
   if (key === "today") return { date_from: today.format(D), date_to: today.format(D) };
   if (key === "7d") return { date_from: today.subtract(6, "day").format(D), date_to: today.format(D) };
   if (key === "month") return { date_from: today.startOf("month").format(D), date_to: today.format(D) };
@@ -93,10 +92,12 @@ export function useBoardFilters() {
     };
   }, [sp]);
 
-  /** 全局统计窗口（KPI/订单/榜/池）。 */
+  // 跨上海零点后重新筛选时更新窗口，同一天保持对象稳定，避免重复取数。
+  const today = businessToday();
+  const todayKey = today.format(D);
   const dateRange = useMemo(
-    () => rangeToDates(filters.rangeKey, filters.from, filters.to),
-    [filters.rangeKey, filters.from, filters.to]);
+    () => rangeToDates(filters.rangeKey, filters.from, filters.to, today),
+    [filters.rangeKey, filters.from, filters.to, todayKey]);
 
   /** 增量改 URL。筛选变化 push 进历史（前进/后退可恢复）；replace=true 用于展示偏好。 */
   const patch = useCallback((next: Record<string, string | number | null | undefined>,

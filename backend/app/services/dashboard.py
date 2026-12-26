@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from sqlalchemy import exists, or_
 
-from app import config, security, tax_policy
+from app import business_time, config, security, tax_policy
 from app.models.dimensions import DimCustomer, DimPart
 from app.models.inventory import PartPool, PartPoolMember
 from app.models.purchase import FPurchaseLine, FPurchaseOrder
@@ -73,7 +73,7 @@ def kpi(db: Session, date_from: date | None, date_to: date | None,
     返回：销售额/采购额/已配成本销售额/毛利额/毛利率/成本覆盖率/未配成本营收/被排除营收
     + 订单健康（已生效/进行中/取消/异常行/未来日期单）。
     """
-    today = as_of or date.today()
+    today = as_of or business_time.business_today()
     upper = min(date_to, today) if date_to else today   # 未来日期一律排除出 KPI
 
     sl = FSalesLine
@@ -247,7 +247,7 @@ def part_ranking(db: Session, date_from: date | None, date_to: date | None,
     pool_group_id（限有效池成员）筛选；items 分页块（全量榜单按 sort/order 服务端排序）；
     行内补池归属 pool_group_id/pool_name 与去重 order_count。旧 profitable/loss/counts 原样。
     """
-    today = as_of or date.today()
+    today = as_of or business_time.business_today()
     upper = min(date_to, today) if date_to else today
     use_fifo = cost_method == "fifo"
 
@@ -439,7 +439,7 @@ def trend(db: Session, date_from: date | None, date_to: date | None,
     毛利只累计已配成本行；销售额累计全部计营收行——同一桶里毛利<销售额属正常
     （无成本行有营收无毛利），前端可据此看覆盖缺口。
     """
-    today = as_of or date.today()
+    today = as_of or business_time.business_today()
     upper = min(date_to, today) if date_to else today
     grain = _GRAIN.get(granularity, "day")
 
@@ -639,7 +639,7 @@ def sales_orders(db: Session, *, date_from: date | None = None, date_to: date | 
     受限销售（is_scoped_sales）按 security.py 的统一策略不可见任何逐单
     成交信息。必须在任何过滤/计数 SQL 前短路，避免用 customer/salesperson/
     order_no 等条件猜测某单是否存在。"""
-    today = as_of or date.today()
+    today = as_of or business_time.business_today()
     if security.is_scoped_sales(user_ctx):
         # 稳定的受限响应：total=None 明确表示“不可见”，不用 0 伪装成
         # “查无数据”；且不随任何查询条件/排序改变，消除存在性侧信道。
@@ -786,7 +786,7 @@ def purchase_orders(db: Session, *, date_from: date | None = None, date_to: date
                     user_ctx: security.UserContext | None = None) -> dict:
     """订单拉通-采购侧：**一张采购订单一行**（看板内直接给采购订单列表，不再只让跳采购明细页）。
     金额未税。linked_sales_order：该采购单关联的销售单号（拉通）。"""
-    today = as_of or date.today()
+    today = as_of or business_time.business_today()
     po, pl = FPurchaseOrder, FPurchaseLine
     amt = func.sum(_purchase_ex_tax_expr())
     base = (

@@ -11,13 +11,13 @@
 - 来源渠道取自 dim_supplier.source_channel（导入时派生，可人工修正）；缺失记"未分类"。
 """
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
-from app import config, security, tax_policy
+from app import business_time, config, security, tax_policy
 from app.services.query_filters import active_orders
 from app.models import DimPart, DimSupplier, FPurchaseLine, FPurchaseOrder
 from app.services import pool_metrics
@@ -127,8 +127,7 @@ def analysis(db: Session, user_ctx: security.UserContext | None = None, *,
     days = max(1, min(int(days or config.ANALYSIS_DEFAULT_DAYS), config.ANALYSIS_MAX_DAYS))
     ft = int(freq_threshold or config.ANALYSIS_FREQ_THRESHOLD)
     top = int(top or config.ANALYSIS_TOP_N)
-    until = as_of or date.today()
-    since = until - timedelta(days=days - 1)
+    since, until = business_time.recent_days(days, as_of=as_of)
     want_daily = days <= config.ANALYSIS_DAILY_MAX_DAYS
 
     rows = _window_lines(db, user_ctx, since, until, exclude_designated,
@@ -332,8 +331,7 @@ def part_purchases(db: Session, user_ctx: security.UserContext | None = None, *,
     exclude_designated 默认 True，与主排行一致——否则会出现"行显示 N 次、展开却更多笔"。
     """
     days = max(1, min(int(days or config.ANALYSIS_DEFAULT_DAYS), config.ANALYSIS_MAX_DAYS))
-    until = as_of or date.today()
-    since = until - timedelta(days=days - 1)
+    since, until = business_time.recent_days(days, as_of=as_of)
     rows = _window_lines(db, user_ctx, since, until, exclude_designated=exclude_designated,
                          q=None, supplier=None, purchaser=None, part_id=part_id)
     items = []
@@ -408,8 +406,7 @@ def cancellation_stats(db: Session, user_ctx: security.UserContext | None = None
         .where(FPurchaseOrder.order_date.is_not(None))
     )
     if days:
-        stmt = stmt.where(
-            FPurchaseOrder.order_date >= date.today() - timedelta(days=int(days)))
+        stmt = stmt.where(FPurchaseOrder.order_date.between(*business_time.recent_days(int(days))))
     stmt = stmt.group_by(period, FPurchaseOrder.data_status).order_by(period)
 
     periods: dict[str, dict] = {}

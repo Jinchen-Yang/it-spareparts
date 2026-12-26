@@ -120,11 +120,12 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-
+  vi.useRealTimers();
 });
 
 describe("DemandLineCreate 面板模式（固定项目）", () => {
   it("固定 projectId：不拉项目列表、不出现项目选择器，提交 payload 带固定项目与真实 pn_std", async () => {
+    vi.setSystemTime(new Date("2026-10-31T16:00:00Z"));
     const onCreated = vi.fn();
     render(<DemandLineCreate fixedProjectId="p1" fixedProjectLabel="项目甲" onClose={vi.fn()} onCreated={onCreated} />);
     await fillForm();
@@ -137,7 +138,7 @@ describe("DemandLineCreate 面板模式（固定项目）", () => {
     expect(screen.queryByRole("combobox", { name: /项目/ })).toBeNull();
     expect(screen.getByText("项目甲")).toBeTruthy();
     expect(mocks.create.mock.calls[0][0]).toMatchObject({
-      order_date: /^\d{4}-\d{2}-\d{2}$/,
+      order_date: "2026-11-01",
       project_id: "p1",
       pn_std: "PN-STANDARD",
       qty: 2,

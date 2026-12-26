@@ -4,12 +4,10 @@
 口径与全站一致：ACTIVE_STATUS_ONLY 过滤已生效；型号展示用 dim_part 的
 canonical pn_std（part_id 主口径——合并后的历史行自动显示存活型号）。
 """
-from datetime import date, timedelta
-
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app import config, security
+from app import business_time, config, security
 from app.models import DimPart, DimSupplier, FPurchaseLine, FPurchaseOrder, PartAlias
 from app.services import pool_metrics
 from app.services.query_filters import col_matches_any, keyword_term_groups
@@ -60,6 +58,7 @@ def recent_purchases(db: Session, user_ctx: security.UserContext | None = None,
     """status: None→沿用全站 ACTIVE_STATUS_ONLY（仅已生效）；'全部'→不过滤状态；
     其它具体状态值（已取消/进行中/草稿/已生效）→按该状态过滤。供宋总查看取消单。"""
     days = max(1, min(int(days or 30), MAX_DAYS))
+    since, until = business_time.recent_days(days)
     page = max(1, page)
     page_size = max(1, min(page_size, MAX_PAGE_SIZE))
 
@@ -86,7 +85,7 @@ def recent_purchases(db: Session, user_ctx: security.UserContext | None = None,
         .join(FPurchaseOrder, FPurchaseLine.order_id == FPurchaseOrder.id)
         .join(DimPart, FPurchaseLine.part_id == DimPart.id)
         .join(DimSupplier, FPurchaseOrder.supplier_id == DimSupplier.id, isouter=True)
-        .where(FPurchaseOrder.order_date >= date.today() - timedelta(days=days))
+        .where(FPurchaseOrder.order_date.between(since, until))
     )
     if status and status != "全部":
         stmt = stmt.where(FPurchaseOrder.data_status == status)

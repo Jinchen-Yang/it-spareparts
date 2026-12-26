@@ -113,10 +113,25 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await cleanupAntd();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe("回款页面登记的合同选择", () => {
+  it("上海跨月零点起当月回款不再标为未来，后一个月仍保留标签", async () => {
+    const rows = [
+      snapshot({ report_month: "2026-11-01" }),
+      snapshot({ collection_id: "c2", report_month: "2026-12-01" }),
+    ];
+    vi.setSystemTime(new Date("2026-10-31T15:59:59Z"));
+    const { rerender } = render(<CollectionTab {...props({ rows })} />);
+    expect(await screen.findByText("2026-11-01（未来月份）")).toBeInTheDocument();
+    vi.setSystemTime(new Date("2026-10-31T16:00:00Z"));
+    rerender(<CollectionTab {...props({ rows })} />);
+    expect(screen.getByText("2026-11-01")).toBeInTheDocument();
+    expect(screen.getByText("2026-12-01（未来月份）")).toBeInTheDocument();
+  });
+
   it("登记时合同从 workspace 下拉选择而非手输 UUID", async () => {
     grantManage();
     mocks.workspace.mockResolvedValue(contractsWorkspace([contract]));

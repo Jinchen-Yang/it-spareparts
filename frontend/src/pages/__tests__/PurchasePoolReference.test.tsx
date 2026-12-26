@@ -5,6 +5,7 @@ import { Grid } from "antd";
 
 const fetchPurchaseAnalysis = vi.fn();
 const fetchPurchaseDrill = vi.fn();
+const fetchPoolReference = vi.fn();
 const listRecentPurchases = vi.fn();
 const getSystemSettings = vi.fn();
 vi.mock("../../api", () => ({
@@ -14,12 +15,15 @@ vi.mock("../../api", () => ({
   fetchPurchaseDrill: (...args: unknown[]) => fetchPurchaseDrill(...args),
   listRecentPurchases: (...args: unknown[]) => listRecentPurchases(...args),
 }));
-vi.mock("../../components/pools/PoolReferencePanel", () => ({
-  default: ({ partId, side, range, dateFrom, dateTo }: {
-    partId: number; side: string; range?: string; dateFrom?: string; dateTo?: string;
+vi.mock("../../api/poolAnalysis", () => ({
+  fetchPoolReference: (...args: unknown[]) => fetchPoolReference(...args),
+}));
+vi.mock("../../components/pools/PoolReferenceCard", () => ({
+  default: ({ reference, side }: {
+    reference: { part_id: number; range: string; date_from?: string; date_to?: string }; side: string;
   }) => (
-    <div data-testid={`pool-reference-${partId}`} data-range={range}
-      data-from={dateFrom} data-to={dateTo}>池价格参考 {partId} {side}</div>
+    <div data-testid={`pool-reference-${reference.part_id}`} data-range={reference.range}
+      data-from={reference.date_from} data-to={reference.date_to}>池价格参考 {reference.part_id} {side}</div>
   ),
 }));
 vi.mock("../../api/systemSettings", () => ({
@@ -45,6 +49,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   breakpoint.mockReturnValue({ md: true });
+  fetchPoolReference.mockImplementation(async (part_id, params) => ({ part_id, ...params }));
   getSystemSettings.mockResolvedValue({ data: {
     purchase_display_basis: "both",
     sales_display_basis: "ex",
@@ -126,6 +131,52 @@ describe("采购明细供应商权限", () => {
 });
 
 describe("采购页池身份与同源参考卡", () => {
+  it.each(["桌面", "手机"])("%s已展开的近 30 天参考卡跨上海零点后按原预设重新查询", async (device) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-31T15:59:59Z"));
+      breakpoint.mockReturnValue({ md: device === "桌面" });
+      const records = () => <MemoryRouter><PurchaseRecordsPage /></MemoryRouter>;
+      const { container, rerender } = render(records());
+      await screen.findByText("PN-4T");
+      fireEvent.click(device === "桌面" ? container.querySelector(".ant-table-row-expand-icon")!
+        : screen.getByRole("button", { name: "查看采购记录 PN-4T 详情" }));
+      await screen.findByTestId("pool-reference-42");
+      fetchPoolReference.mockClear();
+
+      vi.setSystemTime(new Date("2026-12-31T16:00:00Z"));
+      rerender(records());
+      await waitFor(() => expect(fetchPoolReference).toHaveBeenCalledWith(42, {
+        range: "30d", date_from: undefined, date_to: undefined, purchase_type: undefined,
+      }));
+      expect(await screen.findByTestId("pool-reference-42")).toHaveAttribute("data-range", "30d");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("近 7 天采购明细的池链接与参考卡同取含上海今天的 7 个自然日", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-31T16:00:00Z"));
+      const { container } = render(
+        <MemoryRouter initialEntries={["/purchases/records?days=7"]}>
+          <PurchaseRecordsPage />
+        </MemoryRouter>,
+      );
+      const link = await screen.findByRole("link", { name: "查看互通池 4T 硬盘池" });
+      expect(listRecentPurchases).toHaveBeenCalledWith(expect.objectContaining({ days: 7 }));
+      expect(link).toHaveAttribute("href",
+        "/pool-analysis/7?range=custom&from=2026-12-26&to=2027-01-01&pn=PN-4T&side=purchase");
+      fireEvent.click(container.querySelector(".ant-table-row-expand-icon")!);
+      const card = await screen.findByTestId("pool-reference-42");
+      expect(card).toHaveAttribute("data-from", "2026-12-26");
+      expect(card).toHaveAttribute("data-to", "2027-01-01");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("采购分析型号行显示池标签，展开后在逐笔记录前显示采购侧参考卡", async () => {
     const { container } = routes("analysis");
     await screen.findByText("PN-4T");

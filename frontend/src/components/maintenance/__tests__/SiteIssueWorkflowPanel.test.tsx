@@ -118,6 +118,7 @@ beforeEach(() => {
 afterEach(() => {
   localStorage.removeItem("beta_features");
   cleanup();
+  vi.useRealTimers();
 });
 
 describe("SiteIssueWorkflowPanel", () => {
@@ -272,6 +273,7 @@ describe("SiteIssueWorkflowPanel", () => {
   });
 
   it("从发货候选创建草稿，客户端只提交业务字段", async () => {
+    vi.setSystemTime(new Date("2026-10-31T16:00:00Z"));
     const onChanged = vi.fn();
     render(
       <SiteIssueWorkflowPanel
@@ -284,6 +286,9 @@ describe("SiteIssueWorkflowPanel", () => {
     const panel = await screen.findByTestId("site-issue-workflow");
     fireEvent.click(within(panel).getByRole("button", { name: "从仓库发货领用" }));
     const editorDialog = await screen.findByRole("dialog", { name: "新建现场领用草稿" });
+    const date = within(editorDialog).getByLabelText("领用日期");
+    expect(date).toHaveValue("2026-11-01");
+    fireEvent.change(date, { target: { value: "2026-10-29" } });
     fireEvent.change(within(editorDialog).getByLabelText("接收人"), { target: { value: "王五" } });
     fireEvent.change(within(editorDialog).getByLabelText("发出人"), { target: { value: "赵六" } });
     fireEvent.change(within(editorDialog).getByLabelText("领用地址（现场位置）"), { target: { value: "井场 B" } });
@@ -295,6 +300,7 @@ describe("SiteIssueWorkflowPanel", () => {
     await waitFor(() => expect(api.createSiteIssueDraft).toHaveBeenCalledWith(
       "project-1",
       expect.objectContaining({
+        issue_date: "2026-10-29",
         receiver: "王五",
         issued_by: "赵六",
         site_location: "井场 B",

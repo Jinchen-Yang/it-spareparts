@@ -1,7 +1,6 @@
 /** 看板共用层单测：竞态守卫（旧响应不得覆盖新筛选结果）的确定性证据 + 窗口/深链编解码。 */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import dayjs from "dayjs";
 import { poolAnalysisPath, rangeToDates, useGuardedFetch } from "../shared";
 import { isStrictIsoDate, strictIsoDateOrNull, strictIsoDateRange } from "../../../utils/date";
 
@@ -70,22 +69,32 @@ describe("useGuardedFetch 代次守卫", () => {
 // ---------------------------------------------------------------- 窗口编解码
 
 describe("rangeToDates", () => {
-  const D = "YYYY-MM-DD";
-  it("today/7d/30d/month 按当天推算", () => {
-    const today = dayjs().format(D);
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("上海跨年零点切换今天、近 7 天、近 30 天和本月", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-31T15:59:59.999Z"));
+    expect(rangeToDates("month", null, null)).toEqual({
+      date_from: "2026-12-01", date_to: "2026-12-31" });
+    vi.setSystemTime(new Date("2026-12-31T16:00:00Z"));
+    const today = "2027-01-01";
     expect(rangeToDates("today", null, null)).toEqual({ date_from: today, date_to: today });
     expect(rangeToDates("7d", null, null)).toEqual({
-      date_from: dayjs().subtract(6, "day").format(D), date_to: today });
+      date_from: "2026-12-26", date_to: today });
+    expect(rangeToDates("30d", null, null)).toEqual({
+      date_from: "2026-12-03", date_to: today });
     expect(rangeToDates("month", null, null)).toEqual({
-      date_from: dayjs().startOf("month").format(D), date_to: today });
+      date_from: today, date_to: today });
   });
   it("custom 带全参用原值；缺参退回 30d（不产出半开窗口）", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-31T16:00:00Z"));
     expect(rangeToDates("custom", "2026-06-01", "2026-06-30"))
       .toEqual({ date_from: "2026-06-01", date_to: "2026-06-30" });
     expect(rangeToDates("custom", "2026-06-01", null)).toEqual({
-      date_from: dayjs().subtract(29, "day").format(D), date_to: dayjs().format(D) });
+      date_from: "2026-12-03", date_to: "2027-01-01" });
     expect(rangeToDates("custom", "2026-06-30", "2026-06-01")).toEqual({
-      date_from: dayjs().subtract(29, "day").format(D), date_to: dayjs().format(D) });
+      date_from: "2026-12-03", date_to: "2027-01-01" });
   });
 });
 

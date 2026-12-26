@@ -6,7 +6,7 @@ from functools import reduce
 from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.orm import Session
 
-from app import config, security, tax_policy
+from app import business_time, config, security, tax_policy
 from app.models.dimensions import DimPart
 from app.models.inventory import Inventory
 from app.models.system import SysAuditLog
@@ -160,7 +160,8 @@ def update_inventory(db: Session, inv_id: int, manual_qty: Decimal | None,
 # 仓库维度：采购单无仓库字段 → 只算型号级；分仓展示用快照行作参考（甲方选定口径）。
 # ============================================================
 
-def dynamic_stock_map(db: Session, part_ids: list[int] | None = None) -> dict[int, dict]:
+def dynamic_stock_map(db: Session, part_ids: list[int] | None = None, *,
+                      as_of: date | None = None) -> dict[int, dict]:
     """按 part 计算锚定动态库存。返回 {part_id: {dynamic_qty, anchor_qty, anchor_date,
     in_qty, out_sales, out_maint}}；无快照的新型号期初=0、流水全算。"""
     from sqlalchemy import case
@@ -172,7 +173,7 @@ def dynamic_stock_map(db: Session, part_ids: list[int] | None = None) -> dict[in
 
     if part_ids is not None and not part_ids:
         return {}
-    today = date.today()
+    today = as_of or business_time.business_today()
     display = case((Inventory.is_qty_overridden, Inventory.manual_qty),
                    else_=Inventory.source_qty)
     anchor_q = (

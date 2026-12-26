@@ -13,6 +13,7 @@ import pandas as pd
 from sqlalchemy import select, text, update, or_
 from sqlalchemy.orm import Session
 
+from app import business_time
 from app.config import DATA_CHANGE_ADVISORY_LOCK_KEY, get_settings
 from app.etl import cleaner, expense_void, loader, mapping, reader, sheet_selection
 from app.models.maintenance import FProjectExpense
@@ -767,7 +768,7 @@ def run_import(session: Session, file_path: str, original_name: str,
         require_clean_workbook(loaded)
         selection, expense_sheets = loaded.selection, loaded.expense_sheets
 
-        snapshot = datetime.now(timezone.utc).date()
+        snapshot = business_time.business_today()
 
         # Capture identities from the same reader-selected page before PN/qty
         # validation can discard source rows. This private set belongs to the

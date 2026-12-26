@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from app import config, security
+from app import business_time, config, security
 from app.models.dimensions import DimCustomer, DimPart, DimSupplier
 from app.models.inventory import PartPool, PartPoolMember
 from app.models.purchase import FPurchaseLine, FPurchaseOrder
@@ -265,7 +265,7 @@ def analyze(db: Session, group_id: int, date_from: date | None = None, date_to: 
         # 归档池不是当前经营池（复审阻塞 2）：其成员可能已进新有效池，再分析会把同一
         # PN 双份计入节省/需求。归档档案的查看走管理接口 /api/pools?status=archived。
         return None
-    today = as_of or date.today()
+    today = as_of or business_time.business_today()
     upper = min(date_to, today) if date_to else today
     part_ids = list(db.execute(
         select(PartPoolMember.part_id).where(PartPoolMember.group_id == group_id)).scalars())
@@ -545,7 +545,7 @@ def list_pools(db: Session, date_from: date | None = None, date_to: date | None 
     所有路径的条目都带 v2 统计块（当页批量合并，与订单数无关）。
     只统计 status='active'（复审阻塞 2）：归档池成员可再入新有效池，混入清单/总数/
     排名会把同一 PN 双份计入；归档档案查询走管理接口。"""
-    today = as_of or date.today()
+    today = as_of or business_time.business_today()
     upper = min(date_to, today) if date_to else today
     manual_restricted = security.is_field_hidden(user_ctx, "purchase_ceiling_ex_tax")
     total = db.execute(select(func.count()).select_from(PartPool)
