@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/antdRender";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/antdRender";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { Grid } from "antd";
@@ -45,9 +45,23 @@ const analysisRow = {
   is_frequent: false, advice: "普通", channels: [],
 };
 
+const purchaseRow = {
+  line_id: 9, part_id: 42, order_no: "CG-9", order_date: "2026-07-02",
+  purchaser: "张三", source_type: "销售订单", data_status: "已生效", supplier: "供应商甲",
+  pn_std: "PN-4T", pool_group_id: 7, pool_name: "4T 硬盘池", needs_review: false,
+  description: "4T SAS", brand: "Seagate", qty: 3, is_tax_inclusive: false,
+  unit_price: 550, line_amount: 1650,
+};
+
+function grantPoolAccess(extra: { data_supplier?: boolean } = {}) {
+  localStorage.setItem("permissions", JSON.stringify({ page_pool_analysis: true, ...extra }));
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  listRecentPurchases.mockReset();
   localStorage.clear();
+  grantPoolAccess();
   breakpoint.mockReturnValue({ md: true });
   fetchPoolReference.mockImplementation(async (part_id, params) => ({ part_id, ...params }));
   getSystemSettings.mockResolvedValue({ data: {
@@ -66,13 +80,7 @@ beforeEach(() => {
   } });
   fetchPurchaseDrill.mockResolvedValue({ data: { part_id: 42, days: 7, items: [] } });
   listRecentPurchases.mockResolvedValue({ data: { total: 1, page: 1, page_size: 50, days: 30,
-    items: [{
-      line_id: 9, part_id: 42, order_no: "CG-9", order_date: "2026-07-02",
-      purchaser: "张三", source_type: "销售订单", data_status: "已生效", supplier: "供应商甲",
-      pn_std: "PN-4T", pool_group_id: 7, pool_name: "4T 硬盘池", needs_review: false,
-      description: "4T SAS", brand: "Seagate", qty: 3, is_tax_inclusive: false,
-      unit_price: 550, line_amount: 1650,
-    }],
+    items: [purchaseRow],
   } });
 });
 afterEach(cleanup);
@@ -93,6 +101,13 @@ function RecordsWithQuery() {
 }
 
 describe("采购明细查询结果与筛选条件一致", () => {
+  async function expectQueryError() {
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("查询失败，请稍后重试");
+    expect(screen.queryByText(/没有符合条件的采购记录|暂无数据|No data|共 0 条/)).toBeNull();
+    return within(alert).getByRole("button", { name: /重\s*试/ });
+  }
+
   it.each(["桌面", "手机"])("%s从近 90 天切到近 7 天失败时清除旧记录和详情，切回后可重新加载", async (device) => {
     breakpoint.mockReturnValue({ md: device === "桌面" });
     render(<MemoryRouter initialEntries={["/purchases/records?days=90"]}>
@@ -110,7 +125,7 @@ describe("采购明细查询结果与筛选条件一致", () => {
 
     listRecentPurchases.mockRejectedValueOnce(new Error("查询失败"));
     fireEvent.click(sevenDays);
-    await screen.findByText("查询失败，请稍后重试");
+    await expectQueryError();
     expect(screen.getByTestId("records-query")).toHaveTextContent("days=7");
     expect(listRecentPurchases).toHaveBeenLastCalledWith(expect.objectContaining({ days: 7 }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -122,6 +137,80 @@ describe("采购明细查询结果与筛选条件一致", () => {
     expect(listRecentPurchases).toHaveBeenLastCalledWith(expect.objectContaining({ days: 90 }));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it.each(["桌面", "手机"])("%s翻页失败后按原筛选条件和页码重试", async (device) => {
+    breakpoint.mockReturnValue({ md: device === "桌面" });
+    const filters = { q: "PN", days: 90, page_size: 20, status: "全部" };
+    const data = { days: 90, page_size: 20, total: 21 };
+    listRecentPurchases
+      .mockResolvedValueOnce({ data: { ...data, page: 1, items: [purchaseRow] } })
+      .mockRejectedValueOnce(new Error("查询失败"))
+      .mockResolvedValueOnce({ data: { ...data, page: 2, items: [{ ...purchaseRow, pn_std: "PN-8T" }] } });
+    render(<MemoryRouter initialEntries={["/purchases/records?q=PN&days=90&pageSize=20&status=全部"]}>
+      <RecordsWithQuery />
+    </MemoryRouter>);
+    await screen.findByText("PN-4T");
+    fireEvent.click(screen.getByTitle("2"));
+    const retry = await expectQueryError();
+    expect(screen.queryByText("PN-4T")).toBeNull();
+    expect(screen.getByTestId("records-query")).toHaveTextContent("page=2");
+    expect(listRecentPurchases).toHaveBeenLastCalledWith(expect.objectContaining({ ...filters, page: 2 }));
+    fireEvent.click(retry);
+    await screen.findByText("PN-8T");
+    expect(listRecentPurchases).toHaveBeenLastCalledWith(expect.objectContaining({ ...filters, page: 2 }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("第一页查询失败后再次提交相同关键词也会重新查询", async () => {
+    listRecentPurchases.mockRejectedValueOnce(new Error("查询失败"));
+    render(<MemoryRouter initialEntries={["/purchases/records?q=PN&page=1"]}>
+      <RecordsWithQuery />
+    </MemoryRouter>);
+    await expectQueryError();
+    fireEvent.keyDown(screen.getByPlaceholderText("型号 / 描述 / 品牌关键词"), { key: "Enter", keyCode: 13 });
+    await screen.findByText("PN-4T");
+    expect(listRecentPurchases).toHaveBeenCalledTimes(2);
+    expect(listRecentPurchases).toHaveBeenLastCalledWith(expect.objectContaining({ q: "PN", page: 1 }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("总页数缩小时保留筛选条件和每页条数，修正地址并重查末页", async () => {
+    grantPoolAccess({ data_supplier: true });
+    const data = { days: 90, page_size: 20, total: 21 };
+    listRecentPurchases
+      .mockResolvedValueOnce({ data: { ...data, page: 4, items: [] } })
+      .mockResolvedValueOnce({ data: { ...data, page: 2, items: [purchaseRow] } });
+    render(<MemoryRouter initialEntries={["/purchases/records?q=PN&supplier=Acme&days=90&pageSize=20&status=全部&page=4"]}>
+      <RecordsWithQuery />
+    </MemoryRouter>);
+    await screen.findByText("PN-4T");
+    const filters = { q: "PN", supplier: "Acme", days: 90, page_size: 20, status: "全部" };
+    expect(listRecentPurchases.mock.calls.map(([params]) => params)).toEqual([
+      { ...filters, page: 4 }, { ...filters, page: 2 },
+    ]);
+    const query = new URLSearchParams(screen.getByTestId("records-query").textContent ?? "");
+    expect(Object.fromEntries(query)).toMatchObject({
+      q: "PN", supplier: "Acme", days: "90", pageSize: "20", status: "全部", page: "2",
+    });
+  });
+});
+
+describe("采购明细互通池权限", () => {
+  it.each(["桌面", "手机"])("%s无池分析权限时保留采购信息，隐藏池入口且不请求参考卡", async (device) => {
+    breakpoint.mockReturnValue({ md: device === "桌面" });
+    localStorage.setItem("permissions", JSON.stringify(device === "桌面" ? { page_pool_analysis: false } : {}));
+    const { container } = routes("records");
+    await screen.findByText("PN-4T");
+    expect(screen.queryByRole("link", { name: /查看互通池/ })).toBeNull();
+    if (device === "手机") {
+      fireEvent.click(screen.getByRole("button", { name: "查看采购记录 PN-4T 详情" }));
+      expect(await screen.findByRole("dialog")).toHaveTextContent("CG-9");
+    } else {
+      expect(container.querySelector(".ant-table-row-expand-icon")).toBeNull();
+    }
+    expect(screen.queryByTestId("pool-reference-42")).toBeNull();
+    expect(fetchPoolReference).not.toHaveBeenCalled();
+  });
 });
 
 describe("采购明细供应商权限", () => {
@@ -132,7 +221,7 @@ describe("采购明细供应商权限", () => {
   );
 
   it.each([{ data_supplier: false }, {}])("无权限时首个请求即忽略旧链接的供应商，并清理地址 %j", async (permissions) => {
-    localStorage.setItem("permissions", JSON.stringify(permissions));
+    grantPoolAccess(permissions);
     render(records());
     await screen.findByText("PN-4T");
     expect(listRecentPurchases).toHaveBeenCalled();
@@ -146,13 +235,13 @@ describe("采购明细供应商权限", () => {
   });
 
   it("授权时恢复筛选，撤权后停止发送并隐藏原有供应商信息", async () => {
-    localStorage.setItem("permissions", JSON.stringify({ data_supplier: true }));
+    grantPoolAccess({ data_supplier: true });
     const { rerender } = render(records());
     await screen.findByText("供应商甲");
     expect(screen.getByPlaceholderText("供应商")).toHaveValue("Acme");
     expect(listRecentPurchases).toHaveBeenCalledWith(expect.objectContaining({ supplier: "Acme" }));
 
-    localStorage.setItem("permissions", JSON.stringify({ data_supplier: false }));
+    grantPoolAccess({ data_supplier: false });
     rerender(records());
     await waitFor(() => expect(listRecentPurchases).toHaveBeenLastCalledWith(
       expect.objectContaining({ q: "PN", supplier: undefined }),

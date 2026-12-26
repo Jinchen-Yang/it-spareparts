@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useReducer, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { App, Card, Grid, Input, List, Segmented, Tag } from "antd";
+import { Alert, Button, Card, Grid, Input, List, Segmented, Spin, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { businessToday, ISO_DATE_FORMAT } from "../../utils/date";
 import ResizableTable from "../../components/ResizableTable";
@@ -13,7 +13,7 @@ import { listRecentPurchases } from "../../api";
 import type { RecentPurchaseRow } from "../../api";
 import type { PoolAnalysisRange } from "../../api/poolAnalysis";
 import { useTaxBasis } from "../../context/TaxBasis";
-import { readPermissionMap } from "../../nav";
+import { isNavItemAllowed, readPermissionMap } from "../../nav";
 import {
   DAY_OPTIONS, STATUS_FILTER, STATUS_COLOR, fmtMoney, byTax, readNum,
   useUrlPatch, activatableProps, mobileUnitPrice,
@@ -59,7 +59,6 @@ function canExpand(row: RecentPurchaseRow) {
 
 // 逐笔采购明细页：按时间/型号/供应商/状态筛选、分页浏览。数据源 listRecentPurchases 原样复用。
 export default function PurchaseRecordsPage() {
-  const { message } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
   const basis = useTaxBasis("purchase");
@@ -80,7 +79,11 @@ export default function PurchaseRecordsPage() {
   const status = sp.get("status") || "已生效";
   const qParam = sp.get("q") || "";
   // 页面准入不授予字段权限。旧链接首个请求也不能携带无权使用的筛选。
-  const canSeeSupplier = readPermissionMap()?.data_supplier === true;
+  const permissions = readPermissionMap() ?? {};
+  const canSeePool = isNavItemAllowed(
+    { perm: "page_pool_analysis" }, localStorage.getItem("role") || "", permissions, {},
+  );
+  const canSeeSupplier = permissions.data_supplier === true;
   const supplierParam = canSeeSupplier ? sp.get("supplier") || "" : "";
   useEffect(() => {
     if (!canSeeSupplier && sp.has("supplier")) patch({ supplier: undefined });
@@ -100,17 +103,33 @@ export default function PurchaseRecordsPage() {
     supplier: supplierParam.trim() || undefined,
     days, page, page_size: pageSize, status,
   }), [qParam, supplierParam, days, page, pageSize, status]);
-  const queryKey = JSON.stringify([params, canSeeSupplier]);
+  const [attempt, retry] = useReducer((n: number) => n + 1, 0);
+  function submitSearch(field: "q" | "supplier", value: string) {
+    const term = value.trim() || undefined;
+    if (page === 1 && term === params[field]) retry();
+    else patch({ [field]: term, page: 1 });
+  }
+  const queryKey = JSON.stringify([params, canSeeSupplier, attempt]);
   const [result, setResult] = useState<{
-    key: string; day: string; items: RecentPurchaseRow[]; total: number;
+    key: string; day: string; data: { items: RecentPurchaseRow[]; total: number } | null;
   } | null>(null);
-  const [loading, setLoading] = useState(false);
   const [detailId, setDetailId] = useState<number | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<readonly React.Key[]>([]);
   const current = result?.key === queryKey && result.day === todayKey ? result : null;
-  const rows = current?.items ?? [];
-  const total = current?.total ?? 0;
+  const total = current?.data?.total ?? 0;
+  const lastPage = Math.max(1, Math.ceil(total / pageSize));
+  const correctingPage = current?.data != null && page > lastPage;
+  const rows = correctingPage ? [] : current?.data?.items ?? [];
   const detail = rows.find((row) => row.line_id === detailId);
+
+  // 仅用当前请求的总数修正页码。地址中的其他参数变化不应触发列表重查。
+  useEffect(() => {
+    if (correctingPage) patch({ page: lastPage });
+  }, [correctingPage, lastPage, patch]);
+
+  useEffect(() => {
+    if (!canSeePool) setExpandedKeys([]);
+  }, [canSeePool]);
 
   useEffect(() => {
     setResult(null);
@@ -120,25 +139,22 @@ export default function PurchaseRecordsPage() {
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
     listRecentPurchases(params)
       .then(({ data }) => {
         if (!active) return;
-        setResult({ key: queryKey, day: todayKey, items: data.items, total: data.total });
+        setResult({ key: queryKey, day: todayKey, data });
         setDetailId((id) => id != null && data.items.some((row) => row.line_id === id) ? id : null);
         const expandableIds = new Set(data.items.filter(canExpand).map((row) => row.line_id));
         setExpandedKeys((keys) => keys.filter((key) => typeof key === "number" && expandableIds.has(key)));
       })
       .catch(() => {
         if (!active) return;
-        setResult(null);
+        setResult({ key: queryKey, day: todayKey, data: null });
         setDetailId(null);
         setExpandedKeys([]);
-        message.error("查询失败，请稍后重试");
-      })
-      .finally(() => { if (active) setLoading(false); });
+      });
     return () => { active = false; };
-  }, [params, queryKey, todayKey, message]);
+  }, [params, queryKey, todayKey]);
 
   // 单价/金额双列：按订单税口径解释原值，缺失侧统一按 13% 补齐。
   const priceColumns: ColumnsType<RecentPurchaseRow> = [
@@ -161,8 +177,8 @@ export default function PurchaseRecordsPage() {
     { title: "型号", dataIndex: "pn_std", width: 190,
       render: (v, r) => (
         <span>{v}{r.needs_review && <Tag style={{ marginLeft: 6 }} color="orange">待复核</Tag>}
-          <PoolIdentityLink groupId={r.pool_group_id} name={r.pool_name} pn={r.pn_std}
-            range={referenceRange} dateFrom={referenceDateFrom} dateTo={referenceDateTo} side="purchase" />
+          {canSeePool && <PoolIdentityLink groupId={r.pool_group_id} name={r.pool_name} pn={r.pn_std}
+            range={referenceRange} dateFrom={referenceDateFrom} dateTo={referenceDateTo} side="purchase" />}
         </span>
       ) },
     { title: "描述", dataIndex: "description", ellipsis: true },
@@ -232,8 +248,7 @@ export default function PurchaseRecordsPage() {
             allowClear
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            // 用 onSearch 回调提供的新值（清除时为 ""）→ patch 把 q 从 URL 删掉，条件真正下线
-            onSearch={(val) => patch({ q: val.trim() || undefined, page: 1 })}
+            onSearch={(val) => submitSearch("q", val)}
           />
           {canSeeSupplier && (
             <Input.Search
@@ -242,7 +257,7 @@ export default function PurchaseRecordsPage() {
               allowClear
               value={supplier}
               onChange={(e) => setSupplier(e.target.value)}
-              onSearch={(val) => patch({ supplier: val.trim() || undefined, page: 1 })}
+              onSearch={(val) => submitSearch("supplier", val)}
             />
           )}
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -251,9 +266,13 @@ export default function PurchaseRecordsPage() {
           </span>
         </div>
 
-        {isMobile ? (
+        {!current || correctingPage ? (
+          <div style={{ textAlign: "center", padding: 32 }}><Spin aria-label="采购记录加载中" /></div>
+        ) : !current.data ? (
+          <Alert type="error" showIcon message="查询失败，请稍后重试"
+            action={<Button size="small" onClick={retry}>重试</Button>} />
+        ) : isMobile ? (
           <List
-            loading={loading}
             dataSource={rows}
             locale={{ emptyText: "没有符合条件的采购记录" }}
             pagination={pagination}
@@ -268,10 +287,10 @@ export default function PurchaseRecordsPage() {
                     <span style={{ fontWeight: 500 }}>{r.pn_std}</span>
                     <span style={{ color: "var(--mb-text-3)", fontSize: 12.5 }}>{r.order_date || "—"}</span>
                   </div>
-                  <div style={{ marginTop: 4 }}>
+                  {canSeePool && <div style={{ marginTop: 4 }}>
                     <PoolIdentityLink groupId={r.pool_group_id} name={r.pool_name} pn={r.pn_std}
                       range={referenceRange} dateFrom={referenceDateFrom} dateTo={referenceDateTo} side="purchase" />
-                  </div>
+                  </div>}
                   <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginTop: 4, fontSize: 13 }}>
                     <span>数量 {r.qty == null ? "—" : Number(r.qty)} · {mobileUnitPrice(r, basis)}</span>
                     {r.data_status && <Tag color={STATUS_COLOR[r.data_status] || "default"}>{r.data_status}</Tag>}
@@ -286,12 +305,11 @@ export default function PurchaseRecordsPage() {
             storageKey="purchases-recent"
             size="small"
             rowKey={(r) => r.line_id}
-            loading={loading}
             dataSource={rows}
             scroll={{ x: 1100 }}
             pagination={pagination}
             columns={desktopColumns}
-            expandable={{
+            expandable={canSeePool ? {
               // 受控展开让桌面端也先重绘页面，确认业务日和列表相符再挂载参考卡。
               expandedRowKeys: expandedKeys,
               onExpandedRowsChange: setExpandedKeys,
@@ -299,7 +317,7 @@ export default function PurchaseRecordsPage() {
                 side="purchase" range={referenceRange}
                 dateFrom={referenceDateFrom} dateTo={referenceDateTo} compact />,
               rowExpandable: canExpand,
-            }}
+            } : undefined}
           />
         )}
       </Card>
@@ -310,7 +328,7 @@ export default function PurchaseRecordsPage() {
         fields={detail ? detailFields(detail) : []}
         onClose={() => setDetailId(null)}
       >
-        {detail && <PoolReferencePanel key={todayKey} partId={detail.part_id}
+        {canSeePool && detail && canExpand(detail) && <PoolReferencePanel key={todayKey} partId={detail.part_id}
           side="purchase" range={referenceRange}
           dateFrom={referenceDateFrom} dateTo={referenceDateTo} compact />}
       </MobileDetailDrawer>

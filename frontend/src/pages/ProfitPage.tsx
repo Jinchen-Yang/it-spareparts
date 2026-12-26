@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Card, Segmented, DatePicker, Switch, Button, Space, Tag, Statistic, Row, Col } from "antd";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Alert, App, Card, Segmented, DatePicker, Switch, Button, Space, Tag, Statistic, Row, Col } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import ResizableTable from "../components/ResizableTable";
 import PageHeader from "../components/PageHeader";
@@ -110,16 +110,31 @@ export default function ProfitPage() {
     date_to: dateTo,
   }), [dimension, onlyAnomaly, dateFrom, dateTo]);
 
+  const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{
     params: typeof params;
     revision: number;
+    attempt: number;
     rows: ProfitRow[] | null;
   } | null>(null);
   // 切换条件或重算后，首帧就让表格、合计和导出同时失效。
-  const current = !recomputing && result?.params === params && result.revision === revision ? result : null;
+  const current = !recomputing && result?.params === params && result.revision === revision
+    && result.attempt === attempt ? result : null;
   const loading = current === null;
+  const loadFailed = current?.rows === null;
   const rows = current?.rows ?? [];
-  const canExport = !loading && rows.length > 0;
+  const [exporting, setExporting] = useState(false);
+  const exportRequest = useRef<AbortController | null>(null);
+  const canExport = !exporting && rows.length > 0;
+
+  // 导出仅属于发起时的查询结果。换条件、重算或离页时同步取消，避免迟到的下载和提示。
+  useLayoutEffect(() => {
+    setExporting(false);
+    return () => {
+      exportRequest.current?.abort();
+      exportRequest.current = null;
+    };
+  }, [current]);
 
   useEffect(() => {
     if (recomputing) return;
@@ -127,16 +142,15 @@ export default function ProfitPage() {
     const load = async () => {
       try {
         const { data } = await api.get("/profit", { params });
-        if (active && isCurrentProfitRevision(revision)) setResult({ params, revision, rows: data.rows });
+        if (active && isCurrentProfitRevision(revision)) setResult({ params, revision, attempt, rows: data.rows });
       } catch {
         if (!active || !isCurrentProfitRevision(revision)) return;
-        setResult({ params, revision, rows: null });
-        message.error("利润数据加载失败，请稍后重试或检查网络/权限");
+        setResult({ params, revision, attempt, rows: null });
       }
     };
     void load();
     return () => { active = false; };
-  }, [params, recomputing, revision, message]);
+  }, [params, recomputing, revision, attempt]);
 
   const recompute = async () => {
     try {
@@ -149,15 +163,30 @@ export default function ProfitPage() {
   };
 
   const exportCsv = async () => {
-    if (!canExport || !isCurrentProfitRevision(revision)) return;
-    const res = await api.get("/profit/export", { params, responseType: "blob" });
-    if (!mounted.current || !isCurrentProfitRevision(revision)) return;
-    const url = URL.createObjectURL(res.data);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `profit_${dimension}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    if (!canExport || exportRequest.current || !isCurrentProfitRevision(revision)) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    setExporting(true);
+    try {
+      const { data } = await api.get("/profit/export", { params, responseType: "blob", signal: controller.signal });
+      if (controller.signal.aborted || !isCurrentProfitRevision(revision)) return;
+      const url = URL.createObjectURL(data);
+      try {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `profit_${dimension}.csv`;
+        a.click();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch {
+      if (!controller.signal.aborted && isCurrentProfitRevision(revision)) message.error("导出失败，请稍后重试");
+    } finally {
+      if (exportRequest.current === controller) {
+        exportRequest.current = null;
+        setExporting(false);
+      }
+    }
   };
 
   const pctCol = (v: number | null) => (
@@ -267,7 +296,8 @@ export default function ProfitPage() {
           {isAdmin && (
             <Button type="primary" loading={recomputing} disabled={recomputing} onClick={recompute}>重算</Button>
           )}
-          <Button onClick={exportCsv} disabled={!canExport}>导出 CSV</Button>
+          <Button aria-label="导出 CSV" aria-busy={exporting} onClick={exportCsv}
+            loading={exporting} disabled={!canExport}>导出 CSV</Button>
         </Space>
       </Card>
 
@@ -291,16 +321,25 @@ export default function ProfitPage() {
       </Row>
 
       <Card title={`利润 · ${DIM_LABEL[dimension]}维度`}>
-        <ResizableTable
-          storageKey="profit"
-          rowKey="dimension"
-          size="small"
-          loading={loading}
-          columns={cols}
-          dataSource={rows}
-          scroll={{ x: basis === "both" ? 2100 : 1320 }}
-          pagination={{ pageSize: 20, showSizeChanger: true }}
-        />
+        {loadFailed ? (
+          <Alert
+            type="error"
+            showIcon
+            message="利润数据加载失败，请稍后重试或检查网络/权限"
+            action={<Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>}
+          />
+        ) : (
+          <ResizableTable
+            storageKey="profit"
+            rowKey="dimension"
+            size="small"
+            loading={loading}
+            columns={cols}
+            dataSource={rows}
+            scroll={{ x: basis === "both" ? 2100 : 1320 }}
+            pagination={{ pageSize: 20, showSizeChanger: true }}
+          />
+        )}
       </Card>
     </Space>
   );

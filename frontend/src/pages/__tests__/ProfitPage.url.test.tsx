@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Route, Routes } from "react-router-dom";
-import { act, cleanup, fireEvent, screen, waitFor } from "../../test/antdRender";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "../../test/antdRender";
 import { renderUrlPage } from "../../test/urlStateRender";
 import api from "../../api";
 import ProfitPage from "../ProfitPage";
@@ -105,6 +105,78 @@ function deferredResponse() {
 
 const exportCsv = () => screen.getByRole("button", { name: "导出 CSV" });
 const recompute = () => screen.getByRole("button", { name: /重\s*算/ });
+
+it.each(["有数据", "空结果"])("利润查询失败显示页内告警，原条件重试返回%s", async (outcome) => {
+  const retry = deferredResponse();
+  api.defaults.adapter = async (config) => {
+    requests.push({ url: config.url, params: config.params });
+    if (requests.length === 1) throw new Error("查询失败");
+    await retry.pending;
+    const rows = outcome === "空结果" ? [] : [{ dimension: "重试结果", revenue: 222, lines: 1 }];
+    return { status: 200, statusText: "OK", headers: {}, config, data: { rows } };
+  };
+  const { container } = renderUrlPage(<ProfitPage />,
+    "/profit?dimension=customer&only_anomaly=true&date_from=2026-02-01&date_to=2026-02-28");
+  const page = within(container);
+  expect(await page.findByRole("alert")).toHaveTextContent("利润数据加载失败，请稍后重试或检查网络/权限");
+  expect(page.queryByText(/暂无数据|No data/i)).toBeNull();
+  expect(exportCsv()).toBeDisabled();
+
+  fireEvent.click(page.getByRole("button", { name: /重\s*试/ }));
+  await waitFor(() => expect(requests[1]).toEqual(requests[0]));
+  expect(exportCsv()).toBeDisabled();
+  await act(async () => { retry.finish(); });
+  expect(page.queryByRole("alert")).toBeNull();
+  expect(page.queryByRole("button", { name: /重\s*试/ })).toBeNull();
+  if (outcome === "空结果") {
+    expect(page.getByText(/暂无数据|No data/i, { selector: ".ant-empty-description" })).toBeVisible();
+    expect(exportCsv()).toBeDisabled();
+  } else {
+    expect(page.getByText("重试结果")).toBeInTheDocument();
+    expect(exportCsv()).toBeEnabled();
+  }
+});
+
+it("CSV 请求失败时提示并恢复导出按钮，不触发下载", async () => {
+  renderUrlPage(<ProfitPage />, "/profit?dimension=part");
+  await screen.findByText("合成结果");
+  const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const create = vi.fn(() => "blob:unexpected");
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = create; static revokeObjectURL = vi.fn(); });
+  api.defaults.adapter = async (config) => {
+    requests.push({ url: config.url, params: config.params });
+    throw new Error("CSV 请求失败");
+  };
+  fireEvent.click(exportCsv());
+  await screen.findByText("导出失败，请稍后重试");
+  expect(requests[1]).toEqual({ url: "/profit/export", params: requests[0].params });
+  expect(create).not.toHaveBeenCalled();
+  expect(download).not.toHaveBeenCalled();
+  expect(screen.getByText("合成结果")).toBeInTheDocument();
+  expect(exportCsv()).toBeEnabled();
+});
+
+it("重算回执丢失后按当前条件重读，读到新结果前禁止导出", async () => {
+  renderUrlPage(<ProfitPage />, "/profit?dimension=part");
+  await screen.findByText("合成结果");
+  const refresh = deferredResponse();
+  api.defaults.adapter = async (config) => {
+    requests.push({ url: config.url, params: config.params });
+    if (config.method === "post") throw new Error("回执丢失");
+    await refresh.pending;
+    return { status: 200, statusText: "OK", headers: {}, config,
+      data: { rows: [{ dimension: "重读结果", revenue: 222, lines: 1 }] } };
+  };
+  fireEvent.click(recompute());
+  await screen.findByText(/重算失败/);
+  expect(requests[1].url).toBe("/profit/recompute");
+  await waitFor(() => expect(requests[2]).toEqual(requests[0]));
+  expect(screen.queryByText("合成结果")).toBeNull();
+  expect(exportCsv()).toBeDisabled();
+  await act(async () => { refresh.finish(); });
+  expect(screen.getByText("重读结果")).toBeInTheDocument();
+  expect(exportCsv()).toBeEnabled();
+});
 
 function mockRecompute() {
   const calculation = deferredResponse();
