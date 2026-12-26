@@ -201,7 +201,7 @@ def _project_note_operator(db: Session, ident: dict, ctx: UserContext) -> str:
 
 def _reauthorize_site_workbook(
     db: Session, *, ident: dict, plan: master.MasterV2Plan, operated_by: str,
-    lock_note_author: bool = False,
+    lock_operator: bool = False,
 ) -> UserContext:
     """等待锁后重读实名登录、项目范围与本次实际修改字段的既有权限。"""
     from app import permissions
@@ -210,7 +210,7 @@ def _reauthorize_site_workbook(
             or not ident.get("sub") or ident.get("sub") != operated_by):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "工作簿编辑必须使用实名系统账号")
     account = select(SysUser).where(SysUser.username == operated_by)
-    if lock_note_author:
+    if lock_operator:
         account = account.with_for_update(read=True)
     user = db.scalar(account.execution_options(populate_existing=True))
     if user is None or not user.is_active or user.deleted_at is not None:
@@ -1028,19 +1028,22 @@ def _apply_project_master_in_worker(
                 )
             reauthorize = None
             reauthorize_before_commit = None
-            if plan.site_flags or plan.site_issue_merges or plan.project_note_change is not None:
+            overview_changed = (
+                plan.project_note_change is not None or plan.contract_amount_change is not None
+            )
+            if plan.site_flags or plan.site_issue_merges or overview_changed:
                 def reauthorize():
                     return _reauthorize_site_workbook(
                         db, ident=ident, plan=plan, operated_by=operator,
                     )
                 if plan.site_flags or plan.site_issue_merges:
                     reauthorize()
-                if plan.project_note_change is not None:
-                    # 混合总表在后续回款等 sheet 仍可能等锁，不能提前阻塞账号撤权。
+                if overview_changed:
+                    # 01 合同额与备注各自复核原权限。等后续回款等表写完再锁账号，避免提前阻塞撤权。
                     def reauthorize_before_commit():
                         return _reauthorize_site_workbook(
                             db, ident=ident, plan=plan, operated_by=operator,
-                            lock_note_author=True,
+                            lock_operator=True,
                         )
             result = master.apply_project_master_v2(
                 db, plan, operated_by=operator, import_batch_id=str(uuid.uuid4()),
