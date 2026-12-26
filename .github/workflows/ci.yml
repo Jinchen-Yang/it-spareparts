@@ -45,16 +45,39 @@ jobs:
           from pathlib import Path
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
           body = event["pull_request"]["body"] or ""
-          # 历史短号须按原编号引用。D-25 与 D-0025 是不同的决策。
-          legacy_ids = [
-              f"D-{number:02d}"
-              for group in (range(1, 18), range(25, 29), range(31, 45))
-              for number in group
-          ]
-          decision_id = rf"(?:D-[0-9]{{4}}|{'|'.join(legacy_ids)})"
-          decision = re.compile(rf"决策[:：]\s*(?:无|{decision_id}(?:[ ,，、]+{decision_id})*)")
-          if not any(decision.fullmatch(line.strip()) for line in body.splitlines()):
-              raise SystemExit("请在 PR 描述中单独填写决策编号（含已登记历史编号）或「决策: 无」")
+          # D-0084：只允许一行，逐个按本次检出的标题核对，短号不补零。
+          declarations = [line.strip() for line in body.splitlines()
+                          if re.match(r"^\s*决策\s*[:：]", line)]
+          if len(declarations) != 1:
+              raise SystemExit("PR 描述只允许一行决策声明。请将多个编号写在同一行，无相关规则时写「决策: 无」。")
+          value = re.split(r"[:：]", declarations[0], maxsplit=1)[1].strip()
+          if value != "无":
+              legacy = {f"D-{n:02d}" for group in (range(1, 18), range(25, 29), range(31, 45)) for n in group}
+              # 标题以编号开头，历史上也有 D-44/D-41/D-39补 这样的标题。
+              heading = re.compile(r"^#{1,6}[ \t]+(D-(?:[0-9]{2}|[0-9]{4}))(?=[ \t/]|$)")
+              registered = set()
+              for doc in Path("docs/decisions").glob("*.md"):
+                  fence = None
+                  for line in doc.read_text(encoding="utf-8-sig").splitlines():
+                      # 注释和代码示例不登记决策。
+                      if fence:
+                          if fence.search(line):
+                              fence = None
+                          continue
+                      if match := re.match(r"^ {0,3}(`{3,}|~{3,})", line):
+                          marker = match[1]
+                          fence = re.compile(r"^ {0,3}" + marker + marker[0] + r"*[ \t]*$")
+                      elif "<!--" in line and "-->" not in line.split("<!--", 1)[1]:
+                          fence = re.compile("-->")
+                      elif match := heading.match(line):
+                          if len(match[1]) == 6 or match[1] in legacy:
+                              registered.add(match[1])
+              numbers = re.split(r"[ ,，、]+", value)
+              if not all(re.fullmatch(r"D-(?:[0-9]{2}|[0-9]{4})", num) for num in numbers):
+                  raise SystemExit("决策行格式有误。请填写「决策: D-0081、D-0082」或「决策: 无」。")
+              missing = sorted(set(numbers) - registered)
+              if missing:
+                  raise SystemExit(f"未登记的决策编号 {'、'.join(missing)}。请核对原号或在 docs/decisions/ 补充决策文档。")
           PY
       - name: 发布控制器与 Caddy 切流契约
         env:

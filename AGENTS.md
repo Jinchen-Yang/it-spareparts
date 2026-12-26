@@ -40,7 +40,8 @@ Docker Compose 交付。当前主线是维保业务闭环（见 issue #128）与
 ## 3. 四条纪律（都是事故换来的）
 
 1. **不要从历史 PR/issue 反推口径。** 口径只在 `docs/decisions/`；PR 描述里必须写
-   `决策: D-NNNN` 或 `决策: 无`。引用已登记的历史短号时沿用原编号（CI 校验该行）。
+   且只写一行决策声明，如 `决策: D-0081、D-0082` 或 `决策: 无`。CI 逐个核对本次提交中
+   `docs/decisions/` 文档标题登记的编号。历史短号沿用原编号，新决策使用四位编号（D-0084）。
 2. **近期正式功能以 main 为基线；合并 ≠ 上线。** 两个必需 CI 检查全绿、分支与 main 同步后正常合并，
    遵循 `docs/BRANCH_POLICY.md`；禁止从功能分支直接部署生产，生产只部署打了 `release-` 标签的精确提交。
 3. **同一模块被多工具反复改，必带契约测试。** 高危区：`services/maintenance_project_master_workbook.py`、
