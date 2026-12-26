@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { App, Card, Segmented, DatePicker, Switch, Button, Space, Tag, Statistic, Row, Col } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import ResizableTable from "../components/ResizableTable";
@@ -95,10 +95,8 @@ export default function ProfitPage() {
   const range = useMemo<[Dayjs, Dayjs] | null>(() => (
     dateFrom && dateTo ? [dayjs(dateFrom), dayjs(dateTo)] : null
   ), [dateFrom, dateTo]);
-  const requestSeq = useRef(0);
-  const [rows, setRows] = useState<ProfitRow[]>([]);
-  const [loading, setLoading] = useState(false);
   const [recomputing, setRecomputing] = useState(false);
+  const [revision, setRevision] = useState(0);
 
   const params = useMemo(() => ({
     dimension,
@@ -107,32 +105,39 @@ export default function ProfitPage() {
     date_to: dateTo,
   }), [dimension, onlyAnomaly, dateFrom, dateTo]);
 
-  const load = useCallback(async () => {
-    const seq = ++requestSeq.current;
-    setLoading(true);
-    try {
-      const { data } = await api.get("/profit", { params });
-      if (seq === requestSeq.current) setRows(data.rows);
-    } catch {
-      if (seq !== requestSeq.current) return;
-      // 不再静默吞错：失败时明确提示，避免决策层把陈旧/空数据当真实利润（审计 U-2）
-      message.error("利润数据加载失败，请稍后重试或检查网络/权限");
-    } finally {
-      if (seq === requestSeq.current) setLoading(false);
-    }
-  }, [params, message]);
+  const [result, setResult] = useState<{
+    params: typeof params;
+    revision: number;
+    rows: ProfitRow[] | null;
+  } | null>(null);
+  // 切换条件或重算后，首帧就让表格、合计和导出同时失效。
+  const current = result?.params === params && result.revision === revision ? result : null;
+  const loading = current === null;
+  const rows = current?.rows ?? [];
+  const canExport = !loading && rows.length > 0;
 
   useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const { data } = await api.get("/profit", { params });
+        if (active) setResult({ params, revision, rows: data.rows });
+      } catch {
+        if (!active) return;
+        setResult({ params, revision, rows: null });
+        message.error("利润数据加载失败，请稍后重试或检查网络/权限");
+      }
+    };
     void load();
-    return () => { ++requestSeq.current; };
-  }, [load]);
+    return () => { active = false; };
+  }, [params, revision, message]);
 
   const recompute = async () => {
     setRecomputing(true);
     try {
       const { data } = await api.post("/profit/recompute");
       message.success(`重算完成：${data.sales_lines} 行，无成本 ${data.no_cost}，负毛利 ${data.neg_margin}`);
-      load();
+      setRevision((value) => value + 1);
     } catch {
       message.error("重算失败（需要管理员权限）");
     } finally {
@@ -141,6 +146,7 @@ export default function ProfitPage() {
   };
 
   const exportCsv = async () => {
+    if (!canExport) return;
     const res = await api.get("/profit/export", { params, responseType: "blob" });
     const url = URL.createObjectURL(res.data);
     const a = document.createElement("a");
@@ -257,7 +263,7 @@ export default function ProfitPage() {
           {isAdmin && (
             <Button type="primary" loading={recomputing} onClick={recompute}>重算</Button>
           )}
-          <Button onClick={exportCsv} disabled={!rows.length}>导出 CSV</Button>
+          <Button onClick={exportCsv} disabled={!canExport}>导出 CSV</Button>
         </Space>
       </Card>
 

@@ -92,6 +92,38 @@ function RecordsWithQuery() {
   return <><output data-testid="records-query">{search}</output><PurchaseRecordsPage /></>;
 }
 
+describe("采购明细查询结果与筛选条件一致", () => {
+  it.each(["桌面", "手机"])("%s从近 90 天切到近 7 天失败时清除旧记录和详情，切回后可重新加载", async (device) => {
+    breakpoint.mockReturnValue({ md: device === "桌面" });
+    render(<MemoryRouter initialEntries={["/purchases/records?days=90"]}>
+      <RecordsWithQuery />
+    </MemoryRouter>);
+    await screen.findByText("PN-4T");
+    expect(listRecentPurchases).toHaveBeenLastCalledWith(expect.objectContaining({ days: 90 }));
+    const sevenDays = screen.getByRole("radio", { name: "近 7 天" });
+    if (device === "手机") {
+      fireEvent.click(screen.getByRole("button", { name: "查看采购记录 PN-4T 详情" }));
+      await screen.findByTestId("pool-reference-42");
+    } else {
+      expect(screen.getByText("共 1 条")).toBeInTheDocument();
+    }
+
+    listRecentPurchases.mockRejectedValueOnce(new Error("查询失败"));
+    fireEvent.click(sevenDays);
+    await screen.findByText("查询失败，请稍后重试");
+    expect(screen.getByTestId("records-query")).toHaveTextContent("days=7");
+    expect(listRecentPurchases).toHaveBeenLastCalledWith(expect.objectContaining({ days: 7 }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText("PN-4T")).toBeNull();
+    expect(screen.queryByText("共 1 条")).toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: "近 90 天" }));
+    await screen.findByText("PN-4T");
+    expect(listRecentPurchases).toHaveBeenLastCalledWith(expect.objectContaining({ days: 90 }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
 describe("采购明细供应商权限", () => {
   const records = () => (
     <MemoryRouter initialEntries={["/purchases/records?q=PN&supplier=Acme&days=90"]}>

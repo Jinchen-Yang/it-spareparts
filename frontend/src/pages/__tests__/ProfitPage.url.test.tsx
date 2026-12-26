@@ -46,6 +46,82 @@ it("恢复利润维度/异常/完整日期，导出同参，切换保留日期�
   expect(router.state.location.pathname).toBe("/before");
 });
 
+it("客户维度加载失败后清除型号行与合计，禁用导出，重新查询成功后恢复", async () => {
+  renderUrlPage(<ProfitPage />, "/profit?dimension=part");
+  await screen.findByText("合成结果");
+  expect(screen.getByText("合计营收").parentElement).toHaveTextContent("¥113");
+  const exportButton = () => screen.getByRole("button", { name: "导出 CSV" });
+  expect(exportButton()).toBeEnabled();
+
+  const success = api.defaults.adapter;
+  api.defaults.adapter = async (config) => {
+    requests.push({ url: config.url, params: config.params });
+    throw new Error("客户查询失败");
+  };
+  fireEvent.click(screen.getByRole("radio", { name: "按客户" }));
+  await screen.findByText("利润数据加载失败，请稍后重试或检查网络/权限");
+  expect(requests[requests.length - 1]?.params.dimension).toBe("customer");
+  expect(screen.getByText("利润 · 客户维度")).toBeInTheDocument();
+  expect(screen.queryByText("合成结果")).not.toBeInTheDocument();
+  expect(screen.queryAllByText("¥113")).toHaveLength(0);
+  expect(exportButton()).toBeDisabled();
+
+  api.defaults.adapter = success;
+  fireEvent.click(screen.getByRole("radio", { name: "按型号" }));
+  await screen.findByText("合成结果");
+  expect(requests[requests.length - 1]?.params.dimension).toBe("part");
+  expect(exportButton()).toBeEnabled();
+});
+
+it("在途的客户查询不能导出旧型号结果，迟到的响应也不能覆盖销售员结果", async () => {
+  renderUrlPage(<ProfitPage />, "/profit?dimension=part");
+  await screen.findByText("合成结果");
+  let finishCustomer!: () => void;
+  const pending = new Promise<void>((resolve) => { finishCustomer = resolve; });
+  api.defaults.adapter = async (config) => {
+    requests.push({ url: config.url, params: config.params });
+    if (config.params.dimension === "customer") await pending;
+    return { status: 200, statusText: "OK", headers: {}, config,
+      data: { rows: [{ dimension: config.params.dimension, revenue: 20, lines: 1 }] } };
+  };
+  fireEvent.click(screen.getByRole("radio", { name: "按客户" }));
+  await waitFor(() => expect(requests[1]?.params.dimension).toBe("customer"));
+  expect(screen.getByRole("button", { name: "导出 CSV" })).toBeDisabled();
+  expect(screen.queryByText("合成结果")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("radio", { name: "按销售员" }));
+  await screen.findByText("salesperson");
+  await act(async () => { finishCustomer(); });
+  expect(screen.queryByText("customer")).not.toBeInTheDocument();
+  expect(screen.getByText("salesperson")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "导出 CSV" })).toBeEnabled();
+});
+
+it("重算期间切换维度，重算完成后按当前维度刷新", async () => {
+  renderUrlPage(<ProfitPage />, "/profit?dimension=part");
+  await screen.findByText("合成结果");
+  let finishRecompute!: () => void;
+  const pending = new Promise<void>((resolve) => { finishRecompute = resolve; });
+  api.defaults.adapter = async (config) => {
+    requests.push({ url: config.url, params: config.params });
+    if (config.url === "/profit/recompute") {
+      await pending;
+      return { status: 200, statusText: "OK", headers: {}, config,
+        data: { sales_lines: 2, no_cost: 0, neg_margin: 0 } };
+    }
+    return { status: 200, statusText: "OK", headers: {}, config,
+      data: { rows: [{ dimension: config.params.dimension, revenue: 20, lines: 1 }] } };
+  };
+  fireEvent.click(screen.getByRole("button", { name: /重\s*算/ }));
+  await waitFor(() => expect(requests[1]?.url).toBe("/profit/recompute"));
+  fireEvent.click(screen.getByRole("radio", { name: "按客户" }));
+  await screen.findByText("customer");
+  await act(async () => { finishRecompute(); });
+  await waitFor(() => expect(requests[3]?.params.dimension).toBe("customer"));
+  expect(screen.getByText("利润 · 客户维度")).toBeInTheDocument();
+  expect(screen.getByText("customer")).toBeInTheDocument();
+  expect(screen.queryByText("part")).not.toBeInTheDocument();
+});
+
 it.each([
   "date_from=2026-02-31&date_to=2026-03-01",
   "date_from=2026-03-02&date_to=2026-03-01",

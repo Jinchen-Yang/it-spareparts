@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { App, Card, Grid, Input, List, Segmented, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -56,28 +56,46 @@ export default function PurchaseRecordsPage() {
   useEffect(() => { setQ(qParam); }, [qParam]);
   useEffect(() => { setSupplier(supplierParam); }, [supplierParam, canSeeSupplier]);
 
-  const [total, setTotal] = useState(0);
-  const [rows, setRows] = useState<RecentPurchaseRow[]>([]);
+  // 仅已提交的条件、分页及权限决定结果归属。跨日刷新沿用同一查询，保留仍在列表中的展开项。
+  const params = useMemo(() => ({
+    q: qParam.trim() || undefined,
+    supplier: supplierParam.trim() || undefined,
+    days, page, page_size: pageSize, status,
+  }), [qParam, supplierParam, days, page, pageSize, status]);
+  const queryKey = JSON.stringify([params, canSeeSupplier]);
+  const [result, setResult] = useState<{
+    key: string; items: RecentPurchaseRow[]; total: number;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
-  const [detail, setDetail] = useState<RecentPurchaseRow | null>(null);
-  const loadSeqRef = useRef(0);
+  const [detailId, setDetailId] = useState<number | null>(null);
+  const current = result?.key === queryKey ? result : null;
+  const rows = current?.items ?? [];
+  const total = current?.total ?? 0;
+  const detail = rows.find((row) => row.line_id === detailId);
 
   useEffect(() => {
-    const seq = ++loadSeqRef.current;
+    setResult(null);
+    setDetailId(null);
+  }, [queryKey]);
+
+  useEffect(() => {
+    let active = true;
     setLoading(true);
-    listRecentPurchases({
-      q: qParam.trim() || undefined,
-      supplier: supplierParam.trim() || undefined,
-      days, page, page_size: pageSize, status,
-    })
+    listRecentPurchases(params)
       .then(({ data }) => {
-        if (seq !== loadSeqRef.current) return;
-        setRows(data.items);
-        setTotal(data.total);
+        if (!active) return;
+        setResult({ key: queryKey, items: data.items, total: data.total });
+        setDetailId((id) => id != null && data.items.some((row) => row.line_id === id) ? id : null);
       })
-      .catch(() => { if (seq === loadSeqRef.current) message.error("查询失败，请稍后重试"); })
-      .finally(() => { if (seq === loadSeqRef.current) setLoading(false); });
-  }, [days, status, qParam, supplierParam, canSeeSupplier, page, pageSize, todayKey]);
+      .catch(() => {
+        if (!active) return;
+        setResult(null);
+        setDetailId(null);
+        message.error("查询失败，请稍后重试");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [params, queryKey, todayKey, message]);
 
   // 单价/金额双列：按订单税口径解释原值，缺失侧统一按 13% 补齐。
   const priceColumns: ColumnsType<RecentPurchaseRow> = [
@@ -199,7 +217,7 @@ export default function PurchaseRecordsPage() {
             renderItem={(r) => (
               <List.Item
                 key={r.line_id}
-                {...activatableProps(() => setDetail(r), `查看采购记录 ${r.pn_std} 详情`)}
+                {...activatableProps(() => setDetailId(r.line_id), `查看采购记录 ${r.pn_std} 详情`)}
                 style={{ cursor: "pointer" }}
               >
                 <div style={{ width: "100%" }}>
@@ -221,6 +239,7 @@ export default function PurchaseRecordsPage() {
           />
         ) : (
           <ResizableTable<RecentPurchaseRow>
+            key={queryKey}
             storageKey="purchases-recent"
             size="small"
             rowKey={(r) => r.line_id}
@@ -243,7 +262,7 @@ export default function PurchaseRecordsPage() {
         open={detail != null}
         title={detail ? detail.pn_std : ""}
         fields={detail ? detailFields(detail) : []}
-        onClose={() => setDetail(null)}
+        onClose={() => setDetailId(null)}
       >
         {detail && <PoolReferencePanel key={todayKey} partId={detail.part_id}
           side="purchase" range={referenceRange}
