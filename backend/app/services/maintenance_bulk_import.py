@@ -298,6 +298,12 @@ def _advisory_lock(db: Session, key: str) -> None:
         db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
 
 
+def _lock_sales_data_change(db: Session) -> None:
+    """Match the master workbook's lock order. PostgreSQL allows re-entry."""
+
+    db.execute(select(func.pg_advisory_xact_lock(config.DATA_CHANGE_ADVISORY_LOCK_KEY)))
+
+
 class HeaderAdapter:
     aliases: dict[str, tuple[str, ...]]
     system_aliases: dict[str, tuple[str, ...]] = {}
@@ -1553,6 +1559,10 @@ class SalesContractAmountAdapter(HeaderAdapter):
         audit_reason: str,
         provenance: dict | None = None,
     ) -> dict:
+        if plan["operations"]:
+            # Amount-noop rows may still change periods/aliases and take state
+            # locks.  Serialize them before sales identity/row locks as well.
+            _lock_sales_data_change(db)
         writes = 0
         noops = 0
         project_ids: set[str] = set()
@@ -4707,6 +4717,14 @@ def apply_transfer(
         ):
             raise BulkImportConflict("幂等批次的已应用行选择证据不一致")
         return dict(already_report.get("result") or {})
+
+    if any(
+        plans[plan_index]["form_type"] == SalesContractAmountAdapter.key
+        for plan_index in selected_by_plan
+    ):
+        # A receipt plan may run first and hold workbook/project locks.  Take
+        # the sales outer lock before executing any plan in a mixed selection.
+        _lock_sales_data_change(db)
 
     project_ids: set[str] = set()
     details_by_key: dict[str, dict] = {}

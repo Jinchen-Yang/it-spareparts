@@ -12,8 +12,8 @@ from threading import Event
 import pytest
 from openpyxl import load_workbook
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import DBAPIError
 
+from app import config
 from app.db import SessionLocal, engine
 from app.models.maintenance_manager import MaintenanceCollectionMilestone as Milestone
 from app.models.maintenance_project import MaintenanceProjectContract as Contract
@@ -32,10 +32,6 @@ from tests.test_maintenance_bulk_import import _ordinary_sales_workbook
 from tests.test_maintenance_project_master_v2_editable import _make_project_with_line
 
 
-class _ObservedContractDeadlock(Exception):
-    """Only an observed wait cycle ending in PostgreSQL 40P01 is expected."""
-
-
 def _wait_until(predicate, *, timeout=10):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -45,10 +41,6 @@ def _wait_until(predicate, *, timeout=10):
     return False
 
 
-@pytest.mark.xfail(
-    strict=True, raises=_ObservedContractDeadlock,
-    reason="Batch 0: 批传持销售行、总表持全局锁时发生 40P01；Batch 1 修复后移除此标记",
-)
 def test_bulk_and_master_plan_create_one_contract_without_deadlock(db, tmp_path, monkeypatch):
     project, _part, order, _line = _make_project_with_line(db)
     project_id = project.project_id
@@ -141,59 +133,17 @@ def test_bulk_and_master_plan_create_one_contract_without_deadlock(db, tmp_path,
                 if futures["master"].done():
                     futures["master"].result()
                     pytest.fail("总表在预期锁等待前结束")
-                wait = observer.execute(text(
-                    "SELECT wait_event = 'advisory' AS advisory, "
-                    "query ILIKE '%f_sales_order%' AND query ILIKE '%FOR UPDATE%' AS sales_row "
-                    "FROM pg_stat_activity WHERE pid = :pid"
-                ), {"pid": backend_pids["master"]}).one()
-                assert wait.advisory or wait.sales_row, "总表必须等待全局锁或真实销售行锁"
-                release.set()
-                cycle = False
-                deadline = time.monotonic() + 3
-                while time.monotonic() < deadline and not any(f.done() for f in futures.values()):
-                    if blocked("bulk", "master") and blocked("master", "bulk"):
-                        cycle = True
-                        break
-                    time.sleep(0.01)
-                # Drain both requests before looking at failures: no worker or
-                # transaction can outlive fixture cleanup, even when one fails.
-                errors = {name: future.exception(timeout=25) for name, future in futures.items()}
+                # The master must queue for the same global key before it can
+                # hold project or sales rows needed by the bulk transaction.
+                assert observer.scalar(text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = :pid "
+                    "AND locktype = 'advisory' AND NOT granted AND objsubid = 1 "
+                    "AND (classid::bigint << 32) + objid::bigint = :key)"
+                ), {"pid": backend_pids["master"], "key": config.DATA_CHANGE_ADVISORY_LOCK_KEY})
             finally:
                 release.set()
-                # Statement/lock timeouts also bound cleanup after a failed
-                # coordination assertion; exiting the pool joins both workers.
+                # Exiting the pool joins both workers even on an assertion failure.
 
-    for error in errors.values():
-        if error is not None and not (
-            isinstance(error, DBAPIError) and getattr(error.orig, "sqlstate", None) == "40P01"
-        ):
-            raise error
-    deadlocks = [error for error in errors.values() if error is not None]
-    if deadlocks:
-        assert len(deadlocks) == 1 and cycle and wait.sales_row
-        assert db.scalar(select(func.count()).select_from(Contract).where(
-            Contract.project_id == project_id, Contract.contract_no == number,
-        )) == 1
-        # The deadlock victim must leave no partial completion evidence.
-        master_succeeded = errors["master"] is None
-        assert db.scalar(select(func.count()).select_from(Milestone).where(
-            Milestone.project_id == project_id,
-        )) == int(master_succeeded)
-        assert db.scalar(select(func.count()).select_from(WorkbookOperation).where(
-            WorkbookOperation.project_id == project_id, WorkbookOperation.operation_type == "file_apply",
-        )) == int(master_succeeded)
-        assert db.scalar(select(func.count()).select_from(OperationAudit).where(
-            OperationAudit.project_id == project_id, OperationAudit.entity_type == "master_workbook_operation",
-            OperationAudit.action == "apply_completed",
-        )) == int(master_succeeded)
-        failed_or_completed_batch = db.get(
-            SysImportBatch, bulk._batch_id_from_transfer_token(arguments["preview_token"]),
-        )
-        assert failed_or_completed_batch.status == ("processing" if errors["bulk"] else "success")
-        assert bool(failed_or_completed_batch.report_json.get("result")) == (errors["bulk"] is None)
-        raise _ObservedContractDeadlock("已观察双向锁等待，PostgreSQL 返回 SQLSTATE 40P01") from deadlocks[0]
-
-    assert wait.advisory and not cycle
     first_bulk, first_master = futures["bulk"].result(), futures["master"].result()
     assert first_bulk["status"] == "done" and first_bulk["applied"] == 1
     assert first_master["replayed"] is False and first_master["plan_creates"] == 1
