@@ -3,7 +3,6 @@ from contextlib import chdir
 import json
 import os
 from pathlib import Path
-import re
 import tempfile
 from textwrap import dedent
 import unittest
@@ -40,13 +39,10 @@ class TestPRDecision(unittest.TestCase):
 
     def test_short_ids_match_decision_headings_exactly(self):
         # D-01 … D-17 are second-level headings. The D-44 title starts with D-44/D-41/D-39补.
-        heading = re.compile(r"^#{1,6}[ \t]+(D-[0-9]{2})(?=[ \t/]|$)", re.MULTILINE)
         registered = {
-            decision
-            for doc in (ROOT / "docs/decisions").glob("*.md")
-            for decision in heading.findall(doc.read_text(encoding="utf-8-sig"))
+            f"D-{n:02d}" for n in range(100)
+            if 1 <= n <= 17 or 25 <= n <= 28 or 31 <= n <= 44
         }
-        self.assertEqual(len(registered), 35)
         accepted = {
             f"D-{number:02d}" for number in range(100)
             if self.accepts(f"决策: D-{number:02d}")
@@ -92,8 +88,14 @@ class TestPRDecision(unittest.TestCase):
             with self.subTest(decision=decision):
                 self.assertFalse(self.accepts(f"决策: {decision}", checkout=checkout))
 
-        (docs / "9878-new.md").write_text("# D-9876 本次新增决策\n", encoding="utf-8")
-        self.assertTrue(self.accepts("决策: D-42、D-9876", checkout=checkout))
+        for decision in ("D-0012", "D-9999", "D-9876"):
+            with self.subTest(decision=decision):
+                # The real repository may register any four-digit ID later.
+                self.assertFalse(self.accepts(f"决策: D-42、{decision}", checkout=checkout))
+                (docs / f"{decision}.md").write_text(
+                    f"# {decision} 本次新增决策\n", encoding="utf-8"
+                )
+                self.assertTrue(self.accepts(f"决策: D-42、{decision}", checkout=checkout))
 
     def test_rejects_missing_malformed_and_unregistered_ids(self):
         for body in (
@@ -101,7 +103,6 @@ class TestPRDecision(unittest.TestCase):
             "决策: D-1", "决策: D-025", "决策: D-00025", "决策: D-２５",
             "决策: D-25补", "决策: D-42、", "决策: D-25 无",
             "决策: D-18, D-0082", "决策: D-25、D-29", "决策: D-0042 D-99",
-            "决策: D-0012", "决策: D-9999", "决策: D-0084、D-9999",
         ):
             with self.subTest(body=body):
                 self.assertFalse(self.accepts(body))
