@@ -13,6 +13,8 @@ from sqlalchemy.exc import DBAPIError
 
 from app import config
 from app.db import SessionLocal, engine
+from app.models.maintenance_ledger import MaintenanceLedgerImportBatch as LedgerBatch
+from app.models.maintenance_manager import MaintenanceCollectionMilestone as Milestone
 from app.models.maintenance_project import MaintenanceProjectContract as Contract
 from app.models.maintenance_project_operations import (
     MaintenanceCollectionReceipt as Receipt,
@@ -22,7 +24,14 @@ from app.models.maintenance_project_operations import (
 from app.models.sales import FSalesOrder
 from app.models.system import SysAuditLog, SysImportBatch, SysRawFile
 from app.services import maintenance_bulk_import as bulk
+from app.services import maintenance_ledger as ledger
 from app.services import maintenance_project_operations as operations
+from tests.test_maintenance_bulk_contract_concurrency import (
+    _apply_ledger_workbook,
+    _ledger_workbook_with_rows,
+    _occ_row,
+    _session_budget,
+)
 from tests.test_maintenance_bulk_lock_order import (
     _apply_transfer,
     _business_snapshot,
@@ -266,33 +275,31 @@ def test_mixed_batch_and_receipt_batch_share_lock_order_without_deadlock(db, tmp
     db.expire_all()
     _assert_success(db, mixed, outcomes["mixed"]["result"], mixed_rows)
     receipts = list(db.scalars(select(Receipt).order_by(Receipt.receipt_no)))
-    if "result" in outcomes["receipt"]:
-        _assert_success(db, pure, outcomes["receipt"]["result"], pure["rows"])
-        assert [row.receipt_no for row in receipts] == ["SK-REVIEW-01", "SK-REVIEW-02"]
-        assert db.scalar(select(Collection.cumulative_amount)) == Decimal("20.00")
-        assert db.get(WorkbookState, project_id).revision == 2
-    else:
-        assert outcomes["receipt"] == {"conflict": "stale_preview"}, outcomes
-        failed_batch = db.get(SysImportBatch, int(pure["preview_id"]))
-        assert failed_batch.status == "processing" and not failed_batch.report_json.get("result")
-        assert [row.receipt_no for row in receipts] == ["SK-REVIEW-01"]
-        assert db.scalar(select(Collection.cumulative_amount)) == Decimal("10.00")
-        assert db.get(WorkbookState, project_id).revision == 1
-        assert db.scalar(select(func.count()).select_from(SysRawFile).where(
-            SysRawFile.batch_id == failed_batch.id,
-        )) == 0
-        assert db.scalar(select(func.count()).select_from(SysAuditLog).where(
-            SysAuditLog.entity_type == "maintenance_bulk_import",
-            SysAuditLog.entity_id == failed_batch.id,
-        )) == 0
+    # Both frozen plans create the same absent month. Mixed commits first, so
+    # the queued request must reject its obsolete create rather than rebase it.
+    assert outcomes["receipt"] == {"conflict": "stale_preview"}, outcomes
+    failed_batch = db.get(SysImportBatch, int(pure["preview_id"]))
+    assert failed_batch.status == "processing" and not failed_batch.report_json.get("result")
+    assert [row.receipt_no for row in receipts] == ["SK-REVIEW-01"]
+    assert db.scalar(select(Collection.cumulative_amount)) == Decimal("10.00")
+    assert db.get(WorkbookState, project_id).revision == 1
+    assert db.scalar(select(func.count()).select_from(SysRawFile).where(
+        SysRawFile.batch_id == failed_batch.id,
+    )) == 0
+    assert db.scalar(select(func.count()).select_from(SysAuditLog).where(
+        SysAuditLog.entity_type == "maintenance_bulk_import",
+        SysAuditLog.entity_id == failed_batch.id,
+    )) == 0
     assert all(row.actual_amount == Decimal("10.00") for row in receipts)
     amounts = dict(db.execute(select(Contract.contract_no, Contract.amount_inc_tax)).all())
     assert amounts == {ORDER_NO: Decimal("113.00"), "XSDD-20240101-0002": Decimal("100000.00")}
     before = _facts(db)
     db.commit()
     assert _apply_transfer(db, mixed, mixed_rows) == outcomes["mixed"]["result"]
-    if "result" in outcomes["receipt"]:
-        assert _apply_transfer(db, pure) == outcomes["receipt"]["result"]
+    with pytest.raises(bulk.BulkImportConflict) as rejected:
+        _apply_transfer(db, pure)
+    assert rejected.value.code == "stale_preview"
+    db.rollback()
     assert _facts(db) == before
 
 
@@ -429,3 +436,99 @@ def test_two_receipt_batches_reverse_projects_use_sorted_locks_without_global_lo
     for name in previews:
         assert _apply_transfer(db, previews[name], selected[name]) == outcomes[name]["result"]
     assert _facts(db) == before
+
+
+def test_contract_number_correction_and_ledger_do_not_deadlock_or_duplicate_relation(db, monkeypatch):
+    project, contract = _project_with_contract(db)
+    project_id, project_code = project.project_id, project.project_code
+    relation_id, version = contract.project_contract_id, contract.version
+    new_number = "XSDD-20260731-0927"
+    data = _ledger_workbook_with_rows([
+        _occ_row(new_number, project_code, 113, plan_amount=50),
+    ])
+    db.commit()
+    entered, release = Event(), Event()
+    pids = {}
+    prepare = operations._prepare_contract_expense_resync
+
+    def pause_after_real_prepare(*args, **kwargs):
+        envelope = prepare(*args, **kwargs)
+        if args[0].info.get("contract_number_race") == "patch":
+            entered.set()
+            assert release.wait(30), "更正合同号已取得真实锁后的屏障超时"
+        return envelope
+
+    monkeypatch.setattr(operations, "_prepare_contract_expense_resync", pause_after_real_prepare)
+
+    def worker(name):
+        with SessionLocal() as session:
+            try:
+                if name == "ledger":
+                    return {"result": _apply_ledger_workbook(session, data, backend_pids=pids)}
+                session.info["contract_number_race"] = "patch"
+                pids[name] = _session_budget(session)
+                result = operations.update_contract(
+                    session, project_contract_id=relation_id, version=version,
+                    updates={"contract_no": new_number}, reason="更正合同编号",
+                    operated_by="race-patch",
+                )
+                session.commit()
+                return {"result": result}
+            except DBAPIError as exc:
+                session.rollback()
+                return {"sqlstate": getattr(exc.orig, "sqlstate", None)}
+            except ledger.LedgerBatchError as exc:
+                session.rollback()
+                return {"ledger_error": str(exc)}
+
+    cycle_seen = False
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as observer:
+        def blocked(waiter, holder):
+            return waiter in pids and holder in pids and observer.scalar(text(
+                "SELECT :holder = ANY(pg_blocking_pids(:waiter))"
+            ), {"holder": pids[holder], "waiter": pids[waiter]})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = {"patch": pool.submit(worker, "patch")}
+            try:
+                assert _until(lambda: entered.is_set() or futures["patch"].done())
+                if not entered.is_set():
+                    pytest.fail(f"合同号更正未取得真实锁：{futures['patch'].result()}")
+                futures["ledger"] = pool.submit(worker, "ledger")
+                assert _until(lambda: blocked("ledger", "patch") or futures["ledger"].done())
+                assert not futures["ledger"].done(), futures["ledger"].result()
+                assert pids["patch"] != pids["ledger"]
+                release.set()
+
+                def finished():
+                    nonlocal cycle_seen
+                    cycle_seen |= bool(blocked("patch", "ledger") and blocked("ledger", "patch"))
+                    return all(future.done() for future in futures.values())
+
+                assert _until(finished, timeout=22), "更正合同号与台账导入未按时完成"
+            finally:
+                release.set()
+
+    outcomes = {name: future.result() for name, future in futures.items()}
+    assert not cycle_seen, outcomes
+    assert all("result" in outcome for outcome in outcomes.values()), outcomes
+    patched, summary = outcomes["patch"]["result"], outcomes["ledger"]["result"]
+    assert patched["contract_no"] == new_number and patched["version"] == version + 1
+    assert summary["contracts_created"] == 0 and summary["contracts_updated"] == 1
+    assert summary["milestones_created"] == 1 and summary["milestones_updated"] == 0
+    db.expire_all()
+    current = db.scalars(select(Contract).where(Contract.project_id == project_id)).one()
+    assert current.project_contract_id == relation_id and current.contract_no == new_number
+    assert current.included_in_total and current.amount_inc_tax == Decimal("113.00")
+    assert current.version == version + 2
+    assert (current.effective_from, current.effective_to) == (date(2026, 6, 8), date(2029, 12, 5))
+    milestone = db.scalars(select(Milestone).where(Milestone.project_id == project_id)).one()
+    assert milestone.project_contract_id == relation_id and milestone.is_active
+    assert (milestone.sequence, milestone.planned_date, milestone.date_precision,
+            milestone.planned_amount, milestone.version) == (1, date(2026, 10, 1), "month", Decimal("50.00"), 1)
+    batch = db.get(LedgerBatch, milestone.ledger_batch_id)
+    assert batch.status == "applied" and batch.applied_by == "race-ledger" and batch.applied_at is not None
+    assert batch.contract_rows == 1 and batch.plan_rows == 1
+    assert db.get(WorkbookState, project_id).revision == 2
+    assert db.scalar(select(func.count()).select_from(Receipt)) == 0
+    assert db.scalar(select(func.count()).select_from(Collection)) == 0

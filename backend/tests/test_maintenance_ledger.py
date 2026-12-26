@@ -1386,6 +1386,54 @@ def _project_by_code(db, code: str) -> MaintenanceProject:
     ).scalar_one()
 
 
+def test_old_ledger_same_order_disjoint_periods_keep_plan_on_source_contract(db):
+    """旧表横向计划只属于其所在行，同单号的后续合同不能接收该计划。"""
+    order_no = "XSDD-20260731-4101"
+    project_name = "同号分期项目"
+    old = _occ_row(order_no, project_name, 100)
+    old[5:7] = ["2024-01-01", "2025-01-01"]
+    old[-2:] = ["2024年10月", 50]
+    new = _occ_row(order_no, project_name, 200)
+    new[-2:] = [None, None]
+    data = _ledger_workbook_with_rows([old, new])
+    parsed = ledger.parse_ledger_workbook(data, "维保台账.xlsx")
+    assert [row.row_no for row in parsed["contract_rows"]] == [2, 3]
+    assert [row.row_no for row in parsed["plan_rows"]] == [2]
+    batch_id = ledger.store_preview(db, parsed, "合成管理员", idempotency_key="old-ledger-periods")
+
+    try:
+        ledger.apply_batch(db, batch_id, "合成管理员")
+    except ledger.LedgerBatchError as exc:
+        # 无法区分合同时只能整批拒绝，其他预检或应用错误不能充当通过。
+        db.rollback()
+        assert "合同" in str(exc) and any(
+            term in str(exc) for term in ("同号", "多条", "多个", "多段", "歧义", "唯一")
+        )
+        for model in (
+            MaintenanceProject, MaintenanceProjectContract, MaintenanceCollectionMilestone,
+            MaintenanceProjectWorkbookState, MaintenanceProjectAuditLog,
+        ):
+            assert db.scalar(select(model).limit(1)) is None, model.__name__
+        return
+
+    db.expire_all()
+    project = _project_by_code(db, project_name)
+    contracts = list(db.scalars(select(MaintenanceProjectContract).where(
+        MaintenanceProjectContract.project_id == project.project_id,
+        MaintenanceProjectContract.contract_no == order_no,
+    ).order_by(MaintenanceProjectContract.effective_from)))
+    assert [(row.effective_from, row.effective_to) for row in contracts] == [
+        (date(2024, 1, 1), date(2025, 1, 1)),
+        (date(2026, 6, 8), date(2029, 12, 5)),
+    ]
+    milestone = db.scalars(select(MaintenanceCollectionMilestone)).one()
+    assert milestone.project_id == project.project_id and milestone.is_active
+    assert milestone.project_contract_id == contracts[0].project_contract_id
+    assert (milestone.sequence, milestone.planned_date, milestone.planned_amount) == (
+        1, date(2024, 10, 1), Decimal("50.00"),
+    )
+
+
 def test_apply_bumps_workbook_revision_once_for_multi_contract_batch(db):
     """一个项目多合同同事务：首建 +1；两合同都改金额的第二批仍只 +1。"""
     project_name = "多合同项目20260608-20291205"

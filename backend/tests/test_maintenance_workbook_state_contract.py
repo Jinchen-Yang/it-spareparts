@@ -260,7 +260,9 @@ def _edit_project_note(db, project_id, version, note):
     assert result["version"] == version + 1
 
 
-@pytest.mark.parametrize("scope", ["root", "savepoint", "nested_savepoint"])
+@pytest.mark.parametrize("scope", [
+    "root", "savepoint", "nested_savepoint", "savepoint_close", "connection_savepoint",
+])
 def test_catalog_edit_after_rollback_advances_workbook_revision(db, scope):
     project_id = "state-catalog-retry"
     _projects(db, project_id)
@@ -270,16 +272,26 @@ def test_catalog_edit_after_rollback_advances_workbook_revision(db, scope):
 
     operations.lock_workbook_states(db, project_ids=[project_id])
     root = db.get_transaction()
-    point = root if scope == "root" else db.begin_nested()
+    if scope == "root":
+        point = root
+    elif scope == "connection_savepoint":
+        point = db.connection().begin_nested()
+    else:
+        point = db.begin_nested()
     inner = db.begin_nested() if scope == "nested_savepoint" else None
     _edit_project_note(db, project_id, 1, "discarded")
     assert _stored(db, project_id).revision == 1
     if inner is not None:
         inner.commit()
-    point.rollback()
+    if scope == "savepoint_close":
+        point.close()
+    else:
+        point.rollback()
 
     assert db.get_transaction() is (None if scope == "root" else root)
     assert _stored(db, project_id) == (0, initial_token)
+    # Connection 保存点回滚不管理 ORM 缓存；清理后重试仍须正确推进版本。
+    db.expire_all()
     project = db.get(MaintenanceProject, project_id)
     assert (project.project_note, project.version) == (None, 1)
     _edit_project_note(db, project_id, 1, "committed")
@@ -295,6 +307,40 @@ def test_catalog_edit_after_rollback_advances_workbook_revision(db, scope):
         current = _stored(reader, project_id)
         assert current.revision == 1
         assert current.data_version != initial_token
+
+
+@pytest.mark.parametrize("readiness_first", [True, False])
+def test_expense_readiness_and_catalog_edit_share_one_root_bump(db, readiness_first):
+    project_id = "state-readiness-catalog"
+    ready_through = date(2025, 1, 1)
+    _projects(db, project_id)
+    operations.get_or_create_workbook_state(db, project_id=project_id)
+    db.commit()
+
+    def mark_ready():
+        assert operations.mark_expense_readiness(
+            db, project_id=project_id, ready_through=ready_through,
+            reason="费用水位与备注组合回归", operated_by="state-test",
+        )
+
+    operations.lock_workbook_states(db, project_ids=[project_id])
+    root = db.get_transaction()
+    if readiness_first:
+        mark_ready()
+    _edit_project_note(db, project_id, 1, "committed")
+    if not readiness_first:
+        mark_ready()
+    assert db.get_transaction() is root
+    db.commit()
+
+    with SessionLocal() as reader:
+        project = reader.get(MaintenanceProject, project_id)
+        assert (project.project_note, project.version) == ("committed", 2)
+        state = reader.get(MaintenanceProjectWorkbookState, project_id)
+        assert state.expense_ready_through == ready_through
+        assert (state.revision, state.data_version) == (
+            1, operations._workbook_data_version(project_id, 1),
+        )
 
 
 @pytest.mark.parametrize("release_inner", [False, True])

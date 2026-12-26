@@ -1,6 +1,9 @@
 """真实 HTTP 批传在数据库等待后必须以当前项目权限决定写入和回执。"""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -11,17 +14,24 @@ from sqlalchemy.exc import DBAPIError
 from app import config
 from app.api.maintenance_project_scope import resolve_visible_project_ids
 from app.db import SessionLocal, engine
+from app.models.maintenance import FProjectExpense
 from app.models.maintenance_project import (
     MaintenanceProjectContract as Contract,
     MaintenanceProjectUserAssignment as Assignment,
 )
-from app.models.maintenance_project_operations import MaintenanceProjectWorkbookState as WorkbookState
+from app.models.maintenance_project_operations import (
+    MaintenanceProjectExpenseAttribution,
+    MaintenanceProjectWorkbookState as WorkbookState,
+)
 from app.models.system import SysAuditLog, SysImportBatch, SysRawFile, SysUser
+from app.services import maintenance_bulk_import as bulk
 from app.services import maintenance_project_assignments as assignments
 from app.services import maintenance_project_operations as operations
 from app.services.maintenance_repair_orders import account_context
 from tests.boss_board_helpers import client_for
+from tests.test_maintenance_analytics import _project
 from tests.test_maintenance_batch_mixed_concurrency import setup_files
+from tests.test_maintenance_bulk_import import _ordinary_sales_workbook
 from tests.test_maintenance_bulk_lock_order import _business_snapshot
 from tests.test_maintenance_receipt_ledger_import import ORDER_NO
 
@@ -380,5 +390,197 @@ def test_authorized_batch_blocks_account_revocation_until_commit(db, tmp_path, a
         assert before["batch"][2]["result"] == response.json()
     replay = client.post(BASE + "/apply", json=payload)
     assert replay.status_code == 401, replay.text
+    with SessionLocal() as fresh:
+        assert _snapshot(fresh, batch_id) == before
+
+
+def _cross_batch_replay_case(db, tmp_path):
+    client, ctx, account_id, assignment_id, project_id, _, payment = _case(db, tmp_path)
+    first_id, first_payload = _preview(client, [payment])
+    second_id, second_payload = _preview(client, [payment])
+    assert first_id != second_id
+    assert first_payload["payload_hash"] == second_payload["payload_hash"]
+    assert first_payload["row_keys"] == second_payload["row_keys"]
+    original = client.post(BASE + "/apply", json=first_payload)
+    assert original.status_code == 200, original.text
+    assert original.json()["applied"] == 1
+    selection_hash = db.get(SysImportBatch, first_id).report_json["selection_hash"]
+    db.commit()
+    return (
+        client, ctx, account_id, assignment_id, project_id,
+        first_id, second_id, second_payload, original.json(), selection_hash,
+    )
+
+
+@pytest.mark.parametrize("change", ["manager", "token-version", "disable"])
+def test_cross_batch_replay_rechecks_scope_and_account_after_selection_wait(db, tmp_path, change):
+    (
+        client, ctx, account_id, assignment_id, _,
+        first_id, second_id, payload, original, selection_hash,
+    ) = _cross_batch_replay_case(db, tmp_path)
+    with SessionLocal() as holder, engine.connect().execution_options(
+        isolation_level="AUTOCOMMIT"
+    ) as observer, ThreadPoolExecutor(max_workers=1) as pool:
+        holder_pid = holder.scalar(text("SELECT pg_backend_pid()"))
+        bulk._advisory_lock(holder, f"maintenance-transfer-apply:{selection_hash}")
+        try:
+            request = pool.submit(client.post, BASE + "/apply", json=payload)
+            _wait_for_request(observer, request, holder_pid, table="pg_advisory_xact_lock")
+            with SessionLocal() as changing:
+                changing.execute(text("SET LOCAL lock_timeout='5s'"))
+                if change == "manager":
+                    _archive(changing, assignment_id)
+                    assert resolve_visible_project_ids(changing, ctx) == set()
+                else:
+                    account = changing.get(SysUser, account_id)
+                    if change == "token-version":
+                        account.token_version += 1
+                    else:
+                        account.is_active = False
+                    changing.commit()
+                before = {batch_id: _snapshot(changing, batch_id)
+                          for batch_id in (first_id, second_id)}
+            assert not request.done(), "选择锁释放前跨批重放不得完成"
+        finally:
+            holder.rollback()
+        response = request.result(timeout=20)
+
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "permission_denied"
+    with SessionLocal() as fresh:
+        for batch_id, previous in before.items():
+            assert _snapshot(fresh, batch_id) == previous
+        assert before[first_id]["batch"][2]["result"] == original
+        pending = before[second_id]
+        assert pending["batch"][:2] == ("processing", 0)
+        assert not pending["batch"][2].get("result")
+        assert not pending["batch"][2].get("selection_hash")
+        assert pending["receipts"] == pending["collections"] == 1
+        assert pending["raw_files"] == pending["success_audits"] == 0
+
+
+def test_cross_batch_replay_rechecks_restored_scope_after_batch_row_wait(db, tmp_path):
+    (
+        client, ctx, account_id, assignment_id, project_id,
+        first_id, second_id, payload, original, _,
+    ) = _cross_batch_replay_case(db, tmp_path)
+    _archive(db, assignment_id)
+    assert resolve_visible_project_ids(db, ctx) == set()
+    db.commit()
+    with SessionLocal() as holder, engine.connect().execution_options(
+        isolation_level="AUTOCOMMIT"
+    ) as observer, ThreadPoolExecutor(max_workers=1) as pool:
+        holder_pid = holder.scalar(text("SELECT pg_backend_pid()"))
+        holder.execute(select(SysImportBatch.id).where(SysImportBatch.id == second_id).with_for_update())
+        try:
+            request = pool.submit(client.post, BASE + "/apply", json=payload)
+            _wait_for_request(observer, request, holder_pid, table="sys_import_batch")
+            with SessionLocal() as granting:
+                granting.execute(text("SET LOCAL lock_timeout='5s'"))
+                assert assignments.assign_primary_manager(
+                    granting, project_id=project_id, user_id=account_id,
+                    expected_assignment_id=None, expected_assignment_version=None,
+                    reason="跨批重放等待期间恢复权限", operated_by="scope-manager",
+                )
+                granting.commit()
+                assert resolve_visible_project_ids(granting, ctx) == {project_id}
+                before = {batch_id: _snapshot(granting, batch_id)
+                          for batch_id in (first_id, second_id)}
+            assert not request.done(), "批次行锁释放前跨批重放不得完成"
+        finally:
+            holder.rollback()
+        response = request.result(timeout=20)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == original
+    with SessionLocal() as fresh:
+        for batch_id, previous in before.items():
+            assert _snapshot(fresh, batch_id) == previous
+        pending = before[second_id]
+        assert pending["batch"][:2] == ("processing", 0)
+        assert not pending["batch"][2].get("result")
+        assert pending["receipts"] == pending["collections"] == 1
+        assert pending["raw_files"] == pending["success_audits"] == 0
+
+
+def test_sales_update_without_expenses_ignores_unassigned_expired_legacy_relationship(db, tmp_path):
+    client, ctx, _, _, project_id, _, _ = _case(db, tmp_path)
+    number = "HT-2024-001"
+    data = Path(_ordinary_sales_workbook(
+        tmp_path, order_no=number, raw_order_id="CURRENT-1", project_name="当期合同",
+    )).read_bytes()
+    current = Contract(
+        project_contract_id=str(uuid4()), project_id=project_id, contract_id="CURRENT-1",
+        contract_no=number, amount_inc_tax=Decimal("100000.00"), included_in_total=True,
+        status_mapping_state="mapped", status_mapping_version="v1",
+        effective_from=date(2026, 1, 1), source="ledger", version=1,
+    )
+    other = _project(db, "HISTORY")
+    history = Contract(
+        project_contract_id=str(uuid4()), project_id=other.project_id, contract_id="OLD-1",
+        contract_no=number, amount_inc_tax=Decimal("77.00"), included_in_total=True,
+        status_mapping_state="mapped", status_mapping_version="history-v1",
+        effective_from=date(2024, 1, 1), effective_to=date(2025, 1, 1),
+        source="ledger", version=3,
+    )
+    db.add_all([current, history])
+    db.commit()
+    current_id, history_id = current.project_contract_id, history.project_contract_id
+    history_before = {column.key: getattr(history, column.key) for column in Contract.__table__.columns}
+    assert resolve_visible_project_ids(db, ctx) == {project_id}
+    assert db.scalar(select(func.count()).select_from(FProjectExpense)) == 0
+    assert db.scalar(select(func.count()).select_from(MaintenanceProjectExpenseAttribution)) == 0
+    db.commit()
+
+    batch_id, payload = _preview(client, [("legacy.xlsx", data)])
+    response = client.post(BASE + "/apply", json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["applied"] == 1
+    row = response.json()["rows"][0]
+    assert row["project_id"] == project_id
+    assert row["project_contract_id"] == row["entity_id"] == current_id
+    db.expire_all()
+    current, history = db.get(Contract, current_id), db.get(Contract, history_id)
+    assert (current.amount_inc_tax, current.version) == (Decimal("113.00"), 2)
+    assert {column.key: getattr(history, column.key) for column in Contract.__table__.columns} == history_before
+    assert db.scalar(select(func.count()).select_from(FProjectExpense)) == 0
+    assert db.scalar(select(func.count()).select_from(MaintenanceProjectExpenseAttribution)) == 0
+    assert db.get(SysImportBatch, batch_id).report_json["result"] == response.json()
+
+
+def test_sales_receipt_points_to_updated_relationship_after_later_historical_backfill(db, tmp_path):
+    client, _, _, _, project_id, sales, _ = _case(db, tmp_path)
+    active = db.scalars(select(Contract).where(Contract.contract_no == ORDER_NO)).one()
+    active_id, active_version, active_created_at = (
+        active.project_contract_id, active.version, active.created_at,
+    )
+    assert operations.create_contract(
+        db, project_id=project_id, contract_id=active.contract_id, contract_no=ORDER_NO,
+        contract_amount=Decimal("77.00"), contract_status=None, status_mapping_state="mapped",
+        status_mapping_version="history-v1", included_in_total=True, source="manual",
+        effective_from=date(2024, 1, 1), effective_to=date(2025, 1, 1),
+        reason="补录不重叠的历史合同", operated_by="scope-manager",
+    )
+    db.commit()
+    history = db.scalars(select(Contract).where(
+        Contract.contract_no == ORDER_NO, Contract.effective_to == date(2025, 1, 1),
+    )).one()
+    assert history.created_at > active_created_at
+    history_id, history_version = history.project_contract_id, history.version
+    batch_id, payload = _preview(client, [sales])
+    response = client.post(BASE + "/apply", json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["applied"] == 1
+    row = response.json()["rows"][0]
+    assert row["project_contract_id"] == row["entity_id"] == active_id
+    db.expire_all()
+    active, history = db.get(Contract, active_id), db.get(Contract, history_id)
+    assert (active.amount_inc_tax, active.version) == (Decimal("113.00"), active_version + 1)
+    assert (history.amount_inc_tax, history.version) == (Decimal("77.00"), history_version)
+    before = _snapshot(db, batch_id)
+    db.commit()
+    replay = client.post(BASE + "/apply", json=payload)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == response.json()
     with SessionLocal() as fresh:
         assert _snapshot(fresh, batch_id) == before

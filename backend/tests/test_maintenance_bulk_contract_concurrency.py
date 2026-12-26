@@ -17,7 +17,7 @@ from app import config
 from app.db import SessionLocal, engine
 from app.models.maintenance_manager import MaintenanceCollectionMilestone as Milestone
 from app.models.maintenance_project import MaintenanceProjectContract as Contract
-from app.models.maintenance_project import MaintenanceProjectAuditLog
+from app.models.maintenance_project import MaintenanceProject, MaintenanceProjectAuditLog
 from app.models.maintenance_project_operations import (
     MaintenanceProjectOperationAudit as OperationAudit,
     MaintenanceProjectWorkbookOperation as WorkbookOperation,
@@ -471,3 +471,151 @@ def test_same_number_history_window_survives_other_form_writer(db, tmp_path, wri
     versions.sort(key=lambda row: row.effective_from)
     for older, newer in zip(versions, versions[1:]):
         assert older.effective_to is not None and older.effective_to <= newer.effective_from
+
+
+def _creator_business_snapshot(db, project_id, number):
+    """Exclude upload diagnostics; retain every canonical row and business version."""
+    db.expire_all()
+    snapshot = {}
+    for model in (MaintenanceProject, Contract, Milestone, WorkbookState, WorkbookOperation,
+                  MaintenanceProjectAuditLog, OperationAudit):
+        snapshot[model.__tablename__] = [tuple(row) for row in db.execute(
+            select(model.__table__).where(model.project_id == project_id)
+            .order_by(*model.__table__.primary_key.columns)
+        )]
+    snapshot[FSalesOrder.__tablename__] = [tuple(row) for row in db.execute(
+        select(FSalesOrder.__table__).where(
+            FSalesOrder.order_no.in_({number, bulk.normalize_order_no(number)}),
+        ).order_by(FSalesOrder.id)
+    )]
+    return snapshot
+
+
+@pytest.mark.parametrize("fresh_export", [False, True])
+def test_prefixed_master_plan_reuses_bulk_bare_contract(db, tmp_path, fresh_export):
+    project_id, number, _code, arguments, data, initial_revision = _contract_creation_case(
+        db, tmp_path, ledger_period=True, bare_sales=True,
+    )
+    with SessionLocal() as sales:
+        _session_budget(sales)
+        assert bulk.apply_transfer(sales, **arguments)["applied"] == 1
+    prior = _assert_one_normalized_current_contract(db, project_id, number)
+    assert prior.contract_no == bulk.normalize_order_no(number)
+    original_id, original_version = prior.project_contract_id, prior.version
+    db.commit()
+    with SessionLocal() as writer:
+        _session_budget(writer)
+        if fresh_export:
+            book = load_workbook(io.BytesIO(master.build_project_master_v2(
+                writer, project_id=project_id, sheets=(master.V2_SHEET_PLAN,),
+            )))
+            book[master.V2_SHEET_PLAN].append(["CREATE", number, 1, "2026-09-30", "day", 50])
+            buffer = io.BytesIO()
+            book.save(buffer)
+            data = buffer.getvalue()
+            _session_budget(writer)  # Export may commit and release the connection.
+        plan = master.validate_project_master_v2(writer, project_id=project_id, data=data)
+        assert not plan.conflicts and plan.summary["plan_creates"] == 1
+        result = master.apply_project_master_v2(
+            writer, plan, operated_by="race-master", import_batch_id=str(uuid.uuid4()),
+        )
+        assert result["plan_creates"] == 1 and result["replayed"] is False
+    current = _assert_one_normalized_current_contract(db, project_id, number)
+    assert (current.project_contract_id, current.version) == (original_id, original_version)
+    assert current.amount_inc_tax == Decimal("113.00")
+    assert db.scalar(select(func.count()).select_from(Contract).where(
+        Contract.project_id == project_id,
+    )) == 1
+    milestone = db.scalars(select(Milestone).where(Milestone.project_id == project_id)).one()
+    assert (milestone.project_contract_id, milestone.sequence, milestone.planned_amount,
+            milestone.planned_date, milestone.date_precision, milestone.version) == (
+        original_id, 1, Decimal("50.00"), date(2026, 9, 30), "day", 1,
+    )
+    assert db.get(WorkbookState, project_id).revision == initial_revision + 2
+
+
+@pytest.mark.parametrize("evidence", ["bare_mismatch", "mixed_conflict", "mixed_equal"])
+def test_prefixed_ledger_reconciles_both_sales_spellings(db, tmp_path, evidence):
+    project_id, number, code, arguments, _data, _revision = _contract_creation_case(
+        db, tmp_path, ledger_period=True, bare_sales=True,
+    )
+    with SessionLocal() as sales:
+        _session_budget(sales)
+        assert bulk.apply_transfer(sales, **arguments)["applied"] == 1
+    original = _assert_one_normalized_current_contract(db, project_id, number)
+    original_id = original.project_contract_id
+    if evidence != "bare_mismatch":
+        source = SysImportBatch(
+            filename="race-prefixed-source.xlsx", file_type="sales", file_hash=uuid.uuid4().hex,
+            status="success",
+        )
+        db.add(source)
+        db.flush()
+        db.add(FSalesOrder(
+            raw_order_id=f"race-prefixed-sale-{uuid.uuid4().hex}", order_no=number,
+            import_batch_id=source.id, data_status=config.ACTIVE_STATUS,
+            amount_ex_tax=Decimal("200" if evidence == "mixed_conflict" else "100"),
+            tax_rate=Decimal("0.13"),
+        ))
+    db.commit()
+    # 226 matches the prefixed fact alone: only combining BOTH spellings can
+    # detect its conflict with the already committed bare-number 113 fact.
+    amount = {"bare_mismatch": 999, "mixed_conflict": 226, "mixed_equal": 113}[evidence]
+    data = _ledger_workbook_with_rows([_occ_row(number, code, amount, plan_amount=50)])
+    before = _creator_business_snapshot(db, project_id, number)
+    db.commit()
+    with SessionLocal() as writer:
+        if evidence == "mixed_equal":
+            summary = _apply_ledger_workbook(writer, data)
+            assert summary["contracts_created"] == 0 and summary["milestones_created"] == 1
+        else:
+            with pytest.raises(ledger.LedgerBatchError, match="金额对账"):
+                _apply_ledger_workbook(writer, data)
+    if evidence != "mixed_equal":
+        assert _creator_business_snapshot(db, project_id, number) == before
+    else:
+        current = _assert_one_normalized_current_contract(db, project_id, number)
+        assert current.project_contract_id == original_id
+        assert db.scalar(select(func.count()).select_from(Contract).where(
+            Contract.project_id == project_id,
+        )) == 1
+        milestone = db.scalars(select(Milestone).where(Milestone.project_id == project_id)).one()
+        assert milestone.project_contract_id == original_id and milestone.planned_amount == Decimal("50.00")
+
+
+def test_master_rejects_open_contract_window_overlapping_future_ledger(db, tmp_path):
+    project_id, number, code, _arguments, _data, _revision = _contract_creation_case(
+        db, tmp_path, ledger_period=True,
+    )
+    future_year = master.business_today().year + 2
+    row = _occ_row(number, code, 113, plan_amount=50)
+    row[5:7] = [f"{future_year}-01-01", f"{future_year + 1}-12-05"]
+    row[16] = f"{future_year}年10月"
+    with SessionLocal() as ledger_writer:
+        summary = _apply_ledger_workbook(ledger_writer, _ledger_workbook_with_rows([row]))
+        assert summary["contracts_created"] == 1 and summary["milestones_created"] == 1
+    assert not master._current_contracts(db, project_id)
+    db.commit()
+    with SessionLocal() as writer:
+        _session_budget(writer)
+        existing = writer.scalars(select(Contract).where(Contract.project_id == project_id)).one()
+        assert existing.effective_from == date(future_year, 1, 1)
+        book = load_workbook(io.BytesIO(master.build_project_master_v2(
+            writer, project_id=project_id, sheets=(master.V2_SHEET_PLAN,),
+        )))
+        book[master.V2_SHEET_PLAN].append([
+            "CREATE", number, 2, f"{future_year}-11-30", "day", 50,
+        ])
+        buffer = io.BytesIO()
+        book.save(buffer)
+        _session_budget(writer)
+        plan = master.validate_project_master_v2(writer, project_id=project_id, data=buffer.getvalue())
+        assert not plan.conflicts and plan.summary["plan_creates"] == 1
+        before = _creator_business_snapshot(db, project_id, number)
+        db.commit()
+        with pytest.raises(master.WorkbookError) as rejected:
+            master.apply_project_master_v2(
+                writer, plan, operated_by="race-master", import_batch_id=str(uuid.uuid4()),
+            )
+        assert "合同" in str(rejected.value)
+    assert _creator_business_snapshot(db, project_id, number) == before
