@@ -70,6 +70,11 @@ class TestPRDecision(unittest.TestCase):
             "决策: D-9999\n决策: 无",
             "决策: D-0084\n决策: D-NNNN",
             "决策：\n决策: D-0084",
+            "决策: 无\n\n- 决策：D-9999",
+            "1. 决策: D-0082\n决策: D-0081",
+            "决策: 无\n> **决策**：D-0083",
+            "决策: D-0081\n## 决策: 无",
+            "决策: 无\n- [x] **决策：** D-9999",
         ):
             with self.subTest(body=body):
                 self.assertFalse(self.accepts(body))
@@ -99,7 +104,7 @@ class TestPRDecision(unittest.TestCase):
 
     def test_rejects_missing_malformed_and_unregistered_ids(self):
         for body in (
-            None, "", "非决策: 无", "决策: D-NNNN", "决策: 无 $(test)",
+            None, "", "非决策: 无", "决策: D-NNNN", "决策: 无 $(test)", "- 决策: 无",
             "决策: D-1", "决策: D-025", "决策: D-00025", "决策: D-２５",
             "决策: D-25补", "决策: D-42、", "决策: D-25 无",
             "决策: D-18, D-0082", "决策: D-25、D-29", "决策: D-0042 D-99",

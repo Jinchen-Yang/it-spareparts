@@ -46,9 +46,10 @@ jobs:
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
           body = event["pull_request"]["body"] or ""
           # D-0084：只允许一行，逐个按本次检出的标题核对，短号不补零。
-          declarations = [line.strip() for line in body.splitlines()
-                          if re.match(r"^\s*决策\s*[:：]", line)]
-          if len(declarations) != 1:
+          # 列表、引用、标题或强调中的声明也计数，但提交时仍要求使用模板的独立文本行。
+          label = re.compile(r"^(?:[\s>#*+_~`-]|[0-9]+[.)]|\[[ xX]\])*决策[*_~`]*\s*[:：]")
+          declarations = [line.strip() for line in body.splitlines() if label.match(line)]
+          if len(declarations) != 1 or not re.match(r"^决策\s*[:：]", declarations[0]):
               raise SystemExit("PR 描述只允许一行决策声明。请将多个编号写在同一行，无相关规则时写「决策: 无」。")
           value = re.split(r"[:：]", declarations[0], maxsplit=1)[1].strip()
           if value != "无":
