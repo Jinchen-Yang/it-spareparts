@@ -7,6 +7,13 @@ from pathlib import Path
 
 
 APP = Path(__file__).resolve().parents[1] / "app"
+_STATE_CALLERS = {
+    "app.services.maintenance_project_identity",
+    "app.services.maintenance_project_catalog",
+    "app.services.maintenance_project_assignments",
+    "app.services.maintenance_demands",
+    "app.services.maintenance_workbook_state",
+}
 # Shrink these baselines as callers migrate. A new reverse edge must fail.
 _KNOWN_API_IMPORTS = {
     ("app.services.maintenance_repair_orders", "app.api.maintenance_project_scope"),
@@ -60,6 +67,9 @@ def test_services_do_not_gain_http_dependencies_or_startup_cycles():
         package = name if path.name == "__init__.py" else name.rpartition(".")[0]
         tree = ast.parse(path.read_bytes(), filename=str(path))
         for target, outer in _imports(tree, package, paths):
+            if name in _STATE_CALLERS:
+                # A local import would hide the cycle at startup but keep the dependency.
+                assert target != "app.services.maintenance_project_operations", name
             if (name == "app.services" or name.startswith("app.services.")) and (
                 target == "app.api" or target.startswith("app.api.")
             ):
