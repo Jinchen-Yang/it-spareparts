@@ -871,7 +871,9 @@ def build_plan(
         .order_by(Receipt.rkd_line_id)
     )
     if locked:
-        query = query.with_for_update().execution_options(populate_existing=True)
+        # PostgreSQL applies lock_timeout per row. A set of short waits can
+        # exhaust statement_timeout first. Reject a contended set atomically.
+        query = query.with_for_update(nowait=True).execution_options(populate_existing=True)
     existing = {r.source_ref: r for r in db.scalars(query)} if refs else {}
     if allowed_project_ids is not None and any(
         r.project_id not in allowed_project_ids for r in existing.values()
@@ -971,7 +973,7 @@ def build_plan(
             .order_by(Receipt.rkd_line_id)
         )
         if locked:
-            manual_query = manual_query.with_for_update().execution_options(
+            manual_query = manual_query.with_for_update(nowait=True).execution_options(
                 populate_existing=True
             )
         manual_by_identity = {}
@@ -1351,7 +1353,9 @@ def apply(
             select(DimPart.id, DimPart.pn_std)
             .where(DimPart.pn_std.in_(write_pns), DimPart.status == "active")
             .order_by(DimPart.id)
-            .with_for_update(read=True)
+            # A single PN can wait for a model merge. For sets, never stack
+            # multiple waits under the one statement deadline.
+            .with_for_update(read=True, nowait=len(write_pns) > 1)
         )
     }
     writes = []

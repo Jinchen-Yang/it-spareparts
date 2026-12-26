@@ -119,14 +119,19 @@ def _real_operator(db: Session, ident: dict) -> str:
 
 def _recheck_project_write(
     db: Session, project_id: str, ident: dict, operated_by: str,
+    *, visible_usernames: list[str] | None = None,
 ) -> None:
-    """已按工作簿、项目顺序持锁，重新读取实名账号并保护到事务结束。"""
-    user = db.scalar(
+    """已持有工作簿和项目锁。操作员及新增名单涉及的账号按批量账号管理的顺序锁定。"""
+    names = {operated_by, *(v.strip() for v in visible_usernames or () if v.strip())}
+    # 先单锁操作员再插入名单会在外键检查时反向等待较早的账号。
+    accounts = db.scalars(
         select(SysUser)
-        .where(SysUser.username == operated_by)
+        .where(SysUser.username.in_(names))
+        .order_by(SysUser.username)
         .with_for_update(read=True)
         .execution_options(populate_existing=True)
-    )
+    ).all()
+    user = next((account for account in accounts if account.username == operated_by), None)
     if (user is None or not user.is_active or user.deleted_at is not None
             or int(ident.get("tv", 0)) != int(user.token_version or 0)):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "登录状态已失效，请重新登录")
@@ -204,7 +209,9 @@ def patch_stable_project(
             visible_usernames=body.visible_usernames,
             reason=body.reason,
             operated_by=operated_by,
-            reauthorize=lambda: _recheck_project_write(db, project_id, ident, operated_by),
+            reauthorize=lambda: _recheck_project_write(
+                db, project_id, ident, operated_by, visible_usernames=body.visible_usernames,
+            ),
         )
         if payload is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "维保项目不存在")

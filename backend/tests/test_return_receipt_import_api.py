@@ -1,6 +1,7 @@
 """HTTP gates, durable rejection audit, atomic recovery and real concurrency."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier, Event
@@ -404,6 +405,44 @@ def test_non_ascii_token_is_invalid_and_preserves_original_preview(db, project):
     assert db.scalar(select(func.count()).select_from(Audit)) == 0
     assert c.post(path, json=frozen).status_code == 200
     assert db.scalar(select(func.count()).select_from(Receipt)) == 1
+
+
+def test_multi_part_contention_cannot_exhaust_statement_timeout(db, project):
+    # Each row lock could wait just under 5s, cumulatively exceeding the 30s
+    # SQL deadline. A multi-row binding must fail busy without losing the plan.
+    pns = [f"PART{i}" for i in range(7)]
+    db.add_all([DimPart(pn_std=pn) for pn in pns])
+    db.commit()
+    c = client(db)
+    data = workbook(pn=pns[0], extra=[
+        {"备件明细.备件PN": pn, "备件明细.入库数量": "3", "备件明细.测试结果": "成品",
+         "备件明细.数据ID(不可修改)": f"LINE{i}", "备件明细.序号": str(i + 1)}
+        for i, pn in enumerate(pns[1:], 1)
+    ])
+    batch_id = upload(c, data)
+    frozen = payload(c, batch_id)
+    path = f"{BASE}/{batch_id}/apply"
+    with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as stack:
+        holders = []
+        for pn in pns:
+            holder = stack.enter_context(SessionLocal())
+            holder.execute(select(DimPart.id).where(DimPart.pn_std == pn).with_for_update())
+            holders.append(holder)
+        request = pool.submit(c.post, path, json=frozen)
+        for holder in holders:
+            try:
+                request.result(timeout=4.5)
+                break
+            except TimeoutError:
+                holder.commit()
+        response = request.result(timeout=10)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "repair_part_busy"
+    assert payload(c, batch_id) == frozen
+    assert db.scalar(select(func.count()).select_from(Receipt)) == 0
+    retried = c.post(path, json=frozen)
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["applied_lines"] == len(pns)
 
 
 def test_apply_statement_timeout_is_not_lock_busy(db, project, monkeypatch):

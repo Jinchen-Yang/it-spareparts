@@ -1145,12 +1145,12 @@ def _wait_for_workbook_lock(holder, request):
     pytest.fail("未观察到请求等待当前事务持有的工作簿锁")
 
 
-def _scoped_project_case(db):
+def _scoped_project_case(db, *, username="scoped_patch_manager"):
     admin, target, viewer = _viewer_patch_case(db)
     project_id = target.project_id
     path = f"/api/maintenance/projects/stable/{project_id}"
     manager = SysUser(
-        username="scoped_patch_manager",
+        username=username,
         role="purchaser",
         display_name="合成受限项目负责人",
         password_hash=hash_password(_PASSWORD),
@@ -1213,6 +1213,59 @@ def _project_write_snapshot(session, project_id):
             MaintenanceProjectUserAssignment, MaintenanceProjectAuditLog,
         )
     }
+
+
+def test_viewer_patch_locks_accounts_in_bulk_order_and_rechecks_active_status(db):
+    _, client, project_id, manager, _, viewer = _scoped_project_case(
+        db, username="z_scoped_patch_manager"
+    )
+    operator = manager.username
+    # 账号批量管理按数据库用户名升序 FOR UPDATE。两个非管理员中可见账号在前。
+    assert db.scalars(
+        select(SysUser.username)
+        .where(SysUser.username.in_([viewer, operator]))
+        .order_by(SysUser.username)
+    ).all() == [viewer, operator]
+    before = _project_write_snapshot(db, project_id)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with SessionLocal.begin() as holder:
+            account = holder.scalar(
+                select(SysUser).where(SysUser.username == viewer).with_for_update()
+            )
+            assert account.is_active
+            request = pool.submit(
+                client.patch, f"/api/maintenance/projects/stable/{project_id}",
+                json={"version": 1, "visible_usernames": [viewer], "reason": "新增可见账号"},
+            )
+            # 此事务只锁了目标账号。显式行锁和外键检查都会等待该事务结束。
+            deadline = monotonic() + 10
+            while monotonic() < deadline:
+                if request.done():
+                    response = request.result()
+                    pytest.fail(f"未等账号锁就返回 {response.status_code} {response.text}")
+                if holder.scalar(text("""
+                    SELECT pid FROM pg_locks
+                    WHERE locktype = 'transactionid' AND NOT granted
+                      AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                """)) is not None:
+                    break
+                sleep(0.01)
+            else:
+                pytest.fail("未观察到项目名单修改等待可见账号锁")
+
+            # 若请求已反向持有操作员共享锁，NOWAIT 会立即报错，避免制造真实死锁。
+            assert holder.scalar(
+                select(SysUser.username).where(SysUser.username == operator)
+                .with_for_update(nowait=True)
+            ) == operator
+            account.is_active = False
+            account.token_version += 1
+
+    response = request.result()
+    assert response.status_code == 400, response.text
+    assert viewer in response.json()["detail"]
+    assert db.scalar(select(SysUser.is_active).where(SysUser.username == viewer)) is False
+    assert _project_write_snapshot(db, project_id) == before
 
 
 def _archived_project_patch_case(db):
