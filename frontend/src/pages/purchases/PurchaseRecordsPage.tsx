@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Grid, Input, List, Segmented, Spin, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -83,12 +83,14 @@ export default function PurchaseRecordsPage() {
   const canSeePool = isNavItemAllowed(
     { perm: "page_pool_analysis" }, localStorage.getItem("role") || "", permissions, {},
   );
-  // 链接点击不触发列表重绘，零点回调若有延迟，先阻止跳转并按新业务日重查。
+  // 参考卡独立返回、链接点击都可能早于零点回调，必须与当前列表属于同一业务日。
+  const ensureCurrentDay = useCallback(() => {
+    if (businessToday().format(ISO_DATE_FORMAT) === todayKey) return true;
+    refreshDay();
+    return false;
+  }, [todayKey, refreshDay]);
   function checkPoolLinkDay(event: React.MouseEvent<HTMLAnchorElement>) {
-    if (businessToday().format(ISO_DATE_FORMAT) !== todayKey) {
-      event.preventDefault();
-      refreshDay();
-    }
+    if (!ensureCurrentDay()) event.preventDefault();
   }
   const canSeeSupplier = permissions.data_supplier === true;
   const supplierParam = canSeeSupplier ? sp.get("supplier") || "" : "";
@@ -322,6 +324,7 @@ export default function PurchaseRecordsPage() {
               onExpandedRowsChange: setExpandedKeys,
               expandedRowRender: (row, _index, _indent, expanded) => expanded && (
                 <PoolReferencePanel key={todayKey} partId={row.part_id}
+                  ensureCurrent={ensureCurrentDay}
                   side="purchase" range={referenceRange}
                   dateFrom={referenceDateFrom} dateTo={referenceDateTo} compact />
               ),
@@ -338,6 +341,7 @@ export default function PurchaseRecordsPage() {
         onClose={() => setDetailId(null)}
       >
         {canSeePool && detail && canExpand(detail) && <PoolReferencePanel key={todayKey} partId={detail.part_id}
+          ensureCurrent={ensureCurrentDay}
           side="purchase" range={referenceRange}
           dateFrom={referenceDateFrom} dateTo={referenceDateTo} compact />}
       </MobileDetailDrawer>
