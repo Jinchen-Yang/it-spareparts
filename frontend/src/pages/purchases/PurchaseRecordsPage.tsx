@@ -56,7 +56,7 @@ export default function PurchaseRecordsPage() {
   useEffect(() => { setQ(qParam); }, [qParam]);
   useEffect(() => { setSupplier(supplierParam); }, [supplierParam, canSeeSupplier]);
 
-  // 仅已提交的条件、分页及权限决定结果归属。跨日刷新沿用同一查询，保留仍在列表中的展开项。
+  // 条件决定查询范围，结果还必须对应当前业务日。跨日后仅恢复新列表中仍存在的展开项。
   const params = useMemo(() => ({
     q: qParam.trim() || undefined,
     supplier: supplierParam.trim() || undefined,
@@ -64,11 +64,11 @@ export default function PurchaseRecordsPage() {
   }), [qParam, supplierParam, days, page, pageSize, status]);
   const queryKey = JSON.stringify([params, canSeeSupplier]);
   const [result, setResult] = useState<{
-    key: string; items: RecentPurchaseRow[]; total: number;
+    key: string; day: string; items: RecentPurchaseRow[]; total: number;
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const [detailId, setDetailId] = useState<number | null>(null);
-  const current = result?.key === queryKey ? result : null;
+  const current = result?.key === queryKey && result.day === todayKey ? result : null;
   const rows = current?.items ?? [];
   const total = current?.total ?? 0;
   const detail = rows.find((row) => row.line_id === detailId);
@@ -84,7 +84,7 @@ export default function PurchaseRecordsPage() {
     listRecentPurchases(params)
       .then(({ data }) => {
         if (!active) return;
-        setResult({ key: queryKey, items: data.items, total: data.total });
+        setResult({ key: queryKey, day: todayKey, items: data.items, total: data.total });
         setDetailId((id) => id != null && data.items.some((row) => row.line_id === id) ? id : null);
       })
       .catch(() => {

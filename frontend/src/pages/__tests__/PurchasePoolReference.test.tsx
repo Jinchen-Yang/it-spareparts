@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "../../test/antdRender";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/antdRender";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { Grid } from "antd";
@@ -163,6 +163,44 @@ describe("采购明细供应商权限", () => {
 });
 
 describe("采购页池身份与同源参考卡", () => {
+  it.each(["桌面", "手机"])("%s跨上海零点等待新列表时隐藏昨日明细、总数和详情，空结果返回后也不恢复", async (device) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      // 7 月 2 日的采购记录在 7 月 31 日恰好是近 30 天的首日，8 月 1 日移出窗口。
+      vi.setSystemTime(new Date("2026-07-31T15:59:59Z"));
+      breakpoint.mockReturnValue({ md: device === "桌面" });
+      const records = () => <MemoryRouter><PurchaseRecordsPage /></MemoryRouter>;
+      const { container, rerender } = render(records());
+      await screen.findByText("PN-4T");
+      expect(screen.getByText("共 1 条")).toBeInTheDocument();
+      fireEvent.click(device === "桌面" ? container.querySelector(".ant-table-row-expand-icon")!
+        : screen.getByRole("button", { name: "查看采购记录 PN-4T 详情" }));
+      await screen.findByTestId("pool-reference-42");
+
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => { finish = resolve; });
+      listRecentPurchases.mockClear().mockImplementationOnce(async () => {
+        await pending;
+        return { data: { total: 0, page: 1, page_size: 50, days: 30, items: [] } };
+      });
+      vi.setSystemTime(new Date("2026-07-31T16:00:00Z"));
+      rerender(records());
+      expect(listRecentPurchases).toHaveBeenCalledWith(expect.objectContaining({ days: 30 }));
+
+      const expectPreviousDayHidden = () => {
+        expect(screen.queryAllByText("PN-4T")).toHaveLength(0);
+        expect(screen.queryByText("共 1 条")).toBeNull();
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(screen.queryByTestId("pool-reference-42")).toBeNull();
+      };
+      await waitFor(expectPreviousDayHidden);
+      await act(async () => { finish(); });
+      expectPreviousDayHidden();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["桌面", "手机"])("%s已展开的近 30 天参考卡跨上海零点后按原预设重新查询", async (device) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
