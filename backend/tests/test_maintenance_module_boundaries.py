@@ -14,12 +14,6 @@ _STATE_CALLERS = {
     "app.services.maintenance_demands",
     "app.services.maintenance_workbook_state",
 }
-# Shrink these baselines as callers migrate. A new reverse edge must fail.
-_KNOWN_API_IMPORTS = {
-    ("app.services.maintenance_repair_orders", "app.api.maintenance_project_scope"),
-    ("app.services.maintenance_row_workbench", "app.api.maintenance_project_scope"),
-    ("app.services.repair_order_sources", "app.api.maintenance_project_scope"),
-}
 
 
 def _imports(node, package, modules, outer=True):
@@ -70,12 +64,14 @@ def test_services_do_not_gain_http_dependencies_or_startup_cycles():
             if name in _STATE_CALLERS:
                 # A local import would hide the cycle at startup but keep the dependency.
                 assert target != "app.services.maintenance_project_operations", name
+            if name in {"app.services.maintenance_project_access", "app.services.maintenance_workbook_state"}:
+                assert target.split(".")[0] not in {"fastapi", "starlette"}, (name, target)
             if (name == "app.services" or name.startswith("app.services.")) and (
                 target == "app.api" or target.startswith("app.api.")
             ):
                 reverse.add((name, target))
             if outer and target in paths and target != name:
                 startup.add(name, target)
-    assert reverse == _KNOWN_API_IMPORTS
+    assert not reverse
     # prepare() raises CycleError with the cycle's module names.
     startup.prepare()

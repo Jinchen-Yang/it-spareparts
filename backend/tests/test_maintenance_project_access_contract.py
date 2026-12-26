@@ -1,4 +1,4 @@
-"""Batch 0：保护项目范围旧 API 及其三个服务调用方的真实读取契约。"""
+"""保护项目访问判断、旧 API 及其三个服务调用方的真实读取契约。"""
 
 from datetime import date
 from decimal import Decimal
@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from app.api import maintenance_project_scope as scope
 from app.models.maintenance_project import MaintenanceProjectUserAssignment
 from app.models.system import SysUser
+from app.services import maintenance_project_access as access
 from app.services import maintenance_repair_orders as repair_orders
 from app.services import maintenance_row_workbench as workbench
 from app.services import repair_order_sources
@@ -55,9 +56,20 @@ def _context(account, *, role="readonly", row_key=False):
     return repair_orders.account_context(account)
 
 
+def test_shared_access_guard_distinguishes_forbidden_from_missing(db, access_data):
+    owner, _, projects, _ = access_data
+    ctx = _context(owner)
+    assert scope.resolve_visible_project_ids is access.resolve_visible_project_ids
+    with pytest.raises(access.MaintenanceProjectForbidden):
+        access.enforce_maintenance_project_access(db, project_id=projects["other"].project_id, ctx=ctx)
+    with pytest.raises(access.MaintenanceProjectNotFound):
+        access.enforce_maintenance_project_access(db, project_id=str(uuid4()), ctx=ctx)
+
+
 @pytest.mark.parametrize("guard", [
     scope.enforce_maintenance_project_access,
     scope.require_maintenance_project_access,
+    workbench.enforce_maintenance_project_access,
 ])
 def test_legacy_http_exports_keep_missing_and_forbidden_distinct(db, access_data, guard):
     owner, _, projects, _ = access_data
