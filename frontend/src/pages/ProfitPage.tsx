@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Card, Segmented, DatePicker, Switch, Button, Space, Tag, Statistic, Row, Col } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import ResizableTable from "../components/ResizableTable";
@@ -10,6 +10,7 @@ import api from "../api";
 import { completeTaxPair, pct, splitFixed, money } from "../utils/format";
 import type { TaxSplit } from "../utils/format";
 import { useTaxBasis, TaxMoney } from "../context/TaxBasis";
+import { isCurrentProfitRevision, recomputeProfit, useProfitRecompute } from "./profitRecompute";
 
 interface ProfitRow {
   dimension: string;
@@ -95,8 +96,12 @@ export default function ProfitPage() {
   const range = useMemo<[Dayjs, Dayjs] | null>(() => (
     dateFrom && dateTo ? [dayjs(dateFrom), dayjs(dateTo)] : null
   ), [dateFrom, dateTo]);
-  const [recomputing, setRecomputing] = useState(false);
-  const [revision, setRevision] = useState(0);
+  const { recomputing, revision } = useProfitRecompute();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const params = useMemo(() => ({
     dimension,
@@ -111,43 +116,42 @@ export default function ProfitPage() {
     rows: ProfitRow[] | null;
   } | null>(null);
   // 切换条件或重算后，首帧就让表格、合计和导出同时失效。
-  const current = result?.params === params && result.revision === revision ? result : null;
+  const current = !recomputing && result?.params === params && result.revision === revision ? result : null;
   const loading = current === null;
   const rows = current?.rows ?? [];
   const canExport = !loading && rows.length > 0;
 
   useEffect(() => {
+    if (recomputing) return;
     let active = true;
     const load = async () => {
       try {
         const { data } = await api.get("/profit", { params });
-        if (active) setResult({ params, revision, rows: data.rows });
+        if (active && isCurrentProfitRevision(revision)) setResult({ params, revision, rows: data.rows });
       } catch {
-        if (!active) return;
+        if (!active || !isCurrentProfitRevision(revision)) return;
         setResult({ params, revision, rows: null });
         message.error("利润数据加载失败，请稍后重试或检查网络/权限");
       }
     };
     void load();
     return () => { active = false; };
-  }, [params, revision, message]);
+  }, [params, recomputing, revision, message]);
 
   const recompute = async () => {
-    setRecomputing(true);
     try {
-      const { data } = await api.post("/profit/recompute");
+      const data = await recomputeProfit();
+      if (!data || !mounted.current) return;
       message.success(`重算完成：${data.sales_lines} 行，无成本 ${data.no_cost}，负毛利 ${data.neg_margin}`);
-      setRevision((value) => value + 1);
     } catch {
-      message.error("重算失败（需要管理员权限）");
-    } finally {
-      setRecomputing(false);
+      if (mounted.current) message.error("重算失败（需要管理员权限）");
     }
   };
 
   const exportCsv = async () => {
-    if (!canExport) return;
+    if (!canExport || !isCurrentProfitRevision(revision)) return;
     const res = await api.get("/profit/export", { params, responseType: "blob" });
+    if (!mounted.current || !isCurrentProfitRevision(revision)) return;
     const url = URL.createObjectURL(res.data);
     const a = document.createElement("a");
     a.href = url;
@@ -261,7 +265,7 @@ export default function ProfitPage() {
           )}
           <Tag color="blue">移动加权 + FIFO 并排</Tag>
           {isAdmin && (
-            <Button type="primary" loading={recomputing} onClick={recompute}>重算</Button>
+            <Button type="primary" loading={recomputing} disabled={recomputing} onClick={recompute}>重算</Button>
           )}
           <Button onClick={exportCsv} disabled={!canExport}>导出 CSV</Button>
         </Space>

@@ -1,7 +1,8 @@
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "../../test/antdRender";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/antdRender";
 import GovernancePage from "../GovernancePage";
+import ProfitPage from "../ProfitPage";
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../../api", () => ({ default: api, api }));
 beforeEach(() => {
@@ -11,6 +12,32 @@ beforeEach(() => {
   api.post.mockResolvedValue({ data: { brands: { brands: 0 }, specs: { spec_rows: 0 }, neg_margin: 0 } });
 });
 afterEach(() => { cleanup(); localStorage.clear(); });
+it("数据治理发起的重算结束后，已打开的利润页重读成功才可导出", async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  api.post.mockImplementationOnce(async () => {
+    await pending;
+    return { data: { neg_margin: 0 } };
+  });
+  const page = render(<MemoryRouter><GovernancePage /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: "重算利润" }));
+  fireEvent.click(await screen.findByRole("button", { name: /确\s*认/ }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith("/profit/recompute"));
+  let ready = false;
+  api.get.mockImplementation(async (url) => url === "/profit"
+    ? { data: { rows: [{ dimension: ready ? "重算结果" : "旧数据", revenue: 10, lines: 1 }] } }
+    : new Promise(() => {}));
+  await act(async () => { page.rerender(<MemoryRouter><ProfitPage /></MemoryRouter>); });
+  try {
+    expect(screen.getByRole("button", { name: "导出 CSV" })).toBeDisabled();
+  } finally {
+    ready = true;
+    await act(async () => { finish(); });
+  }
+  await screen.findByText("重算结果");
+  expect(screen.getByRole("button", { name: "导出 CSV" })).toBeEnabled();
+});
+
 it.each([
   ["刷新主数据", "/governance/refresh?with_candidates=true"],
   ["自动分类", "/governance/classify-backfill"],

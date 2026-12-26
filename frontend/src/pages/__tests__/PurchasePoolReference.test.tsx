@@ -162,6 +162,73 @@ describe("采购明细供应商权限", () => {
   });
 });
 
+describe("采购明细保持打开跨上海零点", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  async function mountBeforeMidnight(device: string, date: string) {
+    vi.setSystemTime(new Date(`${date}T15:59:57Z`));
+    breakpoint.mockReturnValue({ md: device === "桌面" });
+    const { container } = routes("records");
+    await act(async () => {});
+    expect(screen.getByText("PN-4T")).toBeInTheDocument();
+    expect(screen.getByText("共 1 条")).toBeInTheDocument();
+    listRecentPurchases.mockClear();
+    return device === "桌面" ? container.querySelector<HTMLButtonElement>(".ant-table-row-expand-icon")!
+      : screen.getByRole("button", { name: "查看采购记录 PN-4T 详情" });
+  }
+
+  it.each([
+    ["桌面", "自动换日"],
+    ["手机", "自动换日"],
+    ["桌面", "换日计时器延迟时首次展开"],
+    ["手机", "换日计时器延迟时首次展开"],
+  ])("%s%s，重新查询列表且不为移出窗口的采购行加载参考卡", async (device, scenario) => {
+    // 7 月 2 日的记录在上海 8 月 1 日刚好移出近 30 天。
+    const expand = await mountBeforeMidnight(device, "2026-07-31");
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    listRecentPurchases.mockImplementation(async () => {
+      await pending;
+      return { data: { total: 0, page: 1, page_size: 50, days: 30, items: [] } };
+    });
+
+    if (scenario === "自动换日") {
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    } else {
+      // 仅移动系统时钟，不执行计时器，模拟浏览器尚未派发换日回调。
+      vi.setSystemTime(new Date("2026-07-31T16:00:01Z"));
+      await act(async () => { fireEvent.click(expand); });
+    }
+
+    const expectExpiredRowHidden = () => {
+      expect(screen.queryAllByText("PN-4T")).toHaveLength(0);
+      expect(screen.queryByText("共 1 条")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByTestId("pool-reference-42")).toBeNull();
+      expect(fetchPoolReference).not.toHaveBeenCalled();
+    };
+    expect(listRecentPurchases).toHaveBeenCalledWith(expect.objectContaining({ days: 30 }));
+    expectExpiredRowHidden();
+    await act(async () => { finish(); });
+    expectExpiredRowHidden();
+  });
+
+  it.each(["桌面", "手机"])("%s自动换日后恢复仍在近 30 天内的已展开详情并重新加载参考卡", async (device) => {
+    const expand = await mountBeforeMidnight(device, "2026-07-02");
+    await act(async () => { fireEvent.click(expand); });
+    expect(screen.getByTestId("pool-reference-42")).toBeInTheDocument();
+    fetchPoolReference.mockClear();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(listRecentPurchases).toHaveBeenCalledWith(expect.objectContaining({ days: 30 }));
+    expect(fetchPoolReference).toHaveBeenCalledWith(42, expect.objectContaining({ range: "30d" }));
+    expect(screen.getByTestId("pool-reference-42")).toHaveAttribute("data-range", "30d");
+  });
+});
+
 describe("采购页池身份与同源参考卡", () => {
   it.each(["桌面", "手机"])("%s跨上海零点等待新列表时隐藏昨日明细、总数和详情，空结果返回后也不恢复", async (device) => {
     vi.useFakeTimers({ toFake: ["Date"] });

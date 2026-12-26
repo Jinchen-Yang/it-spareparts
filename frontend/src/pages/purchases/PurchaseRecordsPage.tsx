@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { App, Card, Grid, Input, List, Segmented, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -19,6 +19,44 @@ import {
   useUrlPatch, activatableProps, mobileUnitPrice,
 } from "./shared";
 
+function usePurchaseToday() {
+  // 每次渲染都读时钟，展开操作可能先于后台被延迟的零点回调。
+  const today = businessToday();
+  const dayKey = today.format(ISO_DATE_FORMAT);
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    let timer: number;
+    function checkDay() {
+      window.clearTimeout(timer);
+      const now = new Date();
+      const day = businessToday(now);
+      if (day.format(ISO_DATE_FORMAT) !== dayKey) {
+        refresh();
+        return;
+      }
+      // businessToday 只提供日历日，零点的绝对时刻须按上海时区解析。
+      const tomorrow = day.add(1, "day").format(ISO_DATE_FORMAT);
+      const midnight = Date.parse(`${tomorrow}T00:00:00+08:00`);
+      timer = window.setTimeout(checkDay, midnight - now.getTime());
+    }
+    checkDay();
+    window.addEventListener("focus", checkDay);
+    window.addEventListener("pageshow", checkDay);
+    document.addEventListener("visibilitychange", checkDay);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", checkDay);
+      window.removeEventListener("pageshow", checkDay);
+      document.removeEventListener("visibilitychange", checkDay);
+    };
+  }, [dayKey]);
+  return today;
+}
+
+function canExpand(row: RecentPurchaseRow) {
+  return Number.isInteger(row.part_id) && row.part_id > 0;
+}
+
 // 逐笔采购明细页：按时间/型号/供应商/状态筛选、分页浏览。数据源 listRecentPurchases 原样复用。
 export default function PurchaseRecordsPage() {
   const { message } = App.useApp();
@@ -30,7 +68,7 @@ export default function PurchaseRecordsPage() {
   const [sp, setSp] = useSearchParams();
   const patch = useUrlPatch(sp, setSp);
   const days = readNum(sp, "days", 30);
-  const today = businessToday();
+  const today = usePurchaseToday();
   // 30/90/365 天预设的请求参数跨日不变，列表换日时也要刷新已打开的参考卡。
   const todayKey = today.format(ISO_DATE_FORMAT);
   const referenceRange: PoolAnalysisRange = days === 30 || days === 90 || days === 365
@@ -68,6 +106,7 @@ export default function PurchaseRecordsPage() {
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const [detailId, setDetailId] = useState<number | null>(null);
+  const [expandedKeys, setExpandedKeys] = useState<readonly React.Key[]>([]);
   const current = result?.key === queryKey && result.day === todayKey ? result : null;
   const rows = current?.items ?? [];
   const total = current?.total ?? 0;
@@ -76,6 +115,7 @@ export default function PurchaseRecordsPage() {
   useEffect(() => {
     setResult(null);
     setDetailId(null);
+    setExpandedKeys([]);
   }, [queryKey]);
 
   useEffect(() => {
@@ -86,11 +126,14 @@ export default function PurchaseRecordsPage() {
         if (!active) return;
         setResult({ key: queryKey, day: todayKey, items: data.items, total: data.total });
         setDetailId((id) => id != null && data.items.some((row) => row.line_id === id) ? id : null);
+        const expandableIds = new Set(data.items.filter(canExpand).map((row) => row.line_id));
+        setExpandedKeys((keys) => keys.filter((key) => typeof key === "number" && expandableIds.has(key)));
       })
       .catch(() => {
         if (!active) return;
         setResult(null);
         setDetailId(null);
+        setExpandedKeys([]);
         message.error("查询失败，请稍后重试");
       })
       .finally(() => { if (active) setLoading(false); });
@@ -249,10 +292,13 @@ export default function PurchaseRecordsPage() {
             pagination={pagination}
             columns={desktopColumns}
             expandable={{
+              // 受控展开让桌面端也先重绘页面，确认业务日和列表相符再挂载参考卡。
+              expandedRowKeys: expandedKeys,
+              onExpandedRowsChange: setExpandedKeys,
               expandedRowRender: (row) => <PoolReferencePanel key={todayKey} partId={row.part_id}
                 side="purchase" range={referenceRange}
                 dateFrom={referenceDateFrom} dateTo={referenceDateTo} compact />,
-              rowExpandable: (row) => Number.isInteger(row.part_id) && row.part_id > 0,
+              rowExpandable: canExpand,
             }}
           />
         )}

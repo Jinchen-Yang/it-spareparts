@@ -1,7 +1,8 @@
 import { useUrlState } from "../hooks/useUrlState";
 import PageHeader from "../components/PageHeader";
 import MergeHistory, { recomputeStatusText, type RecomputeJob } from "./governance/MergeHistory";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { recomputeProfit, useProfitRecompute } from "./profitRecompute";
 import { App, Card, Row, Col, Statistic, Segmented, Tag, Button, Modal, Input, Space, Tooltip, Tabs, Select, Popconfirm, Descriptions } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import ResizableTable from "../components/ResizableTable";
@@ -376,7 +377,12 @@ export default function GovernancePage() {
   });
   const [sum, setSum] = useState<any>(null);
   const [metrics, setMetrics] = useState<any>(null);
-  const [recomputing, setRecomputing] = useState(false);
+  const { recomputing } = useProfitRecompute();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [refreshing, setRefreshing] = useState(false);
 
   const loadTop = useCallback(() => {
@@ -386,12 +392,14 @@ export default function GovernancePage() {
   useEffect(() => { loadTop(); }, [loadTop]);
 
   const recompute = async () => {
-    setRecomputing(true);
     try {
-      const { data } = await api.post("/profit/recompute");
+      const data = await recomputeProfit();
+      if (!data || !mounted.current) return;
       message.success(`重算完成：排除型号行 ${data.excluded_part ?? 0}，负毛利 ${data.neg_margin}`);
       loadTop();
-    } finally { setRecomputing(false); }
+    } catch {
+      if (mounted.current) message.error("利润重算失败，请稍后重试");
+    }
   };
 
   const refresh = async () => {
@@ -434,7 +442,7 @@ export default function GovernancePage() {
           </Tooltip>
           {isAdmin && (
             <Popconfirm title="重算利润？" description="将按当前数据重新计算利润结果。" okText="确认" cancelText="取消" onConfirm={recompute}>
-              <Button type="primary" loading={recomputing}>重算利润</Button>
+              <Button type="primary" loading={recomputing} disabled={recomputing}>重算利润</Button>
             </Popconfirm>
           )}
         </>} />

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Route, Routes } from "react-router-dom";
 import { act, cleanup, fireEvent, screen, waitFor } from "../../test/antdRender";
 import { renderUrlPage } from "../../test/urlStateRender";
 import api from "../../api";
@@ -96,31 +97,111 @@ it("在途的客户查询不能导出旧型号结果，迟到的响应也不能�
   expect(screen.getByRole("button", { name: "导出 CSV" })).toBeEnabled();
 });
 
-it("重算期间切换维度，重算完成后按当前维度刷新", async () => {
-  renderUrlPage(<ProfitPage />, "/profit?dimension=part");
-  await screen.findByText("合成结果");
-  let finishRecompute!: () => void;
-  const pending = new Promise<void>((resolve) => { finishRecompute = resolve; });
+function deferredResponse() {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  return { pending, finish };
+}
+
+const exportCsv = () => screen.getByRole("button", { name: "导出 CSV" });
+const recompute = () => screen.getByRole("button", { name: /重\s*算/ });
+
+function mockRecompute() {
+  const calculation = deferredResponse();
+  const previous = deferredResponse();
+  const refresh = deferredResponse();
+  const refreshedParams = vi.fn();
+  let completed = false;
   api.defaults.adapter = async (config) => {
     requests.push({ url: config.url, params: config.params });
     if (config.url === "/profit/recompute") {
-      await pending;
+      await calculation.pending;
+      completed = true;
       return { status: 200, statusText: "OK", headers: {}, config,
         data: { sales_lines: 2, no_cost: 0, neg_margin: 0 } };
     }
+    // 以查询发起时的快照返回数据，迟到的旧查询不会因重算已结束而变成新结果。
+    const fresh = completed;
+    if (fresh) refreshedParams(config.params);
+    await (fresh ? refresh : previous).pending;
     return { status: 200, statusText: "OK", headers: {}, config,
-      data: { rows: [{ dimension: config.params.dimension, revenue: 20, lines: 1 }] } };
+      data: { rows: [{ dimension: `${fresh ? "新" : "旧"}-${config.params.dimension}`,
+        revenue: fresh ? 222 : 111, lines: 1 }] } };
   };
-  fireEvent.click(screen.getByRole("button", { name: /重\s*算/ }));
+  return { calculation, previous, refresh, refreshedParams };
+}
+
+it("重算期间切换维度，重算完成后按当前维度刷新", async () => {
+  renderUrlPage(<ProfitPage />, "/profit?dimension=part");
+  await screen.findByText("合成结果");
+  const { calculation, previous, refresh, refreshedParams } = mockRecompute();
+  expect(exportCsv()).toBeEnabled();
+  fireEvent.click(recompute());
   await waitFor(() => expect(requests[1]?.url).toBe("/profit/recompute"));
+  expect(exportCsv()).toBeDisabled();
+  fireEvent.click(recompute());
   fireEvent.click(screen.getByRole("radio", { name: "按客户" }));
-  await screen.findByText("customer");
-  await act(async () => { finishRecompute(); });
-  await waitFor(() => expect(requests[3]?.params.dimension).toBe("customer"));
+  await act(async () => { previous.finish(); });
+  expect(requests.filter(({ url }) => url === "/profit/recompute")).toHaveLength(1);
+  expect(exportCsv()).toBeDisabled();
+  await act(async () => { calculation.finish(); });
+  await waitFor(() => expect(refreshedParams).toHaveBeenCalledWith(expect.objectContaining({ dimension: "customer" })));
+  expect(exportCsv()).toBeDisabled();
+  await act(async () => { refresh.finish(); });
+  await screen.findByText("新-customer");
   expect(screen.getByText("利润 · 客户维度")).toBeInTheDocument();
-  expect(screen.getByText("customer")).toBeInTheDocument();
-  expect(screen.queryByText("part")).not.toBeInTheDocument();
+  expect(screen.queryByText("新-part")).not.toBeInTheDocument();
+  expect(exportCsv()).toBeEnabled();
 });
+
+it.each(["重算完成前", "刷新等待中", "刷新完成后"])(
+  "重算中离页再返回，旧查询在%s返回时，仅最新条件的新结果能恢复导出",
+  async (timing) => {
+    const { router } = renderUrlPage(
+      <Routes>
+        <Route path="/profit" element={<ProfitPage />} />
+        <Route path="/before" element={<div>其他页面</div>} />
+      </Routes>,
+      "/profit?dimension=part",
+    );
+    await screen.findByText("合成结果");
+    const { calculation, previous, refresh, refreshedParams } = mockRecompute();
+    // 先发出一个确实在途的旧 GET，重算期间页面可能主动暂停查询。
+    fireEvent.click(screen.getByRole("radio", { name: "按客户" }));
+    await waitFor(() => expect(requests[1]?.params.dimension).toBe("customer"));
+    const originalButton = recompute();
+    fireEvent.click(originalButton);
+    await waitFor(() => expect(requests[2]?.url).toBe("/profit/recompute"));
+    await act(() => router.navigate(-1));
+    expect(screen.getByText("其他页面")).toBeInTheDocument();
+    expect(originalButton).not.toBeInTheDocument();
+    await act(() => router.navigate(
+      "/profit?dimension=customer&only_anomaly=true&date_from=2026-02-01&date_to=2026-02-28",
+    ));
+    expect(screen.getByText("利润 · 客户维度")).toBeInTheDocument();
+    if (timing === "重算完成前") await act(async () => { previous.finish(); });
+    expect(exportCsv()).toBeDisabled();
+    await act(async () => { fireEvent.click(recompute()); });
+    expect(requests.filter(({ url }) => url === "/profit/recompute")).toHaveLength(1);
+
+    await act(async () => { calculation.finish(); });
+    await waitFor(() => expect(refreshedParams).toHaveBeenCalledWith({
+      dimension: "customer", only_anomaly: true, date_from: "2026-02-01", date_to: "2026-02-28",
+    }));
+    if (timing === "刷新等待中") await act(async () => { previous.finish(); });
+    expect(screen.queryByText("旧-customer")).not.toBeInTheDocument();
+    expect(screen.queryAllByText("¥111")).toHaveLength(0);
+    expect(exportCsv()).toBeDisabled();
+
+    await act(async () => { refresh.finish(); });
+    await screen.findByText("新-customer");
+    if (timing === "刷新完成后") await act(async () => { previous.finish(); });
+    expect(screen.getByText("新-customer")).toBeInTheDocument();
+    expect(screen.queryByText("旧-customer")).not.toBeInTheDocument();
+    expect(screen.getByText("合计营收").parentElement).toHaveTextContent("¥222");
+    expect(exportCsv()).toBeEnabled();
+  },
+);
 
 it.each([
   "date_from=2026-02-31&date_to=2026-03-01",
