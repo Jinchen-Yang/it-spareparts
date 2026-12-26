@@ -4,19 +4,23 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier, Event
+from time import monotonic, sleep
 
 import pytest
 from app import config
 from app.api import maintenance_return_receipt_import as api
 from app.db import SessionLocal
+from app.models.dimensions import DimPart
 from app.models.system import SysAuditLog
 from app.services import maintenance_doc_import as legacy
+from app.services import maintenance_workbook_state
 from psycopg.errors import LockNotAvailable
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from tests.test_maintenance_return_receipts_api import _client
 from tests.test_return_receipt_import import (
+    Audit,
     Batch,
     Receipt,
     apply,
@@ -170,7 +174,7 @@ def test_stale_http_apply_has_failed_state_and_can_retry(db, project):
     ("code", "status"),
     [("stale_preview", 409), ("apply_failed", 500)],
 )
-@pytest.mark.parametrize("successor", ["retry", "same_plan", "applied"])
+@pytest.mark.parametrize("successor", ["retry", "same_plan", "generation_only", "applied"])
 def test_apply_failure_preserves_successor_after_rollback(
     db, project, monkeypatch, code, status, successor
 ):
@@ -189,13 +193,11 @@ def test_apply_failure_preserves_successor_after_rollback(
                 queued = imports.control(writer, batch_id, "retry")
                 imports.run_job(batch_id, queued.report_json["generation"])
             else:
-                # Reissue the same plan without regenerating raw row IDs.
+                # Isolate generation matching from both token and plan matching.
                 batch = imports._load(writer, batch_id, lock=True)
-                imports._state(
-                    batch,
-                    generation=batch.report_json["generation"] + 1,
-                    preview_token="next-generation-token-" * 2,
-                )
+                imports._state(batch, generation=batch.report_json["generation"] + 1)
+                if successor == "same_plan":
+                    imports._state(batch, preview_token="next-generation-token-" * 2)
                 writer.commit()
             expected.update(imports._load(writer, batch_id).report_json)
 
@@ -220,8 +222,11 @@ def test_apply_failure_preserves_successor_after_rollback(
         return
     assert db.scalar(select(func.count()).select_from(Receipt)) == 0
     assert expected["generation"] == 2
-    assert expected["preview_token"] != frozen["preview_token"]
-    if successor == "same_plan":
+    if successor == "generation_only":
+        assert expected["preview_token"] == frozen["preview_token"]
+    else:
+        assert expected["preview_token"] != frozen["preview_token"]
+    if successor in ("same_plan", "generation_only"):
         assert expected["plan_hash"] == frozen["plan_hash"]
     current = payload(c, batch_id)
     assert current == {key: expected[key] for key in frozen}
@@ -243,6 +248,146 @@ def test_busy_apply_preserves_ready_preview(db, project, monkeypatch):
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == "repair_part_busy"
     assert payload(c, batch_id) == frozen
+    assert db.scalar(select(func.count()).select_from(Receipt)) == 0
+
+
+def _wait_for_apply_lock(holder, request):
+    # pg_locks reads the live wait queue, even within the holder's transaction.
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        if request.done():
+            response = request.result()
+            pytest.fail(f"Apply returned before waiting: {response.status_code} {response.text}")
+        if holder.scalar(text("""
+            SELECT EXISTS (
+                SELECT FROM pg_locks
+                WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+            )
+        """)):
+            return
+        sleep(0.01)
+    pytest.fail("PostgreSQL did not report apply waiting for the holder")
+
+
+@pytest.mark.parametrize(
+    ("lock", "expire"),
+    [("workbook", False), ("workbook", True), ("part", True), ("head", True), ("batch", True)],
+)
+def test_apply_rechecks_expiry_after_lock_wait(db, project, monkeypatch, lock, expire):
+    if lock == "part":
+        db.add(DimPart(pn_std="MEMORY"))
+        db.commit()
+    c = client(db)
+    batch_id = upload(c)
+    frozen = payload(c, batch_id)
+    report = imports._load(db, batch_id).report_json
+    expires_at = datetime.fromisoformat(report["expires_at"])
+    expired = Event()
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = expires_at + timedelta(seconds=1 if expired.is_set() else -1)
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr(imports, "datetime", Clock)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with SessionLocal.begin() as holder:
+            if lock == "workbook":
+                maintenance_workbook_state.lock_workbook_states(
+                    holder, project_ids=[project.project_id]
+                )
+            elif lock == "batch":
+                # Allow SELECT FOR UPDATE but block publishing the applied status.
+                holder.execute(text("LOCK TABLE maintenance_doc_import_batch IN SHARE MODE"))
+            elif lock == "head":
+                # The source head is updated when the ORM flushes the receipt.
+                holder.execute(
+                    select(imports.Head).where(imports.Head.batch_id == batch_id).with_for_update()
+                ).scalar_one()
+            else:
+                # The part binding is locked after the second batch read.
+                holder.execute(
+                    select(DimPart.id).where(DimPart.pn_std == "MEMORY").with_for_update()
+                ).scalar_one()
+            request = pool.submit(c.post, f"{BASE}/{batch_id}/apply", json=frozen)
+            _wait_for_apply_lock(holder, request)
+            if expire:
+                expired.set()
+        response = request.result(timeout=10)
+
+    if not expire:
+        assert response.status_code == 200, response.text
+        assert response.json()["applied_lines"] == 1
+        assert db.scalar(select(func.count()).select_from(Receipt)) == 1
+        return
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "stale_preview"
+    batch = imports._load(db, batch_id)
+    assert batch.status == batch.report_json["status"] == "failed"
+    assert batch.report_json["error"]["code"] == "stale_preview"
+    assert batch.report_json["preview_token"] is None
+    assert db.scalar(select(func.count()).select_from(Receipt)) == 0
+    assert db.scalar(select(func.count()).select_from(Audit)) == 0
+
+
+@pytest.mark.parametrize("lock", ["apply", "context"])
+def test_apply_lock_timeout_keeps_preview_retryable(db, project, lock):
+    c = client(db)
+    batch_id = upload(c)
+    frozen = payload(c, batch_id)
+    report = imports._load(db, batch_id).report_json
+    path = f"{BASE}/{batch_id}/apply"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with SessionLocal.begin() as holder:
+            if lock == "apply":
+                imports._lock(holder, "return-receipt-import-apply")
+            else:
+                holder.execute(
+                    text("SELECT pg_advisory_xact_lock(:key)"),
+                    {"key": config.DATA_CHANGE_ADVISORY_LOCK_KEY},
+                )
+            request = pool.submit(c.post, path, json=frozen)
+            _wait_for_apply_lock(holder, request)
+            # Keep holding through the response, including the old 30s SQL timeout.
+            response = request.result(timeout=35)
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "repair_part_busy"
+    batch = imports._load(db, batch_id)
+    assert batch.status == "pending"
+    assert batch.report_json["status"] == "ready"
+    assert batch.report_json == report
+    assert payload(c, batch_id) == frozen
+    assert db.scalar(select(func.count()).select_from(Receipt)) == 0
+    assert db.scalar(select(func.count()).select_from(Audit)) == 0
+    retried = c.post(path, json=frozen)
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["applied_lines"] == 1
+    assert db.scalar(select(func.count()).select_from(Receipt)) == 1
+
+
+def test_apply_statement_timeout_is_not_lock_busy(db, project, monkeypatch):
+    c = client(db)
+    batch_id = upload(c)
+    frozen = payload(c, batch_id)
+    states = []
+
+    def slow_plan(session, *args, **kwargs):
+        session.execute(text("SET LOCAL statement_timeout = '100ms'"))
+        try:
+            session.execute(text("SELECT pg_sleep(1)"))
+        except DBAPIError as exc:
+            states.append(exc.orig.sqlstate)
+            raise
+
+    monkeypatch.setattr(imports, "build_plan", slow_plan)
+    response = c.post(f"{BASE}/{batch_id}/apply", json=frozen)
+    assert states == ["57014"]
+    assert response.status_code == 500, response.text
+    batch = imports._load(db, batch_id)
+    assert batch.status == batch.report_json["status"] == "failed"
+    assert batch.report_json["error"]["code"] == "apply_failed"
     assert db.scalar(select(func.count()).select_from(Receipt)) == 0
 
 

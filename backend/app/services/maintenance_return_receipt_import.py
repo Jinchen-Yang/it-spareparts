@@ -1210,6 +1210,27 @@ def _guard_repair_deductions(
             ) from exc
 
 
+def lock_apply_context(db: Session) -> None:
+    # Let PostgreSQL report lock contention (55P03) before the request's
+    # 30s statement timeout. Keep a shorter caller budget and scope to this
+    # transaction, including the later workbook, part and row locks.
+    db.execute(
+        text("""
+            SELECT set_config('lock_timeout',
+                least(nullif(setting::int, 0), 5000)::text, true)
+            FROM pg_settings WHERE name = 'lock_timeout'
+        """)
+    )
+    ledger.lock_receipt_context(db)
+
+
+def _require_unexpired_preview(report: dict) -> datetime:
+    now = datetime.now(UTC)
+    if now > datetime.fromisoformat(report["expires_at"]):
+        raise ImportError("stale_preview", "预览已过期，请重新预览")
+    return now
+
+
 def apply(
     db: Session,
     batch_id: str,
@@ -1223,7 +1244,7 @@ def apply(
     allowed_project_ids=None,
     scope_provider=None,
 ) -> dict:
-    ledger.lock_receipt_context(db)
+    lock_apply_context(db)
     _lock(db, "return-receipt-import-apply")
     batch = _load(db, batch_id)
     report = batch.report_json
@@ -1234,8 +1255,7 @@ def apply(
         or report["plan_hash"] != plan_hash
     ):
         raise ImportError("invalid_token", "预览令牌或计划摘要不匹配")
-    if datetime.now(UTC) > datetime.fromisoformat(report["expires_at"]):
-        raise ImportError("stale_preview", "预览已过期，请重新预览")
+    _require_unexpired_preview(report)
     # Project editors and viewer/manager assignments use name -> workbook
     # state -> project, not DATA_CHANGE. Freeze that writer boundary too, before
     # the batch/receipt locks. Include original and proposed owners of transfers.
@@ -1280,6 +1300,7 @@ def apply(
         or report.get("plan_hash") != plan_hash
     ):
         raise ImportError("stale_preview", "预览任务在等待期间已变化，请重新预览")
+    _require_unexpired_preview(report)
     if scope_provider is not None:
         allowed_project_ids = scope_provider()
     verify_archive(report["storage_path"], batch.file_hash)
@@ -1331,7 +1352,7 @@ def apply(
         )
         writes.append((item, row, part_id))
     _guard_repair_deductions(db, writes)
-    now = datetime.now(UTC)
+    now = _require_unexpired_preview(report)
     applied = 0
     for item, row, part_id in writes:
         canonical = item["after"]
@@ -1405,10 +1426,16 @@ def apply(
         )
         applied += 1
     try:
-        db.flush()
         batch.status, batch.applied_by, batch.applied_at = "applied", operator, now
         _state(batch, status="applied", preview_token=None, applied_lines=applied)
+        # Flush all writes, including the batch status itself, before the last
+        # expiry check. Any of them may have waited for another writer.
+        db.flush()
+        _require_unexpired_preview(report)
         db.commit()
+    except ImportError:
+        db.rollback()
+        raise
     except DBAPIError as exc:
         db.rollback()
         if getattr(exc.orig, "sqlstate", None) == "23514":

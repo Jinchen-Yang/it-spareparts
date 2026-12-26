@@ -237,7 +237,7 @@ def apply(
     preview = None
     try:
         operator = _real_operator(db, ident)
-        service.ledger.lock_receipt_context(db)
+        service.lock_apply_context(db)
         batch = _owned(db, batch_id, operator)
         preview = service.capture_apply_preview(
             batch, preview_token=body.preview_token, plan_hash=body.plan_hash
