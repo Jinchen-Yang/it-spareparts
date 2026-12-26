@@ -367,6 +367,45 @@ def test_apply_lock_timeout_keeps_preview_retryable(db, project, lock):
     assert db.scalar(select(func.count()).select_from(Receipt)) == 1
 
 
+def test_expired_apply_preserves_stale_response_when_failure_record_is_busy(db, project):
+    c = client(db)
+    batch_id = upload(c)
+    frozen = payload(c, batch_id)
+    batch = imports._load(db, batch_id)
+    imports._state(batch, expires_at=(datetime.now(UTC) - timedelta(minutes=1)).isoformat())
+    db.commit()
+    path = f"{BASE}/{batch_id}/apply"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with SessionLocal.begin() as holder:
+            imports._load(holder, batch_id, lock=True)
+            request = pool.submit(c.post, path, json=frozen)
+            _wait_for_apply_lock(holder, request)
+            response = request.result(timeout=35)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "stale_preview"
+    assert imports._load(db, batch_id).report_json["status"] == "ready"
+    # Reapplying the expired credentials still fails once the holder releases.
+    assert c.post(path, json=frozen).status_code == 409
+    assert imports._load(db, batch_id).report_json["status"] == "failed"
+    assert db.scalar(select(func.count()).select_from(Receipt)) == 0
+    assert db.scalar(select(func.count()).select_from(Audit)) == 0
+
+
+def test_non_ascii_token_is_invalid_and_preserves_original_preview(db, project):
+    c = client(db)
+    batch_id = upload(c)
+    frozen = payload(c, batch_id)
+    path = f"{BASE}/{batch_id}/apply"
+    response = c.post(path, json={**frozen, "preview_token": "错" * 40})
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "invalid_token"
+    assert payload(c, batch_id) == frozen
+    assert db.scalar(select(func.count()).select_from(Receipt)) == 0
+    assert db.scalar(select(func.count()).select_from(Audit)) == 0
+    assert c.post(path, json=frozen).status_code == 200
+    assert db.scalar(select(func.count()).select_from(Receipt)) == 1
+
+
 def test_apply_statement_timeout_is_not_lock_busy(db, project, monkeypatch):
     c = client(db)
     batch_id = upload(c)

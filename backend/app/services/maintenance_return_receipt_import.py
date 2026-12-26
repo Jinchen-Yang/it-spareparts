@@ -278,6 +278,12 @@ def _state(batch: Batch, **changes) -> None:
     batch.report_json = {**batch.report_json, **changes}
 
 
+def _matches_preview_token(report: dict, token: str) -> bool:
+    # compare_digest only accepts ASCII strings. Compare bytes so any other
+    # well-formed input follows the normal invalid-token path.
+    return secrets.compare_digest((report.get("preview_token") or "").encode(), token.encode())
+
+
 @dataclass(frozen=True)
 class ApplyPreview:
     batch_id: str
@@ -293,9 +299,7 @@ class ApplyPreview:
             and report.get("status") == "ready"
             and report.get("generation") == self.generation
             and report.get("plan_hash") == self.plan_hash
-            and secrets.compare_digest(
-                (report.get("preview_token") or "").encode(), self.preview_token.encode()
-            )
+            and _matches_preview_token(report, self.preview_token)
         )
 
 
@@ -327,23 +331,31 @@ def record_apply_failure(
     if preview is None:
         return
     try:
+        # The failed apply already rolled back its transaction-local timeout.
+        _set_apply_lock_timeout(db)
         batch = _load(db, preview.batch_id, lock=True)
+        if not preview.matches(batch):
+            db.rollback()
+            return
+        error = (
+            {"code": stale.code, "message": str(stale)}
+            if stale is not None
+            else {"code": "apply_failed", "message": "应用失败，整批已回滚，请重新预览"}
+        )
+        _state(batch, status="failed", preview_token=None, error=error)
+        batch.status = "failed"
+        db.commit()
     except ImportError as exc:
         db.rollback()
         if exc.code == "not_found":
             return
         raise
-    if not preview.matches(batch):
+    except DBAPIError as exc:
         db.rollback()
-        return
-    error = (
-        {"code": stale.code, "message": str(stale)}
-        if stale is not None
-        else {"code": "apply_failed", "message": "应用失败，整批已回滚，请重新预览"}
-    )
-    _state(batch, status="failed", preview_token=None, error=error)
-    batch.status = "failed"
-    db.commit()
+        # A competing writer owns this batch. Preserve the original response
+        # without overwriting its preview or converting stale_preview to 500.
+        if not is_apply_busy(exc):
+            raise
 
 
 def control(db: Session, batch_id: str, action: str) -> Batch:
@@ -1210,7 +1222,7 @@ def _guard_repair_deductions(
             ) from exc
 
 
-def lock_apply_context(db: Session) -> None:
+def _set_apply_lock_timeout(db: Session) -> None:
     # Let PostgreSQL report lock contention (55P03) before the request's
     # 30s statement timeout. Keep a shorter caller budget and scope to this
     # transaction, including the later workbook, part and row locks.
@@ -1221,6 +1233,10 @@ def lock_apply_context(db: Session) -> None:
             FROM pg_settings WHERE name = 'lock_timeout'
         """)
     )
+
+
+def lock_apply_context(db: Session) -> None:
+    _set_apply_lock_timeout(db)
     ledger.lock_receipt_context(db)
 
 
@@ -1251,7 +1267,7 @@ def apply(
     if report["status"] != "ready":
         raise ImportError("invalid_state", "任务不处于可应用预览状态，请重新预览")
     if (
-        not secrets.compare_digest(report.get("preview_token") or "", preview_token)
+        not _matches_preview_token(report, preview_token)
         or report["plan_hash"] != plan_hash
     ):
         raise ImportError("invalid_token", "预览令牌或计划摘要不匹配")
@@ -1296,7 +1312,7 @@ def apply(
     report = batch.report_json
     if (
         report["status"] != "ready"
-        or not secrets.compare_digest(report.get("preview_token") or "", preview_token)
+        or not _matches_preview_token(report, preview_token)
         or report.get("plan_hash") != plan_hash
     ):
         raise ImportError("stale_preview", "预览任务在等待期间已变化，请重新预览")

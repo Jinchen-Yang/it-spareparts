@@ -1215,6 +1215,65 @@ def _project_write_snapshot(session, project_id):
     }
 
 
+def _archived_project_patch_case(db):
+    admin, client, project_id, _, _, viewer = _scoped_project_case(db)
+    path = f"/api/maintenance/projects/stable/{project_id}"
+    archived = admin.post(
+        f"{path}/archive", json={"version": 1, "reason": "项目结束归档"},
+    )
+    assert archived.status_code == 200, archived.text
+    assert archived.json()["version"] == 2
+    assert archived.json()["is_active"] is False
+    return client, path, project_id, viewer
+
+
+def test_archived_project_manager_can_patch_viewers_only_without_restoring(db):
+    client, path, project_id, viewer = _archived_project_patch_case(db)
+    changed = client.patch(
+        path,
+        json={"version": 2, "visible_usernames": [viewer], "reason": "归档后补充查阅账号"},
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["is_active"] is False
+    assert changed.json()["version"] == 3
+    assert changed.json()["visible_usernames"] == [
+        {"username": viewer, "display_name": "合成可见账号"}
+    ]
+
+    overview = client.get(path)
+    assert overview.status_code == 200, overview.text
+    project = overview.json()["project"]
+    assert project["is_active"] is False
+    assert project["version"] == 3
+    assert project["visible_usernames"] == [viewer]
+    saved = _project_write_snapshot(db, project_id)
+    # 指定负责人、归档、单改名单分别提升一次工作簿版本。
+    assert saved[MaintenanceProjectWorkbookState][0].revision == 3
+
+    stale = client.patch(
+        path, json={"version": 2, "visible_usernames": [], "reason": "旧版本尝试清空名单"},
+    )
+    assert stale.status_code == 409, stale.text
+    assert _project_write_snapshot(db, project_id) == saved
+
+
+def test_archived_project_rejects_mixed_patch_without_saving_viewers(db):
+    client, path, project_id, viewer = _archived_project_patch_case(db)
+    before = _project_write_snapshot(db, project_id)
+    rejected = client.patch(
+        path,
+        json={
+            "version": 2,
+            "project_note": "归档后禁止修改的备注",
+            "visible_usernames": [viewer],
+            "reason": "同时修改归档项目的资料和可见账号",
+        },
+    )
+    assert rejected.status_code == 400, rejected.text
+    assert "归档" in rejected.json()["detail"]
+    assert _project_write_snapshot(db, project_id) == before
+
+
 @pytest.mark.parametrize("change", ["master", "viewers", "mixed", "archive", "restore"])
 def test_project_patch_rechecks_scope_after_waiting_for_workbook_lock(db, change):
     admin, client, project_id, _, assignment_id, viewer = _scoped_project_case(db)
