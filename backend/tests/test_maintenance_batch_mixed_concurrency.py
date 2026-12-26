@@ -26,7 +26,11 @@ from tests.test_maintenance_bulk_lock_order import (
     _business_snapshot,
     _sales_case,
 )
-from tests.test_maintenance_receipt_ledger_import import ORDER_NO, _receipt_xlsx
+from tests.test_maintenance_receipt_ledger_import import (
+    ORDER_NO,
+    _project_with_contract,
+    _receipt_xlsx,
+)
 
 
 def _receipt(number, label):
@@ -85,10 +89,12 @@ def _facts(db):
 
 def _assert_success(db, preview, result, selected):
     assert result["status"] == "done" and result["applied"] == len(selected)
+    assert all(row["status"] == "applied" and row["error_code"] is None for row in result["rows"])
     assert [row["row_key"] for row in result["rows"]] == [row["row_key"] for row in selected]
     assert [row["source_file"] for row in result["rows"]] == [row["filename"] for row in selected]
     batch = db.get(SysImportBatch, int(preview["preview_id"]))
     assert batch.status == "success" and batch.report_json["result"] == result
+    assert batch.rows_inserted == len(selected) and batch.rows_error == 0
     assert batch.report_json["selected_row_keys"] == [row["row_key"] for row in selected]
     assert db.scalar(select(func.count()).select_from(SysRawFile).where(
         SysRawFile.batch_id == batch.id,
@@ -131,11 +137,13 @@ def _until(predicate, timeout=12):
     return False
 
 
-def test_mixed_batch_and_receipt_batch_share_lock_order_without_deadlock(db, tmp_path):
+@pytest.mark.parametrize("first", ["sales", "receipt"])
+def test_mixed_batch_and_receipt_batch_share_lock_order_without_deadlock(db, tmp_path, first):
     sales, receipt, receipt2 = setup_files(db, tmp_path)
-    mixed = _preview(db, [sales, receipt])
+    mixed_files = [sales, receipt] if first == "sales" else [receipt, sales]
+    mixed = _preview(db, mixed_files)
     pure = _preview(db, [receipt2])
-    mixed_rows = _rows_in_file_order(mixed, [sales, receipt])
+    mixed_rows = _rows_in_file_order(mixed, mixed_files)
     project_id = db.scalars(select(Contract.project_id).distinct()).one()
     db.commit()
     entered, release = Event(), Event()
@@ -243,6 +251,10 @@ def test_mixed_batch_and_receipt_batch_share_lock_order_without_deadlock(db, tmp
         assert db.scalar(select(func.count()).select_from(SysRawFile).where(
             SysRawFile.batch_id == failed_batch.id,
         )) == 0
+        assert db.scalar(select(func.count()).select_from(SysAuditLog).where(
+            SysAuditLog.entity_type == "maintenance_bulk_import",
+            SysAuditLog.entity_id == failed_batch.id,
+        )) == 0
     assert all(row.actual_amount == Decimal("10.00") for row in receipts)
     amounts = dict(db.execute(select(Contract.contract_no, Contract.amount_inc_tax)).all())
     assert amounts == {ORDER_NO: Decimal("113.00"), "XSDD-20240101-0002": Decimal("100000.00")}
@@ -251,4 +263,139 @@ def test_mixed_batch_and_receipt_batch_share_lock_order_without_deadlock(db, tmp
     assert _apply_transfer(db, mixed, mixed_rows) == outcomes["mixed"]["result"]
     if "result" in outcomes["receipt"]:
         assert _apply_transfer(db, pure) == outcomes["receipt"]["result"]
+    assert _facts(db) == before
+
+
+def test_two_receipt_batches_reverse_projects_use_sorted_locks_without_global_lock(db):
+    # Each request uses a different contract in each shared project: both can
+    # succeed without a stale-preview exception obscuring the state lock order.
+    projects = [
+        _project_with_contract(db, contract_no=f"XSDD-20240101-{101 + index:04d}")
+        for index in range(2)
+    ]
+    projects.sort(key=lambda pair: pair[0].project_id)
+    project_ids = [project.project_id for project, _contract in projects]
+    contracts = {"first": [], "second": []}
+    files = {"first": [], "second": []}
+    for index, (project, contract) in enumerate(projects):
+        contract.contract_id = f"PURE-A-{index}"
+        other = Contract(
+            project_contract_id=str(uuid4()), project_id=project.project_id,
+            contract_id=f"PURE-B-{index}", contract_no=f"XSDD-20240101-{201 + index:04d}",
+            amount_inc_tax=Decimal("100000.00"), included_in_total=True,
+            status_mapping_state="mapped", status_mapping_version="v1",
+            effective_from=date(2026, 1, 1), source="ledger", version=1,
+        )
+        db.add(other)
+        for name, relation in (("first", contract), ("second", other)):
+            contracts[name].append(relation.project_contract_id)
+            files[name].append(_receipt(relation.contract_no, f"SK-PURE-{name}-{index}"))
+    db.commit()
+    files["first"].reverse()
+    previews = {name: _preview(db, source_files) for name, source_files in files.items()}
+    selected = {name: _rows_in_file_order(previews[name], source_files)
+                for name, source_files in files.items()}
+    assert [row["matched_project_id"] for row in selected["first"]] == project_ids[::-1]
+    assert [row["matched_project_id"] for row in selected["second"]] == project_ids
+    db.commit()
+    entered, release = Event(), Event()
+    pids, grants = {}, {"first": [], "second": []}
+    marker = "maintenance_pure_concurrency_worker"
+
+    def observe(conn, _cursor, statement, parameters, _context, _executemany):
+        name = conn.info.get(marker)
+        if name not in grants:
+            return
+        sql = statement.lower()
+        values = list(parameters.values()) if isinstance(parameters, dict) else parameters
+        if "pg_advisory_xact_lock(" in sql:
+            if config.DATA_CHANGE_ADVISORY_LOCK_KEY in values:
+                grants[name].append(("global", None))
+            for value in values:
+                if isinstance(value, str) and value.startswith("maintenance-receipt-ledger:"):
+                    grants[name].append(("ledger", value.split(":", 1)[1]))
+        if "maintenance_project_workbook_state" in sql and "for update" in sql:
+            target = next(value for value in values
+                          if isinstance(value, str) and value in project_ids)
+            grants[name].append(("state", target))
+            if name == "first" and not entered.is_set():
+                entered.set()
+                assert release.wait(30), "纯收款首个项目状态屏障超时"
+
+    def worker(name):
+        with SessionLocal() as session:
+            connection_info = session.connection().info
+            connection_info[marker] = name
+            try:
+                session.execute(text("SET LOCAL statement_timeout = '20s'"))
+                session.execute(text("SET LOCAL lock_timeout = '15s'"))
+                pids[name] = session.scalar(text("SELECT pg_backend_pid()"))
+                return {"result": _apply_transfer(session, previews[name], selected[name])}
+            except bulk.BulkImportConflict as exc:
+                session.rollback()
+                return {"conflict": exc.code}
+            except DBAPIError as exc:
+                session.rollback()
+                return {"sqlstate": getattr(exc.orig, "sqlstate", None)}
+            finally:
+                connection_info.pop(marker, None)
+
+    event.listen(engine, "after_cursor_execute", observe)
+    cycle_seen = False
+    try:
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as observer:
+            def blocked(waiter, holder):
+                return waiter in pids and holder in pids and observer.scalar(text(
+                    "SELECT :holder = ANY(pg_blocking_pids(:waiter))"
+                ), {"holder": pids[holder], "waiter": pids[waiter]})
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = {"first": pool.submit(worker, "first")}
+                try:
+                    assert _until(lambda: entered.is_set() or futures["first"].done())
+                    if not entered.is_set():
+                        pytest.fail(f"首笔纯收款未取得项目状态：{futures['first'].result()}")
+                    futures["second"] = pool.submit(worker, "second")
+                    assert _until(lambda: blocked("second", "first") or futures["second"].done())
+                    assert not futures["second"].done(), futures["second"].result()
+                    assert pids["first"] != pids["second"]
+                    release.set()
+
+                    def finished():
+                        nonlocal cycle_seen
+                        cycle_seen |= bool(blocked("first", "second") and blocked("second", "first"))
+                        return all(future.done() for future in futures.values())
+
+                    assert _until(finished, timeout=22), "两笔多项目纯收款未按时完成"
+                finally:
+                    release.set()
+    finally:
+        event.remove(engine, "after_cursor_execute", observe)
+
+    outcomes = {name: future.result() for name, future in futures.items()}
+    assert not cycle_seen, (outcomes, grants)
+    assert all("result" in outcome for outcome in outcomes.values()), outcomes
+    for name, acquired in grants.items():
+        assert not any(kind == "global" for kind, _target in acquired), grants
+        ledger_order = list(dict.fromkeys(target for kind, target in acquired if kind == "ledger"))
+        state_order = list(dict.fromkeys(target for kind, target in acquired if kind == "state"))
+        assert ledger_order == sorted(contracts[name]), grants
+        assert state_order == project_ids, grants
+        first_state = next(index for index, (kind, _target) in enumerate(acquired) if kind == "state")
+        assert all(acquired.index(("ledger", target)) < first_state
+                   for target in contracts[name]), grants
+        _assert_success(db, previews[name], outcomes[name]["result"], selected[name])
+    assert dict(db.execute(select(WorkbookState.project_id, WorkbookState.revision)).all()) == {
+        project_id: 2 for project_id in project_ids
+    }
+    receipt_rows = list(db.scalars(select(Receipt)))
+    assert len(receipt_rows) == 4 and all(row.actual_amount == Decimal("10.00") for row in receipt_rows)
+    assert set(row.project_contract_id for row in receipt_rows) == set(sum(contracts.values(), []))
+    collection_rows = list(db.scalars(select(Collection)))
+    assert len(collection_rows) == 4 and all(row.cumulative_amount == Decimal("10.00")
+                                             for row in collection_rows)
+    before = _facts(db)
+    db.commit()
+    for name in previews:
+        assert _apply_transfer(db, previews[name], selected[name]) == outcomes[name]["result"]
     assert _facts(db) == before

@@ -26,10 +26,11 @@ from app.models.maintenance_project_operations import (
 from app.models.sales import FSalesOrder
 from app.models.system import SysAuditLog, SysImportBatch
 from app.services import maintenance_bulk_import as bulk
+from app.services import maintenance_ledger as ledger
 from app.services import maintenance_project_master_workbook as master
 from app.services import maintenance_project_operations as operations
 from tests.test_maintenance_bulk_import import _ordinary_sales_workbook
-from tests.test_maintenance_ledger import _apply_workbook, _ledger_workbook_with_rows, _occ_row
+from tests.test_maintenance_ledger import _ledger_workbook_with_rows, _occ_row
 from tests.test_maintenance_project_master_v2_editable import _make_project_with_line
 
 
@@ -42,11 +43,33 @@ def _wait_until(predicate, *, timeout=10):
     return False
 
 
-def _contract_creation_case(db, tmp_path, *, ledger_period=False):
+def _session_budget(session):
+    session.execute(text("SET LOCAL statement_timeout = '20s'"))
+    session.execute(text("SET LOCAL lock_timeout = '15s'"))
+    return session.scalar(text("SELECT pg_backend_pid()"))
+
+
+def _apply_ledger_workbook(session, data, *, backend_pids=None):
+    _session_budget(session)
+    batch_id = ledger.store_preview(
+        session, ledger.parse_ledger_workbook(data, "race-ledger.xlsx"), "race-ledger",
+        idempotency_key=str(uuid.uuid4()),
+    )
+    # store_preview commits by default: pooled connections and SET LOCAL
+    # settings can change. Observe the transaction that actually applies.
+    pid = _session_budget(session)
+    if backend_pids is not None:
+        backend_pids["ledger"] = pid
+    return ledger.apply_batch(session, batch_id, "race-ledger")
+
+
+def _contract_creation_case(db, tmp_path, *, ledger_period=False, bare_sales=False):
     project, _part, order, _line = _make_project_with_line(db)
     project_id = project.project_id
-    number = (f"XSDD-20260731-{uuid.uuid4().int % 100000000:08d}" if ledger_period
+    # The real ledger parser recognizes exactly four sequence digits.
+    number = (f"XSDD-20260731-{uuid.uuid4().int % 10000:04d}" if ledger_period
               else f"XSDD-RACE-{uuid.uuid4().hex[:12].upper()}")
+    sales_number = bulk.normalize_order_no(number) if bare_sales else number
     raw_id = f"race-sale-{uuid.uuid4().hex}"
     # Remove only the helper's own contract; unrelated data is never inspected
     # or cleared. Both real previews must see an assigned XSDD with no contract.
@@ -62,12 +85,12 @@ def _contract_creation_case(db, tmp_path, *, ledger_period=False):
     db.add(source_batch)
     db.flush()
     db.add(FSalesOrder(
-        raw_order_id=raw_id, order_no=number, import_batch_id=source_batch.id,
+        raw_order_id=raw_id, order_no=sales_number, import_batch_id=source_batch.id,
         amount_ex_tax=Decimal("100"), tax_rate=Decimal("0.13"), data_status="已生效",
     ))
     db.commit()
     filename = _ordinary_sales_workbook(
-        tmp_path, order_no=number, raw_order_id=raw_id, project_name=project.display_name,
+        tmp_path, order_no=sales_number, raw_order_id=raw_id, project_name=project.display_name,
         period_from=project.period_from,
         period_to=project.period_to if ledger_period else date(2026, 12, 31),
     )
@@ -233,6 +256,8 @@ def test_bulk_contract_creation_rechecks_other_creators(db, tmp_path, monkeypatc
 
     def worker(name):
         with SessionLocal() as session:
+            if name == "ledger":
+                return _apply_ledger_workbook(session, ledger_file, backend_pids=backend_pids)
             session.execute(text("SET LOCAL statement_timeout = '20s'"))
             session.execute(text("SET LOCAL lock_timeout = '15s'"))
             backend_pids[name] = session.scalar(text("SELECT pg_backend_pid()"))
@@ -242,8 +267,6 @@ def test_bulk_contract_creation_rechecks_other_creators(db, tmp_path, monkeypatc
                 except bulk.BulkImportConflict as error:
                     session.rollback()
                     return error  # Only this controlled stale-plan result is accepted.
-            if name == "ledger":
-                return _apply_workbook(session, ledger_file, str(uuid.uuid4()))
             plan = master.validate_project_master_v2(session, project_id=project_id, data=data)
             assert not plan.conflicts and plan.summary["plan_creates"] == 1
             return master.apply_project_master_v2(
@@ -338,3 +361,113 @@ def test_bulk_contract_creation_rechecks_other_creators(db, tmp_path, monkeypatc
     if receipts:
         assert completions[0].entity_id == str(receipts[0].id)
         assert completions[0].after_json["response"] == results["master"]
+
+
+def _assert_one_normalized_current_contract(db, project_id, number):
+    db.expire_all()
+    current = master._current_contracts(db, project_id)
+    assert len(current) == 1
+    contract = current[0]
+    normalized = bulk.normalize_order_no(number)
+    assert bulk.normalize_order_no(contract.contract_no) == normalized
+    assert contract.included_in_total and contract.amount_inc_tax == Decimal("113.00")
+    assert bulk._contract_maps(db)[1][normalized].project_contract_id == contract.project_contract_id
+    assert master._current_contract_by_no(
+        db, project_id, contract.contract_no,
+    ).project_contract_id == contract.project_contract_id
+    card = master._canonical_contract_read_model(db, project_id)
+    assert not card["contract_shared"] and not card["contract_incomplete"]
+    assert card["amount_inc_tax"] == Decimal("113.00")
+    return contract
+
+
+@pytest.mark.parametrize("first", ["ledger", "bulk"])
+def test_bare_sales_and_prefixed_ledger_share_one_current_contract(db, tmp_path, first):
+    """Bare sales facts are supported; ledger input requires the XSDD prefix."""
+    project_id, number, code, arguments, _data, _revision = _contract_creation_case(
+        db, tmp_path, ledger_period=True, bare_sales=True,
+    )
+    ledger_file = _ledger_workbook_with_rows([_occ_row(number, code, 113, plan_amount=50)])
+    if first == "ledger":
+        with SessionLocal() as writer:
+            assert _apply_ledger_workbook(writer, ledger_file)["contracts_created"] == 1
+        before = _assert_one_normalized_current_contract(db, project_id, number)
+        before_identity, before_version = before.project_contract_id, before.version
+        before_revision = db.get(WorkbookState, project_id).revision
+        db.commit()
+        with SessionLocal() as writer:
+            _session_budget(writer)
+            with pytest.raises(bulk.BulkImportConflict) as rejected:
+                bulk.apply_transfer(writer, **arguments)
+            assert rejected.value.code == "apply_conflict"
+        current = _assert_one_normalized_current_contract(db, project_id, number)
+        assert (current.project_contract_id, current.version) == (before_identity, before_version)
+        assert db.get(WorkbookState, project_id).revision == before_revision
+        batch = db.get(SysImportBatch, bulk._batch_id_from_transfer_token(arguments["preview_token"]))
+        assert batch.status == "processing" and "result" not in batch.report_json
+    else:
+        with SessionLocal() as writer:
+            _session_budget(writer)
+            result = bulk.apply_transfer(writer, **arguments)
+            assert result["status"] == "done" and result["applied"] == 1
+        before = _assert_one_normalized_current_contract(db, project_id, number)
+        assert before.contract_no == bulk.normalize_order_no(number)
+        before_identity = before.project_contract_id
+        db.commit()
+        with SessionLocal() as writer:
+            summary = _apply_ledger_workbook(writer, ledger_file)
+            assert summary["contracts_created"] == 0
+        current = _assert_one_normalized_current_contract(db, project_id, number)
+        assert current.project_contract_id == before_identity
+    # No hidden second variant may overlap the one canonical relation.
+    variants = bulk._all_contracts_by_order(db, {number, bulk.normalize_order_no(number)})
+    assert len(variants[bulk.normalize_order_no(number)]) == 1
+
+
+@pytest.mark.parametrize("writer", ["bulk", "ledger"])
+def test_same_number_history_window_survives_other_form_writer(db, tmp_path, writer):
+    project_id, number, code, arguments, _data, _revision = _contract_creation_case(
+        db, tmp_path, ledger_period=True,
+    )
+    # Insert after the real frozen bulk preview, so apply must independently
+    # recheck history. The ledger uses the other, prefixed spelling.
+    bare_number = bulk.normalize_order_no(number)
+    historical_id = str(uuid.uuid4())
+    db.add(Contract(
+        project_contract_id=historical_id, project_id=project_id,
+        contract_id=bare_number, contract_no=bare_number,
+        contract_amount=Decimal("70.00"), amount_inc_tax=Decimal("77.00"),
+        included_in_total=True, status_mapping_state="mapped", status_mapping_version="history-v1",
+        effective_from=date(2024, 1, 1), effective_to=date(2025, 1, 1),
+        source="ledger", version=3,
+    ))
+    db.commit()
+    historical = tuple(db.execute(select(Contract.__table__).where(
+        Contract.project_contract_id == historical_id,
+    )).one())
+    db.commit()
+    if writer == "bulk":
+        with SessionLocal() as session:
+            _session_budget(session)
+            with pytest.raises(bulk.BulkImportConflict) as rejected:
+                bulk.apply_transfer(session, **arguments)
+            assert rejected.value.code == "apply_conflict"
+    else:
+        ledger_file = _ledger_workbook_with_rows([_occ_row(number, code, 113, plan_amount=50)])
+        with SessionLocal() as session:
+            try:
+                result = _apply_ledger_workbook(session, ledger_file)
+            except ledger.LedgerBatchError as rejected:
+                # A controlled historical-identity refusal is also safe.
+                assert any(word in str(rejected) for word in ("合同", "历史", "归属"))
+            else:
+                assert result["contracts_created"] == 1
+                _assert_one_normalized_current_contract(db, project_id, number)
+    db.expire_all()
+    assert tuple(db.execute(select(Contract.__table__).where(
+        Contract.project_contract_id == historical_id,
+    )).one()) == historical
+    versions = bulk._all_contracts_by_order(db, {number, bare_number})[bare_number]
+    versions.sort(key=lambda row: row.effective_from)
+    for older, newer in zip(versions, versions[1:]):
+        assert older.effective_to is not None and older.effective_to <= newer.effective_from

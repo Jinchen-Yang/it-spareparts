@@ -239,3 +239,70 @@ def test_success_replay_rechecks_restored_scope_after_batch_row_wait(db, tmp_pat
     assert replay.json() == original.json()
     with SessionLocal() as fresh:
         assert _snapshot(fresh, batch_id) == before
+
+
+@pytest.mark.parametrize("first", ["receipt", "sales"])
+def test_authorized_mixed_apply_holds_scope_through_commit_then_denies_replay(
+    db, tmp_path, first,
+):
+    client, ctx, _, assignment_id, project_id, sales, payment = _case(db, tmp_path)
+    files = [payment, sales] if first == "receipt" else [sales, payment]
+    batch_id, payload = _preview(client, files)
+    pids = {}
+
+    def revoke():
+        with SessionLocal() as changing:
+            changing.execute(text("SET LOCAL lock_timeout='8s'"))
+            pids["revoke"] = changing.scalar(text("SELECT pg_backend_pid()"))
+            _archive(changing, assignment_id)
+
+    with SessionLocal() as holder, engine.connect().execution_options(
+        isolation_level="AUTOCOMMIT"
+    ) as observer, ThreadPoolExecutor(max_workers=2) as pool:
+        holder_pid = holder.scalar(text("SELECT pg_backend_pid()"))
+        # 原件登记与全部事实同事务提交。只阻塞末尾原件登记，不替换写入或鉴权函数。
+        holder.execute(text("LOCK TABLE sys_raw_file IN SHARE MODE"))
+        try:
+            request = pool.submit(client.post, BASE + "/apply", json=payload)
+            request_pid = _wait_for_request(observer, request, holder_pid, table="sys_raw_file")
+            change = pool.submit(revoke)
+
+            def revocation_waits_for_apply():
+                return "revoke" in pids and observer.scalar(text(
+                    "SELECT :holder=ANY(pg_blocking_pids(:waiter))"
+                ), {"holder": request_pid, "waiter": pids["revoke"]})
+
+            assert _until(lambda: revocation_waits_for_apply() or change.done())
+            if change.done():
+                change.result()
+                pytest.fail("已取得项目保护的应用提交前，撤权不得完成")
+            assert revocation_waits_for_apply(), "撤权必须真实等待应用持有的项目保护"
+            assert not request.done()
+            with SessionLocal() as fresh:
+                assert resolve_visible_project_ids(fresh, ctx) == {project_id}
+        finally:
+            holder.rollback()
+        response = request.result(timeout=20)
+        change.result(timeout=20)
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "done" and result["applied"] == 2
+    assert len(result["rows"]) == 2
+    assert {row["project_id"] for row in result["rows"]} == {project_id}
+    with SessionLocal() as fresh:
+        assert resolve_visible_project_ids(fresh, ctx) == set()
+        before = _snapshot(fresh, batch_id)
+        assert before["receipts"] == before["collections"] == before["success_audits"] == 1
+        assert before["raw_files"] == 2
+        assert before["batch"][0:2] == ("success", 2)
+        assert before["batch"][2]["result"] == result
+        assert str(fresh.scalar(select(Contract.amount_inc_tax).where(
+            Contract.project_id == project_id, Contract.contract_no == ORDER_NO,
+        ))) == "113.00"
+
+    replay = client.post(BASE + "/apply", json=payload)
+    assert replay.status_code == 403, replay.text
+    assert replay.json()["detail"]["code"] == "permission_denied"
+    with SessionLocal() as fresh:
+        assert _snapshot(fresh, batch_id) == before
