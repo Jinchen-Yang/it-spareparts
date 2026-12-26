@@ -214,7 +214,9 @@ def lock_receipt_lines(db: Session, part_id: int) -> list[MaintenanceRkdReturnLi
     )
 
 
-def lock_sources_and_intents(db: Session, receipt_ids: Iterable[str]) -> None:
+def lock_sources_and_intents(
+    db: Session, receipt_ids: Iterable[str], *, nowait: bool = False
+) -> None:
     ids = sorted({receipt_id for receipt_id in receipt_ids if receipt_id})
     if not ids:
         return
@@ -225,7 +227,7 @@ def lock_sources_and_intents(db: Session, receipt_ids: Iterable[str]) -> None:
             MaintenanceRepairRecordSource.receipt_id,
             MaintenanceRepairRecordSource.record_id,
         )
-        .with_for_update()
+        .with_for_update(nowait=nowait)
         .execution_options(populate_existing=True)
     ).all()
     record_ids = list(
@@ -240,7 +242,7 @@ def lock_sources_and_intents(db: Session, receipt_ids: Iterable[str]) -> None:
             select(MaintenanceCycleSellIntent)
             .where(MaintenanceCycleSellIntent.record_id.in_(record_ids))
             .order_by(MaintenanceCycleSellIntent.record_id)
-            .with_for_update()
+            .with_for_update(nowait=nowait)
             .execution_options(populate_existing=True)
         ).all()
 

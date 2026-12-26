@@ -1207,7 +1207,8 @@ def _guard_repair_deductions(
                     "该型号正在被其他操作处理，请稍后重试",
                     409,
                 )
-    lock_sources_and_intents(db, [row.rkd_line_id for row, _, _ in changes])
+    # 一条返件也可关联多次维修。避免逐行等待累加，让锁冲突保留可重试的预览。
+    lock_sources_and_intents(db, [row.rkd_line_id for row, _, _ in changes], nowait=True)
     for row, canonical, new_part_id in changes:
         try:
             assert_receipt_change(

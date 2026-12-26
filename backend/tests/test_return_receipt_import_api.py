@@ -445,6 +445,52 @@ def test_multi_part_contention_cannot_exhaust_statement_timeout(db, project):
     assert retried.json()["applied_lines"] == len(pns)
 
 
+@pytest.mark.parametrize("lock", ["source", "intent"])
+def test_correction_repair_batch_lock_preserves_preview(db, project, monkeypatch, lock):
+    from app.models.maintenance_cycle import MaintenanceCycleSellIntent
+    from app.models.maintenance_repair import MaintenanceRepairRecordSource
+    from app.services import maintenance_repair
+
+    part = DimPart(pn_std="MEMORY")
+    db.add(part)
+    db.commit()
+    apply(db, preview(db, workbook(condition="坏品")))
+    # Even one receipt can fan out to multiple sources and sell intents.
+    for i in range(2):
+        maintenance_repair.submit_result(
+            db, actor="tester", part_id=part.id, fixed_qty=1, scrap_qty=0,
+            idempotency_key=f"repair-before-correction-{i}",
+        )
+        db.commit()
+    c = client(db)
+    batch_id = upload(c, workbook(condition="坏品", qty="3"))
+    frozen = payload(c, batch_id)
+    body = {**frozen, "confirm_changes": True, "reason": "更正数量"}
+    path = f"{BASE}/{batch_id}/apply"
+    guard = imports._guard_repair_deductions
+
+    def short_budget(session, writes):
+        # Simulate a nearly spent statement budget on the last row lock.
+        session.execute(text("SET LOCAL statement_timeout = '1s'"))
+        guard(session, writes)
+
+    model = MaintenanceRepairRecordSource if lock == "source" else MaintenanceCycleSellIntent
+    with SessionLocal.begin() as holder, monkeypatch.context() as patch:
+        holder.execute(
+            select(model.record_id).order_by(model.record_id.desc()).limit(1).with_for_update()
+        ).scalar_one()
+        patch.setattr(imports, "_guard_repair_deductions", short_budget)
+        response = c.post(path, json=body)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "repair_part_busy"
+    assert payload(c, batch_id) == frozen
+    assert db.scalar(select(Receipt.qty)) == 2
+    retried = c.post(path, json=body)
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["applied_lines"] == 1
+    assert db.scalar(select(Receipt.qty)) == 3
+
+
 def test_apply_statement_timeout_is_not_lock_busy(db, project, monkeypatch):
     c = client(db)
     batch_id = upload(c)
