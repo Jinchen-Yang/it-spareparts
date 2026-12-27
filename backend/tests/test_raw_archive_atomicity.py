@@ -58,7 +58,9 @@ def _temp_files(raw_dir: Path) -> list[Path]:
     return [path for path in raw_dir.iterdir() if not path.name.endswith(".xlsx")]
 
 
-@pytest.mark.parametrize("failure", ["makedirs", "mkstemp", "fdopen", "write", "close", "write-and-close"])
+@pytest.mark.parametrize("failure", [
+    "makedirs", "mkstemp", "fdopen", "write", "close", "retry-close", "write-and-close",
+])
 def test_archive_bytes_staging_failure_cleans_up_and_preserves_cause(
     raw_dir, monkeypatch, failure
 ):
@@ -71,11 +73,12 @@ def test_archive_bytes_staging_failure_cleans_up_and_preserves_cause(
     monkeypatch.setattr(raw_archive, "tempfile", archive_tempfile)
     archive = Mock(side_effect=AssertionError("staging must fail before _archive"))
     monkeypatch.setattr(raw_archive, "_archive", archive)
-    opened_fd = None
+    opened = None
+    handle = None
 
     def open_upload(fd, mode):
-        nonlocal opened_fd
-        opened_fd = fd
+        nonlocal opened, handle
+        opened = (fd, os.fstat(fd))
         if failure == "fdopen":
             raise error
         handle = os.fdopen(fd, mode)
@@ -86,8 +89,15 @@ def test_archive_bytes_staging_failure_cleans_up_and_preserves_cause(
             raise error
 
         close = handle.close
+        attempts = 0
 
         def failing_close():
+            nonlocal attempts
+            attempts += 1
+            if failure == "retry-close":
+                if attempts == 1:
+                    raise error
+                return close()
             close()
             if failure == "close":
                 raise error
@@ -95,7 +105,7 @@ def test_archive_bytes_staging_failure_cleans_up_and_preserves_cause(
 
         if failure in {"write", "write-and-close"}:
             monkeypatch.setattr(handle, "write", partial_write)
-        if failure in {"close", "write-and-close"}:
+        if failure in {"close", "retry-close", "write-and-close"}:
             monkeypatch.setattr(handle, "close", failing_close)
         return handle
 
@@ -106,7 +116,6 @@ def test_archive_bytes_staging_failure_cleans_up_and_preserves_cause(
     else:
         archive_os.fdopen.side_effect = open_upload
 
-    leaked_fd = False
     try:
         with pytest.raises(pipeline.ArchiveError, match=f"^{ARCHIVE_ERROR}$") as exc_info:
             pipeline.archive_bytes(data, hashlib.sha256(data).hexdigest())
@@ -114,18 +123,26 @@ def test_archive_bytes_staging_failure_cleans_up_and_preserves_cause(
         archive.assert_not_called()
         assert list(raw_dir.glob("*")) == []
         if failure not in {"makedirs", "mkstemp"}:
-            assert opened_fd is not None
+            assert opened is not None
+        if handle is not None:
+            assert handle.closed
+        elif failure == "fdopen":
+            archive_os.close.assert_called_once_with(opened[0])
     finally:
-        # 回归失败时也要回收未被 fdopen 接管的描述符。
-        if opened_fd is not None:
+        # 仅清理本次打开的文件，描述符编号可能已被其他线程复用。
+        if handle is not None and not handle.closed:
+            close = type(handle).close
+            close(handle)
+        elif opened is not None and handle is None:
+            fd, original_stat = opened
             try:
-                os.fstat(opened_fd)
+                current_stat = os.fstat(fd)
             except OSError as exc:
                 assert exc.errno == errno.EBADF
             else:
-                leaked_fd = True
-                os.close(opened_fd)
-    assert not leaked_fd
+                if os.path.samestat(current_stat, original_stat):
+                    os.close(fd)
+                    pytest.fail("归档暂存文件的描述符未关闭")
 
 
 @pytest.mark.parametrize(
