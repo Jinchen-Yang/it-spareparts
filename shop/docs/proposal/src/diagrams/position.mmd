@@ -1,0 +1,17 @@
+flowchart LR
+  H3["氚云表单平台<br/>（事实系统：需求单 / 发货 / 返库 / 入库）"]
+  SITE["维保现场前置库<br/>退回件"]
+  SPLIT{"人工分流<br/>（结果写在入库库位上）"}
+  REP["独立维修子公司<br/>（系统外）"]
+  ISP["it-spareparts<br/>后事实展示板<br/>项目 + PN 粒度<br/>（M0 不对接，M2 可选）"]
+  SHOP["spareparts-shop<br/>SN 级档案 · 打扮 · 领单"]
+  XY["闲鱼（2C）"]
+  B2B["企业客户（2B）"]
+  SITE --> SPLIT
+  SPLIT -- 拿去维修 --> REP
+  SPLIT -- 进电商 --> SHOP
+  H3 -- Excel 导出 --> ISP
+  H3 -- Excel 导出 --> SHOP
+  H3 -. 销售订单导出：2C 成交价库 .-> SHOP
+  SHOP -. 人工上架 .-> XY
+  ISP -. 好件走原有销售 .-> B2B

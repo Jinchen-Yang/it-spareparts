@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>spareparts-shop 新成员入门 · 从零开始看懂我们在做什么</title>
+<style>
+  :root{
+    --page:#0B1220; --surface:#111A2B; --surface2:#0E1626; --line:#1E2A3F;
+    --text:#D6E2F5; --muted:#8FA3BF; --accent:#4C8DFF; --cyan:#22D3EE;
+    --warn:#F59E0B; --ok:#34D399; --bad:#F87171; --violet:#A78BFA;
+    --mono:ui-monospace,'SF Mono',Consolas,'Courier New',monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--page);color:var(--text);font:14.5px/1.85 -apple-system,'PingFang SC','Microsoft YaHei','Segoe UI',sans-serif}
+  a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 20px 80px}
+  header.hero{padding:52px 0 28px;border-bottom:1px solid var(--line);margin-bottom:32px}
+  .hero h1{font-size:29px;margin:0 0 10px;letter-spacing:.5px}
+  .hero .sub{color:var(--muted);font-size:15.5px;max-width:880px}
+  .chips{margin-top:18px;display:flex;flex-wrap:wrap;gap:8px}
+  .chip{border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:3px 12px;font-size:12.5px;color:var(--muted)}
+  .chip b{color:var(--text);font-weight:600}
+  .layout{display:grid;grid-template-columns:216px 1fr;gap:32px}
+  nav.toc{position:sticky;top:0;align-self:start;max-height:100vh;overflow:auto;padding:24px 0;font-size:13px}
+  nav.toc .t{color:var(--muted);font-size:12px;letter-spacing:2px;margin-bottom:8px}
+  nav.toc a{display:block;color:var(--muted);padding:4px 10px;border-left:2px solid transparent;border-radius:0 6px 6px 0}
+  nav.toc a:hover{color:var(--text);background:var(--surface);text-decoration:none}
+  nav.toc a.on{color:var(--accent);border-left-color:var(--accent);background:var(--surface)}
+  section{margin-bottom:56px;scroll-margin-top:16px}
+  h2{font-size:21px;margin:0 0 4px;padding-top:8px}
+  h2 .no{color:var(--cyan);font-family:var(--mono);font-size:15px;margin-right:8px}
+  .lead{color:var(--muted);margin:0 0 18px}
+  h3{font-size:16px;margin:28px 0 10px;color:var(--cyan)}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:12px 0}
+  .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+  .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+  .card h4{margin:0 0 8px;font-size:14.5px}
+  .card p{margin:0;color:var(--muted);font-size:13.5px}
+  .card .tagline{display:inline-block;font-size:11.5px;color:var(--cyan);border:1px solid var(--line);border-radius:4px;padding:0 6px;margin-bottom:8px}
+  .plain{color:var(--text)!important}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px}
+  th{color:var(--muted);font-weight:600;text-align:left;border-bottom:1px solid var(--line);padding:8px 10px;white-space:nowrap}
+  td{border-bottom:1px solid var(--line);padding:8px 10px;vertical-align:top}
+  tr:last-child td{border-bottom:none}
+  code{font-family:var(--mono);font-size:12.5px;background:var(--surface2);border:1px solid var(--line);border-radius:4px;padding:1px 6px;color:var(--cyan)}
+  pre{background:var(--surface2);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6;color:#B9C8E0}
+  pre.cmd{color:var(--ok)}
+  .mermaid{background:var(--surface2);border:1px solid var(--line);border-radius:8px;padding:14px;margin:14px 0;overflow-x:auto;text-align:center;font-family:var(--mono);font-size:12px;color:#9FB3D1;white-space:pre}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0}
+  .kpi{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+  .kpi .v{font-size:24px;font-weight:700;color:var(--accent);font-family:var(--mono)}
+  .kpi .l{color:var(--muted);font-size:12px;margin-top:2px}
+  .bar-row{display:grid;grid-template-columns:170px 1fr 130px;gap:10px;align-items:center;margin:7px 0;font-size:13px}
+  .bar-row .n{color:var(--muted);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .bar{background:var(--surface2);border-radius:4px;height:18px;overflow:hidden}
+  .bar>i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--cyan));border-radius:4px}
+  .bar.warn>i{background:linear-gradient(90deg,#B45309,var(--warn))}
+  .note{border-left:3px solid var(--accent);background:var(--surface);border-radius:0 8px 8px 0;padding:10px 14px;margin:14px 0;color:var(--muted);font-size:13.5px}
+  .note.warn{border-left-color:var(--warn)} .note b{color:var(--text)}
+  .pill{display:inline-block;border-radius:4px;padding:0 8px;font-size:12px;margin-right:6px}
+  .pill.b{background:rgba(76,141,255,.15);color:var(--accent)}
+  .pill.g{background:rgba(52,211,153,.12);color:var(--ok)}
+  .pill.r{background:rgba(248,113,113,.12);color:var(--bad)}
+  .pill.y{background:rgba(245,158,11,.14);color:var(--warn)}
+  .pill.v{background:rgba(167,139,250,.14);color:var(--violet)}
+  .redline{border:1px solid rgba(248,113,113,.35);background:rgba(248,113,113,.06)}
+  .story{border:1px solid var(--line);border-left:3px solid var(--violet);background:var(--surface);border-radius:0 10px 10px 0;padding:14px 18px;margin:10px 0}
+  .story .step{display:flex;gap:12px;padding:8px 0;border-bottom:1px dashed var(--line)}
+  .story .step:last-child{border-bottom:none}
+  .story .num{flex:0 0 26px;height:26px;border-radius:50%;background:var(--surface2);border:1px solid var(--line);color:var(--cyan);font-family:var(--mono);font-size:13px;display:flex;align-items:center;justify-content:center;margin-top:2px}
+  .story .txt b{color:var(--text)}
+  .story .txt{color:var(--muted);font-size:13.8px}
+  .story .txt code{font-size:12px}
+  dfn{font-style:normal;color:var(--cyan);border-bottom:1px dotted var(--cyan);cursor:help}
+  footer{color:var(--muted);font-size:12.5px;border-top:1px solid var(--line);padding-top:18px;margin-top:20px}
+  @media (max-width:900px){.layout{display:block}nav.toc{position:static;max-height:none;padding:8px 0;border-bottom:1px solid var(--line);margin-bottom:20px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>spareparts-shop · 新成员入门</h1>
+  <div class="sub">写给<b>完全没有接触过 IT 维保行业</b>的你：我们给甲方做一个什么系统、这门生意是怎么回事、你在团队里要开发什么、我们怎么跟甲方打交道。<b>遇到看不懂的缩写（RKD、XSDD、SN、PN……）直接跳到第 05 节术语表查</b>，那里每个词都有一句人话解释。</div>
+  <div class="chips">
+    <span class="chip">项目代号 <b>spareparts-shop（备件二手变卖系统）</b></span>
+    <span class="chip">当前阶段 <b>前端原型期（还没有后端）</b></span>
+    <span class="chip">技术栈 <b>React 18 + AntD 5（前端）/ FastAPI + Postgres（后端规划）</b></span>
+    <span class="chip">整理日期 <b>2026-09-17</b></span>
+  </div>
+</header>
+
+<div class="layout">
+<nav class="toc" id="toc">
+  <div class="t">目录</div>
+  <a href="#s1">1 · 一页看懂</a>
+  <a href="#s2">2 · 甲方生意白话版</a>
+  <a href="#s3">3 · 一块硬盘的旅程</a>
+  <a href="#s4">4 · 系统在做什么</a>
+  <a href="#s5">5 · 术语表（查词）</a>
+  <a href="#s6">6 · 关键概念卡片</a>
+  <a href="#s7">7 · 真实数据画像</a>
+  <a href="#s8">8 · 开发什么怎么开发</a>
+  <a href="#s9">9 · 怎么和甲方沟通</a>
+  <a href="#s10">10 · 红线速查</a>
+  <a href="#s11">11 · 上手清单</a>
+</nav>
+
+<main>
+
+<!-- ================= 1 ================= -->
+<section id="s1">
+  <h2><span class="no">01</span>一页看懂</h2>
+  <p class="lead">如果只读一段，读这里。</p>
+
+  <div class="card">
+    <h4>用完全人话说清楚</h4>
+    <p class="plain">甲方是一家做 <dfn title="设备的保修维护服务，详见第 2 节">IT 维保</dfn> 生意的公司：客户的机房设备坏了，他们负责修。修 = 换配件，换下来的<b>旧件坏件</b>退回甲方仓库。这些坏件没法再卖给企业客户，但扔了可惜——所以要在<b>闲鱼（阿里旗下二手交易平台）上当二手货散卖</b>给个人买家。</p>
+    <p style="margin-top:10px" class="plain">我们给甲方开发的系统就是管这件事的：<b>每个坏件在系统里建一条档案（拍照、登记检测报告、自动生成卖货文案和参考价），公司内部员工在系统里认领「这件我来卖」，然后人工去闲鱼上架，卖掉后回到系统登记成交价</b>。系统管「货、信息、协作」，人和闲鱼完成「卖」。</p>
+  </div>
+
+  <div class="grid3">
+    <div class="card"><span class="tagline">它不是</span><h4>氚云的替代品</h4><p><b>氚云（H3Yun）</b>是甲方在用的一款在线表单系统（类似功能强大的在线 Excel + 审批流），仓库的所有单据都在里面记。它是「事实系统」，我们只读它导出的 Excel，不替代它。</p></div>
+    <div class="card"><span class="tagline">它不是</span><h4>it-spareparts 的一部分</h4><p><b>it-spareparts</b>是甲方已有的另一个内部系统：一个看板，按「项目 + 型号」统计销售和成本。我们的系统和它完全独立（不同仓库、不同数据库），M0 阶段零依赖。</p></div>
+    <div class="card"><span class="tagline">它不是</span><h4>闲鱼自动化工具</h4><p>闲鱼不向普通卖家开放发布接口（API），用第三方批量工具有封号风险。所以<b>上架永远由人手动操作</b>，系统只准备「可直接复制粘贴的素材包」。</p></div>
+  </div>
+
+  <div class="note"><b>项目身份</b>：独立 Git 仓库（github.com/Jinchen-Yang/spareparts-shop）；目前处于「前端原型期」——11 个可点击的页面（用假数据模拟），作用是让甲方看着真实界面提意见，我们据此反推后端该做什么；<b>在甲方明确说「按接口清单开始做后端」之前，我们不写后端代码</b>（仓库 CLAUDE.md 的硬规定）。</div>
+</section>
+
+<!-- ================= 2 ================= -->
+<section id="s2">
+  <h2><span class="no">02</span>甲方的生意，白话版</h2>
+  <p class="lead">不懂这门生意，就永远看不懂需求文档。5 分钟补课。</p>
+
+  <h3>什么是「IT 维保」？</h3>
+  <div class="card">
+    <p class="plain">类比<b>汽车的 4S 店保养套餐</b>：企业买了服务器、存储设备（很贵，一台几万到上百万），通常会签一份 3–5 年的保修维护合同——设备坏了，维保公司要在几小时内上门修好。修服务器 = <b>换配件</b>（硬盘、内存、电源、显卡……坏了哪块换哪块）。</p>
+    <p style="margin-top:8px">甲方就是这样一家维保公司。为了让客户机房的设备一直活着，甲方要：<b>买配件、把配件备在客户附近、坏了就去换、把换下来的旧件收回</b>。</p>
+  </div>
+
+  <h3>坏件从哪来，为什么要「闲鱼散卖」？</h3>
+  <div class="card">
+    <p class="plain">工程师换下旧件后会退回甲方仓库，仓库检测后分三种命运：</p>
+    <p style="margin-top:8px">① <b>还能修</b> → 送维修子公司，修好可能再用；<br>
+    ② <b>修不划算</b>（一块用了 5 年的坏硬盘，修的钱比卖的钱还多）→ 只能当二手货处理；<br>
+    ③ <b>好件</b> → 回到备件库继续用，或正常卖给企业客户。</p>
+    <p style="margin-top:8px" class="plain">关键：卖给企业客户（行话叫 <dfn title="Business to Business，企业对企业">2B</dfn>）必须是好件、有质保、走正式合同；坏件进不了这个渠道。但在 <dfn title="Business to Consumer，企业对个人消费者">2C</dfn> 渠道——闲鱼这类二手平台——有大量个人买家专门收坏硬盘拆配件、收旧服务器卡。所以坏件的出路就是闲鱼散卖。</p>
+  </div>
+
+  <h3>为什么需要一个系统？以前怎么过的？</h3>
+  <div class="card">
+    <p>以前全靠手工：仓管在氚云表单里记单据，谁想卖就去仓库翻，卖多少钱凭感觉拍脑袋，老板完全不知道库存值多少钱、谁卖了多少。而且量不小——<b>半年就攒了 3,096 件候选坏件</b>，每月新增约 500 件。</p>
+    <p style="margin-top:8px" class="plain">其实甲方的员工<b>已经在闲鱼卖了六个月</b>（9 个闲鱼号 + 2 个淘宝号，成交约 979 万元）——「钱账」记在氚云的销售订单里，缺的是「物账」：<b>哪一件货、什么成色、卖了没、谁卖的</b>。我们的系统就是补上这个「物账」。</p>
+  </div>
+
+  <h3>信息从哪来？（重要：氚云只能导 Excel）</h3>
+  <div class="card">
+    <p class="plain">甲方所有仓库单据都记在氚云里。氚云理论上有一套付费 API，但甲方没买授权，所以<b>唯一的数据出口是人工在网页上点「导出」得到的 Excel 文件</b>。每周由数据管理员导出、上传到我们的系统。这个约束决定了整个系统的输入设计。</p>
+  </div>
+
+  <div class="note"><b>一句话总结这门生意</b>：机房换件 → 坏件回仓 → 挑出不值得修的 → 拍照登记 → 闲鱼卖掉 → 记账。我们做的系统覆盖中间四步。</div>
+</section>
+
+<!-- ================= 3 ================= -->
+<section id="s3">
+  <h2><span class="no">03</span>一块硬盘的旅程</h2>
+  <p class="lead">跟着一块坏硬盘走一遍完整流程，你就懂系统里的每个概念为什么存在。单据名是拼音缩写，比如 RKD = 入库单（RuKuDan）——查术语表第 05 节。</p>
+
+  <div class="story">
+    <div class="step"><div class="num">1</div><div class="txt"><b>出身</b>：一块希捷 1.2T 机械硬盘（型号 <dfn title="Part Number 部件号：同一种型号共享的编号，像「车型号」">PN</dfn>=ST1200MM0009），出厂后装进了某银行的存储服务器。这台设备签了甲方的维保合同。</div></div>
+    <div class="step"><div class="num">2</div><div class="txt"><b>坏了</b>：某天硬盘故障报警。甲方工程师从放在客户附近的<b>前置库</b>（备件周转库存）领一块新硬盘，赶到机房，把坏的换下来。工程师在氚云里填了<dfn title="维保需求单（WeiBao XuQiuDan？实为甲方单据前缀），记录现场要什么备件">维保需求单（WBDD）</dfn>。</div></div>
+    <div class="step"><div class="num">3</div><div class="txt"><b>退回</b>：旧硬盘装箱运回北京仓库。仓库开<b>入库单（RKD）</b>登记——这一行明细记录了它的 <dfn title="Serial Number 序列号：每个物理件独一无二的编号，像「身份证号」">SN（序列号）</dfn>、型号 PN、检测结果、放在哪个仓库哪个<b>库位</b>（货架格子）。</div></div>
+    <div class="step"><div class="num">4</div><div class="txt"><b>判死刑</b>：检测结论是坏的、修不划算。仓管把它放进「<b>硬盘不可维修-1</b>」库位——<b>注意：分流判定不是填表决定的，而是「放进哪个库位」这个动作本身</b>。放在不可维修类库位 = 判定进变卖流程。（占候选池的 94.6% 都只靠这个库位信号识别。）</div></div>
+    <div class="step"><div class="num">5</div><div class="txt"><b>进我们系统</b>：数据管理员把氚云导出的入库单 Excel 传进系统。系统按「三信号」规则识别出它是可变卖候选，管理员勾选、点应用——<b>这一刻它获得一条档案，正式进入变卖流程</b>。档案以 SN 为身份（一台件一个身份证），状态是「待补全」。</div></div>
+    <div class="step"><div class="num">6</div><div class="txt"><b>打扮</b>：拍照员小林给它拍 3 张照片（整体、标签特写、瑕疵）上传；质检老周上传检测报告 PDF、选成色「故障件」；系统自动查「这个型号以前在闲鱼卖过多少钱」（参考价）、用大语言模型（LLM）写好标题和描述、合成海报、把报告打包——生成一份<b>上架准备包</b>。审阅员看一眼草稿，改了两个错别字。补全项齐了，状态变「<b>可领</b>」。</div></div>
+    <div class="step"><div class="num">7</div><div class="txt"><b>领单</b>：销售小赵在「可领清单」里刷到它，看了参考价 ¥285，点「<b>我来卖</b>」。同事老王也想要，同样点了「我来卖」——系统显示「已被小赵、老王领取」，<b>不裁决归谁，他俩线下商量</b>。最后小赵去卖。</div></div>
+    <div class="step"><div class="num">8</div><div class="txt"><b>上架闲鱼</b>：小赵打开准备包粘贴视图，一键复制标题和描述、下载图片包，打开闲鱼 App 手动发布（库存=1，一件一个链接）。</div></div>
+    <div class="step"><div class="num">9</div><div class="txt"><b>成交回填</b>：买家拍下，实付 ¥260。小赵回系统填成交价、日期、买家摘要——档案状态变「<b>已售出</b>」，这笔成交同时写回价格库，让同型号的下一个兄弟估价更准。完。</div></div>
+  </div>
+
+  <pre class="mermaid">
+flowchart LR
+  A["机房设备坏了"] --> B["工程师换件<br/>（新件出自前置库）"]
+  B --> C["旧件退回仓库<br/>开入库单 RKD 登记"]
+  C --> D{"仓库分流"}
+  D -- "值得修" --> E["送维修子公司<br/>（系统外，不建模）"]
+  D -- "不值得修<br/>放进『不可维修』库位" --> F["进入本系统"]
+  F --> G["建档 → 拍照/报告/文案<br/>→ 准备包 → 可领"]
+  G --> H["员工领单<br/>（可多人并列）"]
+  H --> I["人工去闲鱼上架<br/>（一件一链接）"]
+  I --> J["成交回填：价格/日期/卖出人<br/>档案=已售出"]
+  </pre>
+</section>
+
+<!-- ================= 4 ================= -->
+<section id="s4">
+  <h2><span class="no">04</span>系统在做什么（功能全景）</h2>
+  <p class="lead">系统内部就是一条流水线 + 一台状态机 + 六个岗位。</p>
+
+  <h3>档案的一生：六种状态</h3>
+  <p>每件货的档案按下面的状态机流转（括号里是程序里的英文值）：</p>
+  <pre class="mermaid">
+stateDiagram-v2
+  state "待补全 (enrich)" as ENRICH
+  state "可领 (ready)" as READY
+  state "已领 (claimed)" as CLAIMED
+  state "已售出 (sold)" as SOLD
+  state "已终止 (closed)" as CLOSED
+  state "已作废 (void)" as VOID
+  [*] --> ENRICH : 导入勾选应用 = 建档
+  ENRICH --> READY : 补全项齐（照片/报告/文案/型号）
+  READY --> ENRICH : 补全项失效（如删了主图）
+  READY --> CLAIMED : 有人点『我来卖』
+  CLAIMED --> READY : 所有人都放弃/被释放
+  CLAIMED --> SOLD : 成交回填（必须填成交价）
+  SOLD --> CLAIMED : 成交撤销（买家毁单）
+  ENRICH --> VOID : 建错了（还没人领）
+  ENRICH --> CLOSED : 终止（退回来源/遗失/并入）
+  READY --> CLOSED : 终止
+  CLAIMED --> CLOSED : 终止（领单一并关闭）
+  </pre>
+  <div class="note"><b>白话</b>：待补全=资料还没齐；可领=货已经「包装」好，等人来领；已领=有人认领了；已售出=卖掉了；已终止=不卖了（退回、丢了、跟别的档案合并）；已作废=录错了作废。另有 5 个扩展状态（已挂出/已发货/售后中/已完结/暂停）推迟到 M2 阶段再做。</div>
+
+  <h3>系统内部流水线</h3>
+  <pre class="mermaid">
+flowchart TD
+  A0["① 导入：上传氚云 Excel<br/>（自动防重复：按文件指纹识别同一文件）"] --> A2{"② 识别候选：三信号判定<br/>（数据状态=已生效 且：检测=坏品/废品 ∨ 在坏品仓 ∨ 库位含『不可维修/尸体/坏件/报废』）"}
+  A2 -- "不命中" --> A9["只留档不建档"]
+  A2 -- "命中+人工勾选+应用" --> B1["③ 建档（一行 Excel = 一件货）<br/>身份=SN 序列号"]
+  B1 --> B2["④ 补全：传检测报告 PDF、选成色<br/>拍照（手机端/zip 批量按文件名匹配）"]
+  B2 --> C1["⑤ 估价：查本地价格库<br/>（本公司历史闲鱼成交价）<br/>查不到→红字『未命中价格库』"]
+  C1 --> C2["⑥ 打扮：LLM 自动写文案（可人工改）<br/>+ 上网查规格（带来源链接）+ 海报 + 打包 → 准备包"]
+  C2 --> C3["⑦ 就绪：补全项齐 → 可领"]
+  C3 --> D2["⑧ 领单：多人可并列认领<br/>谁去卖线下商量"]
+  D2 --> E1["⑨ 人工复制准备包去闲鱼发布"]
+  E1 --> F1["⑩ 成交回填：价格/日期/卖出人<br/>其余领单自动关闭"]
+  </pre>
+
+  <h3>谁在用：六个岗位</h3>
+  <div class="grid3">
+    <div class="card"><span class="tagline">仓库/质检 · 老周</span><h4>传检测报告</h4><p>检测在系统外已经做完。他扫码找到档案，传报告 PDF、选成色、勾缺陷，点「报告已传」。</p></div>
+    <div class="card"><span class="tagline">拍照建档员 · 小林</span><h4>批量拍照</h4><p>给缺图的货拍照，按 <code>SN__序号.jpg</code> 命名打包上传，系统按文件名自动对号入座；对不上的进「待匹配收件箱」手工指派。<b>她是整个流程的瓶颈</b>——存量约 9,300 张照片都要她拍。</p></div>
+    <div class="card"><span class="tagline">数据管理员 · 阿强</span><h4>导入与价格库</h4><p>每周把氚云导出的 Excel 拖进导入中心，看预检报告、勾选、应用建档；另外负责导入销售订单（建价格库）和发货单（学品牌/品类字典）。</p></div>
+    <div class="card"><span class="tagline">打扮审阅 · 任一操作员</span><h4>审自动草稿</h4><p>左边看系统自动生成的文案/海报（联网素材都带来源链接），右边可改可换版本；敏感词只高亮提醒、不拦截。</p></div>
+    <div class="card"><span class="tagline">销售领单 · 小赵等</span><h4>我来卖</h4><p>在可领清单筛选，看准备包和参考价，点「我来卖」；复制文案、下载图片包，去闲鱼手动发布；卖掉回来填成交。</p></div>
+    <div class="card"><span class="tagline">老板 · 只读</span><h4>看数</h4><p>在库/可领/已领/已售件数、按人售出金额（统计页，M1 阶段）。</p></div>
+  </div>
+</section>
+
+<!-- ================= 5 ================= -->
+<section id="s5">
+  <h2><span class="no">05</span>术语表（看不懂就来查这里）</h2>
+  <p class="lead">按类分组，每个词一句人话。单据缩写都是<b>拼音首字母</b>——这是甲方氚云表单的编号习惯，如 RKD-20260815-0031 = 入库单·2026年8月15日·第31号。</p>
+
+  <h3>氚云单据（拼音缩写）</h3>
+  <table>
+    <tr><th>缩写</th><th>全称</th><th>人话解释</th></tr>
+    <tr><td><code>WBDD</code></td><td>维保需求单</td><td>现场工程师填的「我需要什么备件」申请单。</td></tr>
+    <tr><td><code>CKD</code></td><td>出库单 / 发货单</td><td>仓库把货发出去时开的单子。它的导出用来「学习」品牌/品类的中文名对照（主数据字典）。</td></tr>
+    <tr><td><code>RKD</code></td><td>入库单</td><td>件退回公司入库时开的单子。<b>本系统最重要的输入</b>——每行明细 = 一件货。</td></tr>
+    <tr><td><code>XSDD</code></td><td>销售订单</td><td>卖货的订单。<b>惊喜发现：甲方销售订单 99% 的金额本来就是闲鱼/淘宝成交</b>——所以导入它就能建「这个型号在闲鱼真实卖过多少钱」的价格库。</td></tr>
+    <tr><td>退货返库单</td><td>—</td><td>客户退货退回的记录，自带每件当初的卖出价（历史成交价的直接证据）。</td></tr>
+  </table>
+
+  <h3>身份与型号</h3>
+  <table>
+    <tr><th>词</th><th>人话解释</th></tr>
+    <tr><td><code>SN</code> 序列号</td><td><b>Serial Number</b>。每个物理件独一无二的「身份证号」——两块同型号硬盘 SN 也不同。本系统的档案就建在 SN 级别（一件一条档案）。</td></tr>
+    <tr><td><code>PN</code> 部件号</td><td><b>Part Number</b>。型号编号，同一种型号共享，像「车型号」。查参考价、查同类货都按 PN。<b>匹配必须整串精确相等，禁止包含式匹配</b>（有个硬盘型号尾缀带「1XH200」字样，包含匹配会把它当成六位数的 NVIDIA H200 显卡）。</td></tr>
+    <tr><td>自贴码</td><td>公司自己贴在货上的条码标签。实测 99.98% 的情况跟 SN 是同一个值，所以只留档作别名、不当身份。</td></tr>
+    <tr><td>ObjectID</td><td>氚云给每行记录发的内部唯一编号（一串乱码）。因为 SN 会重复出现（约 850 个 SN 出现多次），<b>防重复建档靠「入库单号+明细 ObjectID」这个组合</b>。</td></tr>
+    <tr><td>U 码</td><td>系统自己签发的内部件号（U-年月-序号），只在货完全没有 SN 时兜底当身份。</td></tr>
+  </table>
+
+  <h3>仓库与质检</h3>
+  <table>
+    <tr><th>词</th><th>人话解释</th></tr>
+    <tr><td>库位</td><td>仓库里的货架格子名。「不可维修 / 尸体 / 坏件 / 报废」类库位 = 仓管已经判定「不修了、待处置」——<b>这是识别可变卖货的最主要信号（占 94.6%）</b>。仓管改个库位名，系统就可能漏掉整片货，所以新库位名要人工确认。</td></tr>
+    <tr><td>成品 / 坏品 / 废品</td><td>质检「测试结果」的三档结论。注意：94.6% 的候选货这栏还写着「成品」——真正的分流结论看库位，不看这栏。</td></tr>
+    <tr><td>前置库</td><td>放在客户机房附近的备件周转库存，工程师就近领件换件。</td></tr>
+    <tr><td>维保拆旧返件</td><td>从客户在保设备上拆下来的旧件退回——<b>候选池 90.8% 都是这种来源</b>（货权要注意：东西是从客户设备上拆的，能不能卖要看合同，这是个待法务确认的大问题）。</td></tr>
+    <tr><td>候选 / 候选池</td><td>按「三信号」规则从入库单里筛出来的、可能进变卖流程的货。当前存量 3,096 件叫候选池。</td></tr>
+  </table>
+
+  <h3>生意与平台</h3>
+  <table>
+    <tr><th>词</th><th>人话解释</th></tr>
+    <tr><td>维保</td><td>设备的保修维护服务。类比汽车 4S 店的保养套餐：按年签合同，坏了上门修。</td></tr>
+    <tr><td>2B / 2C</td><td>卖给企业客户（Business）/ 卖给个人消费者（Consumer）。坏件只能走 2C（闲鱼）。</td></tr>
+    <tr><td>闲鱼</td><td>阿里旗下二手交易平台。本系统货物的卖场。<b>没有开放的发布 API</b>——上架、议价、发货全是人工在 App 里操作。</td></tr>
+    <tr><td>参考价 / 挂价</td><td>参考价=系统给的「同型号历史卖过多少钱」（只是参考，<b>系统永不定价</b>）；挂价=销售实际标出去的价格。</td></tr>
+    <tr><td>打包行</td><td>订单里「数量填 1、备注写 N 件打包卖」的行。算参考价时必须识别并排除，否则单件参考价会被高估几十倍。</td></tr>
+    <tr><td>未命中价格库</td><td>这个型号在公司历史订单里一次都没卖过（占 50.4%）。页面显示红字提示，<b>绝不显示 0</b>——「不知道」和「不值钱」是两回事。</td></tr>
+    <tr><td>渠道账号别名</td><td>闲鱼昵称含员工真名，属于敏感信息。系统里一律用 <code>XY-01…XY-09 / TB-01…TB-02</code> 代替，真名绝不入库。</td></tr>
+  </table>
+
+  <h3>系统与技术</h3>
+  <table>
+    <tr><th>词</th><th>人话解释</th></tr>
+    <tr><td>氚云（H3Yun）</td><td>甲方在用的低代码表单平台（在线表单+审批流，深圳奥哲出品）。所有仓库单据的事实记录处。<b>没买 API 授权，只能人工导出 Excel</b>。</td></tr>
+    <tr><td>it-spareparts</td><td>甲方已有的内部看板系统：按「项目+PN」统计销售/采购/维保成本。跟我们的系统完全独立。</td></tr>
+    <tr><td>2C 价格库</td><td>导入甲方销售订单 Excel 建的本地价格表——本质是「本公司在闲鱼/淘宝的历史成交价清单」。</td></tr>
+    <tr><td>上架准备包</td><td>可以直接复制到闲鱼发布页的素材包：标题、描述、关键词、≤9 张图、海报、检测报告合并 PDF、参考价。做这个包的动作叫「打扮」。</td></tr>
+    <tr><td>领单</td><td>员工认领「这件我来卖」。多人可同时认领（并列展示，谁去卖线下商量，系统不裁决）。</td></tr>
+    <tr><td>成交回填</td><td>卖掉后回系统登记：成交价、买家摘要、日期、实际卖出人。</td></tr>
+    <tr><td>LLM</td><td>大语言模型（如 DeepSeek）。用来自动写卖货文案；没配 API key 时自动降级为固定模板。</td></tr>
+    <tr><td>双表头</td><td>氚云导出 Excel 的前两行：第 1 行是字段代码、第 2 行是中文列名。解析要按中文名对列，不能按位置。</td></tr>
+    <tr><td>SHA256 幂等</td><td>按文件「指纹」（哈希值）识别同一文件——同一个 Excel 传两遍，第二遍不会重复建档。</td></tr>
+  </table>
+
+  <h3>开发用语</h3>
+  <table>
+    <tr><th>词</th><th>人话解释</th></tr>
+    <tr><td>前端原型</td><td>能点、能看、但用假数据的网页。作用：让甲方看着真界面提意见，避免「代码写完了才发现理解错了」。</td></tr>
+    <tr><td>mock 数据</td><td>原型里的假数据（30 件虚构的货），刷新页面就重置。</td></tr>
+    <tr><td>契约（api-contract）</td><td>前端代码自动生成的「后端接口需求清单」（42 个接口）。后端照单实现，前端把假数据换成真请求，页面不用改。</td></tr>
+    <tr><td>M0 / M1 / M2</td><td>分期代号：M0=第一期（走通核心闭环，5–7 周）；M1=第二期（定价深化）；M2=可选扩展。</td></tr>
+    <tr><td>甲方 / 业务方</td><td>出钱请我们做系统的一方。文档里「口述」= 甲方老板亲自说的要求，权重最高。</td></tr>
+  </table>
+</section>
+
+<!-- ================= 6 ================= -->
+<section id="s6">
+  <h2><span class="no">06</span>关键概念卡片</h2>
+  <p class="lead">术语表查单词，这一节连成片讲最重要的 8 个设计思想。完整定义在 <code>docs/01-业务建模.md</code> B 节。</p>
+
+  <div class="grid2">
+    <div class="card"><h4><span class="pill b">判定</span>候选三信号——为什么不是「勾一下坏件」</h4><p><b>白话</b>：怎么知道一件货该进变卖流程？看三个信号取并集：检测结论是坏品/废品、或放在坏品/废品仓库、或库位名字带「不可维修」等关键词。真实数据证明 94.6% 只靠库位命中——因为「放进不可维修货架」这个动作本身就是仓管的判定。三组关键词全部可配置，甲方改口径不用改代码。</p></div>
+    <div class="card"><h4><span class="pill b">粒度</span>一行一件——Excel 一行 = 一条档案</h4><p><b>白话</b>：氚云导出里每行明细就是一件货（实测数量恒为 1），所以一行建一条档案，不拆不合。反对「按型号汇总管理」——买家买的是这一块盘，不是「一批盘」。</p></div>
+    <div class="card"><h4><span class="pill b">身份</span>档案身份——SN 是身份证，防重复另有钥匙</h4><p><b>白话</b>：身份主键用 SN（序列号）；但同一件货可能多次进出仓库（修好又来卖），SN 会重复出现，所以「防重复建档」用的是「入库单号+行 ObjectID」，同一个 SN 允许多条档案并存，页面提示「同 SN 另有 N 条」。</p></div>
+    <div class="card"><h4><span class="pill b">定价</span>2C 价格库——参考价就是自己的成交史</h4><p><b>白话</b>：本来想接甲方老系统拿「2B 售价」当参考，真实数据一看——甲方销售订单 99% 本来就是闲鱼成交价，直接导入建本地价格库更准更省事。命中 49.6%；查不到（50.4%）是因为这些型号从没在 2C 卖过，显示红字而不是 0。系统<b>只给参考、永不定价</b>。</p></div>
+    <div class="card"><h4><span class="pill b">交付</span>准备包——把「上架」变成复制粘贴</h4><p><b>白话</b>：既然闲鱼只能人工发布，系统就把发布材料准备到极致：标题、描述、图片、海报、报告 PDF 全打包，销售点开一键复制。每个版本留档可回滚。</p></div>
+    <div class="card"><h4><span class="pill b">协作</span>并列领单——登记不是抢单</h4><p><b>白话</b>：两个人都想卖这件，系统不判谁快谁先，就都记着、都显示「已被 X、Y 领取」，你们线下商量。成交后其余人的认领自动关闭。任何「先到先得锁定」的设计都违反甲方口述。</p></div>
+    <div class="card"><h4><span class="pill b">脱敏</span>账号别名制——真名不出现在任何地方</h4><p><b>白话</b>：闲鱼昵称里有员工真名，而它又是订单对账的钥匙。解法：起一套别名（XY-01…），映射表由业务负责人线下拿着。仓库/文档/系统里一律用别名。</p></div>
+    <div class="card"><h4><span class="pill b">边界</span>来源凭证双摘要——对外只说该说的</h4><p><b>白话</b>：买家或平台问「你这二手货哪来的」？准备包里放「对外摘要」（公司自有退回件+单据编号+入库日期，不含客户/项目/人名）；对内详情页另有一份完整摘要。导 Excel 时人员、客户、电话、物流、绩效类列全部脱敏（只记列名不记内容）。</p></div>
+  </div>
+</section>
+
+<!-- ================= 7 ================= -->
+<section id="s7">
+  <h2><span class="no">07</span>真实数据画像</h2>
+  <p class="lead">以下数字全部来自甲方 2026-09 提供的四张真实导出（入库单 52,119 行明细 / 发货单 13,520 行 / 销售订单 815 行 / 退货返库单 57 行）——不是估计值，是数出来的。</p>
+
+  <div class="kpis">
+    <div class="kpi"><div class="v">3,096</div><div class="l">候选池件数（六个月）</div></div>
+    <div class="kpi"><div class="v">3,079</div><div class="l">不同 SN 数</div></div>
+    <div class="kpi"><div class="v">414</div><div class="l">不同型号（PN）数</div></div>
+    <div class="kpi"><div class="v">≈515/月</div><div class="l">每月新增（峰值 967）</div></div>
+    <div class="kpi"><div class="v">90.8%</div><div class="l">来自客户设备拆旧</div></div>
+    <div class="kpi"><div class="v">84.9%</div><div class="l">是硬盘（有客户数据！）</div></div>
+    <div class="kpi"><div class="v">50.4%</div><div class="l">查无参考价</div></div>
+    <div class="kpi"><div class="v">≈9,300</div><div class="l">存量要人工拍的照片</div></div>
+    <div class="kpi"><div class="v">60</div><div class="l">NVIDIA 高价值卡（H100/H800/H200…）</div></div>
+  </div>
+
+  <h3>候选池里都是什么货（按品类）</h3>
+  <div class="card">
+    <div class="bar-row"><span class="n">机械硬盘 HDD</span><div class="bar"><i style="width:100%"></i></div><span class="n">2,627 件 · 84.9%</span></div>
+    <div class="bar-row"><span class="n">其他</span><div class="bar"><i style="width:6.6%"></i></div><span class="n">174 件</span></div>
+    <div class="bar-row"><span class="n">固态硬盘 SSD</span><div class="bar"><i style="width:4.8%"></i></div><span class="n">127 件</span></div>
+    <div class="bar-row"><span class="n">RAID/HBA 卡</span><div class="bar"><i style="width:3.6%"></i></div><span class="n">94 件</span></div>
+    <div class="bar-row"><span class="n">GPU 计算卡</span><div class="bar warn"><i style="width:2.3%"></i></div><span class="n">60 件</span></div>
+    <div class="bar-row"><span class="n">内存</span><div class="bar"><i style="width:0.5%"></i></div><span class="n">12 件</span></div>
+  </div>
+
+  <h3>货从哪来（按来源）</h3>
+  <div class="card">
+    <div class="bar-row"><span class="n">维保拆旧返件</span><div class="bar warn"><i style="width:100%"></i></div><span class="n">2,811 件 · 90.8%</span></div>
+    <div class="bar-row"><span class="n">其他入库</span><div class="bar"><i style="width:9.9%"></i></div><span class="n">277 件</span></div>
+    <div class="bar-row"><span class="n">销售退货</span><div class="bar"><i style="width:0.3%"></i></div><span class="n">8 件</span></div>
+  </div>
+
+  <h3>每月入池量（2026-03 → 08，9 月未满月）</h3>
+  <div class="card">
+    <div class="bar-row"><span class="n">2026-03</span><div class="bar"><i style="width:40%"></i></div><span class="n">383 件</span></div>
+    <div class="bar-row"><span class="n">2026-04</span><div class="bar"><i style="width:67%"></i></div><span class="n">645 件</span></div>
+    <div class="bar-row"><span class="n">2026-05</span><div class="bar"><i style="width:47%"></i></div><span class="n">452 件</span></div>
+    <div class="bar-row"><span class="n">2026-06</span><div class="bar"><i style="width:100%"></i></div><span class="n">967 件（峰值）</span></div>
+    <div class="bar-row"><span class="n">2026-07</span><div class="bar"><i style="width:49%"></i></div><span class="n">475 件</span></div>
+    <div class="bar-row"><span class="n">2026-08</span><div class="bar"><i style="width:17%"></i></div><span class="n">167 件</span></div>
+  </div>
+
+  <div class="note warn"><b>这些数字怎么决定设计</b>（新人最常问「为什么 XX 这样做」，答案基本都在这）：<br>
+  ① 85% 是硬盘 → 硬盘有客户数据，<b>卖前擦除/销毁的合规问题必须甲方先答</b>（待裁决 N8）；<br>
+  ② 一半查不到参考价 → 「未命中」是一等公民状态，界面显红字，另配「同类型近似估价 + 卖完自动补价格库」两条路；<br>
+  ③ 氚云导出里图片和报告 <b>100% 是空的</b> → 照片全靠人拍（约 9,300 张），所以手机拍照上传是 M0 必做功能、拍照员是瓶颈岗位；<br>
+  ④ 每月新增约 500 件 → 存量 3,096 件要按月分批导入，一次性全开会把人淹了。</div>
+</section>
+
+<!-- ================= 8 ================= -->
+<section id="s8">
+  <h2><span class="no">08</span>开发什么、怎么开发</h2>
+  <p class="lead">当前只开发前端原型；后端等甲方对接口清单点头后照单实现。</p>
+
+  <h3>「契约先行」工作流（本仓库最独特的玩法）</h3>
+  <pre class="mermaid">
+flowchart LR
+  P["改原型页面"] --> A["同步在 api/index.ts<br/>登记这个动作用到的接口<br/>（方法/路径/数据形状）"] --> C["跑 npm run api-contract<br/>自动重新生成接口清单文档"]
+  C --> BIZ["甲方点着原型提意见"] --> OK{"甲方说『就按这个清单做后端』了吗？"}
+  OK -- "还没有 → 继续改原型" --> P
+  OK -- "说了" --> BE["开发后端（42 个接口）<br/>前端把假数据换成真请求<br/>页面一行不改"]
+  </pre>
+  <div class="note"><b>两条铁律</b>：① 契约清单里的每个接口都必须有页面在用，没有页面用的接口不做；② 改了页面不改接口登记 = 违规（文档会和代码对不上）。</div>
+
+  <h3>当前原型（11 个页面，都能点）</h3>
+  <table>
+    <tr><th>页面</th><th>路由</th><th>谁用</th><th>干什么</th></tr>
+    <tr><td>可领清单</td><td><code>/ready</code></td><td>销售</td><td>筛选可领的货，点「我来卖」（可多人并列）</td></tr>
+    <tr><td>我领的</td><td><code>/mine</code></td><td>领单人</td><td>复制准备包、填成交、转让、放弃</td></tr>
+    <tr><td>档案列表 / 详情</td><td><code>/dossiers</code></td><td>所有人</td><td>全部货的档案；详情页能做状态机的所有动作</td></tr>
+    <tr><td>导入中心</td><td><code>/import</code></td><td>数据管理员</td><td>上传 Excel → 看预检报告 → 勾选 → 应用=建档</td></tr>
+    <tr><td>上传与收件箱</td><td><code>/upload</code></td><td>仓库/拍照员</td><td>单件传报告、zip 批量传图、手工指派对不上的图</td></tr>
+    <tr><td>打扮工作台</td><td><code>/dressing</code></td><td>操作员</td><td>生成/审阅/改写自动文案，质量勾选</td></tr>
+    <tr><td>准备包粘贴视图</td><td><code>/dossiers/:id/kit</code></td><td>领单人</td><td>一键复制标题/描述、下载图片包，去闲鱼粘贴</td></tr>
+    <tr><td>统计（M1）</td><td><code>/stats</code></td><td>老板</td><td>在库/已售/按人/长期未售</td></tr>
+    <tr><td>系统设置 / 账号中心</td><td><code>/settings</code> <code>/accounts</code></td><td>管理员</td><td>候选关键词/开关/折价率；账号权限</td></tr>
+  </table>
+  <div class="note"><b>原型使用技巧</b>：顶栏可以切换 8 个演示身份（管理员、各岗位、老板），同一个页面不同身份看到的不一样（比如老板看不到成本数据）。数据是假的（30 件虚构货），刷新即重置。</div>
+
+  <h3>本地跑起来（在服务器上）</h3>
+  <pre class="cmd">source /root/IT-shop/.tools/env.sh        # 载入本地 Node 22（服务器全局没装 node）
+cd /root/IT-shop/spareparts-shop/frontend
+npm install                                # 装依赖（已装过可跳过）
+npm run dev                                # 开发服务器 http://localhost:5174
+npm run build                              # 打包构建 → dist/
+npm run api-contract                       # 重新生成接口契约文档
+npm run test                               # 跑测试</pre>
+
+  <h3>分期计划</h3>
+  <table>
+    <tr><th>期</th><th>做什么</th><th>多久</th></tr>
+    <tr><td><span class="pill g">M0</span></td><td>核心闭环：导入解析 → 候选识别 → 建档 → 拍照/传报告 → 自动文案/海报/打包 → 领单 → 成交回填。含手机端拍照、本地价格库。验收=真实 Excel 全量导入的回归断言 + 200 件分层试点</td><td>5–7 周</td></tr>
+    <tr><td><span class="pill y">M1</span></td><td>质量与定价深化：50.4% 无参考价货的定价路径（同类型近似 + 卖完自动补库）、高价值 GPU 联网询价、文案模板调优</td><td>3–4 周</td></tr>
+    <tr><td><span class="pill v">M2</span></td><td>可选扩展（都要甲方点头才做）：挂出/发货/售后跟踪、结算、看板、提醒；接老系统拿成本价（先测覆盖率，&lt;30% 不接）</td><td>3–5 周</td></tr>
+    <tr><td><span class="pill b">M3+</span></td><td>氚云接入升级（自动投递/API）、钉钉登录、云存储</td><td>待定</td></tr>
+  </table>
+
+  <h3>仓库地图</h3>
+  <pre>spareparts-shop/
+├── CLAUDE.md                 # 仓库指南：阶段约束、必读顺序、术语纪律（先读）
+├── README.md                 # 项目总览
+├── docs/
+│   ├── 01-业务建模.md         # 术语表、状态机、领单规则（业务共同语言）
+│   ├── 02-电商系统结构草案.md  # 实体字段、Excel 解析规则、分期（技术设计）
+│   ├── 03-待裁决问题.md       # 要甲方拍板的问题清单（P0/P1/P2/N）
+│   ├── 04-真实样表验证报告.md  # 真实数据全量探查（所有数字的证据库）
+│   ├── api-contract.md       # 接口契约（自动生成，别手改）
+│   ├── proposal/             # 给甲方的方案与报价 PDF
+│   └── research/             # 调研笔记（老系统代码阅读、平台规则）
+├── frontend/                 # 原型代码（React 18 + Vite 7 + AntD 5 + TS）
+│   └── src/{pages, api, domain, mock, components}
+└── docker-compose.yml        # 原型演示部署</pre>
+</section>
+
+<!-- ================= 9 ================= -->
+<section id="s9">
+  <h2><span class="no">09</span>怎么和甲方沟通</h2>
+  <p class="lead">三个机制：文档即对话、原型点按验收、待裁决清单。所有结论写回文档、留痕不删。</p>
+
+  <h3>四份文档各自的角色</h3>
+  <div class="grid2">
+    <div class="card"><span class="tagline">共同语言</span><h4>01 业务建模</h4><p>跟甲方对齐「词是什么意思、流程怎么走」。改口径先改这里。</p></div>
+    <div class="card"><span class="tagline">技术设计</span><h4>02 结构草案</h4><p>告诉甲方「系统就这么做」：存什么字段、Excel 怎么解析、分几期。</p></div>
+    <div class="card"><span class="tagline">问什么</span><h4>03 待裁决问题</h4><p>所有要甲方拍板的问题，每条带候选选项和默认假设。甲方不答就按默认走，答了立即写回，错了留痕不删。</p></div>
+    <div class="card"><span class="tagline">证据库</span><h4>04 验证报告</h4><p>对着甲方真实 Excel 跑出来的全部事实。要说服甲方改口径，靠这里的数字。</p></div>
+  </div>
+
+  <h3>沟通循环</h3>
+  <pre class="mermaid">
+flowchart LR
+  D["改文档 + 改原型"] --> DEMO["部署演示环境<br/>（公网 IP:端口）"] --> USER["甲方在浏览器点按"]
+  USER -- "反馈 / 拍板" --> DEC["写回 03 待裁决清单<br/>（结论+留痕）"] --> D
+  DEC -- "P0 全部落定" --> BE["照接口契约开发后端"]
+  </pre>
+
+  <h3>一个必须学会的方法论：先拿真实数据验证，再冻结设计</h3>
+  <div class="card">
+    <p>真事：早期版本按「入库类别白名单」（如「换购或维修入库」「采购入库」）判定哪些货进变卖。甲方给了真实导出后一跑——<b>这些类别在 52,119 行里一次都没出现过，命中数为 0</b>；真正的判定信号是库位。于是整节推翻重写，原文留着标「已作废」。</p>
+    <p style="margin-top:8px" class="plain">所以：文档里凡是标「真实样表证实」的数字都是数出来的，可以放心引用；凡是没标的假设都要存疑。<b>别替甲方猜业务口径，拿数据问</b>。</p>
+  </div>
+
+  <h3>当前必须问掉的问题（P0 级未决，新人别踩）</h3>
+  <table>
+    <tr><th>编号</th><th>问题</th><th>为什么严重</th></tr>
+    <tr><td><span class="pill r">N1</span></td><td>「不可维修」类库位是不是权威判定标准？要一份完整的不可维修库位清单；「硬盘不可维修-1」里 2,773 件是「待处置」还是「排队等着修」？</td><td>判错 → 候选池从 3,096 件塌到 191 件，整个项目重估</td></tr>
+    <tr><td><span class="pill r">N8</span></td><td>85% 的货是硬盘（可能残留客户数据）：卖之前谁负责擦除/销毁？要什么证明？哪些客户的合同根本不允许转售？</td><td>最大合规敞口，没有默认做法，必须甲方法务答</td></tr>
+    <tr><td><span class="pill r">N3/N14</span></td><td>60 块 NVIDIA 高价值卡（H100/H800/H200）：出口管制敏感品，二手转售要法务确认；其中 2 块 H200 的 SN 疑似占位编号</td><td>未答复前 GPU 只建档、不许进入「可领」</td></tr>
+    <tr><td><span class="pill y">N9</span></td><td>档案按件管，但上架要不要按「型号批」管？（同一个型号最多 491 块盘，逐件拍照写文案不现实）</td><td>直接决定第二期的工作量</td></tr>
+    <tr><td><span class="pill y">补样表</span></td><td>还需要甲方给：产品档案导出（补品牌品类中文名）、库位主数据清单、5 个真实标签照片 + 2 份检测报告样本</td><td>第一期第一周的依赖</td></tr>
+  </table>
+
+  <h3>演示验收流程（已固化在服务器规范里）</h3>
+  <div class="card">
+    <p>每有功能实现：用 Docker 把系统部署到服务器高位端口（命名带 <code>it-shop-</code> 前缀、绝不碰生产服务）→ 把地址 <code>http://103.85.167.172:端口</code> 发给甲方 → 甲方浏览器点按、给反馈 → 迭代后滚动更新。</p>
+    <p style="margin-top:8px"><b>纪律</b>：演示是无登录的原型（假数据、刷新重置），<b>绝不放真实业务数据和真人昵称</b>；反馈要落进 03 文档，不要散落在聊天记录里。</p>
+  </div>
+
+  <div class="note warn"><b>沟通红线</b>：合规判断（显卡出口管制、数据擦除、转售许可）只把问题写清楚交甲方法务，<b>不替甲方给默认做法</b>；对外材料不出现真名；「平台红线只提示」不能写成风险缓解措施。</div>
+</section>
+
+<!-- ================= 10 ================= -->
+<section id="s10">
+  <h2><span class="no">10</span>红线速查（背下来）</h2>
+  <p class="lead">前五条来自甲方老板口述，不可变；违反任何一条等于推翻项目前提。</p>
+  <div class="grid2">
+    <div class="card redline"><h4>① 永不做闲鱼自动化</h4><p>不自动上架、不批量铺货、不做群控。系统止步于「准备包 + 人工回填」。</p></div>
+    <div class="card redline"><h4>② 领单冲突不由系统裁决</h4><p>多人并列登记、并列展示；「先到先得」「自动排序」「裁决任务」都是违规设计。</p></div>
+    <div class="card redline"><h4>③ 颗粒度到每一件货</h4><p>一个 SN 一条档案。按型号汇总当档案、拿闲鱼链接当档案都不行。</p></div>
+    <div class="card redline"><h4>④ 与老系统完全独立</h4><p>独立仓库/数据库/部署；不共享账号；不回写；第一期零依赖。</p></div>
+    <div class="card redline"><h4>⑤ 不接氚云 API</h4><p>输入只有人工导出的 Excel（甲方没买 API 授权）。</p></div>
+    <div class="card redline"><h4>口径纪律</h4><p>缺数据不按 0（显示「未知」）；系统永不定价（参考≠定价）；型号匹配必须整串精确相等，<b>禁包含式匹配</b>；「N 件打包」的订单行算价时必须排除；术语用文档里定的，不发明同义词。</p></div>
+    <div class="card redline"><h4>隐私纪律</h4><p>闲鱼账号只用别名（XY-01…）；真名不入库不入文档；导入时人员/客户/电话/物流/绩效列全部脱敏（只记列名）；「供应商」列必须脱敏（它实际装的是客户项目名）。</p></div>
+    <div class="card redline"><h4>服务器纪律</h4><p>宿主机跑着生产服务：不停止/删除非自有容器、不跑全局清理、不改系统配置和防火墙；我们的测试容器统一 <code>it-shop-</code> 前缀 + 20000–29999 高位端口；未经允许不删任何文件。</p></div>
+  </div>
+</section>
+
+<!-- ================= 11 ================= -->
+<section id="s11">
+  <h2><span class="no">11</span>新人上手清单</h2>
+  <p class="lead">按顺序做完，一天内进入工作状态。</p>
+  <table>
+    <tr><th>步骤</th><th>做什么</th><th>检验标准</th></tr>
+    <tr><td>1 读本页</td><td>通读本文 + 遇到词查第 05 节术语表</td><td>能给别人复述「一块硬盘的旅程」</td></tr>
+    <tr><td>2 读指南</td><td><code>CLAUDE.md</code> → <code>README.md</code></td><td>知道阶段约束：契约未批不写后端</td></tr>
+    <tr><td>3 读业务</td><td><code>docs/01-业务建模.md</code>（重点：B 术语表、E 状态机）</td><td>能解释「候选三信号」「并列领单」</td></tr>
+    <tr><td>4 读设计</td><td><code>docs/02-电商系统结构草案.md</code>（重点：§2 实体、§3 输入、§9 分期）</td><td>知道 42 个接口清单从哪来</td></tr>
+    <tr><td>5 读问题</td><td><code>docs/03-待裁决问题.md</code>（重点 P0 和 N1/N8/N3）</td><td>知道哪些事不能自作主张</td></tr>
+    <tr><td>6 跑原型</td><td>按第 08 节命令块本地跑起来</td><td>切换 8 个演示身份各看一遍</td></tr>
+    <tr><td>7 看在线演示</td><td><code>http://103.85.167.172:28090</code></td><td>从可领清单走到成交回填走通一遍</td></tr>
+    <tr><td>8 会查证</td><td>不懂的词→本文第 05 节 / 01 文档 B 节；接口→<code>docs/api-contract.md</code>；数字出处→04 文档</td><td>—</td></tr>
+  </table>
+  <div class="note"><b>改代码前</b>：任何页面改动要同步登记接口并重跑 <code>npm run api-contract</code>；拿不准的业务口径去 03 文档找对应裁决项——找不到就<b>新增一条去问甲方，不要猜</b>。</div>
+</section>
+
+<footer>
+  本页由仓库 v0.5 文档（commit e48cac8）整理生成，面向零基础新成员；静态单文件，流程图走 CDN（加载失败时显示文字版）。数字与结论以 <code>docs/</code> 四份底稿为准。整理日期 2026-09-17。
+</footer>
+
+</main>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"></script>
+<script>
+(function(){
+  function highlight(){
+    var links=document.querySelectorAll('nav.toc a'), cur=null, y=window.scrollY+120;
+    links.forEach(function(a){var s=document.querySelector(a.getAttribute('href')); if(s&&s.offsetTop<=y)cur=a;});
+    links.forEach(function(a){a.classList.toggle('on',a===cur);});
+  }
+  window.addEventListener('scroll',highlight); highlight();
+  if(window.mermaid){
+    mermaid.initialize({startOnLoad:true, theme:'base',
+      themeVariables:{background:'#0E1626', primaryColor:'#16233A', primaryTextColor:'#D6E2F5',
+        primaryBorderColor:'#2A3B58', lineColor:'#4C8DFF', secondaryColor:'#1B2A45',
+        tertiaryColor:'#131F33', fontSize:'13px'}});
+  }
+})();
+</script>
+</body>
+</html>

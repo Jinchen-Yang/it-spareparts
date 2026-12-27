@@ -1,0 +1,112 @@
+name: 持续集成
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci-postgres-contract:
+    name: CI PostgreSQL 生命周期契约
+    runs-on: [self-hosted, linux, jinchen-dev]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: 验证持久回执、精确清理与数据库门禁
+        # 标准库隔离行为测试；不占用应用分片的测试时间，不操作 Docker。
+        env:
+          SHOP_CI_PG_DRILL: '0'
+        run: python3 .github/scripts/test_ci_postgres.py
+
+  backend-shard:
+    name: 后端测试分片 ${{ matrix.shard }}/3
+    # 私有仓库托管执行受账单门禁限制；已修复 jinchen-dev 运行器的 Actions 直连路由。
+    # 单进程跑全量约 70 分钟，按文件大小轮转分 3 片并行，每片独立测试库。
+    runs-on: [self-hosted, linux, jinchen-dev]
+    # 与发布分支一致，为共用运行器上的数据库测试和清理留出时间。
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    env:
+      APP_ENV: test
+      CI_POSTGRES_SHARD: ${{ matrix.shard }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - name: 启动本分片可信 PostgreSQL 15
+        id: postgres
+        working-directory: ${{ github.workspace }}
+        run: python3 .github/scripts/ci_postgres.py start
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.12.23'
+          # 避开本次故障中挂起的远端缓存恢复/保存；锁定依赖安装与离线测试保持不变。
+          enable-cache: false
+      - name: 安装锁定依赖
+        run: uv sync --locked --extra dev
+      - name: 离线运行测试（仅允许访问本地测试数据库）
+        env:
+          DATABASE_URL: postgresql+psycopg://shop:shop@127.0.0.1:${{ steps.postgres.outputs.port }}/shop_test
+          TEST_DATABASE_URL: postgresql+psycopg://shop:shop@127.0.0.1:${{ steps.postgres.outputs.port }}/shop_test
+        run: |
+          python3 ../.github/scripts/ci_postgres.py verify-env
+          files=$(find tests -name 'test_*.py' -printf '%s %p\n' | sort -k1,1nr -k2,2 \
+            | awk -v n=3 -v k=${{ matrix.shard }} '(NR-1)%n==k {print $2}')
+          uv run --offline pytest $files
+      - name: 清理本分片 PostgreSQL
+        if: always() && steps.postgres.outcome != 'skipped'
+        working-directory: ${{ github.workspace }}
+        run: python3 .github/scripts/ci_postgres.py cleanup
+
+  # 分支保护要求的检查名保持不变：汇总三个分片的结果。
+  backend:
+    name: 后端离线测试与数据库迁移
+    needs: [backend-shard, ci-postgres-contract]
+    if: always()
+    runs-on: [self-hosted, linux, jinchen-dev]
+    timeout-minutes: 5
+    steps:
+      - name: 汇总分片结果
+        run: |
+          test "${{ needs.backend-shard.result }}" = success
+          test "${{ needs.ci-postgres-contract.result }}" = success
+
+  frontend:
+    name: 前端类型、构建与接口契约
+    runs-on: [self-hosted, linux, jinchen-dev]
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 安装锁定依赖
+        run: npm ci
+      - name: 检查 TypeScript 类型
+        run: npm run typecheck
+      - name: 运行离线页面测试
+        # 沿用既有并行上限，避免恢复 CI 时改变测试执行参数。
+        run: npm test -- --maxWorkers=4
+      - name: 构建前端
+        run: npm run build
+      - name: 重新生成并检查接口契约
+        run: |
+          npm run api-contract
+          git diff --exit-code -- ../docs/api-contract.md

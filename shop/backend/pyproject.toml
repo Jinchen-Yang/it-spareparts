@@ -1,0 +1,53 @@
+[project]
+name = "it-shop-next-backend"
+version = "0.1.0"
+description = "PN 图库与库存系统后端"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.14,<2",
+    "argon2-cffi>=23.1,<26",
+    "defusedxml>=0.7.1,<1",
+    "fastapi>=0.115,<1",
+    "fonttools>=4.60,<5",
+    "httpx>=0.28,<1",
+    "langgraph>=1,<2",
+    "oss2>=2.19,<3",
+    "opencv-python-headless>=4.10,<5",
+    "openpyxl>=3.1.5,<4",
+    "pillow>=13.0,<14",
+    "psycopg[binary]>=3.2,<4",
+    "pydantic-settings>=2.7,<3",
+    "requests>=2.32,<3",
+    "sqlalchemy>=2.0,<3",
+    "uvicorn[standard]>=0.34,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3,<10",
+    "pytest-socket>=0.7,<1",
+    "ruff>=0.11,<1",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --disable-socket --allow-unix-socket --allow-hosts=127.0.0.1,::1,localhost"
+markers = [
+    "postgres: 需要 TEST_DATABASE_URL 指定本机测试 PostgreSQL",
+    "scale: 三万级规模测试，可用 -m 'not scale' 跳过",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+known-third-party = ["alembic"]

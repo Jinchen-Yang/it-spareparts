@@ -1,0 +1,2 @@
+# 和商城使用同一套 Python 检查规则。
+extend = "../backend/pyproject.toml"
