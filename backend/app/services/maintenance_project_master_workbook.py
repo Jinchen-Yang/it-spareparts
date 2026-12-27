@@ -62,6 +62,7 @@ from app.models.maintenance_project_operations import (
     MaintenanceProjectExpenseAttribution,
     MaintenanceProjectOperationAudit,
     MaintenanceProjectWorkbookOperation,
+    MaintenanceProjectWorkbookState,
     MaintenanceSiteIssue,
     MaintenanceSiteIssueDisplayCounter,
     MaintenanceSiteIssueLine,
@@ -6390,7 +6391,6 @@ def _apply_project_master_v2(
         )
     audit_reason = f"项目总表应用 {import_batch_id[:8]}"
     from app.services import maintenance_project_operations as operations
-    operating_fact_changed = False
 
     # Global write lock order for the complete workbook transaction:
     # data-change advisory -> workbook states(sorted) -> project -> source
@@ -6649,6 +6649,130 @@ def _apply_project_master_v2(
             ) from exc
         except catalog.MaintenanceProjectCatalogError as exc:
             raise WorkbookError("invalid_project_note", str(exc)) from exc
+
+    current_contract_by_no, receipt_ops, contracts_changed = _apply_v2_contracts(
+        db, plan, project=project, plan_contract_nos=plan_contract_nos,
+        prelock_void_contract_nos=prelock_void_contract_nos,
+        assigned_xsdd_nos=assigned_xsdd_nos, operated_by=operated_by, audit_reason=audit_reason,
+    )
+    assignment_changed = False
+    if plan.assignment_changes:
+        if user_ctx is None:
+            raise WorkbookError(
+                "assignment_permission_denied",
+                "本次回传包含 WBDD 项目归属更正，缺少可审计的登录身份")
+        from app.services import maintenance_source_assignments as source_assignments
+
+        assignment_changed_project_ids: set[str] = set()
+        try:
+            source_assignments.assign_source_orders(
+                db,
+                project_id=plan.project_id,
+                items=[{
+                    "source_order_id": change.source_order_id,
+                    "expected_assignment_id": change.expected_assignment_id,
+                    "expected_version": change.expected_version,
+                } for change in plan.assignment_changes],
+                reason=f"项目总表人工认证更正 WBDD 归属（{import_batch_id[:8]}）",
+                operated_by=operated_by,
+                user_ctx=user_ctx,
+                _prelocked_states=workbook_states,
+                _changed_project_ids=assignment_changed_project_ids,
+            )
+            assignment_changed = bool(assignment_changed_project_ids)
+        except source_assignments.SourceAssignmentConflict as exc:
+            raise WorkbookError("stale_assignment", str(exc)) from exc
+        except source_assignments.SourceAssignmentPermissionError as exc:
+            raise WorkbookError("assignment_permission_denied", str(exc)) from exc
+        except source_assignments.SourceAssignmentError as exc:
+            raise WorkbookError("assignment_invalid", str(exc)) from exc
+
+    demand_costs_changed = _apply_v2_demand_costs(
+        db, plan, workbook_states=workbook_states, apply_operation_key=apply_operation_key,
+        operated_by=operated_by, import_batch_id=import_batch_id, audit_reason=audit_reason,
+    )
+    site_issues_changed = _apply_v2_site_issues(
+        db, plan, project=project, requested_headers=requested_headers, revision_drift=revision_drift,
+        operated_by=operated_by, import_batch_id=import_batch_id, audit_reason=audit_reason,
+    )
+    receipt_voided_rows, expenses_and_receipts_changed = _apply_v2_expenses_and_receipts(
+        db, plan, receipt_ops=receipt_ops, workbook_state=workbook_state,
+        operated_by=operated_by, import_batch_id=import_batch_id, audit_reason=audit_reason,
+    )
+    milestones_changed = _apply_v2_milestones(
+        db, plan, current_contract_by_no=current_contract_by_no,
+        operated_by=operated_by, audit_reason=audit_reason,
+    )
+
+    if (
+        contracts_changed or assignment_changed or demand_costs_changed
+        or site_issues_changed or expenses_and_receipts_changed or milestones_changed
+    ):
+        # One successful workbook transaction invalidates every older V3/data
+        # version exactly once, regardless of how many sheets it changed.
+        operations.bump_locked_workbook_revision(db, state=workbook_state)
+    result = _v2_apply_result(
+        plan,
+        operated_by=operated_by,
+        import_batch_id=import_batch_id,
+        replayed=False,
+        revision_drift=revision_drift,
+    )
+    result["voided_rows"].extend(receipt_voided_rows)
+    result["warnings"].extend(item["message"] for item in receipt_voided_rows)
+    if apply_operation_key is not None:
+        receipt = MaintenanceProjectWorkbookOperation(
+            project_id=plan.project_id,
+            export_id=plan.export_id,
+            file_sha256=plan.file_sha256,
+            operation_key=apply_operation_key,
+            payload_hash=plan.file_sha256,
+            operation_type="file_apply",
+            operated_by=operated_by,
+        )
+        db.add(receipt)
+        db.flush()
+        db.add(MaintenanceProjectOperationAudit(
+            project_id=plan.project_id,
+            entity_type="master_workbook_operation",
+            entity_id=str(receipt.id),
+            action="apply_completed",
+            before_json=None,
+            after_json={
+                "schema": "master_v2_apply_receipt_v1",
+                "operation_key": apply_operation_key,
+                "response": deepcopy(result),
+                "requires_contract_amount_manage": plan.contract_amount_change is not None,
+            },
+            reason=audit_reason,
+            operated_by=operated_by,
+            operated_at=receipt.created_at,
+        ))
+    # 等全部 sheet 和回执完成写入后才可锁账号，避免阻塞等待期间的撤权。
+    # 既有领用工作簿沿用同一回调。任一复核拒绝都由外层回滚整本。
+    final_check = reauthorize_before_commit or reauthorize
+    if final_check is not None:
+        db.flush()
+        final_check()
+    db.commit()
+    return result
+
+
+def _apply_v2_contracts(
+    db: Session,
+    plan: MasterV2Plan,
+    *,
+    project: MaintenanceProject,
+    plan_contract_nos: set[str],
+    prelock_void_contract_nos: set[str],
+    assigned_xsdd_nos: set[str],
+    operated_by: str,
+    audit_reason: str,
+) -> tuple[dict[str, MaintenanceProjectContract], tuple[ec.CollectionOp, ...], bool]:
+    """锁内复核合同归属，供 05 回款和 02 计划共用同一批合同。"""
+    from app.services import maintenance_project_operations as operations
+
+    operating_fact_changed = False
     locked_void_contract_nos = {
         str(value)
         for value in db.scalars(
@@ -6737,39 +6861,21 @@ def _apply_project_master_v2(
                 after=operations.contract_dict(contract),
             )
             operating_fact_changed = True
-    if plan.assignment_changes:
-        if user_ctx is None:
-            raise WorkbookError(
-                "assignment_permission_denied",
-                "本次回传包含 WBDD 项目归属更正，缺少可审计的登录身份")
-        from app.services import maintenance_source_assignments as source_assignments
+    return current_contract_by_no, receipt_ops, operating_fact_changed
 
-        assignment_changed_project_ids: set[str] = set()
-        try:
-            source_assignments.assign_source_orders(
-                db,
-                project_id=plan.project_id,
-                items=[{
-                    "source_order_id": change.source_order_id,
-                    "expected_assignment_id": change.expected_assignment_id,
-                    "expected_version": change.expected_version,
-                } for change in plan.assignment_changes],
-                reason=f"项目总表人工认证更正 WBDD 归属（{import_batch_id[:8]}）",
-                operated_by=operated_by,
-                user_ctx=user_ctx,
-                _prelocked_states=workbook_states,
-                _changed_project_ids=assignment_changed_project_ids,
-            )
-            operating_fact_changed = (
-                bool(assignment_changed_project_ids)
-                or operating_fact_changed
-            )
-        except source_assignments.SourceAssignmentConflict as exc:
-            raise WorkbookError("stale_assignment", str(exc)) from exc
-        except source_assignments.SourceAssignmentPermissionError as exc:
-            raise WorkbookError("assignment_permission_denied", str(exc)) from exc
-        except source_assignments.SourceAssignmentError as exc:
-            raise WorkbookError("assignment_invalid", str(exc)) from exc
+
+def _apply_v2_demand_costs(
+    db: Session,
+    plan: MasterV2Plan,
+    *,
+    workbook_states: dict[str, MaintenanceProjectWorkbookState],
+    apply_operation_key: str | None,
+    operated_by: str,
+    import_batch_id: str,
+    audit_reason: str,
+) -> bool:
+    """应用 03 需求明细和成本，整单作废复用预锁的项目工作簿状态。"""
+    operating_fact_changed = False
     # 手工新增行需要一个 import_batch（NOT NULL FK）
     manual_batch: SysImportBatch | None = None
     if any(r.is_create for r in plan.cost_refills):
@@ -6989,6 +7095,22 @@ def _apply_project_master_v2(
             )
         except _maintenance_cost.MaintenanceCostRecomputeBusy as exc:
             raise WorkbookError("cost_recompute_busy", str(exc)) from exc
+    return operating_fact_changed
+
+
+def _apply_v2_site_issues(
+    db: Session,
+    plan: MasterV2Plan,
+    *,
+    project: MaintenanceProject,
+    requested_headers: dict[str, tuple[str, date]],
+    revision_drift: bool,
+    operated_by: str,
+    import_batch_id: str,
+    audit_reason: str,
+) -> bool:
+    """按已复核的 06 单头意图和合单计划写入领用事实、返还事件与成本。"""
+    operating_fact_changed = False
     # 2026-08-24：工作簿建行/改量后立即取价——此前建行不调取价，新行成本
     # 为空要等下一次全局回填才恢复（8-24 两个项目新增 38 行无价的根因）。
     # Apply each repeated issue header once.  Parser normalization guarantees
@@ -7309,6 +7431,21 @@ def _apply_project_master_v2(
     if pricing_entries:
         from app.services import maintenance_consumption_cost as _consumption_cost
         _consumption_cost.resolve_lines(db, lines=list(pricing_entries.values()))
+    return operating_fact_changed
+
+
+def _apply_v2_expenses_and_receipts(
+    db: Session,
+    plan: MasterV2Plan,
+    *,
+    receipt_ops: tuple[ec.CollectionOp, ...],
+    workbook_state: MaintenanceProjectWorkbookState,
+    operated_by: str,
+    import_batch_id: str,
+    audit_reason: str,
+) -> tuple[list[dict], bool]:
+    """应用 04 和 05，返回需并入整本回执的作废提示及实际变更标记。"""
+    operating_fact_changed = False
     receipt_voided_rows: list[dict] = []
     if plan.expense_updates or receipt_ops:
         inner_result = ec.apply(
@@ -7321,10 +7458,7 @@ def _apply_project_master_v2(
             bump_revision=False,
             track_change=True,
         )
-        operating_fact_changed = (
-            bool(inner_result.pop("_operating_fact_changed", False))
-            or operating_fact_changed
-        )
+        operating_fact_changed = bool(inner_result.pop("_operating_fact_changed", False))
         # D-02 作废优先（05）：共享写路径跳过的已作废月份并入本表的行级回执，
         # 与 06 表 voided_rows 同一形状；05 导出只带 confirmed 行，V2 解析器把
         # 落在作废月上的新行当 UPDATE 送来，不带回执用户以为改成了。
@@ -7353,6 +7487,19 @@ def _apply_project_master_v2(
                      action="VOID", operated_by=operated_by, reason=audit_reason,
                      before={"data_status": None})
         operating_fact_changed = True
+    return receipt_voided_rows, operating_fact_changed
+
+
+def _apply_v2_milestones(
+    db: Session,
+    plan: MasterV2Plan,
+    *,
+    current_contract_by_no: dict[str, MaintenanceProjectContract],
+    operated_by: str,
+    audit_reason: str,
+) -> bool:
+    """按实体 ID 锁定并复核 02 回款计划，新增期次须确认目标未占用。"""
+    operating_fact_changed = False
     milestone_entity_ids = {
         change.entity_id
         for change in plan.milestone_changes
@@ -7467,52 +7614,4 @@ def _apply_project_master_v2(
         )
         milestone.is_active = True
         operating_fact_changed = True
-    if operating_fact_changed:
-        # One successful workbook transaction invalidates every older V3/data
-        # version exactly once, regardless of how many sheets it changed.
-        operations.bump_locked_workbook_revision(db, state=workbook_state)
-    result = _v2_apply_result(
-        plan,
-        operated_by=operated_by,
-        import_batch_id=import_batch_id,
-        replayed=False,
-        revision_drift=revision_drift,
-    )
-    result["voided_rows"].extend(receipt_voided_rows)
-    result["warnings"].extend(item["message"] for item in receipt_voided_rows)
-    if apply_operation_key is not None:
-        receipt = MaintenanceProjectWorkbookOperation(
-            project_id=plan.project_id,
-            export_id=plan.export_id,
-            file_sha256=plan.file_sha256,
-            operation_key=apply_operation_key,
-            payload_hash=plan.file_sha256,
-            operation_type="file_apply",
-            operated_by=operated_by,
-        )
-        db.add(receipt)
-        db.flush()
-        db.add(MaintenanceProjectOperationAudit(
-            project_id=plan.project_id,
-            entity_type="master_workbook_operation",
-            entity_id=str(receipt.id),
-            action="apply_completed",
-            before_json=None,
-            after_json={
-                "schema": "master_v2_apply_receipt_v1",
-                "operation_key": apply_operation_key,
-                "response": deepcopy(result),
-                "requires_contract_amount_manage": plan.contract_amount_change is not None,
-            },
-            reason=audit_reason,
-            operated_by=operated_by,
-            operated_at=receipt.created_at,
-        ))
-    # 等全部 sheet 和回执完成写入后才可锁账号，避免阻塞等待期间的撤权。
-    # 既有领用工作簿沿用同一回调。任一复核拒绝都由外层回滚整本。
-    final_check = reauthorize_before_commit or reauthorize
-    if final_check is not None:
-        db.flush()
-        final_check()
-    db.commit()
-    return result
+    return operating_fact_changed
