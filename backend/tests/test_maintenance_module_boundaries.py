@@ -20,7 +20,6 @@ _STATE_CALLERS = {
 _KNOWN_CYCLES = (
     {"app.auth", "app.security"},
     {"app.etl.reader", "app.etl.xlsx_stream"},
-    {"app.services.maintenance_doc_import", "app.services.maintenance_return_receipt_import"},
     {"app.services.maintenance_bad_returns", "app.services.maintenance_site_return_requirements"},
     {"app.services.maintenance_collection_evidence", "app.services.maintenance_collection_reminders"},
     {"app.services.maintenance_manual_site_issue", "app.services.maintenance_site_issue_facts"},

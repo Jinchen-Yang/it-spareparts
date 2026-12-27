@@ -47,7 +47,7 @@ from app.models.system import SysImportBatch, SysRawFile
 from app.services import import_safety
 from app.services import maintenance_return_receipts as ledger
 from app.services.date_loose import parse_date_loose
-from app.services.maintenance_doc_import import _WBDD_RE, MAX_PREVIEW_BYTES, _clean
+from app.services.maintenance_doc_parsing import MAX_PREVIEW_BYTES, _WBDD_RE, _clean
 
 PROTOCOL = "return_receipts_v1"
 CATEGORIES = {"维保拆旧返件", "旧库退返"}
