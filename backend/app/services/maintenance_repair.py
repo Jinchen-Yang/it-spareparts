@@ -197,7 +197,7 @@ def _lock_idempotency(db: Session, actor: str, key: str) -> None:
 
 
 def _receipt_context(db: Session) -> None:
-    from app.services.maintenance_return_receipts import lock_receipt_context
+    from app.services.maintenance_receipt_context import lock_receipt_context
 
     lock_receipt_context(db)
 

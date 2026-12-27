@@ -61,6 +61,7 @@ from app.services import maintenance_project
 from app.services import maintenance_project_assignments
 from app.services import maintenance_project_identity
 from app.services import maintenance_warehouse_site_issue_bridge
+from app.services.maintenance_site_issue_return_payload import _site_issue_return_payload
 # Keep the existing operations entry points as the shared function objects.
 from app.services.maintenance_workbook_state import (
     _workbook_data_version,
@@ -1205,39 +1206,6 @@ def _consume_site_issue_return_event(
         raise MaintenanceOperationConflict(str(exc)) from exc
     except maintenance_bad_returns.BadReturnError as exc:
         raise MaintenanceOperationError(str(exc)) from exc
-
-
-def _site_issue_return_payload(
-    issue: MaintenanceSiteIssue,
-    lines: list[MaintenanceSiteIssueLine],
-) -> dict:
-    """Expose only stable return-obligation inputs, never inventory mutations."""
-
-    return {
-        "schema_version": "maintenance-return-obligation-interface-v1",
-        "project_id": issue.project_id,
-        "issue_id": issue.issue_id,
-        "issue_no": issue.issue_no,
-        "issue_date": issue.issue_date.isoformat(),
-        "receiver": issue.receiver,
-        "issued_by": issue.issued_by,
-        "site_location": issue.site_location,
-        "lines": [
-            {
-                "issue_line_id": line.issue_line_id,
-                "delivery_line_id": line.delivery_line_id,
-                "source_order_id": line.source_order_id,
-                "source_line_id": line.source_line_id,
-                "part_id": line.part_id,
-                "pn": line.pn,
-                "serial_number": line.serial_number,
-                "no_return": line.no_return,
-                "quantity": _qty(line.quantity),
-            }
-            for line in lines
-            if line.delivery_line_id is not None
-        ],
-    }
 
 
 def _clone_site_issue_line(line: MaintenanceSiteIssueLine) -> MaintenanceSiteIssueLine:

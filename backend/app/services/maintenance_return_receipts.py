@@ -19,7 +19,7 @@ from uuid import uuid4
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
-from app.config import DATA_CHANGE_ADVISORY_LOCK_KEY, RKD_RETURN_CATEGORIES, RKD_RETURN_TEST_RESULTS
+from app.config import RKD_RETURN_CATEGORIES, RKD_RETURN_TEST_RESULTS
 from app.models.dimensions import DimPart
 from app.models.maintenance import FMaintenanceLine, FMaintenanceOrder
 from app.models.maintenance_doc_import import MaintenanceDocLineRow, MaintenanceRkdReturnLine
@@ -31,6 +31,12 @@ from app.models.maintenance_source_assignment import (
     MaintenanceSourceOrderAssignment,
 )
 from app.models.system import SysUser
+from app.services.maintenance_receipt_context import (
+    ReturnReceiptConflict,
+    ReturnReceiptDataBusy as ReturnReceiptDataBusy,
+    ReturnReceiptError,
+    lock_receipt_context,
+)
 from app.services.query_filters import active_beta_maintenance_orders
 from app.services.maintenance_return_request_summary import (
     MAX_BATCH_SIZE, ReturnSummaryError, summarize_demand_returns,
@@ -82,20 +88,8 @@ def legacy_bad_return_filter() -> tuple:
     )
 
 
-class ReturnReceiptError(RuntimeError):
-    """返还台账操作失败。"""
-
-
 class ReturnReceiptNotFound(ReturnReceiptError):
     """返还记录或项目不存在。"""
-
-
-class ReturnReceiptConflict(ReturnReceiptError):
-    """版本冲突或状态不允许该操作。"""
-
-
-class ReturnReceiptDataBusy(ReturnReceiptConflict):
-    """另一个事务正在独占更新维保数据。"""
 
 
 class ReturnReceiptValidation(ReturnReceiptError):
@@ -247,21 +241,6 @@ def _receipt_dict(row: MaintenanceRkdReturnLine, order_no: str | None = None) ->
         "voided_at": row.voided_at.isoformat() if row.voided_at else None,
         "void_reason": row.void_reason,
     }
-
-
-def lock_receipt_context(db: Session, *, blocking: bool = True) -> None:
-    """Order/identity writers take this lock exclusively, before any fact lock.
-
-    Receipt commands share it, so independent receipts still run concurrently.
-    Hold it through authorization, validation and commit to prevent reassign,
-    tombstone or project merge from changing the facts being authorized.
-    Interactive writes can fail promptly when an exclusive writer holds it.
-    """
-    params = {"key": DATA_CHANGE_ADVISORY_LOCK_KEY}
-    if blocking:
-        db.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), params)
-    elif not db.scalar(text("SELECT pg_try_advisory_xact_lock_shared(:key)"), params):
-        raise ReturnReceiptDataBusy("维保数据正在更新，请稍后重试")
 
 
 def lock_receipt_projects(db: Session, project_ids: set[str]) -> None:

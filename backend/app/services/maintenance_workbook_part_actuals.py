@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from openpyxl import load_workbook
 
-from app.services.maintenance_expense_collection_workbook import WorkbookError
+from app.services.maintenance_workbook_errors import WorkbookError
 from app.services.maintenance_workbook_v2_values import _v2_hash
 
 
