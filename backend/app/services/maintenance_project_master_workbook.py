@@ -36,7 +36,6 @@ from uuid import uuid4
 from openpyxl import load_workbook
 from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils.datetime import WINDOWS_EPOCH, from_excel
 from openpyxl.worksheet.datavalidation import DataValidation
 from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -77,6 +76,7 @@ from app.services import maintenance_periods
 from app.services import maintenance_field_protection as field_protection
 from app.services import maintenance_site_issue_merge as site_merges
 from app.services import maintenance_expense_collection_workbook as ec
+from app.services.maintenance_assigned_lines import assigned_lines_query
 from app.services.maintenance_boss_board import _card_contracts
 from app.services.maintenance_collection_milestones import write_collection_milestone
 from app.services.maintenance_expense_collection_workbook import (
@@ -88,6 +88,27 @@ from app.services.maintenance_quantity_summary import project_part_actuals
 from app.services.maintenance_site_issue_facts import (
     LegacySiteIssueEditContext,
     apply_locked_site_issue_edits,
+)
+from app.services.maintenance_workbook_part_actuals import (
+    V2_PART_ACTUAL_COLUMNS,
+    V2_PART_ACTUAL_HASH,
+    V2_SHEET_PARTS,
+    _check_part_actual_formulas,
+    check_part_actuals,
+    part_actual_columns_present,
+    part_actual_values,
+)
+# 保留总表原有的行签名、日期解析等入口，供旧调用方和脚本使用。
+from app.services.maintenance_workbook_v2_values import (
+    _V2_ROW_BASE_DOMAIN as _V2_ROW_BASE_DOMAIN,
+    _cell,
+    _parse_v2_row_base_token,
+    _v2_date,
+    _v2_decimal,
+    _v2_hash,
+    _v2_hash_value,
+    _v2_row_base_hash,
+    _v2_row_base_token,
 )
 
 PROTOCOL_VERSION = "project-master-v1"
@@ -133,7 +154,6 @@ _GLOBAL_HEADERS = ["项目名称", "合同编号", "维保单号", "制单日期
 V2_SHEET_USAGE = "00_使用说明"
 V2_SHEET_OVERVIEW = "01_项目概览"
 V2_SHEET_PLAN = "02_回款计划"
-V2_SHEET_PARTS = "03_备件明细"
 V2_SHEET_EXPENSE = "04_费用报销"
 V2_SHEET_RECEIPTS = "05_实收回款"
 V2_SHEET_SITE = "06_领用返还"
@@ -146,8 +166,6 @@ V2_EDITABLE = PatternFill("solid", fgColor="FFE699")
 V2_READONLY = PatternFill("solid", fgColor="D9E2F3")
 V2_HEADER = PatternFill("solid", fgColor="1F4E78")
 V2_TITLE = PatternFill("solid", fgColor="17365D")
-V2_PART_ACTUAL_COLUMNS = ("领用数量", "退回数量")
-V2_PART_ACTUAL_HASH = "领用退回参考哈希"
 V2_PART_HEADERS = [
     "操作", "维保单号", "制单日期", "XSDD", "需求类型", "仓库", "销售人员", "业务类型",
     "PN", "描述", "需求数量", *V2_PART_ACTUAL_COLUMNS, "SN", "退货数量", "成本来源", "置信度",
@@ -172,9 +190,6 @@ V2_RECEIPT_HEADERS = ["合同编号", "报告月份", "累计实收金额（含�
 V2_SITE_HEADERS = ["领用单号", "领用日期", "PN", "SN", "领用数量", "是否应返还", "备注",
                    "应返数量", "返还状态", "返还单号", "实体ID", "基线令牌", "关联需求单号",
                    "领用地址", "地址操作"]
-# 行级基线令牌域（2.7.0）：把每行可编辑字段的导出值签进隐藏列，上传侧据此做
-# 三路合并（用户值 vs 导出基线 vs 服务端现值），取代整本 revision 作废。
-_V2_ROW_BASE_DOMAIN = b"ITDATA_MAINT_MASTER_ROW_BASE_V1\x00"
 V2_BASE_COLUMN = "基线令牌"
 V2_PART_BASE_FIELDS = ("PN", "描述", "需求数量", "SN", "退货数量",
                        "人工未税单位成本", "人工成本原因", "备注")
@@ -451,24 +466,6 @@ def _project_expenses(db: Session, project_id: str) -> list[FProjectExpense]:
     return ec.project_expenses(db, project_id)
 
 
-def _exact_part_for_pn(db: Session, pn: str) -> DimPart | None:
-    normalized = pn.strip().upper()
-    part = db.scalar(select(DimPart).where(
-        DimPart.pn_std == normalized,
-        DimPart.status != "merged",
-    ))
-    if part is not None:
-        return part
-    return db.scalar(
-        select(DimPart)
-        .join(PartAlias, PartAlias.part_id == DimPart.id)
-        .where(
-            PartAlias.pn_raw == pn.strip(),
-            PartAlias.status == "active",
-            DimPart.status != "merged",
-        )
-    )
-
 def resolve_range(preset: str, date_from: date | None,
                   date_to: date | None) -> tuple[date, date]:
     """今天/昨天/本周/本月/自定义（#38）。周一为周首。"""
@@ -488,61 +485,6 @@ def resolve_range(preset: str, date_from: date | None,
     if date_from > date_to:
         raise WorkbookError("invalid_range", "起始日期不能晚于结束日期")
     return date_from, date_to
-
-
-def assigned_lines_query(
-    *,
-    project_id: str | None,
-    window: tuple[date, date] | None,
-    allowed_project_ids: set[str] | None = None,
-    export_order: bool = False,
-):
-    """需求单明细 + 其项目归属（未归属单不进这两张表——它们还没有项目口径）。
-
-    2026-08-19（#267 读侧修复 1）：墓碑整单作废与行级软作废都在此过滤——
-    项目总表 03、02 概览、主页全局行级表三处共用本入口。
-    2026-08-21（客户反馈）：order_date 倒序——最新日期排前面；行键/行级哈希
-    与行序解耦，Excel 回传不受行序影响。
-    #259 修正：line_no 可空，同单同日的行在前三键上会打平；行 id 作尾键，
-    否则 03 行级分页切片跨页会重复/漏行（打平行的顺序由堆序决定，不稳定）。
-    D-33：下载显式选择完整业务日期升序，网页仍沿用上述倒序。
-    """
-    from app.services import maintenance_demands
-    from app.services.query_filters import active_orders
-    from app.services.maintenance_export_ordering import wbdd_export_order_by
-
-    ordering = wbdd_export_order_by() if export_order else (
-        FMaintenanceOrder.order_date.desc(), FMaintenanceOrder.order_no,
-        FMaintenanceLine.line_no, FMaintenanceLine.id,
-    )
-
-    stmt = (
-        select(FMaintenanceLine, FMaintenanceOrder,
-               MaintenanceSourceOrderAssignment.project_id)
-        .join(FMaintenanceOrder, FMaintenanceOrder.id == FMaintenanceLine.order_id)
-        .join(MaintenanceSourceOrderAssignment,
-              (MaintenanceSourceOrderAssignment.source_order_id
-               == FMaintenanceOrder.raw_order_id)
-              & MaintenanceSourceOrderAssignment.is_active.is_(True))
-        .where(FMaintenanceLine.is_active.is_(True),
-               maintenance_demands.active_demand_condition())
-        .order_by(*ordering)
-    )
-    # Source workflow status and the system tombstone are independent. Keep
-    # inactive source headers out of every effective project/export view even
-    # when the tombstone cutover remains disabled.
-    stmt = active_orders(stmt, FMaintenanceOrder)
-    if project_id is not None:
-        stmt = stmt.where(MaintenanceSourceOrderAssignment.project_id == project_id)
-    if allowed_project_ids is not None:
-        # Scope helper contract: None = full scope; empty set = no visible rows.
-        stmt = stmt.where(
-            MaintenanceSourceOrderAssignment.project_id.in_(allowed_project_ids)
-        )
-    if window is not None:
-        stmt = stmt.where(FMaintenanceOrder.order_date >= window[0],
-                          FMaintenanceOrder.order_date <= window[1])
-    return stmt
 
 
 def _assigned_lines(db: Session, **kwargs):
@@ -1958,99 +1900,6 @@ class MasterV2Plan:
         }
 
 
-def _v2_hash_value(value) -> str:
-    """哈希输入归一化：Excel 往返后 Decimal 变 float、date 变 datetime，
-    直接 json 序列化会导致导出侧与解析侧哈希不一致（checkpoint 潜伏 bug）。"""
-    if value is None:
-        return ""
-    if isinstance(value, datetime):
-        value = value.date()
-    if isinstance(value, date):
-        return value.isoformat()
-    if isinstance(value, bool):
-        return str(value)
-    if isinstance(value, (int, float, Decimal)):
-        return format(Decimal(str(value)).normalize(), "f")
-    return str(value)
-
-
-def _v2_hash(values: list[object]) -> str:
-    return hashlib.sha256(json.dumps(
-        [_v2_hash_value(v) for v in values],
-        ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
-
-
-def _v2_row_base_token(
-    *, sheet: str, entity_id, values: dict[str, object]
-) -> str:
-    """行级签名基线（2.7.0）：该行可编辑字段的导出值快照 + HMAC。
-
-    与全局表 ``_global_cost_base_token`` 同一模式（域分隔 + 规范 JSON），
-    供上传侧三路合并区分「用户改的」与「文件里带出来的导出旧值」。
-    """
-    payload = {
-        "sheet": sheet,
-        "entity": str(entity_id),
-        "base": {
-            str(name): _v2_hash_value(values.get(name)) for name in sorted(values)
-        },
-    }
-    payload_bytes = json.dumps(
-        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
-    key_id, signing_key = get_settings().maintenance_manifest_signing_material()
-    signature = hmac.new(
-        signing_key, _V2_ROW_BASE_DOMAIN + payload_bytes, hashlib.sha256
-    ).hexdigest()
-    return json.dumps(
-        {"key_id": key_id, "payload": payload, "signature": signature},
-        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-    )
-
-
-def _parse_v2_row_base_token(
-    value, *, sheet: str, entity_id, row_no: int
-) -> dict[str, str]:
-    try:
-        envelope = json.loads(str(value))
-        key_id = str(envelope["key_id"])
-        payload = envelope["payload"]
-        signature = str(envelope["signature"])
-        if (
-            not isinstance(payload, dict)
-            or payload.get("sheet") != sheet
-            or str(payload.get("entity")) != str(entity_id)
-        ):
-            raise ValueError("row mismatch")
-        payload_bytes = json.dumps(
-            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-        verification_key = (
-            get_settings().maintenance_manifest_verification_keys().get(key_id)
-        )
-        if verification_key is None:
-            raise ValueError("unknown key")
-        expected = hmac.new(
-            verification_key, _V2_ROW_BASE_DOMAIN + payload_bytes, hashlib.sha256
-        ).hexdigest()
-        if not hmac.compare_digest(expected, signature):
-            raise ValueError("bad signature")
-        base = payload.get("base")
-        if not isinstance(base, dict):
-            raise ValueError("bad base")
-        return {str(k): ("" if v is None else str(v)) for k, v in base.items()}
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-        raise WorkbookError(
-            "invalid_concurrency_token",
-            f"第 {row_no} 行基线令牌无效或与实体不匹配，请重新下载当前项目总表（2.7.0）",
-        ) from exc
-
-
-def _v2_row_base_hash(values: dict[str, object], fields: tuple[str, ...]) -> str:
-    """行级基线哈希（进 99_元数据）：缺行=作废时判定「服务端该行是否已变」。"""
-    return _v2_hash([_v2_hash_value(values.get(name)) for name in fields])
-
-
 @dataclass(frozen=True)
 class V2RowGuard:
     """validate 时刻的服务端行指纹（只覆盖该 sheet 的基线字段）。
@@ -2801,15 +2650,9 @@ def _v2_build_parts(wb, db, project_id: str, lines) -> None:
     base_hashes: dict[str, str] = {}
     for line, order, _pid in lines:
         values = _v2_part_row_values(line, order, overrides.get(line.id))
-        key = (order.raw_order_id, line.part_id, None)
-        issued = returned = None
-        if order.raw_order_id and line.part_id is not None and key not in seen:
-            seen.add(key)
-            quantities = actuals.get(key)
-            issued = quantities.issued_qty if quantities else Decimal(0)
-            returned = quantities.returned_qty if quantities else Decimal(0)
-        values["领用数量"] = issued if issued is not None and issued.is_finite() else None
-        values["退回数量"] = returned if returned is not None and returned.is_finite() else None
+        values.update(part_actual_values(
+            raw_order_id=order.raw_order_id, part_id=line.part_id, actuals=actuals, seen=seen,
+        ))
         if len(str(values["收货地址（只读）"])) > 32767:
             raise WorkbookError("text_too_long", "需求单收货地址超过Excel单元格上限，请核对原件后再下载")
         digest = _v2_hash([values[name] for name in V2_PART_HASH_COLUMNS])
@@ -3387,69 +3230,6 @@ def build_project_master_v2(
     return buffer.getvalue()
 
 
-def _v2_date(value, *, row_no: int, label: str, epoch: datetime = WINDOWS_EPOCH) -> date | None:
-    if value in (None, ""):
-        return None
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
-        # WPS/Excel copy-paste can discard the date style while retaining the
-        # serial. Use the workbook's epoch, never Unix time or the current year.
-        try:
-            if not Decimal(str(value)).is_finite() or value < 1:
-                raise ValueError
-            converted = from_excel(float(value), epoch=epoch)
-            if isinstance(converted, datetime):
-                return converted.date()
-        except (ValueError, OverflowError, InvalidOperation):
-            pass
-        raise WorkbookError("invalid_date", f"第 {row_no} 行{label}日期序列值无效：{value!r}")
-    raw = str(value).strip()
-    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y-%m-%d %H:%M:%S", "%Y-%m"):
-        try:
-            parsed = datetime.strptime(raw, fmt).date()
-            return parsed.replace(day=1) if fmt == "%Y-%m" else parsed
-        except ValueError:
-            continue
-    raise WorkbookError("invalid_date", f"第 {row_no} 行{label}日期格式无效")
-
-
-def _v2_decimal(
-    value,
-    *,
-    row_no: int,
-    label: str,
-    required: bool = False,
-    allow_negative: bool = False,
-    demand_quantity: bool = False,
-) -> Decimal | None:
-    if value in (None, ""):
-        if required:
-            raise WorkbookError("missing_amount", f"第 {row_no} 行{label}不能为空")
-        return None
-    try:
-        parsed = Decimal(str(value).replace(",", "").strip())
-    except (InvalidOperation, ValueError):
-        raise WorkbookError("invalid_amount", f"第 {row_no} 行{label}不是合法数字")
-    normalized = (
-        field_protection.normalized_value("qty", parsed) if demand_quantity
-        else parsed.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    )
-    if (
-        not normalized.is_finite()
-        or abs(normalized) >= Decimal("1000000000000")
-        or (normalized < 0 and not allow_negative)
-    ):
-        raise WorkbookError("invalid_amount", f"第 {row_no} 行{label}超出允许范围")
-    return normalized
-
-
-def _cell(row, index: dict[str, int], name: str):
-    return row[index[name]] if name in index and index[name] < len(row) else None
-
-
 def _exact_part_for_pn(db: Session, pn: str) -> DimPart | None:
     normalized = pn.strip().upper()
     part = db.scalar(select(DimPart).where(
@@ -3804,25 +3584,6 @@ def _v2_refill_for_existing_line(
     )
 
 
-def _check_part_actual_formulas(data: bytes, ws) -> None:
-    """data_only 会把没有缓存值的公式读成空白，重复明细和新增行都必须检查原格。"""
-    columns = [cell.column for cell in ws[1] if cell.value in V2_PART_ACTUAL_COLUMNS]
-    if not columns:
-        return
-    raw = load_workbook(io.BytesIO(data), read_only=True, data_only=False)
-    try:
-        sheet = raw[V2_SHEET_PARTS]
-        sheet.reset_dimensions()
-        start = min(columns)
-        for row_no, row in enumerate(sheet.iter_rows(
-                min_row=2, min_col=start, max_col=max(columns)), 2):
-            if any(row[column - start].data_type == "f" for column in columns):
-                raise WorkbookError("readonly_cell_modified",
-                                    f"第 {row_no} 行领用数量和退回数量由系统回填，不能使用公式")
-    finally:
-        raw.close()
-
-
 def _v2_parse_parts(
     db: Session,
     project_id: str,
@@ -3841,9 +3602,7 @@ def _v2_parse_parts(
     if not required.issubset(index):
         raise WorkbookError("template_version_mismatch",
                             "03_备件明细列定义不是当前 V2.7 版本，请重新下载当前项目总表")
-    has_actuals = any(name in index for name in V2_PART_ACTUAL_COLUMNS)
-    if has_actuals and any(headers.count(name) != 1 for name in V2_PART_ACTUAL_COLUMNS):
-        raise WorkbookError("readonly_cell_modified", "请保留唯一的领用数量、退回数量两列")
+    has_actuals = part_actual_columns_present(headers)
     out: list[CostRefill] = []
     uploaded_entity_rows = 0
     uploaded_entity_ids: set[int] = set()
@@ -3857,15 +3616,15 @@ def _v2_parse_parts(
         has_entity = raw_id not in (None, "")
         if not has_entity and operation == "示例":
             continue
-        actual_values = [_cell(row, index, name) for name in V2_PART_ACTUAL_COLUMNS]
+        actual_values = (
+            [_cell(row, index, name) for name in V2_PART_ACTUAL_COLUMNS] if has_actuals else None
+        )
         if has_entity:
             uploaded_entity_rows += 1
             uploaded_entity_ids.add(int(raw_id))
 
         if not has_entity:
-            if any(value not in (None, "") for value in actual_values):
-                raise WorkbookError("readonly_cell_modified",
-                                    f"第 {row_no} 行领用数量和退回数量由系统回填，新增行请留空")
+            check_part_actuals(actual_values, row_no=row_no)
             # 空实体行有两种明确语义：
             # - 操作留空：优先唯一识别全局 WBDD 的既有行（人工认证/幂等回传）；
             #   无匹配才新增。
@@ -4061,12 +3820,7 @@ def _v2_parse_parts(
         baseline = _parse_v2_row_base_token(
             _cell(row, index, V2_BASE_COLUMN), sheet="03_备件明细",
             entity_id=line.id, row_no=row_no)
-        # 新参考列独立签在原令牌内，不改变旧可编辑基线或缺行哈希。
-        # 旧模板没有该键仍兼容；新模板删列/改值不能绕过只读约束。
-        actual_hash = _v2_hash(actual_values) if has_actuals else None
-        if actual_hash != baseline.get(V2_PART_ACTUAL_HASH):
-            raise WorkbookError("readonly_cell_modified",
-                                f"第 {row_no} 行领用数量和退回数量为只读，请在系统更正后重新下载")
+        check_part_actuals(actual_values, row_no=row_no, baseline=baseline)
         address_column = "收货地址（只读）"
         address_hash = "收货地址参考哈希"
         if address_hash in baseline or address_column in index:
