@@ -55,13 +55,13 @@ export default function LoginPage({ onLogin }: { onLogin: (token: string) => voi
         <span style={{ width: 30, height: 30, borderRadius: 9, background: COLORS.accent, display: "inline-flex", alignItems: "center", justifyContent: "center", color: "#F3F8FA", fontWeight: 500 }}>IT</span>
         <span style={{ fontSize: 18, fontWeight: 500, color: COLORS.text }}>备件智能管理系统</span>
       </div>
-      <Card style={{ width: 360 }}>
+      <Card style={{ width: 360, maxWidth: "calc(100vw - 32px)" }}>
         <Form form={form} onFinish={submit} layout="vertical">
           <Form.Item name="username" label="用户名" rules={[{ required: true, message: "请输入用户名" }]}>
-            <Input autoFocus onChange={() => setErr(null)} />
+            <Input autoFocus autoComplete="username" onChange={() => setErr(null)} />
           </Form.Item>
           <Form.Item name="password" label="密码" rules={[{ required: true, message: "请输入密码" }]}>
-            <Input.Password onChange={() => setErr(null)} />
+            <Input.Password autoComplete="current-password" onChange={() => setErr(null)} />
           </Form.Item>
           {err && <Alert type="error" message={err} showIcon style={{ marginBottom: 14 }} />}
           <Button type="primary" htmlType="submit" loading={loading} block>

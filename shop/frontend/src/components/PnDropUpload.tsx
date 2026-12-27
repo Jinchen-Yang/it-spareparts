@@ -6,6 +6,7 @@ import type { MatchedPn } from "../api/uploads";
 import { collectDroppedFiles, type SelectedFile } from "../uploads/collectFiles";
 import { canCancelUpload, canPauseUpload, isUploading, type PnUploadItem } from "../uploads/PnUploadQueue";
 import { IMAGE_SELECTION_LIMIT_MESSAGE, MAX_IMAGES_PER_SELECTION } from "../uploads/uploadLimits";
+import { shopUrl } from "../deployment";
 
 export interface UploadActions {
   retry: (id: number) => void;
@@ -21,7 +22,7 @@ export function UploadPreview({ item, loaded }: { item: PnUploadItem; loaded: ()
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const remote = item.image?.thumbnail_status === "ready" ? item.image.thumb_url : item.inbox?.thumb_url;
   const src = remote && remote !== failedUrl ? remote : item.previewUrl;
-  return src ? <img src={src} alt={`${(item.pn?.pn_display || "待归类")}：${item.image?.filename || item.name}`} draggable={false} loading="lazy" decoding="async" referrerPolicy="no-referrer" onLoad={() => { if (src === remote) loaded(); }} onError={() => { if (src === remote) setFailedUrl(src); }} /> : <span className="pn-upload-no-preview">{item.stage === "cancelled" ? "已取消" : "暂无预览"}</span>;
+  return src ? <img src={shopUrl(src)} alt={`${(item.pn?.pn_display || "待归类")}：${item.image?.filename || item.name}`} draggable={false} loading="lazy" decoding="async" referrerPolicy="no-referrer" onLoad={() => { if (src === remote) loaded(); }} onError={() => { if (src === remote) setFailedUrl(src); }} /> : <span className="pn-upload-no-preview">{item.stage === "cancelled" ? "已取消" : "暂无预览"}</span>;
 }
 
 export function PnUploadStrip({ items, actions }: { items: PnUploadItem[]; actions: UploadActions }) {

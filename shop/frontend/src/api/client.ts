@@ -1,4 +1,7 @@
+import { shopUrl, unifiedMode } from "../deployment.ts";
+
 let csrfToken: string | null = null;
+let mainSession: string | null | undefined;
 let sessionGeneration = 0;
 let unauthorizedHandler: (() => void) | null = null;
 export interface ApiMutation { path: string; method: string }
@@ -20,6 +23,12 @@ export function setCsrfToken(token: string | null) {
 
 export function onUnauthorized(handler: (() => void) | null) {
   unauthorizedHandler = handler;
+}
+
+// 仅用主站令牌识别标签页是否换人。商城 API 始终使用自己的 Cookie 和 CSRF。
+export function bindMainSession(token: string | null) {
+  mainSession = token;
+  sessionGeneration += 1;
 }
 
 export class ApiError extends Error {
@@ -71,13 +80,21 @@ export async function request<T>(
   options: { method?: string; body?: unknown; rawBody?: Blob; responseType?: "json" | "blob"; headers?: HeadersInit; signal?: AbortSignal; publicRequest?: boolean; timeoutMs?: number } = {},
 ): Promise<T> {
   const requestGeneration = sessionGeneration;
+  const mainSessionChanged = () => unifiedMode && mainSession !== undefined && localStorage.getItem("token") !== mainSession;
+  if (mainSessionChanged()) throw new DOMException("登录账号已变化", "AbortError");
   const method = options.method ?? "GET";
   const headers = new Headers(options.headers);
+  const url = shopUrl(path);
+  // 首次 /auth/me 尚无校验值。后续读取须与已核验页面属于同一商城会话。
+  const checkReadSession = unifiedMode && !options.publicRequest && csrfToken !== null
+    && ["GET", "HEAD"].includes(method) && url.startsWith(shopUrl("/api/"));
   headers.set("Accept", "application/json");
   if (options.body !== undefined) headers.set("Content-Type", "application/json");
   if (options.rawBody !== undefined) headers.set("Content-Type", "application/octet-stream");
   if (!["GET", "HEAD"].includes(method) && !options.publicRequest) {
     if (!csrfToken) throw new ApiError(403, "会话校验已失效，请重新登录");
+    headers.set("X-CSRF-Token", csrfToken);
+  } else if (checkReadSession && csrfToken) {
     headers.set("X-CSRF-Token", csrfToken);
   }
 
@@ -92,14 +109,16 @@ export async function request<T>(
   }, options.timeoutMs ?? 15_000);
 
   const assertCurrent = () => {
-    if (controller.signal.aborted || (!options.publicRequest && requestGeneration !== sessionGeneration)) {
+    if (controller.signal.aborted || mainSessionChanged() || (!options.publicRequest && requestGeneration !== sessionGeneration)) {
       throw new DOMException("请求已取消或登录账号已变化", "AbortError");
     }
   };
   try {
-    const response = await fetch(path, {
+    const response = await fetch(url, {
       method,
       headers,
+      // 合并 PN 的站内 307 仍可跟随，禁止将会话校验值带到站外。
+      ...(checkReadSession ? { mode: "same-origin" as const } : {}),
       credentials: "same-origin",
       cache: "no-store",
       body: options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),

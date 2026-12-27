@@ -11,6 +11,7 @@ from sqlalchemy import select, text
 from app.agents.contracts import ResearchBudgetExceeded, ResearchError, ResearchStopped
 from app.config import get_settings
 from app.models import PN, AgentJob, AuditLog, ManualResearchRequest, User, now_utc
+from app.people import active_person, eligible
 from app.services.alias_guard import assert_pn_writable
 
 _execution = ContextVar("manual_research_execution", default=None)
@@ -68,7 +69,7 @@ def request_manual(
         raise HTTPException(409, "该编号仅作为下单 PN 留档，请打开对应实收商品")
     actor = session.scalar(
         select(User)
-        .where(User.id == actor_id)
+        .where(User.id == actor_id, active_person(session))
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -184,6 +185,22 @@ def cancel_actor_requests(session, actor_id):
         cancel_job(session, job, request, "发起账号已停用，人工研究请求已取消")
 
 
+def can_process_request(session):
+    """跳过尚待绑定的原商城请求。停用账号仍走原有取消逻辑。"""
+    if not session.info.get("unified_mode"):
+        return True
+    return ~(
+        select(ManualResearchRequest.request_id)
+        .join(User, User.id == ManualResearchRequest.actor_id)
+        .where(
+            ManualResearchRequest.request_id == AgentJob.manual_request_id,
+            User.active.is_(True),
+            ~active_person(session),
+        )
+        .exists()
+    )
+
+
 def request_for_job(session, job, *, claim=None):
     if job.manual_request_id is None or (
         claim and claim.manual_request_id != job.manual_request_id
@@ -205,6 +222,9 @@ def request_for_job(session, job, *, claim=None):
     ):
         cancel_job(session, job, request, "人工研究授权已失效，请人工点击发起新请求")
         return None
+    if session.info.get("unified_mode") and not eligible(session, request.actor_id):
+        # 已持有旧租约也不可继续联网，保留原请求，等实名绑定后再领取。
+        return None
     return request
 
 
@@ -223,6 +243,8 @@ def finalize_revoked(session, claim):
         return False
     request = request_for_job(session, job, claim=claim)
     if request is None:
+        if session.info.get("unified_mode") and job.status in {"queued", "running"}:
+            return False
         cancel_job(session, job, None, "人工研究授权已失效，请人工点击发起新请求")
         return True
     if session.scalar(select(CatalogQueueState.research_paused).where(CatalogQueueState.id == 1)):

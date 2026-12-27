@@ -1,6 +1,6 @@
 """登录、退出和当前账号。"""
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import delete, select
 
 from app.auth import (
@@ -13,6 +13,7 @@ from app.auth import (
     csrf_for_token,
     hash_token,
     login_verification_slot,
+    require_standalone,
 )
 from app.models import AuthSession, User, now_utc
 from app.schemas import AuthResponse, LoginInput, SessionUser
@@ -20,7 +21,7 @@ from app.schemas import AuthResponse, LoginInput, SessionUser
 router = APIRouter(prefix="/auth", tags=["登录"])
 
 
-@router.post("/login", response_model=AuthResponse)
+@router.post("/login", response_model=AuthResponse, dependencies=[Depends(require_standalone)])
 def login(payload: LoginInput, request: Request, response: Response, database: SessionDep):
     # 登录只接受 JSON；拒绝浏览器明确标识的跨站请求，也不开放跨站 CORS。
     if request.headers.get("sec-fetch-site") == "cross-site":
@@ -80,7 +81,7 @@ def me(request: Request, response: Response, auth: AuthDep):
     )
 
 
-@router.post("/logout", status_code=204)
+@router.post("/logout", status_code=204, dependencies=[Depends(require_standalone)])
 def logout(request: Request, response: Response, database: SessionDep, auth: AuthDep):
     database.delete(auth.session)
     database.commit()

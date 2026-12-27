@@ -143,6 +143,7 @@ def park_expired_jobs(sessions, *, now=None):
     """进程意外退出后，云暂停期间也将已过期租约变为可解释的等待态。"""
     from sqlalchemy import or_
 
+    from app.agents.manual_requests import can_process_request
     from app.models import PN, AgentJob, AgentRun, BundleRequest
 
     now = now or datetime.now(UTC)
@@ -156,6 +157,7 @@ def park_expired_jobs(sessions, *, now=None):
             .where(
                 AgentJob.status == "running",
                 or_(AgentJob.kind != "research", AgentJob.manual_request_id.is_not(None)),
+                can_process_request(session),
                 or_(AgentJob.locked_until <= now, AgentJob.locked_until.is_(None)),
             )
             .with_for_update(skip_locked=True, of=[PN, AgentJob])

@@ -26,18 +26,18 @@ from app.api.accounts import (
     _acct_snapshot,
     _audit,
     _bump_token,
-    _dual_write_legacy,
     _fingerprint,
     _read_gate,
+    _unified_management_error,
+    _write_gate,
 )
 from app.auth import current_identity
 from app.db import get_db
 from app.models.system import SysAuditLog, SysRoleTemplate, SysUser
-from app.security import require_action
+from app.services import account_policy
 
 router = APIRouter(prefix="/role-templates", tags=["role-templates"])
 
-_write_gate = require_action("action_account_manage")
 _BASE_ROLES = ["boss", "sales", "purchaser", "readonly", "maintenance_manager"]
 _CODE_RE = re.compile(r"^[a-z0-9_-]{2,64}$")
 
@@ -299,6 +299,10 @@ def sync_template(code: str, body: SyncBody, db: Session = Depends(get_db),
     errors: list[dict] = []
     plan: list[dict] = []
     for u in users:
+        reason = _unified_management_error(db, ident, u)
+        if reason:
+            errors.append({"username": u.username, "reason": reason})
+            continue
         before_eff = permissions.effective_for_user(u)
         new_over = {} if body.clear_overrides else permissions.account_overrides(u)
         # 覆盖里与新快照相同的键收敛掉（保持稀疏）
@@ -319,7 +323,7 @@ def sync_template(code: str, body: SyncBody, db: Session = Depends(get_db),
 
     if errors:
         raise HTTPException(400, {
-            "message": "部分账号同步后权限组合非法，本次同步整体未执行（全成功或全失败）",
+            "message": "部分账号不满足同步条件，本次同步整体未执行（全成功或全失败）",
             "errors": errors,
         })
 
@@ -348,7 +352,7 @@ def sync_template(code: str, body: SyncBody, db: Session = Depends(get_db),
         u.perm_overrides = p["new_over"] or None
         if p["changed"]:
             _bump_token(u)
-        _dual_write_legacy(u)
+        account_policy.dual_write_legacy(u)
         _audit(db, u.id, "account_template_sync", before, _acct_snapshot(u), ident["sub"],
                reason=f"模板「{t.name}」同步到 v{t.version}"
                       + ("（清除个别调整）" if body.clear_overrides else "（保留个别调整）"))

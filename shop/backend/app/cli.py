@@ -13,8 +13,12 @@ from app.db import Database
 from app.models import User
 from app.schemas import UserCreate
 
+UNIFIED_MESSAGE = "统一模式下请通过主站管理商城账号"
+
 
 def create_admin(database: Database, payload: UserCreate) -> None:
+    if database.unified_mode:
+        raise ValueError(UNIFIED_MESSAGE)
     with database.sessions() as session:
         lock_admin_changes(session)
         if session.scalar(
@@ -45,6 +49,9 @@ def main() -> None:
     command.add_argument("--username", required=True, help="登录账号，3 至 64 个字符")
     command.add_argument("--display-name", required=True, help="员工姓名或显示名称")
     args = parser.parse_args()
+    settings = get_settings()
+    if settings.unified_mode:
+        parser.exit(1, f"{UNIFIED_MESSAGE}。\n")
     password = getpass.getpass("管理员密码（8 至 128 个字符）：")
     if password != getpass.getpass("再次输入密码："):
         parser.exit(1, "两次密码不一致，未创建账号。\n")
@@ -54,7 +61,7 @@ def main() -> None:
         )
     except ValidationError:
         parser.exit(1, "输入无效，请检查账号、姓名和密码长度。\n")
-    database = Database(get_settings())
+    database = Database(settings)
     try:
         create_admin(database, payload)
     except ValueError as error:

@@ -11,6 +11,7 @@ import { categoryLabel } from "../components/productValues";
 import { useQuery } from "@tanstack/react-query";
 import { usePageCache } from "../cache/PageCache";
 import { useUploadInProgress } from "../uploads/GlobalUploadProvider";
+import { shopUrl } from "../deployment";
 
 const statusLabels = { receiving: "服务器接收中", ready: "共享已保存 · 待归类", assigning: "后台归档中", assigned: "已归档", failed: "后台处理失败", deleted: "已移除" };
 export const filenamePn = (filename: string) => filename.replace(/\.(jpe?g|png|webp)$/i, "");
@@ -92,7 +93,7 @@ export function InboxBoard({ compact = false }: { compact?: boolean }) {
     {!data && !error && <div role="status"><Spin /> 正在读取服务端待办…</div>}
     {data && !data.items.length && <Empty description="暂无符合条件的共享照片" />}
     <ul className="inbox-grid">{data?.items.map((item) => <li key={item.id} className="inbox-card">
-      <button type="button" className="inbox-photo" onClick={() => open(item.id)} aria-label={`处理 ${item.filename}`}>{item.thumb_url ? <img src={item.thumb_url} alt={item.filename} loading="lazy" decoding="async" referrerPolicy="no-referrer" /> : <span>{item.status === "receiving" ? "服务器接收中" : item.processing_stage === "thumbnail" && item.task_status === "failed" ? "缩略图失败，可重试" : "缩略图准备中"}</span>}</button>
+      <button type="button" className="inbox-photo" onClick={() => open(item.id)} aria-label={`处理 ${item.filename}`}>{item.thumb_url ? <img src={shopUrl(item.thumb_url)} alt={item.filename} loading="lazy" decoding="async" referrerPolicy="no-referrer" /> : <span>{item.status === "receiving" ? "服务器接收中" : item.processing_stage === "thumbnail" && item.task_status === "failed" ? "缩略图失败，可重试" : "缩略图准备中"}</span>}</button>
       <div className="inbox-card-body"><strong title={item.filename}>{item.filename}</strong><Status item={item} /><small>上传：{item.uploaded_by.username}{item.claimed_by ? ` · 领取：${item.claimed_by.username}` : ""}</small>{item.error_message && <p className="pn-upload-error">{item.error_message}</p>}<Space wrap>{editable(item) && <Checkbox aria-label={`选择 ${item.filename}`} checked={selected.includes(item.id)} disabled={busy || !!intents.current.size} onChange={(event) => setSelected((ids) => event.target.checked ? [...ids, item.id] : ids.filter((id) => id !== item.id))}>同 PN 归档</Checkbox>}<Button onClick={() => open(item.id)}>{item.status === "assigned" ? "查看结果" : "查看／处理"}</Button></Space></div>
     </li>)}</ul>
     {!!data?.total && <Pagination disabled={busy || !!intents.current.size} current={page} pageSize={compact ? 12 : 24} total={data.total} showSizeChanger={false} onChange={(value) => { setPage(value); setSelected([]); }} />}
@@ -191,8 +192,8 @@ function InboxReview({ id, changed }: { id: string; changed: () => void }) {
   return <div className="inbox-review">
     {pollError && <ReadError message={`读取照片状态失败：${pollError}`} retry={() => void load()} />}
     <Status item={item} /><Typography.Text strong>{item.filename}</Typography.Text>
-    {item.thumb_url && <img className="inbox-review-photo" src={item.thumb_url} alt={`待归类 ${item.filename}`} referrerPolicy="no-referrer" />}
-    {item.url && <a href={item.url} target="_blank" rel="noreferrer">查看原图</a>}
+    {item.thumb_url && <img className="inbox-review-photo" src={shopUrl(item.thumb_url)} alt={`待归类 ${item.filename}`} referrerPolicy="no-referrer" />}
+    {item.url && <a href={shopUrl(item.url)} target="_blank" rel="noreferrer">查看原图</a>}
     <p>上传人：{item.uploaded_by.username}{item.classified_by && ` · 归类人：${item.classified_by.username}`}</p>
     {error && <Alert type="error" message={error} />}{item.error_message && item.error_message !== error && <Alert type="error" message={item.error_message} />}{notice && <Alert type="info" message={notice} />}
     {item.status === "receiving" && <Alert type="info" message="后台正在校验并保存图片；当前还不能宣称共享已保存。可离开页面稍后查看。" />}

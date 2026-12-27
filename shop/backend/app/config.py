@@ -23,6 +23,9 @@ def validate_price_reference_endpoint(value: AnyHttpUrl) -> AnyHttpUrl:
 
 
 class Settings(BaseSettings):
+    unified_mode: bool = False
+    unified_return_handoffs_enabled: bool = False
+
     model_config = SettingsConfigDict(extra="ignore", hide_input_in_errors=True)
 
     app_env: Literal["development", "test", "production"] = "development"
@@ -133,6 +136,30 @@ class Settings(BaseSettings):
     # 仅独立 Noco 桥接进程持有 owner DSN；Noco editor 凭据不进入 Shop。
     nocodb_projection_database_url: SecretStr = SecretStr("")
     nocodb_bridge_actor_id: UUID | None = None
+    nocodb_native_users: str = ""
+
+    @field_validator("nocodb_native_users")
+    @classmethod
+    def validate_native_users(cls, value: str) -> str:
+        """每个商城 UUID 与原生用户 ID 只能登记一次。"""
+        if not value.strip():
+            return ""
+        bindings: dict[UUID, str] = {}
+        for item in value.split(","):
+            left, _, right = item.partition("=")
+            member = UUID(left.strip())
+            native = right.strip()
+            if not native or "=" in native or member in bindings or native in bindings.values():
+                raise ValueError("原生协作身份必须按 UUID 和用户 ID 一对一登记")
+            bindings[member] = native
+        return ",".join(f"{key}={user}" for key, user in bindings.items())
+
+    def native_user_for(self, member: UUID) -> str | None:
+        prefix = f"{member}="
+        for item in self.nocodb_native_users.split(","):
+            if item.startswith(prefix):
+                return item[len(prefix):]
+        return None
     nocodb_shop_origin: AnyHttpUrl | None = None
     nocodb_bridge_poll_seconds: float = Field(default=2, ge=0.2, le=60)
 

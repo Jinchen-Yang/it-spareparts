@@ -12,6 +12,7 @@ from app.catalog_import_models import CatalogPartLink
 from app.cycle_sell_models import CycleSellDelivery, CycleSellListing, CycleSellSetting
 from app.inventory_models import StockTxn
 from app.models import PN, SKU, Image, now_utc
+from app.people import eligible
 from app.services.alias_guard import lock_writable_pns
 from app.services.inventory import _change
 from app.services.xianguanjia import HeldPublisher, ListingPublisher, ListingRequest
@@ -53,6 +54,8 @@ def set_operator(
     with sessions.begin() as session:
         require_unbound(session)
         row = _setting(session, writing=True)
+        if not eligible(session, operator_user_id):
+            raise HTTPException(422, "请选择一个仍在使用的账号")
         row.operator_user_id = operator_user_id
         waiting = session.scalars(
             select(CycleSellDelivery)
@@ -64,7 +67,7 @@ def set_operator(
             .with_for_update()
         ).all()
         links = {}
-        if managed(session) and waiting:
+        if waiting and (managed(session) or session.info.get("unified_mode")):
             # 与 Excel 和库房批次同序锁 PN。已接管的积压单等待管理员核对，不能自动入账。
             links = dict(
                 session.execute(
@@ -82,17 +85,27 @@ def set_operator(
                 .with_for_update()
             ).all()
         for delivery in waiting:
-            if (pn_id := links.get(delivery.part_id)) and has_warehouse_binding(session, pn_id):
+            if (
+                managed(session)
+                and (pn_id := links.get(delivery.part_id))
+                and has_warehouse_binding(session, pn_id)
+            ):
                 delivery.block_code = "warehouse_managed"
                 continue
             _apply(session, delivery, publisher)
+        # 获取所有待处理 PN 后才锁用户，避免与人工研究的 PN → 用户锁序相反。
+        if session.info.get("unified_mode") and not eligible(session, operator_user_id, lock=True):
+            raise HTTPException(422, "请选择一个仍在使用的账号")
         return row.operator_user_id
 
 
 def get_operator(sessions: sessionmaker) -> UUID | None:
     with sessions() as session:
         row = session.get(CycleSellSetting, 1)
-        return None if row is None else row.operator_user_id
+        operator = None if row is None else row.operator_user_id
+        if operator and session.info.get("unified_mode") and not eligible(session, operator):
+            return None
+        return operator
 
 
 def list_rows(sessions: sessionmaker, *, page: int = 1, page_size: int = 50) -> dict:
@@ -209,6 +222,11 @@ def _apply(
         delivery.block_code = None
         return Receipt("conflict")
     require_unbound(session, (pn.id,))
+    # 只约束新入账。已成功的凭证在 receive 查重时已经返回，保留原经办人。
+    if session.info.get("unified_mode") and not eligible(session, operator, lock=True):
+        delivery.status = "blocked"
+        delivery.block_code = "missing_operator"
+        return Receipt("blocked", "missing_operator")
     link = session.get(CatalogPartLink, ("itsp", delivery.part_id), populate_existing=True)
     if link is None or link.status != "active" or link.pn_id != pn.id:
         delivery.status = "conflict" if link is not None and link.status == "merged" else "blocked"

@@ -29,6 +29,7 @@ from app.api.nocodb_access import router as nocodb_access_router
 from app.api.pn import router as pn_router
 from app.api.pn_master import router as pn_master_router
 from app.api.recognize import router as recognize_router
+from app.api.return_handoffs import router as return_handoffs_router
 from app.api.system import router as system_router
 from app.api.uploads import router as uploads_router
 from app.api.users import router as users_router
@@ -198,6 +199,7 @@ def create_app(
     application.include_router(integrations_cycle_router, prefix="/api")
     application.include_router(cycle_sell_admin_router, prefix="/api")
     application.include_router(warehouse_router, prefix="/api")
+    application.include_router(return_handoffs_router, prefix="/api")
     application.include_router(xgj_orders_router, prefix="/api")
     application.include_router(xgj_inventory_router, prefix="/api")
     application.include_router(collaboration_router, prefix="/api")

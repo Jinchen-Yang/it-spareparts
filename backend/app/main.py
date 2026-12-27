@@ -4,12 +4,14 @@ import asyncio
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager
 
-from fastapi import Depends, FastAPI, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from app import auth
 from app.api import (
+    return_handoffs,
+    unified,
     accounts,
     agent,
     audience,
@@ -141,7 +143,27 @@ async def lifespan(_app: FastAPI):
             await task
 
 
-app = FastAPI(title=settings.app_name, lifespan=lifespan)
+def _require_itsp_module(request: Request) -> None:
+    """按已匹配的路由区分集成服务和主站成员。旧接口仍执行原有领域校验。"""
+    if not settings.unified_mode:
+        return
+    path = request.scope["route"].path
+    if not path.startswith(settings.api_prefix + "/"):
+        return
+    relative = path[len(settings.api_prefix):]
+    if relative.startswith("/integrations/") or relative in {
+        "/auth/login", "/auth/change-password", "/auth/change-password-unauth",
+        "/unified/me", "/unified/logout",
+    }:
+        return
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(401, "请先登录")
+    auth.verify_request_token(token)
+
+
+app = FastAPI(title=settings.app_name, lifespan=lifespan,
+              dependencies=[Depends(_require_itsp_module)] if settings.unified_mode else [])
 
 app.add_middleware(
     RequestDiagnosticsMiddleware,
@@ -165,6 +187,8 @@ app.add_middleware(
 )
 
 app.include_router(auth.router, prefix=settings.api_prefix)
+app.include_router(unified.router, prefix=settings.api_prefix)
+app.include_router(return_handoffs.router, prefix=settings.api_prefix)
 app.include_router(accounts.router, prefix=settings.api_prefix)
 app.include_router(audience.router, prefix=settings.api_prefix)
 app.include_router(field_pool.router, prefix=settings.api_prefix)

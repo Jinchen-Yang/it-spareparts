@@ -93,7 +93,7 @@ class ResearchClaim:
 def claim_research(
     session: Session, threshold: float, *, now=None, pn_ids=None
 ) -> ResearchClaim | None:
-    from app.agents.manual_requests import request_for_job
+    from app.agents.manual_requests import can_process_request, request_for_job
 
     # 隔离旧应用遗留队列，绝不补造人工来源。
     legacy = session.scalars(
@@ -138,6 +138,7 @@ def claim_research(
     if queue_state.research_paused:
         return None
     prefer_new = queue_state.claims % 5 != 4
+    processable = can_process_request(session)
     if (
         session.scalar(
             select(func.count())
@@ -147,6 +148,7 @@ def claim_research(
                 AgentJob.manual_request_id.is_not(None),
                 AgentJob.status == "running",
                 AgentJob.locked_until > now,
+                processable,
             )
         )
         >= 2
@@ -161,6 +163,7 @@ def claim_research(
                 AgentJob.kind == "research",
                 AgentJob.manual_request_id.is_not(None),
                 ~AgentJob.id.in_(cloud_waiting),
+                processable,
                 due,
                 PN.merged_into_id.is_(None),
                 PN.catalog_active.is_(True),
@@ -191,6 +194,8 @@ def claim_research(
             return None
         manual = request_for_job(session, job)
         if manual is None:
+            if job.status in {"queued", "running"}:
+                cloud_waiting.append(job.id)
             session.flush()
             continue
         if "images" in manual.capabilities and is_paused(session):

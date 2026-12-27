@@ -10,7 +10,8 @@ from sqlalchemy import and_, case, cast, exists, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import JSONB, distinct_on
 
 from app.catalog_task_models import CatalogFieldAudit, CatalogTask
-from app.models import PN, SKU, User, now_utc
+from app.models import PN, SKU, now_utc
+from app.people import eligible
 from app.services.catalog import flatten
 
 LABELS = {
@@ -302,10 +303,8 @@ def assign(session, pn, actor_id, assignee_id, expected_revision):
     task = ensure_task(session, pn)
     if task.revision != expected_revision:
         raise HTTPException(409, "负责人已变更，请刷新待办后重新核对")
-    if assignee_id is not None:
-        user = session.get(User, assignee_id)
-        if user is None or not user.active:
-            raise HTTPException(409, "该员工已停用或不存在")
+    if assignee_id is not None and not eligible(session, assignee_id, lock=True):
+        raise HTTPException(409, "该员工已停用或不存在")
     if task.assignee_id != assignee_id:
         before = task.assignee_id
         task.assignee_id = assignee_id

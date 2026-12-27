@@ -13,7 +13,7 @@ export function createPageCache() {
 const CacheContext = createContext<QueryClient | null>(null);
 
 export function affectedPageKeys({ path }: ApiMutation): string[] {
-  if (path.startsWith("/api/warehouse/")) return ["warehouse", "xgj-inventory", "products", "pn", "catalog-tasks"];
+  if (path.startsWith("/api/warehouse/") || path.startsWith("/api/return-handoffs/")) return ["warehouse", "xgj-inventory", "products", "pn", "catalog-tasks"];
   if (path.startsWith("/api/xgj/orders/")) return ["warehouse-orders"];
   if (/^\/api\/pn(?:\/|$)/.test(path)) return ["products", "pn", "catalog-tasks"];
   if (/^\/api\/(?:sku|imports|alias-merges)(?:\/|$)/.test(path)) return ["products", "pn", "catalog-tasks"];

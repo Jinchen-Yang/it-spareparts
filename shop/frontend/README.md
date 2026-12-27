@@ -15,6 +15,12 @@ npm run dev
 
 `npm run preview` 预览构建产物，也使用上述 `/api` 代理。容器中的 nginx 将 `/api/` 代理到 `backend:8000`，不需要把后端地址写入前端产物。健康检查只表示进程存活，数据库就绪状态由后端 `/api/ready` 单独检查。
 
+## ITSP 统一入口
+
+统一部署构建时设置 `VITE_UNIFIED_MODE=true` 和 `VITE_BASE=/shop/`，Docker 构建使用同名参数。外层网关将 `/shop/` 交给商城静态服务，将 `/shop/api/` 转至商城后端的 `/api/`，并为商城后端发出的站内重定向补回 `/shop`。下文业务页面路径按独立模式列出。原生协作表入口仍为根路径 `/collaboration`。
+
+统一模式从主站登录，商城通过 Cookie 恢复会话。商城 API 写入仍使用 CSRF。登录失效时携带原页面、查询和锚点返回主站。账号管理和改密由主站提供。主站令牌仅发往主站的 `GET /api/unified/me` 和 `POST /api/unified/logout`，用于核对 Cookie 归属及退出。其他窗口换号时，当前页面清除业务视图并停止接受旧会话响应。切换回独立模式需要恢复默认构建参数及配套网关和后端配置。
+
 ## 验证
 
 ```bash

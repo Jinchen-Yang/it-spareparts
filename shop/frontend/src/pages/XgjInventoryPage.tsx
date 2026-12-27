@@ -14,6 +14,7 @@ import ShopAccounts, { useShops } from "./XgjShopAccounts";
 import { OrderRecords } from "./warehouse/Records";
 import "./WarehousePage.css";
 import XgjBatchHistory from "./XgjBatchHistory";
+import { shopUrl } from "../deployment";
 import "./XgjInventoryPage.css";
 
 const PAGE_SIZE = 20;
@@ -257,10 +258,10 @@ function awaitingQueue(submission: Submission | undefined, item: XgjInventoryIte
 
 function ListingPhotos({ images, product, size }: { images: XgjInventoryItem["images"]; product: string; size: number }) {
   if (!images.length) return <Typography.Text type="secondary">暂无商品图片</Typography.Text>;
-  return <Image.PreviewGroup items={images.map(({ url }) => url)}>
+  return <Image.PreviewGroup items={images.map(({ url }) => shopUrl(url))}>
     <div className="xgj-listing-photos">
       {images.slice(0, 4).map((photo, index) =>
-        <Image key={photo.id} src={photo.url} alt={`${product} 商品图 ${index + 1}`} width={size} height={size} loading="lazy" />)}
+        <Image key={photo.id} src={shopUrl(photo.url)} alt={`${product} 商品图 ${index + 1}`} width={size} height={size} loading="lazy" />)}
       {images.length > 4 && <Typography.Text type="secondary">共 {images.length} 张</Typography.Text>}
     </div>
   </Image.PreviewGroup>;
@@ -481,7 +482,7 @@ function StoreListings({ active }: { active: boolean }) {
       <div className="xgj-store-listings">
         {visible?.items.map((item) => (
           <article key={item.product_id} className="xgj-store-item">
-            {item.image_url && <Image src={item.image_url} width={64} height={64} alt={item.title} loading="lazy" referrerPolicy="no-referrer" />}
+            {item.image_url && <Image src={shopUrl(item.image_url)} width={64} height={64} alt={item.title} loading="lazy" referrerPolicy="no-referrer" />}
             <div className="xgj-store-item-text">
               <Typography.Text strong>{item.title}</Typography.Text>
               <Typography.Text type="secondary">闲鱼商品 ID {item.item_id ?? "暂无"}</Typography.Text>

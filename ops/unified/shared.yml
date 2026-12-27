@@ -1,0 +1,54 @@
+# Use with compose.yml. Credentials in env_file are scoped to the receiving service.
+x-trust: &trust
+  entrypoint: ["python", "-B", "/etc/itsp-shared.py", "entry"]
+  volumes:
+    - ./shared.py:/etc/itsp-shared.py:ro
+    - ./shared/data/ca.pem:/etc/itsp-dev-ca.pem:ro
+  depends_on:
+    shared-api:
+      condition: service_healthy
+
+x-switches: &switches
+  SHARED_CYCLE: "${SHARED_CYCLE:-}"
+  SHARED_NOTIFY: "${SHARED_NOTIFY:-}"
+
+x-shop-trust: &shop-trust
+  <<: *trust
+  env_file: [./shared/data/shop.env]
+  environment:
+    <<: *switches
+    MODEL_PARTS_ITSP_WEB_ORIGIN: http://127.0.0.1:${UNIFIED_PORT:-8080}
+
+services:
+  shared-api:
+    image: nginx:1.27-alpine
+    networks: [private]
+    volumes:
+      - ./shared.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./shared/data/server.key:/etc/itsp-dev/server.key:ro
+      - ./shared/data/server.pem:/etc/itsp-dev/server.pem:ro
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  itsp-api:
+    <<: *trust
+    env_file: [./shared/data/itsp.env]
+    environment: *switches
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+
+  shop-api:
+    <<: *shop-trust
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+  shop-worker:
+    <<: *shop-trust
+  shop-agent:
+    <<: *shop-trust
+  stock-reconcile:
+    <<: *shop-trust
+  stock-order-sync:
+    <<: *shop-trust
+  stock-listings:
+    <<: *shop-trust

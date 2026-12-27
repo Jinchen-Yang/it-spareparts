@@ -5,6 +5,7 @@ import { ApiError, getPn, type Grade, type Pn } from "../api";
 import { createBundle, getBundle, getBundleOptions, type BundleOptions, type ImageBundle } from "../api/bundles";
 import { exportableImages, formatBytes, imageBatches } from "../uploads/exportSelection";
 import ImageThumbnail from "./ImageThumbnail";
+import { shopUrl } from "../deployment";
 
 function BundleDialog({ pn, grade, onClose, onPnChange, previousJob, onJobChange }: { pn: Pn; grade: Grade; onClose: () => void; onPnChange: (value: Pn) => void; previousJob: ImageBundle | null; onJobChange: (value: ImageBundle | null) => void }) {
   const [options, setOptions] = useState<BundleOptions | null>(null);
@@ -125,7 +126,7 @@ function BundleDialog({ pn, grade, onClose, onPnChange, previousJob, onJobChange
       <Typography.Paragraph>本次导出：{job.grade === "good" ? "好件" : "坏件"} · {job.image_count} 张 · {job.watermark ? "含水印" : "无水印"}</Typography.Paragraph>
       {pending && <Typography.Paragraph><Spin size="small" /> {job.status === "queued" ? "已排队，等待生成" : "正在生成 ZIP"}{pollStopped ? "，可手动刷新进度。" : "，会自动刷新。"}</Typography.Paragraph>}
       {job.status === "failed" && <Alert type="error" message={job.error || "生成失败，请重试。"} />}
-      {job.status === "done" && <><Typography.Paragraph>已生成 {job.archives.length} 个分包，请逐个下载。链接过期时刷新下方状态；导出文件过期后重新生成。</Typography.Paragraph><ul className="bundle-archives">{job.archives.map((archive) => <li key={archive.part}><a href={archive.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="archive-download"><DownloadOutlined aria-hidden="true" /> 下载第 {archive.part} 包（{archive.image_count} 张 · {formatBytes(archive.bytes)}）</a><Typography.Text type="secondary">{archive.filename}</Typography.Text><Typography.Text type="secondary">链接到期：{new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour12: false, dateStyle: "short", timeStyle: "short" }).format(new Date(archive.expires_at))}（北京时间）</Typography.Text></li>)}</ul></>}
+      {job.status === "done" && <><Typography.Paragraph>已生成 {job.archives.length} 个分包，请逐个下载。链接过期时刷新下方状态；导出文件过期后重新生成。</Typography.Paragraph><ul className="bundle-archives">{job.archives.map((archive) => <li key={archive.part}><a href={shopUrl(archive.url)} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="archive-download"><DownloadOutlined aria-hidden="true" /> 下载第 {archive.part} 包（{archive.image_count} 张 · {formatBytes(archive.bytes)}）</a><Typography.Text type="secondary">{archive.filename}</Typography.Text><Typography.Text type="secondary">链接到期：{new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour12: false, dateStyle: "short", timeStyle: "short" }).format(new Date(archive.expires_at))}（北京时间）</Typography.Text></li>)}</ul></>}
       <Button size="large" onClick={() => { setPollVersion((value) => value + 1); void refreshJob(); }}>刷新下载状态与链接</Button>
     </div>}
   </Modal>;

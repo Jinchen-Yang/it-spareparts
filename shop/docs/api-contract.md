@@ -2,7 +2,7 @@
 
 > 页面接口有变更时执行：`cd frontend && npm run api-contract`。这里只列当前前端已接入的接口；后端基础设施接口和后续步骤的计划接口不在本清单中。
 
-共 100 个接口，涉及 19 个页面。
+共 104 个接口，涉及 19 个页面。
 
 ## 按接口
 
@@ -62,6 +62,10 @@
 | PUT | `/api/warehouse/skus/{sku_id}/offer` | 管理员设置单档默认售价与首发选图 | { price_cents（分或 null）, image_ids（0–9 张）, expected_version } | WarehouseSku | 空选图按正式图库规则自动筛选，不改动已有挂牌。 | 库房管理 |
 | GET | `/api/xgj/orders` | 管理员核对闲管家订单的库存处理状态 | page, page_size=20, review_only, sold_only | PageResult&lt;WarehouseOrder&gt; & { enabled, cursor } | — | 库房管理 |
 | POST | `/api/xgj/orders/{order_no}/retry` | 管理员重新同步待核对订单 | query: shop? | 202 { order_no, status: pending } | — | 库房管理 |
+| GET | `/api/return-handoffs` | 维保返件交接列表 | scope=open\|all, page, page_size=20 | PageResult&lt;ReturnHandoff&gt; | 仅商城管理员可用。统一返件交接扩展默认关闭，未启用时返回 404。 | 库房管理 |
+| GET | `/api/return-handoffs/{handoff_id}` | 按原单核对交接进度 | — | ReturnHandoff | 仅商城管理员可用。统一返件交接扩展默认关闭，未启用时返回 404。 | 库房管理 |
+| POST | `/api/return-handoffs/{handoff_id}/receive` | 按实物分次核收至 HOLD | request_id, version, quantity, grade, serials | HandoffResult | 仅商城管理员可用。统一返件交接扩展默认关闭，未启用时返回 404。核收需启用商城库房。 | 库房管理 |
+| POST | `/api/return-handoffs/{handoff_id}/reject` | 拒收交接单全部余量 | request_id, version | HandoffResult | 仅商城管理员可用。统一返件交接扩展默认关闭，未启用时返回 404。 | 库房管理 |
 | GET | `/api/model-parts/master-catalog` | 读取机型、可选 PN 及逐条适用依据 | — | { catalog, canMaintain, maintenanceUrl } | 按主档大类或机型内的自定义组整理清单，保留部位、配置及来源。主库目录暂时不可用时返回 503。 | 机型备件池 |
 | POST | `/api/model-parts/images` | 批量读取备件主图 | { partIds } | { items } | — | 机型备件池 |
 | POST | `/api/model-parts/export` | 导出整机备件池 Excel | { modelIds, partIds?, pendingIds?, memberKeys?, includeImages, expectedRevision, composition? } | Excel 工作簿 | 分组目录的筛选和勾选导出在 memberKeys 中附归属版本、组名、大类和分类。目录或范围已变更时返回 409，需刷新重选。 | 机型备件池 |
@@ -284,6 +288,10 @@
 - `PUT /api/warehouse/skus/{sku_id}/offer` — 管理员设置单档默认售价与首发选图
 - `GET /api/xgj/orders` — 管理员核对闲管家订单的库存处理状态
 - `POST /api/xgj/orders/{order_no}/retry` — 管理员重新同步待核对订单
+- `GET /api/return-handoffs` — 维保返件交接列表
+- `GET /api/return-handoffs/{handoff_id}` — 按原单核对交接进度
+- `POST /api/return-handoffs/{handoff_id}/receive` — 按实物分次核收至 HOLD
+- `POST /api/return-handoffs/{handoff_id}/reject` — 拒收交接单全部余量
 - `GET /api/cycle-sell/inventory/images/{image_id}` — 管理员通过短时签名查看库存图库图片
 - `GET /api/pn/{id}` — 读取 PN 详情、图库、候选图与好坏件描述
 - `PATCH /api/pn/{id}` — 人工修改 PN 参数和好坏件描述

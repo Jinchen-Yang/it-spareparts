@@ -1,12 +1,13 @@
 import { theme, type ThemeConfig } from "antd";
-import { tokens } from "./tokens";
+import { tokens, unifiedColors } from "./tokens";
+import { unifiedMode } from "./deployment";
 
 /**
  * 灰白主题：浅灰画布、白色面板、深灰操作，状态信息保留红 / 黄 / 绿。
  * 保持现有信息密度（控件 32px、字号 13）。
  * 所有页面 / 组件只引用这里的 COLORS 或 index.css 里的 --c-* 变量，不写死色值。
  */
-export const COLORS = tokens.color;
+export const COLORS = unifiedMode ? unifiedColors : tokens.color;
 
 export const FONT_SANS = "'PingFang SC', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif";
 export const FONT_MONO = "'SFMono-Regular', Menlo, Consolas, monospace";

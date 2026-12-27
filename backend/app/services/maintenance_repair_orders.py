@@ -33,6 +33,7 @@ from app.schemas.inspection_repair import (
     ReturnAction,
 )
 from app.security import UserContext
+from app.services.itsp_staff import active_itsp_staff, eligible_after_lock
 from app.services.maintenance_project_access import resolve_visible_project_ids
 
 ROLE_PAGES: dict[RepairRole, str] = {
@@ -62,7 +63,7 @@ def account_context(account: SysUser) -> UserContext:
 
 
 def active_user_query():
-    return select(SysUser).where(SysUser.is_active.is_(True), SysUser.deleted_at.is_(None))
+    return select(SysUser).where(active_itsp_staff(), SysUser.deleted_at.is_(None))
 
 
 def display_name(account: SysUser) -> str:
@@ -85,7 +86,7 @@ def session_payload(db: Session, account: SysUser) -> dict:
 
 def _authorized_person(db: Session, username: str, needed: set[RepairRole]) -> SysUser:
     user = db.scalar(active_user_query().where(SysUser.username == username).with_for_update(read=True))
-    if user is None or needed.isdisjoint(roles_for(user)):
+    if user is None or not eligible_after_lock(db, user) or needed.isdisjoint(roles_for(user)):
         raise HTTPException(422, "请选择具备相应维修权限的实名账号")
     return user
 

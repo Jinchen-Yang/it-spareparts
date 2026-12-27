@@ -37,18 +37,30 @@ from app.models.purchase import FPurchaseOrder
 from app.models.sales import FSalesOrder
 from app.models.system import SysAccessLog, SysAuditLog, SysRoleTemplate, SysUser
 from app.security import require_action, require_page
+from app.services import account_policy, unified_identity
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
 
 _ROLES = ["admin", "boss", "sales", "purchaser", "readonly", "maintenance_manager"]
 _page_gate = require_page("page_accounts")
-_write_gate = require_action("action_account_manage")
+_write_action = require_action("action_account_manage")
+
+
+def _require_personal_manager(ident: dict) -> None:
+    if config.get_settings().unified_mode and not unified_identity.is_personal_account(ident["sub"]):
+        raise HTTPException(403, "请使用个人账号管理人员和职位")
+
+
+def _write_gate(ident: dict = Depends(current_identity),
+                _: None = Depends(_write_action)) -> None:
+    _require_personal_manager(ident)
 
 
 def _read_gate(ident: dict = Depends(current_identity),
                _page: None = Depends(_page_gate)) -> dict:
     """读接口门：先严格验 token（被吊销/停用 → 401 触发前端重登，而不是降级 guest 得 403），
     再查 page_accounts 页面权限（403）。"""
+    _require_personal_manager(ident)
     return ident
 
 
@@ -66,6 +78,7 @@ PermissionInput = Annotated[dict, AfterValidator(_validate_permission_input)]
 class CreateAccount(BaseModel):
     username: str
     password: str
+    is_active: bool = True             # 仅商城人员可先停用建号，明确模块归属后再启用
     role: str | None = None            # 旧字段：给了且没给 template_code → 套同名内置模板
     template_code: str | None = None   # v2：职位模板（缺省 readonly）
     display_name: str | None = None
@@ -187,31 +200,9 @@ def _audit(db: Session, user_id: int, action: str, before: dict | None,
                        operated_by=operated_by, reason=reason))
 
 
-def _dual_write_legacy(u: SysUser) -> None:
-    """把完整有效权限图双写进旧列——回滚保险（设计 §1.6）。admin 角色写快照亦无害
-    （旧代码对 admin 同样恒全开）。"""
-    u.permissions = permissions.effective_for_user(u)
-
-
 def _set_admin_template(db: Session, user: SysUser, body: CreateAccount | UpdateAccount) -> None:
-    tpl = db.scalar(select(SysRoleTemplate).where(SysRoleTemplate.code == "admin"))
-    user.role = "admin"
-    user.template_code, user.template_version = "admin", (tpl.version if tpl else 1)
-    page = permissions.INVENTORY_ANALYTICS_PAGE
-    user.template_perms = (
-        permissions.normalize(tpl.permissions)
-        if tpl else permissions.admin_account_defaults()
-    )
-    # Pre-migration admin templates may lack the newly introduced default.
-    # Apply it only when creating/promoting an account from a valid template object.
-    if tpl and isinstance(tpl.permissions, dict) and page not in tpl.permissions:
-        user.template_perms[page] = True
-    # Only this ordinary account-level setting can be supplied alongside promotion.
-    # Existing high-risk actions and Beta allowlists retain their separate workflows.
-    given = permissions.sanitize(body.overrides if body.overrides is not None else body.permissions)
-    user.perm_overrides = (
-        {page: given[page]} if page in given and given[page] != user.template_perms[page] else None
-    )
+    overrides = body.overrides if body.overrides is not None else body.permissions
+    account_policy.set_admin_template(db, user, overrides)
 
 
 def _apply_template(u: SysUser, tpl: SysRoleTemplate, overrides: dict | None = None) -> None:
@@ -227,31 +218,47 @@ def _bump_token(u: SysUser) -> None:
     u.token_version = (u.token_version or 0) + 1
 
 
-def _lock_active_admin_roster(db: Session) -> None:
-    """Serialize every transaction that can remove an active admin.
-
-    Locking only the target account is insufficient: two administrators can
-    concurrently remove different rows after both observe a count of two.
-    The transaction-scoped advisory lock turns the count-and-remove decision
-    into one global critical section without locking unrelated account edits.
-    """
-    db.execute(
-        select(
-            func.pg_advisory_xact_lock(
-                func.hashtextextended("accounts:active-admin-roster", 0)
-            )
-        )
-    )
-
-
 # ---------- 守护规则（防锁死/防提权，单改与批量共用） ----------
 def _op_is_admin(ident: dict) -> bool:
     return ident.get("role") == "admin"
 
 
 def _active_admin_count(db: Session) -> int:
-    return db.scalar(select(func.count()).select_from(SysUser)
-                     .where(SysUser.role == "admin", SysUser.is_active.is_(True))) or 0
+    stmt = select(func.count()).select_from(SysUser).where(
+        SysUser.role == "admin", SysUser.is_active.is_(True))
+    if config.get_settings().unified_mode:
+        stmt = stmt.where(
+            SysUser.deleted_at.is_(None),
+            func.lower(func.btrim(SysUser.username)).not_in(unified_identity.RESERVED_NAMES),
+        )
+    return db.scalar(stmt) or 0
+
+
+def _unified_management_error(db: Session, ident: dict, u: SysUser) -> str | None:
+    """D-0085：仅主站的委托管理权不能控制全局身份。商城停用仍保留绑定。
+
+    写入时须先锁住 sys_user，和模块授权共用同一把行锁。批量预览后再执行也重查。
+    """
+    if not config.get_settings().unified_mode or _op_is_admin(ident):
+        return None
+    access = unified_identity.membership(db, u.id)
+    if access["shop_user_id"] is not None or access["shop"] or not access["itsp"]:
+        return "仅主站实名管理员可管理关联电商的账号"
+    return None
+
+
+def _guard_unified_account(db: Session, ident: dict, u: SysUser, *, deactivate: bool = False) -> None:
+    reason = _unified_management_error(db, ident, u)
+    if reason:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, reason)
+    if deactivate and u.is_active and config.get_settings().unified_mode:
+        unified_identity.guard_shop_admin_removal(db, u.id)
+    if config.get_settings().unified_mode:
+        # 仅当前事务的触发器审计使用。商城无此人时 actor_id 留空，不借用桥接身份。
+        db.execute(select(func.set_config("unified.itsp_operator", ident["sub"], True)))
+        bridge = config.get_settings().nocodb_bridge_actor_id
+        if bridge is not None and unified_identity.membership(db, u.id)["shop_user_id"] == bridge:
+            raise HTTPException(409, "人员关联了协作桥接账号，请先核查绑定")
 
 
 def _guard_touch(ident: dict, u: SysUser) -> None:
@@ -290,11 +297,14 @@ def _guard_admin_role_change(ident: dict, db: Session, u: SysUser, new_role: str
         return
     if (new_role == "admin" or u.role == "admin") and not _op_is_admin(ident):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "仅管理员可以升降管理员角色")
+    if new_role == "admin" and config.get_settings().unified_mode:
+        if not unified_identity.membership(db, u.id)["itsp"]:
+            raise HTTPException(400, "请先明确授予主站访问权限，再升为主站管理员")
     if u.role == "admin" and new_role != "admin":
         if ident.get("sub") == u.username:
             raise HTTPException(400, "不能降级当前登录账号自己，请由另一位管理员操作")
         if u.is_active:
-            _lock_active_admin_roster(db)
+            account_policy.lock_active_admin_roster(db)
             if _active_admin_count(db) <= 1:
                 raise HTTPException(400, "这是最后一个启用状态的管理员，不能降级——请先增设另一位管理员")
 
@@ -312,7 +322,7 @@ def _template_or_400(db: Session, code: str, ident: dict) -> SysRoleTemplate:
         raise HTTPException(400, f"职位模板不存在: {code}")
     if not tpl.is_active:
         raise HTTPException(400, f"职位模板「{tpl.name}」已停用，不能再套用")
-    if tpl.code == "admin":
+    if tpl.code == "admin" or tpl.base_role == "admin":
         raise HTTPException(400, "管理员模板为锁定模板不可套用——升管理员请在账号上单独操作")
     # 模板本身带高风险键 → 套用即授予 → 同高风险守护
     grants = permissions.sanitize(tpl.permissions)
@@ -379,6 +389,8 @@ def create_account(body: CreateAccount, db: Session = Depends(get_db),
     uname = (body.username or "").strip()
     if not uname:
         raise HTTPException(400, "用户名不能为空")
+    if config.get_settings().unified_mode and not unified_identity.is_personal_account(uname):
+        raise HTTPException(400, "请使用独立的个人账号，不能新建保留账号")
     if len(body.password or "") < 6:
         raise HTTPException(400, "密码至少 6 位")
     if db.scalar(select(SysUser).where(SysUser.username == uname)):
@@ -387,7 +399,7 @@ def create_account(body: CreateAccount, db: Session = Depends(get_db),
         raise HTTPException(400, f"角色非法: {body.role}")
 
     u = SysUser(username=uname, role="readonly", display_name=body.display_name,
-                salesperson_name=body.salesperson_name,
+                salesperson_name=body.salesperson_name, is_active=body.is_active,
                 password_hash=hash_password(body.password))
     if body.role == "admin":
         # 直接建管理员：仅 admin 操作者（模板层无 admin 套用路径）
@@ -407,7 +419,7 @@ def create_account(body: CreateAccount, db: Session = Depends(get_db),
         eff = permissions.effective_for_user(u)
         _guard_high_risk_change(ident, {}, eff, uname)
         _combo_or_400(eff)
-    _dual_write_legacy(u)
+    account_policy.dual_write_legacy(u)
     db.add(u)
     db.flush()   # 取 u.id 供审计
     _audit(db, u.id, "account_create", None, _acct_snapshot(u), ident["sub"])
@@ -422,6 +434,7 @@ def update_account(username: str, body: UpdateAccount, db: Session = Depends(get
                    ident: dict = Depends(current_identity),
                    _: None = Depends(_write_gate)) -> dict:
     u = _get(db, username, lock=True)
+    _guard_unified_account(db, ident, u)
     perm_change = (body.role is not None or body.template_code is not None
                    or body.overrides is not None or body.permissions is not None)
     salesperson_scope_change = (
@@ -480,7 +493,7 @@ def update_account(username: str, body: UpdateAccount, db: Session = Depends(get
         # so changing it must invalidate JWTs carrying the previous mapping.
         _bump_token(u)
     if perm_change:
-        _dual_write_legacy(u)
+        account_policy.dual_write_legacy(u)
     _audit(db, u.id, "account_update", before, _acct_snapshot(u), ident["sub"])
     db.commit()
     tpls = _template_map(db)
@@ -495,6 +508,7 @@ def reset_password(username: str, body: PasswordReset, db: Session = Depends(get
     if len(body.password or "") < 6:
         raise HTTPException(400, "密码至少 6 位")
     u = _get(db, username, lock=True)
+    _guard_unified_account(db, ident, u)
     if u.role == "admin" and not _op_is_admin(ident):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "仅管理员可操作管理员账号")
     u.password_hash = hash_password(body.password)
@@ -511,11 +525,14 @@ def set_active(username: str, body: ActiveToggle, db: Session = Depends(get_db),
                _: None = Depends(_write_gate)) -> dict:
     u = _get(db, username, lock=True)
     _guard_touch(ident, u)
+    _guard_unified_account(db, ident, u, deactivate=not body.is_active)
+    if body.is_active and u.deleted_at is not None:
+        raise HTTPException(400, "请先恢复已删除账号，再启用")
     if not body.is_active:
         if ident.get("sub") == u.username:
             raise HTTPException(400, "不能停用当前登录账号自己，请由另一位管理员操作")
         if u.role == "admin" and u.is_active:
-            _lock_active_admin_roster(db)
+            account_policy.lock_active_admin_roster(db)
             if _active_admin_count(db) <= 1:
                 raise HTTPException(400, "这是最后一个启用状态的管理员，不能停用——请先增设另一位管理员")
     before = _acct_snapshot(u)
@@ -591,6 +608,10 @@ def _plan_bulk(db: Session, ident: dict, body: BulkBody) -> tuple[list[dict], st
             continue
         if u.role == "admin":
             errors.append({"username": name, "reason": "管理员账号不参与批量操作，请单独设置"})
+            continue
+        reason = _unified_management_error(db, ident, u)
+        if reason:
+            errors.append({"username": name, "reason": reason})
             continue
 
         before_eff = permissions.effective_for_user(u)
@@ -688,7 +709,7 @@ def bulk_update(body: BulkBody, db: Session = Depends(get_db),
         u.role = p["new_role"]
         if p["changed"] or before["role"] != u.role:
             _bump_token(u)
-        _dual_write_legacy(u)
+        account_policy.dual_write_legacy(u)
         _audit(db, u.id, "account_bulk_update", before, _acct_snapshot(u), ident["sub"],
                reason=f"批量操作：{op_label}（{len(plan)} 个账号）")
     db.commit()   # 单事务：到这里才落库，前面任何 raise 都零变化
@@ -748,8 +769,9 @@ def delete_account(
         raise HTTPException(400, "不能删除当前登录账号自己，请由另一位管理员操作")
     if not _op_is_admin(ident) and u.role == "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "仅管理员可删除管理员账号")
+    _guard_unified_account(db, ident, u, deactivate=True)
     if u.role == "admin" and u.is_active:
-        _lock_active_admin_roster(db)
+        account_policy.lock_active_admin_roster(db)
         if _active_admin_count(db) <= 1:
             raise HTTPException(400, "这是最后一个启用状态的管理员，不能删除——请先增设另一位管理员")
     hide_documents = bool(body and body.hide_documents)
@@ -809,6 +831,7 @@ def restore_account(
         raise HTTPException(400, "内置 admin 账号不可删除，也不存在恢复")
     if not _op_is_admin(ident) and u.role == "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "仅管理员可恢复管理员账号")
+    _guard_unified_account(db, ident, u)
     before = _acct_snapshot(u)
     u.deleted_at = None
     u.hide_documents = False   # 恢复账号默认同时恢复单据显示（D-0063 决定 5）
@@ -827,6 +850,7 @@ def set_documents_visibility(
 ) -> dict:
     """已删除账号独立切换「名下单据显示/隐藏」（D-0063 决定 5）。"""
     u = _get(db, username, lock=True)
+    _guard_unified_account(db, ident, u)
     if u.deleted_at is None:
         raise HTTPException(400, "仅已删除账号可切换单据显示；在职账号单据始终显示")
     if body.hidden and not (u.salesperson_name or "").strip():

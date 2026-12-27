@@ -59,6 +59,16 @@ export const tokens = {
 } as const;
 export const mobileMediaQuery = `(max-width: ${tokens.breakpoint.mobile}px)`;
 
+// 与主站 frontend/src/tokens.ts 对齐。商城专用控件和手机断点继续使用原值。
+export const unifiedColors = {
+  ...tokens.color,
+  page: "#F4F1EC", inset: "#F6F3EE",
+  accent: "#3E6FD1", accentStrong: "#2C56AE", accentSoft: "#EEF3FC", accentSoftBorder: "#DBE6F8",
+  signal: "#2C56AE", text: "#2A2722", text2: "#6B665E", text3: "#787264", text4: "#B6B0A6",
+  border: "#E9E5DE", borderSoft: "#F0EDE7", hover: "#F7F5F1",
+  danger: "#BE564B", warning: "#B07C33", success: "#4F875C",
+};
+
 /** 保留商城 text2/text3 命名，其余驼峰转短横线；尺寸以 px 映射。 */
 function cssVariables(value: object, prefix: string, unit = ""): Record<string, string> {
   return Object.fromEntries(Object.entries(value).flatMap(([key, item]) => {
@@ -68,6 +78,8 @@ function cssVariables(value: object, prefix: string, unit = ""): Record<string, 
       : [[name, `${item}${typeof item === "number" ? unit : ""}`]];
   }));
 }
+
+export const unifiedVariables = cssVariables(unifiedColors, "--c");
 
 // index.css :root 是此映射的静态副本；designTokens.test.ts 逐键阻止漂移。
 export const tokenCssVariables: Record<string, string> = {

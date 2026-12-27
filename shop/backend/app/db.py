@@ -1,4 +1,4 @@
-"""新系统自己的数据库连接与会话；不连接 it-spareparts。"""
+"""商城专用连接池。统一模式只在 shop 中解析未限定的业务对象。"""
 
 from collections.abc import Iterator
 
@@ -24,6 +24,11 @@ class Base(DeclarativeBase):
 
 class Database:
     def __init__(self, settings: Settings) -> None:
+        self.unified_mode = settings.unified_mode
+        options = "-c timezone=UTC -c statement_timeout=5000"
+        if self.unified_mode:
+            # 在驱动连接时设置，覆盖 URL 的 options，并让方言首次探测就看到 shop。
+            options += " -c search_path=shop"
         # 建引擎不会发起连接；数据库故障不影响进程存活检查。
         self.engine = create_engine(
             settings.database_url.get_secret_value(),
@@ -31,7 +36,7 @@ class Database:
             pool_timeout=5,
             connect_args={
                 "connect_timeout": 5,
-                "options": "-c timezone=UTC -c statement_timeout=5000",
+                "options": options,
             },
         )
         self.sessions = sessionmaker(bind=self.engine, expire_on_commit=False)
@@ -41,6 +46,8 @@ class Database:
     def configure_inventory(self, settings: Settings) -> None:
         self.sessions.configure(
             info={
+                "unified_mode": settings.unified_mode,
+                "nocodb_bridge_actor_id": settings.nocodb_bridge_actor_id,
                 "inventree_enabled": settings.inventree_enabled,
                 "inventree_backend": settings.inventree_backend,
             }

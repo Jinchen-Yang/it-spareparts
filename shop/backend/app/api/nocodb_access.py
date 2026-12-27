@@ -2,7 +2,8 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Response
+import httpx
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 
 from app.auth import AdminDep, SessionDep
@@ -12,8 +13,36 @@ from app.services.gallery import StorageDep
 router = APIRouter(prefix="/nocodb", tags=["原生协作表"])
 
 
+def _current_native_user(header: str, cookie: str) -> str | None:
+    # 只转发本次原生登录态。不得将主站或商城的登录凭据传给第三方。
+    if header and cookie and header != cookie:
+        return None
+    headers = {"xc-auth": header} if header else {"Cookie": f"nc_token={cookie}"}
+    try:
+        with httpx.Client(trust_env=False, timeout=3.0, follow_redirects=False) as client:
+            reply = client.get("http://shop-collab:8081/api/v1/auth/user/me", headers=headers)
+        if reply.status_code != 200:
+            return None
+        person = reply.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    if not isinstance(person, dict) or any(
+        person.get(key) for key in ("blocked", "deleted_at", "is_deleted")
+    ):
+        return None
+    return person.get("id")
+
+
 @router.get("/access", status_code=204)
-def access(auth: AdminDep):
+def access(auth: AdminDep, request: Request):
+    settings = request.app.state.settings
+    if settings.unified_mode and request.headers.get("x-native-check") == "1":
+        header = request.headers.get("x-native-auth", "")
+        cookie = request.headers.get("x-native-cookie", "")
+        if header or cookie:
+            expected = settings.native_user_for(auth.user.id)
+            if not expected or _current_native_user(header, cookie) != expected:
+                raise HTTPException(403, "请核对协作表登录人员及账号绑定")
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 

@@ -15,7 +15,7 @@ from app.models.model_parts import (
 )
 from app.schemas.model_parts import Create
 from app.services import model_parts_catalog as catalog
-from app.services.model_parts_commands import (
+from app.services.model_parts_common import (
     compact,
     create_model,
     original_snapshot,

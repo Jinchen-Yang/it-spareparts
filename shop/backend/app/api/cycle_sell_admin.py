@@ -7,7 +7,6 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth import AdminDep
-from app.models import User
 from app.services.cycle_sell import get_operator, list_rows, set_operator, set_price
 
 
@@ -41,10 +40,6 @@ def read_settings(_admin: AdminDep, request: Request, response: Response):
 @router.put("/settings", response_model=SettingOutput)
 def write_settings(payload: SettingInput, admin: AdminDep, request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    with request.app.state.database.sessions() as session:
-        user = session.get(User, payload.operator_user_id)
-        if user is None or not user.active:
-            raise HTTPException(422, "请选择一个仍在使用的账号")
     operator = set_operator(
         request.app.state.database.sessions,
         payload.operator_user_id,

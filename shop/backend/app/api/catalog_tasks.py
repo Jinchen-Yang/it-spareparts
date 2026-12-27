@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from app.auth import AuthDep, SessionDep
 from app.catalog_task_models import CatalogFieldAudit, CatalogTask
 from app.models import PN, SKU, User
+from app.people import active_person
 from app.schema_base import StrictInput
 from app.services.catalog_search import active_catalog, query_parts
 from app.services.catalog_tasks import (
@@ -53,7 +54,7 @@ def assignees(database: SessionDep, auth: AuthDep):
         "items": [
             {"id": user.id, "display_name": user.display_name}
             for user in database.scalars(
-                select(User).where(User.active.is_(True)).order_by(User.display_name, User.id)
+                select(User).where(active_person(database)).order_by(User.display_name, User.id)
             )
         ]
     }

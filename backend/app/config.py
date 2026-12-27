@@ -11,6 +11,7 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -23,6 +24,15 @@ _DEFAULT_MANIFEST_KEY = "change-me-maintenance-manifest-key-dev-v1"
 
 
 class Settings(BaseSettings):
+    unified_mode: bool = False
+    unified_return_handoffs_enabled: bool = False
+    nocodb_bridge_actor_id: UUID | None = None
+
+    @field_validator("nocodb_bridge_actor_id", mode="before")
+    @classmethod
+    def _empty_bridge_actor(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
     )
@@ -80,7 +90,8 @@ class Settings(BaseSettings):
                 or parsed.username is not None or parsed.password is not None
                 or parsed.query or parsed.fragment or "?" in value or "#" in value
                 or "\\" in value or (port is not None and not 1 <= port <= 65535)
-                or parsed.path != "/api/integrations/catalog/parts/sync"):
+                or parsed.path not in {"/api/integrations/catalog/parts/sync",
+                                       "/shop/api/integrations/catalog/parts/sync"}):
             raise ValueError("SHOP_CATALOG_SYNC_URL 必须是无凭据、无查询串的目录通知地址")
         return value
 
@@ -132,7 +143,8 @@ class Settings(BaseSettings):
                 or parsed.username is not None or parsed.password is not None
                 or parsed.query or parsed.fragment or "?" in value or "#" in value
                 or "\\" in value or (port is not None and not 1 <= port <= 65535)
-                or parsed.path != "/api/integrations/cycle/sell-intents"):
+                or parsed.path not in {"/api/integrations/cycle/sell-intents",
+                                       "/shop/api/integrations/cycle/sell-intents"}):
             raise ValueError("SHOP_CYCLE_SELL_URL 必须是无凭据、无查询串的循环可售意图地址")
         return value
 

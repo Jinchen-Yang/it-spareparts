@@ -1,9 +1,10 @@
 import { App, ConfigProvider } from "antd";
-import { cleanup, render, screen, waitFor, within } from "../../../test/antdRender";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "../../../test/antdRender";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Account, AccountsMeta } from "../../../api/accounts";
 import AccountsTab from "../AccountsTab";
+import { UnifiedContext } from "../../../UnifiedAccess";
 
 const api = vi.hoisted(() => ({ put: vi.fn(), get: vi.fn(), post: vi.fn(), delete: vi.fn() }));
 vi.mock("../../../api", () => ({ api, default: api }));
@@ -38,6 +39,23 @@ beforeEach(() => {
   api.put.mockResolvedValue({ data: {} });
 });
 afterEach(cleanup);
+
+it("统一管理员新建仅商城人员时可以先停用，避免预先获得主站权限", async () => {
+  const manager = { id: 10, itsp: true, shop: false, shop_admin: false, manage: true, clearSession: vi.fn() };
+  api.post.mockResolvedValueOnce({ data: {} });
+  render(<UnifiedContext.Provider value={manager}>
+    <AccountsTab meta={meta} accounts={[]} loading={false} onChanged={vi.fn()} />
+  </UnifiedContext.Provider>);
+  fireEvent.click(screen.getByRole("button", { name: /新建账号/ }));
+  const dialog = within(await screen.findByRole("dialog", { name: "新建账号" }));
+  fireEvent.click(dialog.getByLabelText("创建后立即启用"));
+  fireEvent.change(dialog.getByLabelText("用户名（登录用）"), { target: { value: "shoponly" } });
+  fireEvent.change(dialog.getByLabelText(/初始密码/), { target: { value: "sample" } });
+  fireEvent.click(dialog.getByRole("button", { name: /创\s*建/ }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/accounts", expect.objectContaining({
+    username: "shoponly", is_active: false,
+  })));
+});
 
 it("账号权限入口可用 Tab 到达并按 Enter 打开权限抽屉", async () => {
   const user = userEvent.setup();

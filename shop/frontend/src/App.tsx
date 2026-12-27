@@ -1,6 +1,8 @@
 import { Button, Card, Layout, Result, Spin } from "antd";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { replacePage, shopBase, unifiedMode } from "./deployment";
+import { loginRedirect } from "./auth/mainSession";
 import { PageCacheProvider, preloadProductPage } from "./cache/PageCache";
 import { GlobalUploadProvider } from "./uploads/GlobalUploadProvider";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
@@ -36,17 +38,32 @@ function ProductRoute({ detail = false, mobile }: { detail?: boolean; mobile: bo
   return detail ? <ProductDetailPage mobile={mobile} /> : <ProductListPage mobile={mobile} />;
 }
 
+function MainSiteRedirect({ accounts = false }: { accounts?: boolean }) {
+  const started = useRef(false);
+  const [blocked, setBlocked] = useState(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    const url = accounts ? "/accounts" : loginRedirect();
+    if (url) replacePage(url);
+    else setBlocked(true);
+  }, [accounts]);
+  if (!blocked) return <div className="loading-panel" role="status">正在前往备件主站…</div>;
+  return <Result status="warning" title="无法进入电商子公司" subTitle="请检查浏览器是否允许 Cookie，或联系管理员核对商城权限。"
+    extra={<Button type="primary" href="/">返回备件主站</Button>} />;
+}
+
 function AppContent() {
   const auth = useAuth();
   const location = useLocation();
   const mobile = useMobileViewport();
 
   return (
-    <Layout className={`app-layout${auth.user && mobile ? " has-mobile-navigation" : ""}`}>
-      <AppNavigation user={auth.user} onSignOut={auth.signOut} mobile={mobile} />
+    <Layout className={`app-layout${auth.user && mobile ? " has-mobile-navigation" : ""}${unifiedMode ? " unified-shop" : ""}`}>
+      <AppNavigation user={auth.user} mainAccess={auth.mainAccess} onSignOut={auth.signOut} mobile={mobile} />
       <Layout.Content>
         {(auth.status === "checking" || auth.status === "logging_out") && <div className="loading-panel auth-loading" role="status"><Spin /><span>{auth.status === "checking" ? "正在恢复登录状态…" : "正在退出登录…"}</span></div>}
-        {auth.status === "anonymous" && <LoginPage />}
+        {auth.status === "anonymous" && (unifiedMode ? <MainSiteRedirect /> : <LoginPage />)}
         {(auth.status === "error" || auth.status === "logout_error") && <div className="page"><Card><Result status="warning" title={auth.status === "logout_error" ? "退出尚未完成" : "暂时无法连接服务"} subTitle={auth.notice} extra={<Button type="primary" onClick={auth.status === "logout_error" ? () => void auth.signOut() : auth.retry}>{auth.status === "logout_error" ? "重试退出" : "重新连接"}</Button>} /></Card></div>}
         {auth.status === "authenticated" && auth.user && <PageCacheProvider key={`${auth.user.id}:${auth.user.role}`}><CloudServiceProvider><GlobalUploadProvider userId={auth.user.id}><div className="page product-page">
           <PageLoadBoundary key={location.pathname}><Suspense fallback={<div className="loading-panel" role="status"><Spin /><span>正在打开页面…</span></div>}><Routes>
@@ -64,7 +81,9 @@ function AppContent() {
             <Route path="/imports" element={<ImportPage admin={auth.user.role === "admin"} />} />
             <Route path="/import-archives" element={auth.user.role === "admin" ? <ImportArchivesPage /> : <Navigate to="/imports" replace />} />
             <Route path="/aliases" element={<AliasMergePage />} />
-            <Route path="/accounts" element={auth.user.role === "admin" ? <AccountsPage currentUser={auth.user} onCurrentUserChanged={auth.updateCurrentUser} onCurrentUserPasswordReset={() => auth.expireSession("密码已更新，请重新登录。")} /> : <Navigate to="/pn" replace />} />
+            <Route path="/accounts" element={unifiedMode
+              ? auth.mainAccess?.manage ? <MainSiteRedirect accounts /> : <Navigate to="/pn" replace />
+              : auth.user.role === "admin" ? <AccountsPage currentUser={auth.user} onCurrentUserChanged={auth.updateCurrentUser} onCurrentUserPasswordReset={() => auth.expireSession("密码已更新，请重新登录。")} /> : <Navigate to="/pn" replace />} />
             <Route path="/cycle-sell" element={auth.user.role === "admin" ? <CycleSellPage /> : <Navigate to="/pn" replace />} />
             <Route path="/warehouse" element={auth.user.role === "admin" ? <WarehousePage /> : <Navigate to="/pn" replace />} />
             <Route path="/xgj-inventory" element={auth.user.role === "admin" ? <XgjInventoryPage /> : <Navigate to="/pn" replace />} />
@@ -78,5 +97,5 @@ function AppContent() {
 }
 
 export default function App() {
-  return <BrowserRouter><AuthProvider><AppContent /></AuthProvider></BrowserRouter>;
+  return <BrowserRouter basename={shopBase}><AuthProvider><AppContent /></AuthProvider></BrowserRouter>;
 }

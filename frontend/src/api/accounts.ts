@@ -124,7 +124,7 @@ export const getAccountsMeta = () => api.get<AccountsMeta>("/accounts/_meta");
 export const listAccounts = () => api.get<Account[]>("/accounts");
 export const createAccount = (body: {
   username: string; password: string; display_name?: string; salesperson_name?: string;
-  template_code?: string; overrides?: Perms;
+  template_code?: string; overrides?: Perms; is_active?: boolean;
 }) => api.post<Account>("/accounts", body);
 export const updateAccount = (username: string, body: {
   display_name?: string; salesperson_name?: string; template_code?: string;

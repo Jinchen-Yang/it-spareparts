@@ -585,6 +585,20 @@ def command(db, payload):
     return CommandResult(request_id=request_id, replayed=replay, balances=result)
 
 
+def receive_handoff(db, user_id, event_id, handoff_id, data, *, replayed, pn_id):
+    """交接事件即库房入库单号。复核商城私有的档位与 SN，不向交接表写入 SN。"""
+    payload = dict(handoff_id=str(handoff_id), **data.model_dump(mode="json"))
+    existing = _begin(db, event_id, str(user_id), "return_handoff", payload)
+    _check(existing == replayed, "交接记录与库房回执不一致，请核对原单")
+    if existing:
+        return
+    lock_writable_pns(db, [pn_id])
+    pair = _pair(db, pn_id)
+    ledger = _Ledger(db, pn_id, pair, event_id)
+    key = pair[data.grade].id
+    ledger.post(key, "receive", data.quantity, HOLD, data.serials, f"维保返件交接单 {handoff_id}")
+
+
 def receive(db, user_id, data):
     replay = _begin(db, data.request_id, str(user_id), "receipts", data.model_dump(mode="json"))
     result = dict(

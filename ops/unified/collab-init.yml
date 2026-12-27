@@ -1,0 +1,4 @@
+# 仅在专用演练期间，供原生初始化工具核对本机 Docker 端口归属。
+services:
+  nocodb:
+    ports: !override ["127.0.0.1:28287:8080"]

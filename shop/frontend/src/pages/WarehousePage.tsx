@@ -5,6 +5,8 @@ import { Alert, Button, Empty, Image, Input, Pagination, Spin, Tag } from "antd"
 import { listWarehouse, updateWarehouseOffer, type WarehousePn, type WarehouseSku } from "../api";
 import { useAuth } from "../auth/AuthContext";
 import { usePageCache } from "../cache/PageCache";
+import { shopUrl, unifiedMode } from "../deployment";
+import { ReturnHandoffs } from "./warehouse/ReturnHandoffs";
 import { BindWarehouse, StockMovement } from "./warehouse/StockForms";
 import { InlinePrice } from "./warehouse/InlinePrice";
 import { OfferEditor } from "./warehouse/OfferEditor";
@@ -13,7 +15,7 @@ import { HistoryDrawer, OrderDrawer } from "./warehouse/Records";
 import { copyStatus, gradeLabel, message, type WarehouseSelection } from "./warehouse/stock";
 import "./WarehousePage.css";
 
-type Overlay = { kind: "bind"; item: WarehousePn } | { kind: "orders" | "receipt" }
+type Overlay = { kind: "bind"; item: WarehousePn } | { kind: "orders" | "receipt" | "handoffs" }
   | (WarehouseSelection & { kind: "move" | "history" | "edit" });
 
 function Cover({ sku, label }: { sku: WarehouseSku; label: string }) {
@@ -27,10 +29,10 @@ function Cover({ sku, label }: { sku: WarehouseSku; label: string }) {
   return <>
     <button type="button" className="wh-cover" aria-label={`查看 ${label} 商品图，共 ${images.length} 张`}
       onClick={() => setPreview(true)}>
-      <img src={images[0].url} alt={label + " 封面"} loading="lazy" referrerPolicy="no-referrer"
+      <img src={shopUrl(images[0].url)} alt={label + " 封面"} loading="lazy" referrerPolicy="no-referrer"
         onError={() => setFailed(true)} />
     </button>
-    {preview && <Image.PreviewGroup items={images.map(({ url }, index) => ({ src: url, alt: `${label} 图 ${index + 1}` }))}
+    {preview && <Image.PreviewGroup items={images.map(({ url }, index) => ({ src: shopUrl(url), alt: `${label} 图 ${index + 1}` }))}
       preview={{ visible: true, onVisibleChange: setPreview }} />}
   </>;
 }
@@ -96,6 +98,7 @@ export default function WarehousePage() {
   const [receipt, setReceipt] = useState("");
   const { user } = useAuth();
   const adminId = user?.role === "admin" ? user.id : "";
+  const handoffsEnabled = unifiedMode && import.meta.env.VITE_RETURN_HANDOFFS_ENABLED === "true" && !!adminId;
   const [pendingImport, setPendingImport] = useState(() => readPendingReceipt(adminId));
   const list = useQuery({
     queryKey: ["warehouse", search, page],
@@ -127,6 +130,7 @@ export default function WarehousePage() {
         }} />
       <div className="wh-actions">
         <Button loading={list.isFetching} onClick={() => void list.refetch()}>刷新</Button>
+        {handoffsEnabled && <Button onClick={() => setDialog({ kind: "handoffs" })}>维保返件</Button>}
         {adminId && data?.enabled && data.backend === "shop" && <Button type="primary" onClick={() => setDialog({ kind: "receipt" })}>
           {pendingImport ? "继续核对入库" : "批量入库"}
         </Button>}
@@ -189,6 +193,8 @@ export default function WarehousePage() {
     {dialog?.kind === "edit" && <OfferEditor {...dialog} onClose={close} reload={() => reload(dialog.sku)} />}
     {dialog?.kind === "history" && <HistoryDrawer {...dialog} onClose={close} />}
     {dialog?.kind === "orders" && <OrderDrawer onClose={close} />}
+    {handoffsEnabled && <ReturnHandoffs key={adminId} open={dialog?.kind === "handoffs"} onClose={close}
+      localStock={!!data?.enabled && data.backend === "shop"} />}
     {dialog?.kind === "receipt" && <ReceiptImport adminId={adminId} pending={pendingImport}
       onClose={(pending) => { setPendingImport(pending); close(); }}
       onSuccess={(result) => { setPendingImport(null); success(result); }} />}

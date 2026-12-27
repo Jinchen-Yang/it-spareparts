@@ -15,7 +15,7 @@ import type { Catalog, Machine } from "./types.ts";
 import { ManagePool, managementLabels, type ManagementKind } from "./ManagePool";
 import { membershipSnapshots, useMembershipSelection } from "./useMembershipSelection";
 import { PoolGuide } from "./PoolGuide";
-import { Composition } from "./Composition";
+import { Composition } from "./Composition.tsx";
 import { ComparePools, ExportPool, PoolRecords } from "./PoolTools";
 import type { PoolServices } from "./poolServices";
 import type { Member } from "./types";

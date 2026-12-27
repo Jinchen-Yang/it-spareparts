@@ -5,10 +5,19 @@ import zhCN from "antd/locale/zh_CN";
 import dayjs from "dayjs";
 import "dayjs/locale/zh-cn";
 import App from "./App";
-import { themeConfig } from "./theme";
+import { COLORS, themeConfig } from "./theme";
+import { unifiedVariables } from "./tokens";
+import { unifiedMode } from "./deployment";
 import "./index.css";
 
 dayjs.locale("zh-cn");
+
+if (unifiedMode) {
+  for (const [name, value] of Object.entries(unifiedVariables)) {
+    document.documentElement.style.setProperty(name, value);
+  }
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", COLORS.page);
+}
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

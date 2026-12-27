@@ -12,64 +12,21 @@ from sqlalchemy.orm import Session
 from app import permissions
 from app.models.dimensions import DimPart
 from app.models.model_parts import (
-    MachineModel,
     MachineModelCommand,
     MachineModelEvidence,
     MachineModelMember,
-    MachineModelName,
     MachineModelPending,
 )
 from app.models.system import SysUser
-from app.schemas.model_parts import Create, Import, Remove, Resolve
+from app.schemas.model_parts import Import, Remove, Resolve
 from app.services import model_parts_catalog as catalog
-
-
-def compact(value):
-    return "".join(catalog.key(value).split())
-
-
-def create_model(db: Session, body: Create):
-    brand_key = compact(body.brand)
-    if brand_key in {"h3c", "华三", "新华三"}:
-        brand_key = "h3c"
-    names = {}
-    for value in [body.name, *body.aliases]:
-        names.setdefault(compact(value), value)
-    if any(len((brand_key + name).encode()) > 2048 for name in names):
-        raise HTTPException(422, "规范化后的品牌或机型名称过长")
-    existing = db.scalar(
-        select(MachineModelName).where(
-            MachineModelName.brand_key == brand_key, MachineModelName.name_key.in_(names)
-        )
-    )
-    if existing:
-        raise HTTPException(409, "该品牌下已有同名机型或搜索别名")
-    model = MachineModel(brand=body.brand, name=body.name)
-    db.add(model)
-    db.flush()
-    db.add_all(
-        MachineModelName(
-            model_id=model.id, brand_key=brand_key, name_key=key, name=name, is_primary=name == body.name
-        )
-        for key, name in names.items()
-    )
-    return {"modelId": str(model.id)}, True, {}
-
-
-def original_snapshot(member, stored):
-    return {
-        "modelId": str(member.model_id),
-        "partId": str(member.part_id),
-        "rawPns": list(member.raw_pns),
-        "quantity": member.quantity,
-        "quantityNeedsReview": member.quantity_needs_review,
-        "note": member.note,
-        "groupName": member.group_name,
-        "position": member.position,
-        "condition": member.condition,
-        "source": member.source,
-        "evidence": catalog.origin_evidence(member, stored),
-    }
+from app.services.model_parts_common import (
+    compact as compact,
+    create_model,
+    original_snapshot,
+    require_model,
+)
+from app.services.model_pool_operations import MANAGEMENT_COMMANDS, accept_copied_member
 
 
 class MembershipEditor:
@@ -165,16 +122,6 @@ class MembershipEditor:
         return counts
 
 
-def require_model(db, model_id):
-    model = db.get(MachineModel, int(model_id))
-    if model is None:
-        raise HTTPException(404, "机型不存在，请刷新目录")
-
-    if model.archived_at is not None:
-        raise HTTPException(409, "机型已归档或合并，请刷新目录")
-    return model
-
-
 def import_rows(db, body: Import):
     mid = int(body.modelId)
     require_model(db, mid)
@@ -263,8 +210,6 @@ def resolve_pending(db, body: Resolve):
     # 人工核对明确指向所选规范身份。即使另一条旧归属已合并到它，新增证据
     # 也要挂当前 ID；将来撤销主库合并时，两次独立确认各自保留。
     if row.copied_member:
-        from app.services.model_pool_operations import accept_copied_member
-
         return accept_copied_member(db, row, part_id, body.source, before)
     members = MembershipEditor(db, row.model_id)
     members.confirm(
@@ -350,8 +295,6 @@ def _apply_locked(db: Session, actor: str, body) -> dict:
         if body.action == "group":
             raise HTTPException(409, "机型目录已变更，请关闭弹窗，刷新清单后重新选择。")
         raise HTTPException(409, "机型目录已变更，请刷新后重新预览")
-    from app.services.model_pool_operations import MANAGEMENT_COMMANDS
-
     # Master-data merges do not take the directory revision lock. Lock only inspected identities.
     db.info["model_parts_lock_identities"] = True
     handlers = {

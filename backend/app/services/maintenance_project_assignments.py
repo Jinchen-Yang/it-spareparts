@@ -7,6 +7,7 @@ from uuid import uuid4
 from sqlalchemy import false, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models.maintenance_project import (
     MaintenanceProject,
     MaintenanceProjectAuditLog,
@@ -15,6 +16,7 @@ from app.models.maintenance_project import (
 from app.models.system import SysUser
 from app.security import FULL_SCOPE_ROLES, UserContext
 from app.services import maintenance_workbook_state
+from app.services.itsp_staff import active_itsp_staff, eligible_after_lock
 
 if TYPE_CHECKING:
     from app.models.maintenance_project_operations import (
@@ -340,7 +342,7 @@ def search_active_users(
     page: int,
     page_size: int,
 ) -> dict:
-    filters = [SysUser.is_active.is_(True)]
+    filters = [active_itsp_staff()]
     if q_text and (search := q_text.strip()):
         filters.append(
             or_(
@@ -457,6 +459,8 @@ def assign_primary_manager(
         raise MaintenanceProjectAssignmentError("负责人账号不存在")
     if not target_user.is_active:
         raise MaintenanceProjectAssignmentError("负责人账号已停用")
+    if not eligible_after_lock(db, target_user):
+        raise MaintenanceProjectAssignmentError("负责人账号未开通主站")
     if sync_salesperson:
         from app.services import maintenance_project_catalog as catalog
 
@@ -664,6 +668,14 @@ def sync_project_viewers(
         ).all()
     )
     current_names = {user.username for _assignment, user in current}
+    added = set(wanted) - current_names
+    if added and get_settings().unified_mode:
+        # 原名单中的历史关联允许保留和移除，仅对新增名单要求主站资格。
+        eligible = set(db.scalars(select(SysUser.username).where(
+            SysUser.username.in_(added), active_itsp_staff(),
+        )))
+        if added != eligible:
+            raise MaintenanceProjectAssignmentError("新增可见账号须为有效主站账号")
     changed = current_names != set(wanted)
     if not changed:
         return project_viewers(db, project_id=project_id), False

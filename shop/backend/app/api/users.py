@@ -3,13 +3,21 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth import AdminDep, SessionDep, hash_password, lock_admin_changes, revoke_sessions
+from app.auth import (
+    AdminDep,
+    SessionDep,
+    hash_password,
+    lock_admin_changes,
+    require_standalone,
+    revoke_sessions,
+)
 from app.models import AuditLog, User
+from app.people import active_person
 from app.schemas import PasswordReset, Role, UserCreate, UserPage, UserResponse, UserUpdate
 
 router = APIRouter(prefix="/users", tags=["账号"])
@@ -62,7 +70,10 @@ def list_users(
         )
     if role is not None:
         filters.append(User.role == role)
-    if active is not None:
+    # 统一模式的账号管理归主站，此接口供维修可买分页选择经办人。
+    if database.info.get("unified_mode") and active is not False:
+        filters.append(active_person(database))
+    elif active is not None:
         filters.append(User.active.is_(active))
     total = database.scalar(select(func.count()).select_from(User).where(*filters))
     order = (User.created_at.desc(), User.id.desc()) if newest_first else (User.created_at, User.id)
@@ -76,7 +87,9 @@ def list_users(
     return UserPage(items=users, total=total, page=page, page_size=page_size)
 
 
-@router.post("", response_model=UserResponse, status_code=201)
+@router.post(
+    "", response_model=UserResponse, status_code=201, dependencies=[Depends(require_standalone)]
+)
 def create_user(payload: UserCreate, database: SessionDep, auth: AdminDep):
     lock_admin_changes(database, auth)
     # 管理员恒可见采购价；拒绝给 admin 账号落授权标志，避免降级后休眠标志无声生效。
@@ -115,7 +128,7 @@ def get_user(database, user_id: UUID) -> User:
     return user
 
 
-@router.patch("/{user_id}", response_model=UserResponse)
+@router.patch("/{user_id}", response_model=UserResponse, dependencies=[Depends(require_standalone)])
 def update_user(user_id: UUID, payload: UserUpdate, database: SessionDep, auth: AdminDep):
     lock_admin_changes(database, auth)
     user = get_user(database, user_id)
@@ -180,7 +193,9 @@ def update_user(user_id: UUID, payload: UserUpdate, database: SessionDep, auth: 
     return user
 
 
-@router.post("/{user_id}/reset-password", status_code=204)
+@router.post(
+    "/{user_id}/reset-password", status_code=204, dependencies=[Depends(require_standalone)]
+)
 def reset_password(user_id: UUID, payload: PasswordReset, database: SessionDep, auth: AdminDep):
     lock_admin_changes(database, auth)
     user = get_user(database, user_id)

@@ -1,10 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, getSession, login, logout, onUnauthorized, setCsrfToken, type Session, type User } from "../api";
+import { bindMainSession } from "../api/client";
+import { replacePage, unifiedMode } from "../deployment";
+import { logoutMainSession, resetLoginRedirect, verifyMainSession, type MainAccess } from "./mainSession";
 
 type AuthStatus = "checking" | "authenticated" | "anonymous" | "error" | "logging_out" | "logout_error";
 interface AuthState {
   status: AuthStatus;
   user: User | null;
+  mainAccess?: MainAccess;
   notice: string | null;
   signIn: (username: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -18,14 +22,19 @@ const AuthContext = createContext<AuthState | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("checking");
   const [user, setUser] = useState<User | null>(null);
+  const [mainAccess, setMainAccess] = useState<MainAccess>();
   const [notice, setNotice] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const userRef = useRef<User | null>(null);
+  const [mainToken] = useState(() => unifiedMode ? localStorage.getItem("token") : null);
+  const signingOut = useRef(false);
 
-  const acceptSession = useCallback((session: Session) => {
+  const acceptSession = useCallback((session: Session, access?: MainAccess) => {
+    if (unifiedMode) resetLoginRedirect();
     setCsrfToken(session.csrf_token);
     userRef.current = session.user;
     setUser(session.user);
+    setMainAccess(access);
     setNotice(null);
     setStatus("authenticated");
   }, []);
@@ -33,6 +42,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const clearUser = useCallback(() => {
     userRef.current = null;
     setUser(null);
+    setMainAccess(undefined);
   }, []);
 
   useEffect(() => {
@@ -47,26 +57,79 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const controller = new AbortController();
+    const dropIdentity = () => {
+      controller.abort();
+      clearUser();
+      setCsrfToken(null);
+      setStatus("anonymous");
+    };
+    const checkIdentity = () => {
+      if (localStorage.getItem("token") !== mainToken && !signingOut.current) dropIdentity();
+    };
+    let latest = 0;
+    let confirmed = 0;
+    const refresh = async () => {
+      checkIdentity();
+      if (!mainToken || !userRef.current || signingOut.current || controller.signal.aborted) return;
+      const current = ++latest;
+      const active = () => !controller.signal.aborted && !signingOut.current && userRef.current
+        && localStorage.getItem("token") === mainToken;
+      try {
+        const access = await verifyMainSession(mainToken, controller.signal);
+        if (active() && current === latest) {
+          confirmed = current;
+          setMainAccess(access);
+        }
+      } catch (error) {
+        // 同一会话短暂断网时保留草稿。较晚请求的 503 不能掩盖已确认的撤权。
+        if (active() && current > confirmed && error instanceof ApiError && [401, 403].includes(error.status)) {
+          dropIdentity();
+        }
+      }
+    };
+    const visible = () => { if (document.visibilityState === "visible") void refresh(); };
+    if (unifiedMode) {
+      bindMainSession(mainToken);
+      if (!mainToken || localStorage.getItem("token") !== mainToken) {
+        setStatus("anonymous");
+        return;
+      }
+      window.addEventListener("storage", checkIdentity);
+      window.addEventListener("pageshow", refresh);
+      window.addEventListener("focus", refresh);
+      document.addEventListener("visibilitychange", visible);
+    }
     setStatus("checking");
     getSession(controller.signal)
-      .then((session) => {
-        if (!controller.signal.aborted) acceptSession(session);
+      .then(async (session) => {
+        if (controller.signal.aborted) return;
+        const access = mainToken ? await verifyMainSession(mainToken, controller.signal) : undefined;
+        if (unifiedMode) checkIdentity();
+        if (!controller.signal.aborted) acceptSession(session, access);
       })
       .catch((error: unknown) => {
+        if (unifiedMode) checkIdentity();
         if (controller.signal.aborted) return;
         clearUser();
         setCsrfToken(null);
-        if (error instanceof ApiError && error.status === 401) {
+        if (error instanceof ApiError && (error.status === 401 || (unifiedMode && error.status === 403))) {
           setStatus("anonymous");
         } else {
           setNotice(error instanceof Error ? error.message : "无法连接服务");
           setStatus("error");
         }
       });
-    return () => controller.abort();
-  }, [attempt, acceptSession, clearUser]);
+    return () => {
+      controller.abort();
+      window.removeEventListener("storage", checkIdentity);
+      window.removeEventListener("pageshow", refresh);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [attempt, acceptSession, clearUser, mainToken]);
 
   async function signIn(username: string, password: string) {
+    if (unifiedMode) return;
     acceptSession(await login({ username: username.trim(), password }));
   }
 
@@ -76,6 +139,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setNotice(null);
     setStatus("logging_out");
     try {
+      if (unifiedMode) {
+        signingOut.current = true;
+        setCsrfToken(null);
+        if (mainToken) await logoutMainSession(mainToken);
+        resetLoginRedirect();
+        replacePage("/");
+        return;
+      }
       if (isRetry) {
         const session = await getSession();
         setCsrfToken(session.csrf_token);
@@ -111,7 +182,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ status, user, notice, signIn, signOut, retry: () => setAttempt((value) => value + 1), updateCurrentUser, expireSession }}>
+    <AuthContext.Provider value={{ status, user, mainAccess, notice, signIn, signOut, retry: () => setAttempt((value) => value + 1), updateCurrentUser, expireSession }}>
       {children}
     </AuthContext.Provider>
   );

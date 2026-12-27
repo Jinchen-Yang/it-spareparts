@@ -15,6 +15,7 @@ import {
 import { readPermissionMap } from "../../../nav";
 import { raw, readError, type RegisterPanelRefresh } from "./panelUtils";
 import ReturnReceiptImport from "./ReturnReceiptImport";
+import { handoffsEnabled, ReturnHandoffs } from "./ReturnHandoffs";
 import ReturnReceiptBatchEntry from "./ReturnReceiptBatchEntry";
 import ReturnReceiptBatchMaintenance from "./ReturnReceiptBatchMaintenance";
 import ReceiptWorkbookEditor from "./ReceiptWorkbookEditor";
@@ -684,9 +685,9 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
     {
       title: "操作",
       key: "ops",
-      width: canManage ? 200 : 90,
+      width: (canManage ? 200 : 90) + (handoffsEnabled() ? 100 : 0),
       render: (_v, item) => (
-        <Space size={4}>
+        <Space size={4} wrap={handoffsEnabled()}>
           {canManage && item.line_status === "active" ? (
             <>
               <Button size="small" type="link" onClick={() => openEdit(item)}>修改</Button>
@@ -694,6 +695,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
             </>
           ) : null}
           <Button size="small" type="link" onClick={() => { void openAudit(item); }}>历史</Button>
+          {handoffsEnabled() && <ReturnHandoffs key={item.receipt_id} receipt={item} canManage={canManage} />}
         </Space>
       ),
     },
@@ -830,7 +832,7 @@ export function ReturnReceiptsSection({ projectId, canImport = true, onChanged, 
           getCheckboxProps: (item) => ({ disabled: item.line_status !== "active" }),
           onChange: (keys) => setSelectedIds(keys as string[]),
         } : undefined}
-        scroll={{ x: 1468 }}
+        scroll={{ x: handoffsEnabled() ? 1568 : 1468 }}
         expandable={{ expandedRowRender: (item) => <Space direction="vertical" style={{ width: "100%" }}><Descriptions size="small" column={{ xs: 1, sm: 2 }}>
           <Descriptions.Item label="备注">{raw(item.note)}</Descriptions.Item>
           <Descriptions.Item label="来源单号">{raw(item.head_no)}</Descriptions.Item>

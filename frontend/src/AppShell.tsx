@@ -1,11 +1,12 @@
 import PageSkeleton from "./components/PageSkeleton";
-import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Suspense, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   Alert, Breadcrumb, Button, Drawer, Dropdown, Grid, Layout, Menu, Modal,
   Tag,
 } from "antd";
-import { ArrowLeftOutlined, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, UserOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, ArrowRightOutlined, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, ShopOutlined, UserOutlined } from "@ant-design/icons";
+import { UnifiedContext } from "./UnifiedAccess";
 import type { MenuProps } from "antd";
 import { COLORS, SHELL_LAYOUT } from "./theme";
 import { APP_VERSION, CHANGELOG, LATEST } from "./version";
@@ -80,6 +81,8 @@ export default function AppShell({
   const compactHeader = headerMode !== "desktop";
 
   const [collapsed, setCollapsed] = useState(false);
+  const membership = useContext(UnifiedContext);
+  const compactLink = collapsed && !isMobile;
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [changePwOpen, setChangePwOpen] = useState(false);
@@ -186,6 +189,20 @@ export default function AppShell({
     setDrawerOpen(false);
   };
 
+  const shopLink = membership?.shop === true && (
+    <div style={{ padding: 12, borderTop: `1px solid ${COLORS.borderSoft}` }}>
+      <Button
+        href="/shop/" block icon={<ShopOutlined />} title="电商子公司" aria-label="电商子公司"
+        style={{
+          height: 40, background: COLORS.accentSoft, color: COLORS.accentStrong,
+          border: "none", boxShadow: "none", justifyContent: compactLink ? "center" : "flex-start",
+        }}
+      >
+        {!compactLink && <><span>电商子公司</span><ArrowRightOutlined style={{ marginLeft: "auto" }} /></>}
+      </Button>
+    </div>
+  );
+
   const menu = (
     <Menu
       mode="inline"
@@ -259,6 +276,7 @@ export default function AppShell({
           <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
             <Brand collapsed={collapsed} />
             <div style={{ flex: 1, overflowY: "auto", minHeight: 0 }}>{menu}</div>
+            {shopLink}
             {/* 可访问的收起控件：真实 button（Tab 可聚焦、Enter/Space 生效、aria-* 齐全），
                 取代 antd 默认的 <div> trigger（无语义、键盘不可达） */}
             <Button
@@ -401,6 +419,7 @@ export default function AppShell({
         >
           <Brand />
           <div style={{ flex: 1, overflowY: "auto" }}>{menu}</div>
+          {shopLink}
         </Drawer>
       )}
 

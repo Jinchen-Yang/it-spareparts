@@ -1,4 +1,4 @@
-"""Argon2id 密码与可撤销的数据库会话；浏览器仅持有随机令牌。"""
+"""统一入口和独立登录共用商城角色、启停状态及 CSRF 校验。"""
 
 import hashlib
 import hmac
@@ -14,12 +14,15 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import delete, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
 from app.db import get_session
 from app.models import AuthSession, User, now_utc
+from app.people import BRIDGE_USERNAME
 
 SESSION_COOKIE = "it_shop_next_session"
+UNIFIED_COOKIE = "itsp_shop_sid"
 PASSWORD_HASHER = PasswordHasher()
 _DUMMY_HASH = PASSWORD_HASHER.hash(secrets.token_urlsafe(32))
 # Argon2 每次校验使用约 64 MiB；不存在的用户名也走同样的计算。
@@ -61,27 +64,55 @@ def csrf_for_token(token: str) -> str:
 @dataclass
 class AuthContext:
     user: User
-    session: AuthSession
+    session: AuthSession | None  # 统一会话只由主站创建和撤销。
     csrf_token: str
 
 
+def require_standalone(request: Request) -> None:
+    if request.app.state.settings.unified_mode:
+        raise HTTPException(403, "统一模式下请通过主站登录、退出或管理账号")
+
+
 def require_auth(request: Request, database: SessionDep) -> AuthContext:
-    token = request.cookies.get(SESSION_COOKIE, "")
+    unified = request.app.state.settings.unified_mode
+    token = request.cookies.get(UNIFIED_COOKIE if unified else SESSION_COOKIE, "")
     if not token:
         raise HTTPException(401, "请先登录")
-    session = database.scalar(
-        select(AuthSession)
-        .where(AuthSession.token_hash == hash_token(token), AuthSession.expires_at > now_utc())
-        .options(joinedload(AuthSession.user))
-    )
-    if session is None or not session.user.active:
+    session = None
+    if unified:
+        # 每次请求复核实名绑定和会话撤销，不回退到独立会话或按同名账号匹配。
+        try:
+            user_id = database.scalar(
+                text("SELECT unified.shop_principal(:digest)"), {"digest": hash_token(token)}
+            )
+            user = database.get(User, user_id) if user_id is not None else None
+        except SQLAlchemyError:
+            raise HTTPException(503, "统一登录暂不可用，请稍后重试") from None
+    else:
+        session = database.scalar(
+            select(AuthSession)
+            .where(AuthSession.token_hash == hash_token(token), AuthSession.expires_at > now_utc())
+            .options(joinedload(AuthSession.user))
+        )
+        user = session.user if session else None
+    if user is None or not user.active or (
+        unified
+        and (
+            user.id == request.app.state.settings.nocodb_bridge_actor_id
+            or user.username == BRIDGE_USERNAME
+        )
+    ):
         raise HTTPException(401, "登录已失效，请重新登录")
     csrf_token = csrf_for_token(token)
+    supplied = request.headers.get("X-CSRF-Token")
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
-        supplied = request.headers.get("X-CSRF-Token", "")
-        if not hmac.compare_digest(csrf_token.encode(), supplied.encode()):
+        if not hmac.compare_digest(csrf_token.encode(), (supplied or "").encode()):
             raise HTTPException(403, "请求校验失败，请刷新后重试")
-    return AuthContext(session.user, session, csrf_token)
+    elif unified and supplied is not None and request.method in {"GET", "HEAD"}:
+        # 已打开的页面可能收到另一标签的登录或改密 Cookie，不能混读两人的数据。
+        if not hmac.compare_digest(csrf_token.encode(), supplied.encode()):
+            raise HTTPException(401, "登录账号已变化，请重新进入商城")
+    return AuthContext(user, session, csrf_token)
 
 
 AuthDep = Annotated[AuthContext, Depends(require_auth)]
@@ -107,6 +138,8 @@ def can_view_purchase_prices(user: User) -> bool:
 
 
 def lock_admin_changes(database: Session, auth: AuthContext | None = None) -> None:
+    if auth is not None and auth.session is None:
+        raise HTTPException(403, "统一模式下请通过主站管理账号")
     # 最后管理员检查和修改在同一事务串行化，覆盖并发停用、降级和 CLI 初始化。
     database.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ADMIN_LOCK_KEY})
     if auth is not None:

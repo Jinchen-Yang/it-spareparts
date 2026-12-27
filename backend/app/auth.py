@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -25,6 +26,7 @@ from app.beta_access import beta_feature_availability
 from app.config import get_settings
 from app.db import auth_db_session, get_db
 from app.models.system import SysAuditLog, SysUser
+from app.services import unified_identity as unified
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 _bearer = HTTPBearer(auto_error=False)
@@ -83,6 +85,9 @@ def _make_token(role: str, sub: str, name: str | None,
                 token_version: int = 0, authn: str | None = None) -> tuple[str, int]:
     exp = int(time.time()) + get_settings().token_ttl_hours * 3600
     payload: dict = {"role": role, "sub": sub, "name": name, "exp": exp, "tv": token_version}
+    if get_settings().unified_mode:
+        # 同一用户同秒登录也必须产生彼此独立、可单独撤销的会话。
+        payload["jti"] = secrets.token_urlsafe(24)
     if perms is not None:
         payload["perms"] = perms
     if authn is not None:
@@ -116,7 +121,8 @@ def _verify_token(token: str) -> str:
     return verify_token(token)["role"]
 
 
-def verify_token_db(token: str, db: Session) -> dict:
+def verify_token_db(token: str, db: Session, *, allow_shop_only: bool = False,
+                    cookie: str | None = None) -> dict:
     """verify_token + 数据库侧吊销校验：实名 token 的 tv 必须等于用户当前 token_version，
     且账号仍 active。改密/停用/改权限会递增 token_version → 旧 token 立即失效（即时踢线）。
 
@@ -124,6 +130,9 @@ def verify_token_db(token: str, db: Session) -> dict:
     部署前签发的旧 token 无 tv 字段 → 视作 tv=0，与初值 0 匹配，不会被误踢（平滑升级）。
     """
     data = verify_token(token)
+    unified_mode = get_settings().unified_mode
+    if unified_mode and (data.get("authn") != "sys_user" or data.get("fb") or not data.get("sub")):
+        raise HTTPException(401, "需要实名账号重新登录")
     # 已签发 token 也可能携带历史非法数据权限组合。签名验证后立即失败关闭，
     # 防止它在下次登录前继续通过直接读取 ctx.permissions 的调用方。
     token_has_perms = isinstance(data.get("perms"), dict)
@@ -137,6 +146,12 @@ def verify_token_db(token: str, db: Session) -> dict:
     sub = data.get("sub")
     if sub:
         user = db.scalar(select(SysUser).where(SysUser.username == sub))
+        if unified_mode:
+            if user is None or user.role != data["role"] or user.deleted_at is not None:
+                raise HTTPException(401, "登录状态已失效，请重新登录")
+            data["modules"] = unified.session_access(db, token, user, cookie)
+            if not allow_shop_only and not data["modules"]["itsp"]:
+                raise HTTPException(403, "未开通主站权限")
         if user is not None:
             if not user.is_active:
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, "账号已停用，请重新登录")
@@ -169,7 +184,8 @@ def _client_ip(request: Request) -> str | None:
 
 
 @router.post("/login", response_model=LoginResponse)
-def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)) -> LoginResponse:
+def login(req: LoginRequest, request: Request, db: Session = Depends(get_db),
+          response: Response = None) -> LoginResponse:
     now = datetime.now(timezone.utc)
     ip = _client_ip(request)
     ua = request.headers.get("user-agent")
@@ -187,7 +203,7 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)) ->
     if user is not None:
         # 已存在的账号一律在此处理——停用也绝不跌入下面的共享口令回退（否则停用账号可凭
         # ADMIN_PASSWORD 复活登录，且 fb token 绕过 #15 的吊销/停用校验 → 永久有效）。
-        if not user.is_active:
+        if not user.is_active or (get_settings().unified_mode and user.deleted_at is not None):
             verify_password(req.password, _DUMMY_PW_HASH)  # 时序抹平：与正常校验等量 pbkdf2
             _ev("login_blocked", user.role, {"reason": "inactive"})
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "账号已停用，请联系管理员")
@@ -242,6 +258,8 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)) ->
         user.failed_attempts = 0
         user.locked_until = None
         user.last_login_at = now
+        if get_settings().unified_mode:
+            unified.register(db, user, token, exp, request, response)
         db.commit()
         _ev("login_success", role)
         return LoginResponse(
@@ -263,7 +281,7 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)) ->
     # 延续按 sub 归属功能对自报用户名的既有保护。
     # 先跑一次等量 pbkdf2 抹平时序：避免"已存在用户名走慢路径、不存在走快路径"暴露有效账号。
     verify_password(req.password, _DUMMY_PW_HASH)
-    if not hmac.compare_digest(req.password, get_settings().admin_password):
+    if get_settings().unified_mode or not hmac.compare_digest(req.password, get_settings().admin_password):
         _ev("login_failed", None, {"path": "shared_password"})
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "用户名或密码错误")
     role = "admin" if req.username == "admin" else "readonly"
@@ -303,6 +321,18 @@ def current_identity(creds: HTTPAuthorizationCredentials | None = Depends(_beare
     if creds is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "缺少凭证")
     return verify_request_token(creds.credentials)
+
+
+def session_identity(request: Request,
+                     creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> dict:
+    """仅供统一入口和改密使用，业务接口仍须通过 current_identity。"""
+    if not get_settings().unified_mode:
+        return current_identity(creds)
+    if creds is None:
+        raise HTTPException(401, "缺少凭证")
+    with auth_db_session() as db:
+        return verify_token_db(creds.credentials, db, allow_shop_only=True,
+                               cookie=request.cookies.get(unified.COOKIE))
 
 
 @router.get("/session-permissions", response_model=dict[str, bool])
@@ -396,12 +426,12 @@ def _set_new_password(db: Session, user: SysUser, new_pw: str, operated_by: str)
     db.add(SysAuditLog(entity_type="sys_user", entity_id=user.id,
                        action="account_change_password", before_json=None, after_json=None,
                        operated_by=operated_by, reason="用户自助修改密码"))
-    db.commit()
 
 
 @router.post("/change-password", response_model=ChangePasswordResponse)
-def change_password(req: ChangePasswordRequest, request: Request,
-                    ident: dict = Depends(current_identity),
+def change_password(req: ChangePasswordRequest, request: Request, response: Response,
+                    ident: dict = Depends(session_identity),
+                    creds: HTTPAuthorizationCredentials = Depends(_bearer),
                     db: Session = Depends(get_db)) -> ChangePasswordResponse:
     """登录用户自助改密：验当前密码 → 设新密码 → 递增 token_version 踢其他会话 →
     签发新 token 返回（本次会话不掉线，其余设备下次请求即 401 重登）。
@@ -431,7 +461,9 @@ def change_password(req: ChangePasswordRequest, request: Request,
         _ev("change_password_rejected", ident.get("role"), {"reason": "no_account_row"})
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             "当前账号通过共享口令登录，无法自助改密；请联系管理员改用独立账号")
-    # current_identity 已校验 is_active/tv，此处仅防御性
+    if get_settings().unified_mode:
+        verify_token_db(creds.credentials, db, allow_shop_only=True,
+                        cookie=request.cookies.get(unified.COOKIE))
     if not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "账号已停用，请重新登录")
     # 当前密码尝试防爆破：与登录共用失败计数/锁定（安全审查 CP-1）。虽需先持有效会话才能
@@ -440,12 +472,15 @@ def change_password(req: ChangePasswordRequest, request: Request,
     _guard_password_attempt(db, user, req.current_password, now, _ev,
                             status.HTTP_400_BAD_REQUEST, "当前密码不正确")
     _set_new_password(db, user, req.new_password, operated_by=sub)
-    _ev("change_password", user.role)
-
+    role = user.role
     perms = permissions.runtime_safe(permissions.effective_for_user(user))
     token, exp = _make_token(user.role, user.username, user.salesperson_name,
                              perms=perms, token_version=user.token_version,
                              authn="sys_user")
+    if get_settings().unified_mode:
+        unified.register(db, user, token, exp, request, response)
+    db.commit()
+    _ev("change_password", role)
     return ChangePasswordResponse(token=token, expires_at=exp)
 
 
@@ -476,7 +511,7 @@ def change_password_unauth(req: PreauthChangePasswordRequest, request: Request,
         verify_password(req.current_password, _DUMMY_PW_HASH)
         _ev("change_password_failed", None, {"path": "preauth", "reason": "unknown"})
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "用户名或当前密码错误")
-    if not user.is_active:
+    if not user.is_active or (get_settings().unified_mode and user.deleted_at is not None):
         verify_password(req.current_password, _DUMMY_PW_HASH)  # 时序抹平
         _ev("change_password_blocked", user.role, {"path": "preauth", "reason": "inactive"})
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "账号已停用，请联系管理员")
@@ -484,7 +519,9 @@ def change_password_unauth(req: PreauthChangePasswordRequest, request: Request,
     _guard_password_attempt(db, user, req.current_password, now, _ev,
                             status.HTTP_401_UNAUTHORIZED, "用户名或当前密码错误")
     _set_new_password(db, user, req.new_password, operated_by=user.username)
-    _ev("change_password", user.role, {"path": "preauth"})
+    role = user.role
+    db.commit()
+    _ev("change_password", role, {"path": "preauth"})
     return {"changed": True}
 
 

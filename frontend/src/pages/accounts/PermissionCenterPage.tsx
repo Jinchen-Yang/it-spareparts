@@ -1,14 +1,16 @@
 import PageHeader from "../../components/PageHeader";
-/** 账号与权限中心（v2 壳）：账号 | 职位模板 两页签，共享一次加载的 meta。 */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { App, Empty, Spin, Tabs } from "antd";
 import type { Account, AccountsMeta } from "../../api/accounts";
 import { getAccountsMeta, listAccounts } from "../../api/accounts";
 import AccountsTab from "./AccountsTab";
 import TemplatesTab from "./TemplatesTab";
+import { UnifiedContext } from "../../UnifiedAccess";
+import ModuleAccessTab from "./ModuleAccessTab";
 
 export default function PermissionCenterPage() {
   const { message } = App.useApp();
+  const membership = useContext(UnifiedContext);
   const [meta, setMeta] = useState<AccountsMeta | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(false);
@@ -50,6 +52,12 @@ export default function PermissionCenterPage() {
               label: `职位模板（${meta.templates.length}）`,
               children: <TemplatesTab meta={meta} onChanged={load} />,
             },
+            ...(membership?.manage === true ? [{
+              key: "modules",
+              destroyOnHidden: true,
+              label: "模块授权",
+              children: <ModuleAccessTab manager={membership} />,
+            }] : []),
           ]}
         />
       )}

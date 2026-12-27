@@ -1,4 +1,5 @@
 import { ApiError, request } from "./client.ts";
+import { shopUrl } from "../deployment.ts";
 import { endpoint } from "./registry.ts";
 import type { ImageRegistration, ImageUpdate, ImageUpdateResult, UploadTicket } from "./image-types.ts";
 
@@ -45,7 +46,7 @@ export async function uploadToOss(file: File, ticket: UploadTicket, signal?: Abo
   let timedOut = false;
   const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 120_000);
   try {
-    const response = await fetch(ticket.url, {
+    const response = await fetch(shopUrl(ticket.url), {
       method: ticket.method,
       body: form,
       headers: ticket.headers,
