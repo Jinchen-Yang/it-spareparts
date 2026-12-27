@@ -35,7 +35,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 
 from app.config import get_settings
 from app.db import SessionLocal, engine
-from app.etl import pipeline
+from app.etl import pipeline, raw_archive
 from app.models.maintenance_project import MaintenanceProjectContract
 from app.models.maintenance_project_operations import MaintenanceCollectionSnapshot
 from app.models.system import SysImportBatch, SysRawFile
@@ -597,20 +597,20 @@ def test_archive_staging_files_are_recognisable_and_reaped_after_a_day(db, tmp_p
     raw_dir.mkdir()
     monkeypatch.setattr(get_settings(), "raw_file_dir", str(raw_dir))
     staged: list[str] = []
-    original_archive = pipeline._archive
+    original_archive = raw_archive._archive
 
     def spy_archive(src_path, file_hash):
         staged.append(os.path.basename(src_path))
         return original_archive(src_path, file_hash)
 
-    original_replace = pipeline._replace_archive_temp
+    original_replace = raw_archive._replace_archive_temp
 
     def spy_replace(temp_path, dest_path):
         staged.append(os.path.basename(temp_path))
         return original_replace(temp_path, dest_path)
 
-    monkeypatch.setattr(pipeline, "_archive", spy_archive)
-    monkeypatch.setattr(pipeline, "_replace_archive_temp", spy_replace)
+    monkeypatch.setattr(raw_archive, "_archive", spy_archive)
+    monkeypatch.setattr(raw_archive, "_replace_archive_temp", spy_replace)
     payload = b"staged-bytes"
     pipeline.archive_bytes(payload, hashlib.sha256(payload).hexdigest())
     assert len(staged) == 2

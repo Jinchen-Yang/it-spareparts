@@ -39,7 +39,7 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.business_time import business_today
-from app.etl import mapping, pipeline
+from app.etl import mapping, raw_archive
 from app.models.maintenance import FMaintenanceOrder
 from app.models.maintenance_project import MaintenanceProject, MaintenanceProjectContract
 from app.models.maintenance_project_operations import (
@@ -4511,7 +4511,7 @@ def preview_transfer(
             "file_id": f"file-{index + 1}-{artifact.file_hash[:12]}",
             "filename": filename[:256],
             "file_hash": artifact.file_hash,
-            "storage_path": pipeline.archive_bytes(data, artifact.file_hash),
+            "storage_path": raw_archive.archive_bytes(data, artifact.file_hash),
         }
         for index, ((filename, data), artifact) in enumerate(
             zip(files, artifacts, strict=True)
@@ -4906,7 +4906,7 @@ def apply_transfer(
     # 篡改，宁可整批回滚（ArchiveError → 500 archive_failed，批次保持 processing）
     # 也不钉住一条指向空路径的登记。
     for archive in report.get("archives") or []:
-        pipeline.verify_archive(
+        raw_archive.verify_archive(
             str(archive.get("storage_path") or ""), str(archive.get("file_hash") or "")
         )
         db.add(

@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.business_time import business_today
 from app.db import SessionLocal
-from app.etl.pipeline import archive_bytes, verify_archive
+from app.etl.raw_archive import archive_bytes, verify_archive
 from app.models.dimensions import DimPart
 from app.models.maintenance import FMaintenanceOrder
 from app.models.maintenance_doc_import import (
