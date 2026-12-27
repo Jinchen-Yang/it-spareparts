@@ -512,6 +512,24 @@ def test_reused_archive_reenters_gc_grace_window_before_apply(db):
     assert raw.storage_path == path and os.path.isfile(raw.storage_path)
 
 
+def test_http_preview_staging_failure_leaves_no_batch_or_receipts(db, tmp_path, monkeypatch):
+    _, contract = _project_with_contract(db)
+    data = _receipt_xlsx([(ORDER_NO, "SK-1", date(2026, 1, 10), 100)])
+    real = client_for(db, username="skd-real-admin", role="admin")
+    blocked = tmp_path / "raw"
+    blocked.write_bytes(b"occupied")
+    monkeypatch.setattr(get_settings(), "raw_file_dir", str(blocked))
+
+    response = real.post(f"{_API}/preview", files={"files": ("receipts.xlsx", data)})
+
+    assert response.status_code == 500, response.text
+    assert response.json()["detail"] == {"code": "archive_failed", "message": "原始文件归档失败"}
+    assert db.scalar(select(SysImportBatch)) is None
+    assert db.scalar(select(SysRawFile)) is None
+    assert _ledger(db) == []
+    assert _snapshots(db, contract) == {}
+
+
 def test_apply_refuses_to_pin_a_missing_or_altered_archive(db):
     _project_with_contract(db)
     data = _receipt_xlsx([(ORDER_NO, "SK-1", date(2026, 1, 10), 100)])

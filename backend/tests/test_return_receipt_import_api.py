@@ -12,7 +12,7 @@ from app import config
 from app.api import maintenance_return_receipt_import as api
 from app.db import SessionLocal
 from app.models.dimensions import DimPart
-from app.models.system import SysAuditLog
+from app.models.system import SysAuditLog, SysImportBatch, SysRawFile
 from app.services import maintenance_doc_import as legacy
 from app.services import maintenance_workbook_state
 from psycopg.errors import LockNotAvailable
@@ -70,6 +70,33 @@ def test_http_standard_job_apply_and_archive_path_is_private(db, project):
     assert response.status_code == 200, response.text
     assert response.json()["applied_lines"] == 1
     assert c.post(f"{BASE}/{batch_id}/apply", json=body).status_code == 409
+
+
+def test_upload_staging_failure_logs_archive_failed_without_creating_job(
+    db, tmp_path, monkeypatch
+):
+    c = client(db)
+    events = []
+
+    def capture_access(_ctx, action, _resource, details):
+        events.append((action, details["code"]))
+
+    monkeypatch.setattr(api, "record_access_log", capture_access)
+    # 用普通文件占住目录路径，让真实的外层暂存目录创建失败。
+    blocked = tmp_path / "raw"
+    blocked.write_bytes(b"occupied")
+    monkeypatch.setattr(config.get_settings(), "raw_file_dir", str(blocked))
+    response = c.post(
+        BASE,
+        files={"file": ("test.xlsx", workbook())},
+        headers={"Idempotency-Key": "upload-staging-failed"},
+    )
+    assert response.status_code == 500, response.text
+    # ReceiptAuditRoute 统一隐藏 500 的内部原因，只有 _error 记录归档失败码。
+    assert response.json() == {"detail": "返还台账操作失败，请稍后重试"}
+    assert events == [("return_receipt_import_denied", "archive_failed")]
+    for model in (Batch, SysImportBatch, SysRawFile, Receipt):
+        assert db.scalar(select(func.count()).select_from(model)) == 0
 
 
 def test_owner_gate_and_request_validation_are_durably_audited(

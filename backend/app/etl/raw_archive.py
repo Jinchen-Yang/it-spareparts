@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import tempfile
+from contextlib import contextmanager
 
 from app.config import get_settings
 
@@ -43,6 +44,28 @@ def _open_archive_temp(fd: int):
 
 def _close_archive_fd(fd: int) -> None:
     os.close(fd)
+
+
+@contextmanager
+def _archive_temp_writer(fd: int):
+    """接管 mkstemp 的描述符。清理失败时保留首次打开、写入或关闭错误。"""
+    try:
+        handle = _open_archive_temp(fd)
+    except BaseException:
+        try:
+            _close_archive_fd(fd)
+        except Exception:
+            _log.warning("archive temporary fd close failed")
+        raise
+    try:
+        yield handle
+        handle.close()
+    except BaseException:
+        try:
+            handle.close()
+        except Exception:
+            _log.warning("archive temporary file close failed")
+        raise
 
 
 def _archive_lstat(path: str) -> os.stat_result:
@@ -145,37 +168,22 @@ def _archive(src_path: str, file_hash: str) -> str:
         raise ArchiveError() from exc
 
     temp_path: str | None = None
-    temp_file = None
     try:
         fd, temp_path = tempfile.mkstemp(
             dir=settings.raw_file_dir,
             prefix=ARCHIVE_STAGING_PREFIX,
             suffix=ARCHIVE_STAGING_SUFFIX,
         )
-        try:
-            temp_file = _open_archive_temp(fd)
-        except Exception:
-            try:
-                _close_archive_fd(fd)
-            except Exception:
-                _log.warning("archive temporary fd close failed", exc_info=True)
-            raise
-        copied_hash = _copy_archive_chunks(src_path, temp_file)
-        if copied_hash != file_hash:
-            raise ArchiveError()
-        _flush_archive_temp(temp_file)
-        _fsync_archive_temp(temp_file)
-        temp_file.close()
-        temp_file = None
+        with _archive_temp_writer(fd) as temp_file:
+            copied_hash = _copy_archive_chunks(src_path, temp_file)
+            if copied_hash != file_hash:
+                raise ArchiveError()
+            _flush_archive_temp(temp_file)
+            _fsync_archive_temp(temp_file)
         _replace_archive_temp(temp_path, dest)
         temp_path = None
         return dest
     except Exception as exc:
-        if temp_file is not None:
-            try:
-                temp_file.close()
-            except Exception:
-                _log.warning("archive temporary file close failed", exc_info=True)
         if temp_path is not None:
             try:
                 _remove_archive_temp(temp_path)
@@ -197,23 +205,28 @@ def archive_bytes(data: bytes, file_hash: str) -> str:
     """
 
     settings = get_settings()
-    os.makedirs(settings.raw_file_dir, exist_ok=True)
-    fd, temp_path = tempfile.mkstemp(
-        dir=settings.raw_file_dir,
-        prefix=ARCHIVE_STAGING_PREFIX,
-        suffix=ARCHIVE_STAGING_SUFFIX,
-    )
+    temp_path: str | None = None
     try:
-        with os.fdopen(fd, "wb") as handle:
+        os.makedirs(settings.raw_file_dir, exist_ok=True)
+        fd, temp_path = tempfile.mkstemp(
+            dir=settings.raw_file_dir,
+            prefix=ARCHIVE_STAGING_PREFIX,
+            suffix=ARCHIVE_STAGING_SUFFIX,
+        )
+        with _archive_temp_writer(fd) as handle:
             handle.write(data)
+    except OSError as exc:
+        raise ArchiveError() from exc
+    else:
         return _archive(temp_path, file_hash)
     finally:
-        try:
-            os.remove(temp_path)
-        except FileNotFoundError:
-            pass
-        except Exception:
-            _log.warning("archive upload temporary cleanup failed", exc_info=True)
+        if temp_path is not None:
+            try:
+                os.remove(temp_path)
+            except FileNotFoundError:
+                pass
+            except Exception:
+                _log.warning("archive upload temporary cleanup failed")
 
 
 def verify_archive(storage_path: str, file_hash: str) -> None:

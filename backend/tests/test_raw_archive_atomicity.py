@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import logging
 import os
@@ -6,6 +7,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -54,6 +56,76 @@ def _source(tmp_path: Path, content: bytes = b"archive-content") -> tuple[Path, 
 
 def _temp_files(raw_dir: Path) -> list[Path]:
     return [path for path in raw_dir.iterdir() if not path.name.endswith(".xlsx")]
+
+
+@pytest.mark.parametrize("failure", ["makedirs", "mkstemp", "fdopen", "write", "close", "write-and-close"])
+def test_archive_bytes_staging_failure_cleans_up_and_preserves_cause(
+    raw_dir, monkeypatch, failure
+):
+    data = b"upload bytes"
+    error = OSError(f"injected {failure} failure")
+    # 只替换归档模块的引用，避免影响 pytest、日志与其他临时文件使用者。
+    archive_os = Mock(wraps=os)
+    archive_tempfile = Mock(wraps=raw_archive.tempfile)
+    monkeypatch.setattr(raw_archive, "os", archive_os)
+    monkeypatch.setattr(raw_archive, "tempfile", archive_tempfile)
+    archive = Mock(side_effect=AssertionError("staging must fail before _archive"))
+    monkeypatch.setattr(raw_archive, "_archive", archive)
+    opened_fd = None
+
+    def open_upload(fd, mode):
+        nonlocal opened_fd
+        opened_fd = fd
+        if failure == "fdopen":
+            raise error
+        handle = os.fdopen(fd, mode)
+        write = handle.write
+
+        def partial_write(payload):
+            write(payload[:1])
+            raise error
+
+        close = handle.close
+
+        def failing_close():
+            close()
+            if failure == "close":
+                raise error
+            raise OSError("secondary cleanup failure")
+
+        if failure in {"write", "write-and-close"}:
+            monkeypatch.setattr(handle, "write", partial_write)
+        if failure in {"close", "write-and-close"}:
+            monkeypatch.setattr(handle, "close", failing_close)
+        return handle
+
+    if failure == "makedirs":
+        archive_os.makedirs.side_effect = error
+    elif failure == "mkstemp":
+        archive_tempfile.mkstemp.side_effect = error
+    else:
+        archive_os.fdopen.side_effect = open_upload
+
+    leaked_fd = False
+    try:
+        with pytest.raises(pipeline.ArchiveError, match=f"^{ARCHIVE_ERROR}$") as exc_info:
+            pipeline.archive_bytes(data, hashlib.sha256(data).hexdigest())
+        assert exc_info.value.__cause__ is error
+        archive.assert_not_called()
+        assert list(raw_dir.glob("*")) == []
+        if failure not in {"makedirs", "mkstemp"}:
+            assert opened_fd is not None
+    finally:
+        # 回归失败时也要回收未被 fdopen 接管的描述符。
+        if opened_fd is not None:
+            try:
+                os.fstat(opened_fd)
+            except OSError as exc:
+                assert exc.errno == errno.EBADF
+            else:
+                leaked_fd = True
+                os.close(opened_fd)
+    assert not leaked_fd
 
 
 @pytest.mark.parametrize(
