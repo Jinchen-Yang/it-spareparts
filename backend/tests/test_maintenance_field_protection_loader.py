@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from app.etl import loader
+from app.etl import loader, loader_common, loader_maintenance
 from app.models.dimensions import DimPart
 from app.models.maintenance import FMaintenanceLine, MaintenanceManualCostOverride
 from app.models.system import SysAuditLog, SysImportBatch
@@ -235,8 +235,9 @@ def test_unchanged_final_identity_keeps_manual_price(db, monkeypatch, unchanged_
     if unchanged_identity == "changed_back":
         # 原件重复原始身份跨 SQL chunk，最终又回到原身份：不误退役原价。
         incoming.append(_source_line())
-        original_chunks = loader._chunks
-        monkeypatch.setattr(loader, "_chunks", lambda rows, n=1: original_chunks(rows, n))
+        original_chunks = loader_common._chunks
+        for module in (loader_common, loader_maintenance):
+            monkeypatch.setattr(module, "_chunks", lambda rows, n=1: original_chunks(rows, n))
     _load(db, incoming)
 
     db.refresh(line)

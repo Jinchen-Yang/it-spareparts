@@ -9,7 +9,7 @@ from openpyxl import Workbook
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
-from app.etl import loader, pipeline
+from app.etl import loader, loader_maintenance, pipeline
 from app.models.maintenance import FMaintenanceLine, FMaintenanceOrder
 from app.models.maintenance_project import (
     MaintenanceProject,
@@ -884,7 +884,7 @@ def test_xsdd_23514_during_write_still_rejects_the_file(db, monkeypatch):
     def _boom(*_args, **_kwargs):
         raise IntegrityError("INSERT", {}, _Orig())
 
-    monkeypatch.setattr(loader, "_upsert_facts", _boom)
+    monkeypatch.setattr(loader_maintenance, "_upsert_facts", _boom)
     with pytest.raises(IntegrityError):
         _upsert_wbdd_xsdd(
             db, raw_order_id=raw_order_id, sales_order="XSDD-20990606-0001",

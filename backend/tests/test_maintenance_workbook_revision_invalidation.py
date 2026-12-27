@@ -21,7 +21,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from app.etl import loader
+from app.etl import loader, loader_common, loader_maintenance
 from app.models.maintenance import FMaintenanceLine, FMaintenanceOrder
 from app.models.maintenance_project import (
     MaintenanceProject,
@@ -494,7 +494,7 @@ def test_import_fails_closed_when_unprobed_project_appears(db, monkeypatch):
     project = _make_project(db, tag="FC", source_order_id="M-K3-FC")
 
     calls = {"n": 0}
-    real_probe = loader._probe_assigned_project_ids
+    real_probe = loader_common._probe_assigned_project_ids
 
     def spy(session, source_order_ids):
         calls["n"] += 1
@@ -503,7 +503,9 @@ def test_import_fails_closed_when_unprobed_project_appears(db, monkeypatch):
             return set(out) | {"ghost-project"}
         return out
 
-    monkeypatch.setattr(loader, "_probe_assigned_project_ids", spy)
+    # 维保预锁和通用写后复核共用同一计数器。
+    monkeypatch.setattr(loader_maintenance, "_probe_assigned_project_ids", spy)
+    monkeypatch.setattr(loader_common, "_probe_assigned_project_ids", spy)
     lines_v2 = [f.maintenance_line("M-K3-FC", "ML-K3-FC1", "PN-K3-FC", qty="9")]
     with pytest.raises(loader.WorkbookInvalidationConflictError):
         loader.load(db, f.maintenance_result(orders, lines_v2), _batch(db),

@@ -8,7 +8,9 @@ APP = Path(__file__).resolve().parents[1] / "app"
 STATE = "services/maintenance_workbook_state.py"
 # 每个调用模块的现有上限，删减调用无需保留占位。共享实现自身不计入。
 _CALL_LIMITS = {
-    "etl/loader.py": 3,
+    "etl/loader_common.py": 1,
+    "etl/loader_expense.py": 1,
+    "etl/loader_maintenance.py": 1,
     "services/maintenance_bulk_import.py": 2,
     "services/maintenance_collection_milestone_restore.py": 1,
     "services/maintenance_collection_plan_imports.py": 1,
