@@ -42,16 +42,19 @@ def _put_right_in_template(case, key, value):
     _edit_account(case, mutate)
 
 
-def _book_with_overview(case, field, *, mixed=False):
-    sheets = [master.V2_SHEET_SITE, master.V2_SHEET_OVERVIEW]
+def _book_with_overview(case, field, *, mixed=False, include_site=True):
+    sheets = [master.V2_SHEET_OVERVIEW]
+    if include_site:
+        sheets.insert(0, master.V2_SHEET_SITE)
     if mixed:
         sheets.append(master.V2_SHEET_PLAN)
     exported = case.client.get(case.route + ".xlsx", params={"sheets": ",".join(sheets)})
     assert exported.status_code == 200, exported.text
     wb = load_workbook(BytesIO(exported.content))
-    site = wb[master.V2_SHEET_SITE]
-    cols = {cell.value: cell.column for cell in site[1] if cell.value}
-    site.cell(2, cols["领用数量"], "3.25")
+    if include_site:
+        site = wb[master.V2_SHEET_SITE]
+        cols = {cell.value: cell.column for cell in site[1] if cell.value}
+        site.cell(2, cols["领用数量"], "3.25")
     label, value = {
         "amount": ("合同总额（含税）", "12345.67"),
         "note": ("项目备注", "独立复核：现场维护记录"),
@@ -161,6 +164,31 @@ def test_mixed_overview_field_right_revocation_without_token_bump(db, monkeypatc
         _book_with_overview(case, field, mixed=True)
         _reject_after_wait(case, lambda: _put_right_in_template(case, "action_maintenance_project_manage", False),
                            lock_kind=lock_kind, message="合同总额" if field == "amount" else "无此操作权限")
+
+
+@pytest.mark.parametrize("lock_kind", ["global_advisory", "late_milestone"])
+def test_contract_amount_without_site_sheet_rechecks_permission(db, monkeypatch, lock_kind):
+    with _case(db, monkeypatch, mixed=True) as case:
+        _put_right_in_template(case, "action_maintenance_project_manage", True)
+        _book_with_overview(case, "amount", mixed=lock_kind == "late_milestone", include_site=False)
+        _reject_after_wait(
+            case, lambda: _put_right_in_template(case, "action_maintenance_project_manage", False),
+            lock_kind=lock_kind, message="合同总额",
+        )
+
+
+def test_contract_amount_only_still_allows_project_manager_without_profit(db, monkeypatch):
+    with _case(db, monkeypatch, editor="manager", mixed=True) as case:
+        _put_right_in_template(case, "data_profit", False)
+        _login(case.client, case.username, _PASSWORD)
+        _book_with_overview(case, "amount", include_site=False)
+        response = _post(case)
+        assert response.status_code == 200, response.text
+        assert response.json()["contract_updates"] == 1
+        with SessionLocal() as current:
+            assert current.scalar(select(MaintenanceProjectContract.amount_inc_tax).where(
+                MaintenanceProjectContract.project_id == case.project_id
+            )) == Decimal("12345.67")
 
 
 @pytest.mark.parametrize("with_amount", [False, True])

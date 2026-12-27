@@ -28,7 +28,7 @@ import hashlib
 import io
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from uuid import uuid4
 
 from openpyxl import Workbook, load_workbook
@@ -36,7 +36,7 @@ from openpyxl.styles import Font, PatternFill
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app import config
+from app import config, tax_policy
 from app.business_time import BUSINESS_TZ, business_today
 from app.models.maintenance import FProjectExpense
 from app.models.maintenance_project import (
@@ -50,6 +50,7 @@ from app.models.maintenance_project_operations import (
     MaintenanceProjectWorkbookState,
 )
 from app.models.system import SysImportBatch
+from app.services.maintenance_workbook_errors import WorkbookError
 
 PROTOCOL_VERSION = "expense-collection-v1"
 SHEET_EXPENSE = "04_报销订单"
@@ -78,20 +79,6 @@ _EDITABLE = PatternFill("solid", fgColor="FFF3C4")   # 黄底=可编辑
 _READONLY = PatternFill("solid", fgColor="EFEFEF")
 
 
-class WorkbookError(ValueError):
-    """回传给 API 层映射 422 的用户可读校验错误。"""
-
-    def __init__(
-        self, code: str, message: str, issues: list[dict] | None = None,
-        *, details: dict | None = None,
-    ):
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.issues = issues or []
-        self.details = details or {}
-
-
 @dataclass(frozen=True)
 class ExpenseUpdate:
     raw_line_id: str
@@ -112,6 +99,8 @@ class ExpenseUpdate:
     tax_basis: str | None = None
     data_status: str | None = None
     remark: str | None = None
+    # 空标识旧表遇到半分时，写前还要确认另一种取分产生的行标识仍未占用。
+    alternate_raw_line_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -432,18 +421,26 @@ def _text(value) -> str:
     return "" if value is None else str(value).strip()
 
 
-def _decimal(
-    value, *, label: str, row_no: int, allow_negative: bool = False
-) -> Decimal:
+def _check_money_limit(value: Decimal, *, label: str, row_no: int) -> Decimal:
+    if not value.is_finite() or value.copy_abs() >= Decimal("1000000000000"):
+        raise WorkbookError("invalid_amount", f"第 {row_no} 行{label}超出允许范围")
+    return value
+
+
+def _parse_money(value, *, label: str, row_no: int, allow_negative: bool = False) -> Decimal:
     try:
         parsed = Decimal(str(value).strip().replace(",", ""))
     except (InvalidOperation, AttributeError, ValueError):
         raise WorkbookError("invalid_amount", f"第 {row_no} 行{label}不是合法数字")
-    if not parsed.is_finite() or abs(parsed) >= Decimal("1000000000000"):
-        raise WorkbookError("invalid_amount", f"第 {row_no} 行{label}超出允许范围")
+    _check_money_limit(parsed, label=label, row_no=row_no)
     if parsed < 0 and not allow_negative:
         raise WorkbookError("invalid_amount", f"第 {row_no} 行{label}不能为负")
-    return parsed.quantize(Decimal("0.01"))
+    return parsed
+
+
+def _manual_money(value, *, label: str, row_no: int) -> Decimal:
+    parsed = _parse_money(value, label=label, row_no=row_no)
+    return _check_money_limit(tax_policy.round_money(parsed), label=label, row_no=row_no)
 
 
 def _month(value, *, row_no: int) -> date:
@@ -570,6 +567,13 @@ def _expense_id_column(headers: list[str]) -> int:
     )
 
 
+def _ambiguous_expense() -> WorkbookError:
+    return WorkbookError(
+        "ambiguous_expense",
+        "报销行标识不明确，请重新下载带行标识的工作簿或填写准确的两位小数金额",
+    )
+
+
 def _parse_expenses(db: Session, ws, *, project_id: str) -> list[ExpenseUpdate]:
     headers = _sheet_headers(ws, SHEET_EXPENSE)
     columns = _map_columns(headers, _EXPENSE_HEADERS, SHEET_EXPENSE)
@@ -577,6 +581,7 @@ def _parse_expenses(db: Session, ws, *, project_id: str) -> list[ExpenseUpdate]:
     writable_contracts = _current_unique_contracts(db, project_id)
     updates: list[ExpenseUpdate] = []
     seen_ids: set[str] = set()
+    manual_candidates: dict[str, tuple[str, str]] = {}
     for row_no, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
         if not row or all(_text(v) == "" for v in row):
             continue
@@ -618,18 +623,19 @@ def _parse_expenses(db: Session, ws, *, project_id: str) -> list[ExpenseUpdate]:
         raw_remark = row[remark_index] if len(row) > remark_index else None
         remark = _text(raw_remark) or None
 
-        ex_tax = inc_tax = None
+        parsed = ex_tax = inc_tax = None
         if _text(raw_amount) != "":
-            ex_tax = _decimal(
+            parsed = _parse_money(
                 raw_amount,
                 label="未税金额",
                 row_no=row_no,
                 allow_negative=True,
             )
-            inc_tax = (ex_tax * (Decimal("1") + TAX_RATE)).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP)
+            ex_tax = _check_money_limit(
+                tax_policy.round_money(parsed), label="未税金额", row_no=row_no)
         # _expense_id_column 已保证标识列存在，不允许缺列时把既有行当新增。
         raw_line_id = _text(row[id_index]) if len(row) > id_index else ""
+        alternate_raw_line_id = None
         is_create = False
         expense = None
         if contract_no and contract_no not in writable_contracts:
@@ -645,17 +651,38 @@ def _parse_expenses(db: Session, ws, *, project_id: str) -> list[ExpenseUpdate]:
             if dt is None:
                 raise WorkbookError("missing_expense_date",
                                     f"第 {row_no} 行手工新增报销必须填写报销日期")
-            if ex_tax is None:
+            if ex_tax is None or parsed is None:
                 raise WorkbookError("missing_amount",
                                     f"第 {row_no} 行手工新增报销必须填写未税金额")
-            basis = "|".join([
-                contract_no, bxd_no or "", dt.isoformat(), str(ex_tax),
-                reason or "", person or "",
-            ])
-            raw_line_id = f"EXP:{hashlib.sha1(basis.encode('utf-8')).hexdigest()[:36]}#0"
-            existing = db.scalar(select(FProjectExpense).where(
-                FProjectExpense.raw_line_id == raw_line_id))
-            if existing is None:
+
+            def manual_id(amount: Decimal) -> str:
+                basis = "|".join([
+                    contract_no, bxd_no or "", dt.isoformat(), str(amount),
+                    reason or "", person or "",
+                ])
+                return f"EXP:{hashlib.sha1(basis.encode('utf-8')).hexdigest()[:36]}#0"
+
+            raw_line_id = manual_id(ex_tax)
+            # D-0082：一次核对两种标识，避免重传旧文件新增一笔或改到另一行。
+            legacy_amount = parsed.quantize(tax_policy.MONEY_QUANTUM, rounding=ROUND_HALF_EVEN)
+            legacy_id = manual_id(legacy_amount) if legacy_amount != ex_tax else raw_line_id
+            # 即使数据库为空，同一文件也不能让两个不同的候选组合共用一个键。
+            # 否则首次导入能创建两行，再次上传原文件却无法判断是哪一行。
+            candidates = (raw_line_id, legacy_id)
+            for key in candidates:
+                if manual_candidates.setdefault(key, candidates) != candidates:
+                    raise _ambiguous_expense()
+            existing_ids = set(db.scalars(select(FProjectExpense.raw_line_id).where(
+                FProjectExpense.raw_line_id.in_(candidates))))
+            if len(existing_ids) > 1:
+                raise _ambiguous_expense()
+            if legacy_id != raw_line_id:
+                if legacy_id in existing_ids:
+                    alternate_raw_line_id, raw_line_id = raw_line_id, legacy_id
+                    ex_tax = None  # 旧键仅支持回放及修改备注等非金额字段
+                else:
+                    alternate_raw_line_id = legacy_id
+            if not existing_ids:
                 is_create = True
             else:
                 expense = _expense_in_project(
@@ -691,6 +718,11 @@ def _parse_expenses(db: Session, ws, *, project_id: str) -> list[ExpenseUpdate]:
 
         if not is_create and expense.amount_ex_tax is not None and ex_tax == expense.amount_ex_tax:
             ex_tax = inc_tax = None
+        if ex_tax is not None:
+            inc_tax = _check_money_limit(
+                tax_policy.round_money(ex_tax * (Decimal("1") + TAX_RATE)),
+                label="含税金额", row_no=row_no,
+            )
 
         # 2026-08-17 全面放开：判断任一字段是否有变化
         changed = is_create or (
@@ -709,6 +741,7 @@ def _parse_expenses(db: Session, ws, *, project_id: str) -> list[ExpenseUpdate]:
 
         updates.append(ExpenseUpdate(
             raw_line_id=raw_line_id, is_create=is_create,
+            alternate_raw_line_id=alternate_raw_line_id,
             bxd_no=bxd_no, line_no=None,
             expense_date=dt,
             person=person,
@@ -765,7 +798,7 @@ def _parse_collections(db: Session, ws, *, project_id: str) -> list[CollectionOp
             if amount_raw == "":
                 raise WorkbookError("missing_amount",
                                     f"第 {row_no} 行 {operation} 必须填累计回款金额")
-            amount = _decimal(amount_raw, label="累计回款金额", row_no=row_no)
+            amount = _manual_money(amount_raw, label="累计回款金额", row_no=row_no)
         # 2026-08-17 全面放开：状态列也可编辑；只认三个库内取值，留空 = 不动
         status_raw = _col("状态(系统)") or None
         if status_raw is not None and status_raw not in _COLLECTION_STATUSES:
@@ -938,7 +971,10 @@ def _lock_and_recheck_apply_scope(
             "工作簿包含已失效、存在共享或不属于本项目的合同，请重新下载",
         )
 
-    raw_ids = sorted({update.raw_line_id for update in plan.expense_updates})
+    raw_ids = sorted({
+        key for update in plan.expense_updates
+        for key in (update.raw_line_id, update.alternate_raw_line_id) if key
+    })
     # A row lock cannot protect an absent deterministic manual-create key.
     # Serialize the key first so concurrent first creates become one writer plus
     # an idempotent scoped re-read instead of a unique-constraint 500.
@@ -965,6 +1001,8 @@ def _lock_and_recheck_apply_scope(
     expenses_by_id = {expense.raw_line_id: expense for expense in locked_expenses}
 
     for update in plan.expense_updates:
+        if update.alternate_raw_line_id in expenses_by_id:
+            raise _ambiguous_expense()
         expense = expenses_by_id.get(update.raw_line_id)
         attribution = attribution_by_id.get(f"bxd:{update.raw_line_id}")
         if expense is None:

@@ -14,6 +14,7 @@ from app.models.maintenance_project import (
 )
 from app.models.system import SysUser
 from app.security import FULL_SCOPE_ROLES, UserContext
+from app.services import maintenance_workbook_state
 
 if TYPE_CHECKING:
     from app.models.maintenance_project_operations import (
@@ -405,11 +406,9 @@ def assign_primary_manager(
         )
     ) is None:
         return None
-    from app.services import maintenance_project_operations as operations
-
     state = _prelocked_state
     if state is None and not _skip_workbook_bump:
-        state = operations.lock_workbook_states(
+        state = maintenance_workbook_state.lock_workbook_states(
             db, project_ids=[project_id]
         )[project_id]
     project = db.scalar(
@@ -530,7 +529,7 @@ def assign_primary_manager(
     if state is not None:
         # primary_manager 是导出投影（旧 V2 task owner）的输入：真实变更抬高
         # 同一根事务 revision 恰好一次（bump 内部按事务去重）。
-        operations.bump_locked_workbook_revision(db, state=state)
+        maintenance_workbook_state.bump_locked_workbook_revision(db, state=state)
     return after
 
 
@@ -555,11 +554,9 @@ def archive_primary_manager(
     if assignment is None:
         return None
     project_id = assignment.project_id
-    from app.services import maintenance_project_operations as operations
-
-    state = operations.lock_workbook_states(db, project_ids=[project_id])[
-        project_id
-    ]
+    state = maintenance_workbook_state.lock_workbook_states(
+        db, project_ids=[project_id]
+    )[project_id]
     project = db.scalar(
         select(MaintenanceProject)
         .where(MaintenanceProject.project_id == project_id)
@@ -604,7 +601,7 @@ def archive_primary_manager(
         )
     )
     db.flush()
-    operations.bump_locked_workbook_revision(db, state=state)
+    maintenance_workbook_state.bump_locked_workbook_revision(db, state=state)
     return after
 
 
@@ -718,6 +715,6 @@ def sync_project_viewers(
             )
         )
     db.flush()
-    # project.version 与 workbook revision 由 API 与同次主档 PATCH 聚合：
+    # project.version 与 workbook revision 由项目 PATCH 命令统一处理：
     # 混合修改最多 +1，viewer-only 真实变化 +1，全 no-op +0。
     return project_viewers(db, project_id=project_id), True

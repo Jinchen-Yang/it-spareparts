@@ -4,6 +4,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app import business_time
 from app.auth import current_role
 from app.db import get_db
 from app.security import UserContext, get_current_user_context, is_field_hidden, require_page
@@ -38,7 +39,7 @@ def purchase_price_preview(
     db: Session = Depends(get_db),
     _ctx: UserContext = Depends(_require_purchase_cost),
 ) -> dict:
-    today = date.today()
+    today = business_time.business_today()
     effective_to = min(date_to or today, today)
     if date_from is not None and date_from > effective_to:
         raise HTTPException(

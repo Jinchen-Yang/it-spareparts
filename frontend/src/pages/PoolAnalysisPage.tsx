@@ -30,7 +30,7 @@ import {
   type TaxBasis,
 } from "../context/TaxBasis";
 import { EMPTY, moneyExact, qty, splitFixed } from "../utils/format";
-import { ISO_DATE_FORMAT, strictIsoDateRange } from "../utils/date";
+import { businessToday, ISO_DATE_FORMAT, strictIsoDateRange } from "../utils/date";
 import { poolAnalysisPartPath } from "../utils/poolAnalysisNavigation";
 import { PartLink } from "./boss/PartsTable";
 import { MUTED, useGuardedFetch, useLocalRestrictions } from "./boss/shared";
@@ -77,11 +77,19 @@ function responseMatchesPriceMapScope(data: PoolPriceMapResponse, scope: PriceMa
     && data.order === scope.order;
 }
 
+// 选择预设时才确定上海业务日，起止日期使用同一次取时。
+function preset(label: string, start: (today: Dayjs) => Dayjs) {
+  return { label, value: (): [Dayjs, Dayjs] => {
+    const today = businessToday();
+    return [start(today), today];
+  } };
+}
+
 const RANGE_PRESETS = [
-  { label: "近30天", value: [dayjs().subtract(29, "day"), dayjs()] as [Dayjs, Dayjs] },
-  { label: "近90天", value: [dayjs().subtract(89, "day"), dayjs()] as [Dayjs, Dayjs] },
-  { label: "本月", value: [dayjs().startOf("month"), dayjs()] as [Dayjs, Dayjs] },
-  { label: "今年", value: [dayjs().startOf("year"), dayjs()] as [Dayjs, Dayjs] },
+  preset("近30天", (today) => today.subtract(29, "day")),
+  preset("近90天", (today) => today.subtract(89, "day")),
+  preset("本月", (today) => today.startOf("month")),
+  preset("今年", (today) => today.startOf("year")),
 ];
 
 function readPage(sp: URLSearchParams, key: string): number {
@@ -163,10 +171,11 @@ export default function PoolAnalysisPage() {
   const backPath = `/pools${backQuery.size ? `?${backQuery.toString()}` : ""}`;
 
   const validId = Number.isInteger(groupId) && groupId > 0;
+  const todayKey = businessToday().format(D);
   const { data: d, loading, error, reload } = useGuardedFetch<PoolAnalysisDetail>(
     () => (validId && !invalidWindow ? fetchPoolAnalysis(groupId, params).then((data) => ({ data }))
       : Promise.resolve({ data: null as unknown as PoolAnalysisDetail })),   // 非法编号：走 404 空态，不发请求
-    [groupId, params, validId, invalidWindow]);
+    [groupId, params, validId, invalidWindow, todayKey]);
 
   const priceSortTokens: ReadonlySet<PriceMapSort> = PRICE_MAP_SORTS;
   const rawPriceSort = sp.get("price_sort") as PriceMapSort | null;
@@ -184,7 +193,7 @@ export default function PoolAnalysisPage() {
     order: priceOrder,
   }), [groupId, focusSide, from, to, range, purchaseType, employee, priceSort, priceOrder]);
   const currentPriceMapScopeKey = useMemo(
-    () => priceMapScopeKey(priceMapScope), [priceMapScope],
+    () => todayKey + ":" + priceMapScopeKey(priceMapScope), [todayKey, priceMapScope],
   );
   const partNavigationContext = useMemo(() => ({
     groupId,
@@ -509,7 +518,7 @@ export default function PoolAnalysisPage() {
             <RangePicker size="small" allowClear presets={RANGE_PRESETS}
               style={{ width: isMobile ? "100%" : undefined, maxWidth: "100%" }}
               value={from && to ? [dayjs(from), dayjs(to)] : null}
-              disabledDate={(day) => day.isAfter(dayjs(), "day")}
+              disabledDate={(day) => day.isAfter(businessToday(), "day")}
               onChange={(v) => {
                 if (v && v[0] && v[1]) patch({ range: "custom", from: v[0].format(D), to: v[1].format(D), pp: null, spg: null }, false);
                 else patch({ range: null, from: null, to: null, pp: null, spg: null }, false);

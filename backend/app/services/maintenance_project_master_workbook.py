@@ -36,7 +36,6 @@ from uuid import uuid4
 from openpyxl import load_workbook
 from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils.datetime import WINDOWS_EPOCH, from_excel
 from openpyxl.worksheet.datavalidation import DataValidation
 from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -63,6 +62,7 @@ from app.models.maintenance_project_operations import (
     MaintenanceProjectExpenseAttribution,
     MaintenanceProjectOperationAudit,
     MaintenanceProjectWorkbookOperation,
+    MaintenanceProjectWorkbookState,
     MaintenanceSiteIssue,
     MaintenanceSiteIssueDisplayCounter,
     MaintenanceSiteIssueLine,
@@ -77,6 +77,7 @@ from app.services import maintenance_periods
 from app.services import maintenance_field_protection as field_protection
 from app.services import maintenance_site_issue_merge as site_merges
 from app.services import maintenance_expense_collection_workbook as ec
+from app.services.maintenance_assigned_lines import assigned_lines_query
 from app.services.maintenance_boss_board import _card_contracts
 from app.services.maintenance_collection_milestones import write_collection_milestone
 from app.services.maintenance_expense_collection_workbook import (
@@ -88,6 +89,27 @@ from app.services.maintenance_quantity_summary import project_part_actuals
 from app.services.maintenance_site_issue_facts import (
     LegacySiteIssueEditContext,
     apply_locked_site_issue_edits,
+)
+from app.services.maintenance_workbook_part_actuals import (
+    V2_PART_ACTUAL_COLUMNS,
+    V2_PART_ACTUAL_HASH,
+    V2_SHEET_PARTS,
+    _check_part_actual_formulas,
+    check_part_actuals,
+    part_actual_columns_present,
+    part_actual_values,
+)
+# 保留总表原有的行签名、日期解析等入口，供旧调用方和脚本使用。
+from app.services.maintenance_workbook_v2_values import (
+    _V2_ROW_BASE_DOMAIN as _V2_ROW_BASE_DOMAIN,
+    _cell,
+    _parse_v2_row_base_token,
+    _v2_date,
+    _v2_decimal,
+    _v2_hash,
+    _v2_hash_value,
+    _v2_row_base_hash,
+    _v2_row_base_token,
 )
 
 PROTOCOL_VERSION = "project-master-v1"
@@ -133,7 +155,6 @@ _GLOBAL_HEADERS = ["项目名称", "合同编号", "维保单号", "制单日期
 V2_SHEET_USAGE = "00_使用说明"
 V2_SHEET_OVERVIEW = "01_项目概览"
 V2_SHEET_PLAN = "02_回款计划"
-V2_SHEET_PARTS = "03_备件明细"
 V2_SHEET_EXPENSE = "04_费用报销"
 V2_SHEET_RECEIPTS = "05_实收回款"
 V2_SHEET_SITE = "06_领用返还"
@@ -146,8 +167,6 @@ V2_EDITABLE = PatternFill("solid", fgColor="FFE699")
 V2_READONLY = PatternFill("solid", fgColor="D9E2F3")
 V2_HEADER = PatternFill("solid", fgColor="1F4E78")
 V2_TITLE = PatternFill("solid", fgColor="17365D")
-V2_PART_ACTUAL_COLUMNS = ("领用数量", "退回数量")
-V2_PART_ACTUAL_HASH = "领用退回参考哈希"
 V2_PART_HEADERS = [
     "操作", "维保单号", "制单日期", "XSDD", "需求类型", "仓库", "销售人员", "业务类型",
     "PN", "描述", "需求数量", *V2_PART_ACTUAL_COLUMNS, "SN", "退货数量", "成本来源", "置信度",
@@ -172,9 +191,6 @@ V2_RECEIPT_HEADERS = ["合同编号", "报告月份", "累计实收金额（含�
 V2_SITE_HEADERS = ["领用单号", "领用日期", "PN", "SN", "领用数量", "是否应返还", "备注",
                    "应返数量", "返还状态", "返还单号", "实体ID", "基线令牌", "关联需求单号",
                    "领用地址", "地址操作"]
-# 行级基线令牌域（2.7.0）：把每行可编辑字段的导出值签进隐藏列，上传侧据此做
-# 三路合并（用户值 vs 导出基线 vs 服务端现值），取代整本 revision 作废。
-_V2_ROW_BASE_DOMAIN = b"ITDATA_MAINT_MASTER_ROW_BASE_V1\x00"
 V2_BASE_COLUMN = "基线令牌"
 V2_PART_BASE_FIELDS = ("PN", "描述", "需求数量", "SN", "退货数量",
                        "人工未税单位成本", "人工成本原因", "备注")
@@ -373,9 +389,13 @@ def _current_contract_by_no(
     *,
     lock: bool = False,
 ) -> MaintenanceProjectContract | None:
+    xsdd_norm = maintenance_project_identity.normalize_xsdd(contract_no)
     matches = [
         contract for contract in _current_contracts(db, project_id, lock=lock)
-        if contract.contract_no == contract_no
+        if (
+            maintenance_project_identity.normalize_xsdd(contract.contract_no) == xsdd_norm
+            if xsdd_norm else contract.contract_no == contract_no
+        )
     ]
     if len(matches) > 1:
         raise WorkbookError(
@@ -447,24 +467,6 @@ def _project_expenses(db: Session, project_id: str) -> list[FProjectExpense]:
     return ec.project_expenses(db, project_id)
 
 
-def _exact_part_for_pn(db: Session, pn: str) -> DimPart | None:
-    normalized = pn.strip().upper()
-    part = db.scalar(select(DimPart).where(
-        DimPart.pn_std == normalized,
-        DimPart.status != "merged",
-    ))
-    if part is not None:
-        return part
-    return db.scalar(
-        select(DimPart)
-        .join(PartAlias, PartAlias.part_id == DimPart.id)
-        .where(
-            PartAlias.pn_raw == pn.strip(),
-            PartAlias.status == "active",
-            DimPart.status != "merged",
-        )
-    )
-
 def resolve_range(preset: str, date_from: date | None,
                   date_to: date | None) -> tuple[date, date]:
     """今天/昨天/本周/本月/自定义（#38）。周一为周首。"""
@@ -484,61 +486,6 @@ def resolve_range(preset: str, date_from: date | None,
     if date_from > date_to:
         raise WorkbookError("invalid_range", "起始日期不能晚于结束日期")
     return date_from, date_to
-
-
-def assigned_lines_query(
-    *,
-    project_id: str | None,
-    window: tuple[date, date] | None,
-    allowed_project_ids: set[str] | None = None,
-    export_order: bool = False,
-):
-    """需求单明细 + 其项目归属（未归属单不进这两张表——它们还没有项目口径）。
-
-    2026-08-19（#267 读侧修复 1）：墓碑整单作废与行级软作废都在此过滤——
-    项目总表 03、02 概览、主页全局行级表三处共用本入口。
-    2026-08-21（客户反馈）：order_date 倒序——最新日期排前面；行键/行级哈希
-    与行序解耦，Excel 回传不受行序影响。
-    #259 修正：line_no 可空，同单同日的行在前三键上会打平；行 id 作尾键，
-    否则 03 行级分页切片跨页会重复/漏行（打平行的顺序由堆序决定，不稳定）。
-    D-33：下载显式选择完整业务日期升序，网页仍沿用上述倒序。
-    """
-    from app.services import maintenance_demands
-    from app.services.query_filters import active_orders
-    from app.services.maintenance_export_ordering import wbdd_export_order_by
-
-    ordering = wbdd_export_order_by() if export_order else (
-        FMaintenanceOrder.order_date.desc(), FMaintenanceOrder.order_no,
-        FMaintenanceLine.line_no, FMaintenanceLine.id,
-    )
-
-    stmt = (
-        select(FMaintenanceLine, FMaintenanceOrder,
-               MaintenanceSourceOrderAssignment.project_id)
-        .join(FMaintenanceOrder, FMaintenanceOrder.id == FMaintenanceLine.order_id)
-        .join(MaintenanceSourceOrderAssignment,
-              (MaintenanceSourceOrderAssignment.source_order_id
-               == FMaintenanceOrder.raw_order_id)
-              & MaintenanceSourceOrderAssignment.is_active.is_(True))
-        .where(FMaintenanceLine.is_active.is_(True),
-               maintenance_demands.active_demand_condition())
-        .order_by(*ordering)
-    )
-    # Source workflow status and the system tombstone are independent. Keep
-    # inactive source headers out of every effective project/export view even
-    # when the tombstone cutover remains disabled.
-    stmt = active_orders(stmt, FMaintenanceOrder)
-    if project_id is not None:
-        stmt = stmt.where(MaintenanceSourceOrderAssignment.project_id == project_id)
-    if allowed_project_ids is not None:
-        # Scope helper contract: None = full scope; empty set = no visible rows.
-        stmt = stmt.where(
-            MaintenanceSourceOrderAssignment.project_id.in_(allowed_project_ids)
-        )
-    if window is not None:
-        stmt = stmt.where(FMaintenanceOrder.order_date >= window[0],
-                          FMaintenanceOrder.order_date <= window[1])
-    return stmt
 
 
 def _assigned_lines(db: Session, **kwargs):
@@ -1051,13 +998,20 @@ def _parse_cost_refills(
                 if require_active_assignment
                 else f"第 {row_no} 行的备件行已不存在，请重新下载",
             )
+        # D-0082：全局补价有签名基线。旧 03 表无基线，继续按原规则解析；
+        # 06 领用数量也使用 _decimal，不能随金额一起改变。
+        parse_cost = ec._manual_money if base is not None else _decimal
         if has_ex:
-            ex_tax = _decimal(raw_ex, label="未税单位成本", row_no=row_no)
+            ex_tax = parse_cost(raw_ex, label="未税单位成本", row_no=row_no)
+            if (base is not None and ex_tax == base["unit_cost_ex_tax"]
+                    and reason == base["reason"]):
+                # 有未税价时含税列仅供展示。未修改的价格不从两位未税价反推。
+                continue
             inc_tax = (ex_tax * (Decimal("1") + TAX_RATE)).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP)
         elif has_inc:
             # 只填含税 → 推算未税
-            inc_val = _decimal(raw_inc, label="含税单位成本", row_no=row_no)
+            inc_val = parse_cost(raw_inc, label="含税单位成本", row_no=row_no)
             inc_tax = inc_val
             ex_tax = (inc_val / (Decimal("1") + TAX_RATE)).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -1071,6 +1025,16 @@ def _parse_cost_refills(
                 and reason == base["reason"]
             ):
                 continue
+            if inc_tax is not None:
+                ec._check_money_limit(inc_tax, label="含税单位成本", row_no=row_no)
+                # manual_cost_override 要求未税价正算得到相同含税价，反推未必可逆。
+                if not has_ex and (ex_tax * (Decimal("1") + TAX_RATE)).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                ) != inc_tax:
+                    raise WorkbookError(
+                        "invalid_amount",
+                        f"第 {row_no} 行含税单位成本无法按两位未税价还原，请填写未税单位成本",
+                    )
             if ex_tax is None and base["override_version"] is None:
                 raise WorkbookError(
                     "missing_amount",
@@ -1937,99 +1901,6 @@ class MasterV2Plan:
         }
 
 
-def _v2_hash_value(value) -> str:
-    """哈希输入归一化：Excel 往返后 Decimal 变 float、date 变 datetime，
-    直接 json 序列化会导致导出侧与解析侧哈希不一致（checkpoint 潜伏 bug）。"""
-    if value is None:
-        return ""
-    if isinstance(value, datetime):
-        value = value.date()
-    if isinstance(value, date):
-        return value.isoformat()
-    if isinstance(value, bool):
-        return str(value)
-    if isinstance(value, (int, float, Decimal)):
-        return format(Decimal(str(value)).normalize(), "f")
-    return str(value)
-
-
-def _v2_hash(values: list[object]) -> str:
-    return hashlib.sha256(json.dumps(
-        [_v2_hash_value(v) for v in values],
-        ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
-
-
-def _v2_row_base_token(
-    *, sheet: str, entity_id, values: dict[str, object]
-) -> str:
-    """行级签名基线（2.7.0）：该行可编辑字段的导出值快照 + HMAC。
-
-    与全局表 ``_global_cost_base_token`` 同一模式（域分隔 + 规范 JSON），
-    供上传侧三路合并区分「用户改的」与「文件里带出来的导出旧值」。
-    """
-    payload = {
-        "sheet": sheet,
-        "entity": str(entity_id),
-        "base": {
-            str(name): _v2_hash_value(values.get(name)) for name in sorted(values)
-        },
-    }
-    payload_bytes = json.dumps(
-        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
-    key_id, signing_key = get_settings().maintenance_manifest_signing_material()
-    signature = hmac.new(
-        signing_key, _V2_ROW_BASE_DOMAIN + payload_bytes, hashlib.sha256
-    ).hexdigest()
-    return json.dumps(
-        {"key_id": key_id, "payload": payload, "signature": signature},
-        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-    )
-
-
-def _parse_v2_row_base_token(
-    value, *, sheet: str, entity_id, row_no: int
-) -> dict[str, str]:
-    try:
-        envelope = json.loads(str(value))
-        key_id = str(envelope["key_id"])
-        payload = envelope["payload"]
-        signature = str(envelope["signature"])
-        if (
-            not isinstance(payload, dict)
-            or payload.get("sheet") != sheet
-            or str(payload.get("entity")) != str(entity_id)
-        ):
-            raise ValueError("row mismatch")
-        payload_bytes = json.dumps(
-            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-        verification_key = (
-            get_settings().maintenance_manifest_verification_keys().get(key_id)
-        )
-        if verification_key is None:
-            raise ValueError("unknown key")
-        expected = hmac.new(
-            verification_key, _V2_ROW_BASE_DOMAIN + payload_bytes, hashlib.sha256
-        ).hexdigest()
-        if not hmac.compare_digest(expected, signature):
-            raise ValueError("bad signature")
-        base = payload.get("base")
-        if not isinstance(base, dict):
-            raise ValueError("bad base")
-        return {str(k): ("" if v is None else str(v)) for k, v in base.items()}
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-        raise WorkbookError(
-            "invalid_concurrency_token",
-            f"第 {row_no} 行基线令牌无效或与实体不匹配，请重新下载当前项目总表（2.7.0）",
-        ) from exc
-
-
-def _v2_row_base_hash(values: dict[str, object], fields: tuple[str, ...]) -> str:
-    """行级基线哈希（进 99_元数据）：缺行=作废时判定「服务端该行是否已变」。"""
-    return _v2_hash([_v2_hash_value(values.get(name)) for name in fields])
-
-
 @dataclass(frozen=True)
 class V2RowGuard:
     """validate 时刻的服务端行指纹（只覆盖该 sheet 的基线字段）。
@@ -2780,15 +2651,9 @@ def _v2_build_parts(wb, db, project_id: str, lines) -> None:
     base_hashes: dict[str, str] = {}
     for line, order, _pid in lines:
         values = _v2_part_row_values(line, order, overrides.get(line.id))
-        key = (order.raw_order_id, line.part_id, None)
-        issued = returned = None
-        if order.raw_order_id and line.part_id is not None and key not in seen:
-            seen.add(key)
-            quantities = actuals.get(key)
-            issued = quantities.issued_qty if quantities else Decimal(0)
-            returned = quantities.returned_qty if quantities else Decimal(0)
-        values["领用数量"] = issued if issued is not None and issued.is_finite() else None
-        values["退回数量"] = returned if returned is not None and returned.is_finite() else None
+        values.update(part_actual_values(
+            raw_order_id=order.raw_order_id, part_id=line.part_id, actuals=actuals, seen=seen,
+        ))
         if len(str(values["收货地址（只读）"])) > 32767:
             raise WorkbookError("text_too_long", "需求单收货地址超过Excel单元格上限，请核对原件后再下载")
         digest = _v2_hash([values[name] for name in V2_PART_HASH_COLUMNS])
@@ -3366,69 +3231,6 @@ def build_project_master_v2(
     return buffer.getvalue()
 
 
-def _v2_date(value, *, row_no: int, label: str, epoch: datetime = WINDOWS_EPOCH) -> date | None:
-    if value in (None, ""):
-        return None
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
-        # WPS/Excel copy-paste can discard the date style while retaining the
-        # serial. Use the workbook's epoch, never Unix time or the current year.
-        try:
-            if not Decimal(str(value)).is_finite() or value < 1:
-                raise ValueError
-            converted = from_excel(float(value), epoch=epoch)
-            if isinstance(converted, datetime):
-                return converted.date()
-        except (ValueError, OverflowError, InvalidOperation):
-            pass
-        raise WorkbookError("invalid_date", f"第 {row_no} 行{label}日期序列值无效：{value!r}")
-    raw = str(value).strip()
-    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y-%m-%d %H:%M:%S", "%Y-%m"):
-        try:
-            parsed = datetime.strptime(raw, fmt).date()
-            return parsed.replace(day=1) if fmt == "%Y-%m" else parsed
-        except ValueError:
-            continue
-    raise WorkbookError("invalid_date", f"第 {row_no} 行{label}日期格式无效")
-
-
-def _v2_decimal(
-    value,
-    *,
-    row_no: int,
-    label: str,
-    required: bool = False,
-    allow_negative: bool = False,
-    demand_quantity: bool = False,
-) -> Decimal | None:
-    if value in (None, ""):
-        if required:
-            raise WorkbookError("missing_amount", f"第 {row_no} 行{label}不能为空")
-        return None
-    try:
-        parsed = Decimal(str(value).replace(",", "").strip())
-    except (InvalidOperation, ValueError):
-        raise WorkbookError("invalid_amount", f"第 {row_no} 行{label}不是合法数字")
-    normalized = (
-        field_protection.normalized_value("qty", parsed) if demand_quantity
-        else parsed.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    )
-    if (
-        not normalized.is_finite()
-        or abs(normalized) >= Decimal("1000000000000")
-        or (normalized < 0 and not allow_negative)
-    ):
-        raise WorkbookError("invalid_amount", f"第 {row_no} 行{label}超出允许范围")
-    return normalized
-
-
-def _cell(row, index: dict[str, int], name: str):
-    return row[index[name]] if name in index and index[name] < len(row) else None
-
-
 def _exact_part_for_pn(db: Session, pn: str) -> DimPart | None:
     normalized = pn.strip().upper()
     part = db.scalar(select(DimPart).where(
@@ -3783,25 +3585,6 @@ def _v2_refill_for_existing_line(
     )
 
 
-def _check_part_actual_formulas(data: bytes, ws) -> None:
-    """data_only 会把没有缓存值的公式读成空白，重复明细和新增行都必须检查原格。"""
-    columns = [cell.column for cell in ws[1] if cell.value in V2_PART_ACTUAL_COLUMNS]
-    if not columns:
-        return
-    raw = load_workbook(io.BytesIO(data), read_only=True, data_only=False)
-    try:
-        sheet = raw[V2_SHEET_PARTS]
-        sheet.reset_dimensions()
-        start = min(columns)
-        for row_no, row in enumerate(sheet.iter_rows(
-                min_row=2, min_col=start, max_col=max(columns)), 2):
-            if any(row[column - start].data_type == "f" for column in columns):
-                raise WorkbookError("readonly_cell_modified",
-                                    f"第 {row_no} 行领用数量和退回数量由系统回填，不能使用公式")
-    finally:
-        raw.close()
-
-
 def _v2_parse_parts(
     db: Session,
     project_id: str,
@@ -3820,9 +3603,7 @@ def _v2_parse_parts(
     if not required.issubset(index):
         raise WorkbookError("template_version_mismatch",
                             "03_备件明细列定义不是当前 V2.7 版本，请重新下载当前项目总表")
-    has_actuals = any(name in index for name in V2_PART_ACTUAL_COLUMNS)
-    if has_actuals and any(headers.count(name) != 1 for name in V2_PART_ACTUAL_COLUMNS):
-        raise WorkbookError("readonly_cell_modified", "请保留唯一的领用数量、退回数量两列")
+    has_actuals = part_actual_columns_present(headers)
     out: list[CostRefill] = []
     uploaded_entity_rows = 0
     uploaded_entity_ids: set[int] = set()
@@ -3836,15 +3617,15 @@ def _v2_parse_parts(
         has_entity = raw_id not in (None, "")
         if not has_entity and operation == "示例":
             continue
-        actual_values = [_cell(row, index, name) for name in V2_PART_ACTUAL_COLUMNS]
+        actual_values = (
+            [_cell(row, index, name) for name in V2_PART_ACTUAL_COLUMNS] if has_actuals else None
+        )
         if has_entity:
             uploaded_entity_rows += 1
             uploaded_entity_ids.add(int(raw_id))
 
         if not has_entity:
-            if any(value not in (None, "") for value in actual_values):
-                raise WorkbookError("readonly_cell_modified",
-                                    f"第 {row_no} 行领用数量和退回数量由系统回填，新增行请留空")
+            check_part_actuals(actual_values, row_no=row_no)
             # 空实体行有两种明确语义：
             # - 操作留空：优先唯一识别全局 WBDD 的既有行（人工认证/幂等回传）；
             #   无匹配才新增。
@@ -4040,12 +3821,7 @@ def _v2_parse_parts(
         baseline = _parse_v2_row_base_token(
             _cell(row, index, V2_BASE_COLUMN), sheet="03_备件明细",
             entity_id=line.id, row_no=row_no)
-        # 新参考列独立签在原令牌内，不改变旧可编辑基线或缺行哈希。
-        # 旧模板没有该键仍兼容；新模板删列/改值不能绕过只读约束。
-        actual_hash = _v2_hash(actual_values) if has_actuals else None
-        if actual_hash != baseline.get(V2_PART_ACTUAL_HASH):
-            raise WorkbookError("readonly_cell_modified",
-                                f"第 {row_no} 行领用数量和退回数量为只读，请在系统更正后重新下载")
+        check_part_actuals(actual_values, row_no=row_no, baseline=baseline)
         address_column = "收货地址（只读）"
         address_hash = "收货地址参考哈希"
         if address_hash in baseline or address_column in index:
@@ -5133,6 +4909,12 @@ def _ensure_contract_for_xsdd_apply(
 ) -> tuple[MaintenanceProjectContract, bool]:
     """Create one current fallback relation inside the locked apply transaction."""
 
+    xsdd_norm = maintenance_project_identity.normalize_xsdd(contract_no)
+    same_contract_no = (
+        maintenance_project_identity.normalized_xsdd_sql(
+            MaintenanceProjectContract.contract_no) == xsdd_norm
+        if xsdd_norm else MaintenanceProjectContract.contract_no == contract_no
+    )
     contract_id = f"xsdd-{contract_no}"
     try:
         maintenance_project_identity.claim_xsdd_project(
@@ -5155,7 +4937,7 @@ def _ensure_contract_for_xsdd_apply(
         select(MaintenanceProjectContract.project_contract_id)
         .where(
             (
-                (MaintenanceProjectContract.contract_no == contract_no)
+                same_contract_no
                 | (
                     MaintenanceProjectContract.contract_id
                     == (current.contract_id if current is not None else contract_id)
@@ -5181,7 +4963,11 @@ def _ensure_contract_for_xsdd_apply(
     # The caller took order -> active-assignment locks for every referenced
     # XSDD before any detail row or contract lock.  Use that locked snapshot;
     # do not reopen a TOCTOU window with an unlocked ownership query here.
-    if contract_no not in assigned_xsdd_nos:
+    if not any(
+        maintenance_project_identity.normalize_xsdd(value) == xsdd_norm
+        if xsdd_norm else value == contract_no
+        for value in assigned_xsdd_nos
+    ):
         raise WorkbookError(
             "contract_not_found",
             f"合同 {contract_no} 已不再由本项目当前 WBDD 挂靠，请重新下载",
@@ -5191,6 +4977,24 @@ def _ensure_contract_for_xsdd_apply(
             "contract_effective_date_missing",
             "项目缺少业务开始日期，无法建立 XSDD 合同关系；请先补齐项目日期",
         )
+    effective_from = max(project.period_from, today)
+    # A future relation also overlaps the open-ended fallback window.
+    overlapping = db.scalar(
+        select(MaintenanceProjectContract.project_contract_id)
+        .where(
+            same_contract_no,
+            MaintenanceProjectContract.effective_to.is_(None)
+            | (MaintenanceProjectContract.effective_to > effective_from),
+        )
+        .order_by(MaintenanceProjectContract.project_contract_id)
+        .limit(1)
+        .with_for_update()
+    )
+    if overlapping is not None:
+        raise WorkbookError(
+            "contract_interval_overlap",
+            f"合同 {contract_no} 已有关系与拟建生效区间重叠，请先核对合同期间",
+        )
     sales_candidates = list(db.execute(
         select(
             FSalesOrder.id,
@@ -5199,7 +5003,11 @@ def _ensure_contract_for_xsdd_apply(
         )
         .join(SysImportBatch, SysImportBatch.id == FSalesOrder.import_batch_id)
         .where(
-            FSalesOrder.order_no == contract_no,
+            (
+                maintenance_project_identity.normalized_xsdd_sql(
+                    FSalesOrder.order_no) == xsdd_norm
+                if xsdd_norm else FSalesOrder.order_no == contract_no
+            ),
             FSalesOrder.data_status == config.ACTIVE_STATUS,
             FSalesOrder.amount_ex_tax.is_not(None),
             SysImportBatch.file_type == "sales",
@@ -5249,7 +5057,7 @@ def _ensure_contract_for_xsdd_apply(
         status_mapping_state="mapped",
         status_mapping_version="workbook-v2-xsdd",
         included_in_total=True,
-        effective_from=max(project.period_from, today),
+        effective_from=effective_from,
         source="sales_fallback",
         version=1,
     )
@@ -5304,7 +5112,12 @@ def _resolve_plan_contract(db: Session, project_id: str, contract_no: str, row_n
     if current is not None:
         return current
     xsdd = _assigned_xsdd_nos(db, project_id)
-    if contract_no in xsdd:
+    xsdd_norm = maintenance_project_identity.normalize_xsdd(contract_no)
+    if any(
+        maintenance_project_identity.normalize_xsdd(value) == xsdd_norm
+        if xsdd_norm else value == contract_no
+        for value in xsdd
+    ):
         return None
     available = sorted({contract.contract_no for contract in current_contracts} | xsdd)
     raise WorkbookError(
@@ -5523,11 +5336,19 @@ def _v2_assert_entity_scope(
         ).all()) if requested_parts else []
         order_ids = {int(order_id) for _line_id, order_id in line_edges}
         if requested_contract_nos:
+            requested_xsdd_nos = {
+                normalized
+                for value in requested_contract_nos
+                if (normalized := maintenance_project_identity.normalize_xsdd(value))
+            }
             order_ids.update(db.scalars(
                 select(FMaintenanceOrder.id).where(
                     FMaintenanceOrder.linked_sales_order_no.in_(
                         requested_contract_nos
                     )
+                    | maintenance_project_identity.normalized_xsdd_sql(
+                        FMaintenanceOrder.linked_sales_order_no
+                    ).in_(requested_xsdd_nos)
                 )
             ).all())
         locked_orders = list(db.scalars(
@@ -6512,6 +6333,7 @@ def apply_project_master_v2(
     import_batch_id: str,
     user_ctx: UserContext | None = None,
     reauthorize: Callable[[], UserContext] | None = None,
+    reauthorize_before_commit: Callable[[], UserContext] | None = None,
 ) -> dict:
     # 本服务拥有整本事务及 commit；所有写入/flush（含下游原语与回执）
     # 的约束失败都必须回滚，不能把 failed Session 或数据库 500 留给调用方。
@@ -6519,6 +6341,7 @@ def apply_project_master_v2(
         return _apply_project_master_v2(
             db, plan, operated_by=operated_by, import_batch_id=import_batch_id,
             user_ctx=user_ctx, reauthorize=reauthorize,
+            reauthorize_before_commit=reauthorize_before_commit,
         )
     except IntegrityError as exc:
         db.rollback()
@@ -6551,6 +6374,7 @@ def _apply_project_master_v2(
     import_batch_id: str,
     user_ctx: UserContext | None = None,
     reauthorize: Callable[[], UserContext] | None = None,
+    reauthorize_before_commit: Callable[[], UserContext] | None = None,
 ) -> dict:
     # 可信内部调用可省略回调；HTTP 06 修改由调用者提供当前授权核验。
     # All mutations deliberately happen on this one Session transaction.
@@ -6567,7 +6391,6 @@ def _apply_project_master_v2(
         )
     audit_reason = f"项目总表应用 {import_batch_id[:8]}"
     from app.services import maintenance_project_operations as operations
-    operating_fact_changed = False
 
     # Global write lock order for the complete workbook transaction:
     # data-change advisory -> workbook states(sorted) -> project -> source
@@ -6826,6 +6649,130 @@ def _apply_project_master_v2(
             ) from exc
         except catalog.MaintenanceProjectCatalogError as exc:
             raise WorkbookError("invalid_project_note", str(exc)) from exc
+
+    current_contract_by_no, receipt_ops, contracts_changed = _apply_v2_contracts(
+        db, plan, project=project, plan_contract_nos=plan_contract_nos,
+        prelock_void_contract_nos=prelock_void_contract_nos,
+        assigned_xsdd_nos=assigned_xsdd_nos, operated_by=operated_by, audit_reason=audit_reason,
+    )
+    assignment_changed = False
+    if plan.assignment_changes:
+        if user_ctx is None:
+            raise WorkbookError(
+                "assignment_permission_denied",
+                "本次回传包含 WBDD 项目归属更正，缺少可审计的登录身份")
+        from app.services import maintenance_source_assignments as source_assignments
+
+        assignment_changed_project_ids: set[str] = set()
+        try:
+            source_assignments.assign_source_orders(
+                db,
+                project_id=plan.project_id,
+                items=[{
+                    "source_order_id": change.source_order_id,
+                    "expected_assignment_id": change.expected_assignment_id,
+                    "expected_version": change.expected_version,
+                } for change in plan.assignment_changes],
+                reason=f"项目总表人工认证更正 WBDD 归属（{import_batch_id[:8]}）",
+                operated_by=operated_by,
+                user_ctx=user_ctx,
+                _prelocked_states=workbook_states,
+                _changed_project_ids=assignment_changed_project_ids,
+            )
+            assignment_changed = bool(assignment_changed_project_ids)
+        except source_assignments.SourceAssignmentConflict as exc:
+            raise WorkbookError("stale_assignment", str(exc)) from exc
+        except source_assignments.SourceAssignmentPermissionError as exc:
+            raise WorkbookError("assignment_permission_denied", str(exc)) from exc
+        except source_assignments.SourceAssignmentError as exc:
+            raise WorkbookError("assignment_invalid", str(exc)) from exc
+
+    demand_costs_changed = _apply_v2_demand_costs(
+        db, plan, workbook_states=workbook_states, apply_operation_key=apply_operation_key,
+        operated_by=operated_by, import_batch_id=import_batch_id, audit_reason=audit_reason,
+    )
+    site_issues_changed = _apply_v2_site_issues(
+        db, plan, project=project, requested_headers=requested_headers, revision_drift=revision_drift,
+        operated_by=operated_by, import_batch_id=import_batch_id, audit_reason=audit_reason,
+    )
+    receipt_voided_rows, expenses_and_receipts_changed = _apply_v2_expenses_and_receipts(
+        db, plan, receipt_ops=receipt_ops, workbook_state=workbook_state,
+        operated_by=operated_by, import_batch_id=import_batch_id, audit_reason=audit_reason,
+    )
+    milestones_changed = _apply_v2_milestones(
+        db, plan, current_contract_by_no=current_contract_by_no,
+        operated_by=operated_by, audit_reason=audit_reason,
+    )
+
+    if (
+        contracts_changed or assignment_changed or demand_costs_changed
+        or site_issues_changed or expenses_and_receipts_changed or milestones_changed
+    ):
+        # One successful workbook transaction invalidates every older V3/data
+        # version exactly once, regardless of how many sheets it changed.
+        operations.bump_locked_workbook_revision(db, state=workbook_state)
+    result = _v2_apply_result(
+        plan,
+        operated_by=operated_by,
+        import_batch_id=import_batch_id,
+        replayed=False,
+        revision_drift=revision_drift,
+    )
+    result["voided_rows"].extend(receipt_voided_rows)
+    result["warnings"].extend(item["message"] for item in receipt_voided_rows)
+    if apply_operation_key is not None:
+        receipt = MaintenanceProjectWorkbookOperation(
+            project_id=plan.project_id,
+            export_id=plan.export_id,
+            file_sha256=plan.file_sha256,
+            operation_key=apply_operation_key,
+            payload_hash=plan.file_sha256,
+            operation_type="file_apply",
+            operated_by=operated_by,
+        )
+        db.add(receipt)
+        db.flush()
+        db.add(MaintenanceProjectOperationAudit(
+            project_id=plan.project_id,
+            entity_type="master_workbook_operation",
+            entity_id=str(receipt.id),
+            action="apply_completed",
+            before_json=None,
+            after_json={
+                "schema": "master_v2_apply_receipt_v1",
+                "operation_key": apply_operation_key,
+                "response": deepcopy(result),
+                "requires_contract_amount_manage": plan.contract_amount_change is not None,
+            },
+            reason=audit_reason,
+            operated_by=operated_by,
+            operated_at=receipt.created_at,
+        ))
+    # 等全部 sheet 和回执完成写入后才可锁账号，避免阻塞等待期间的撤权。
+    # 既有领用工作簿沿用同一回调。任一复核拒绝都由外层回滚整本。
+    final_check = reauthorize_before_commit or reauthorize
+    if final_check is not None:
+        db.flush()
+        final_check()
+    db.commit()
+    return result
+
+
+def _apply_v2_contracts(
+    db: Session,
+    plan: MasterV2Plan,
+    *,
+    project: MaintenanceProject,
+    plan_contract_nos: set[str],
+    prelock_void_contract_nos: set[str],
+    assigned_xsdd_nos: set[str],
+    operated_by: str,
+    audit_reason: str,
+) -> tuple[dict[str, MaintenanceProjectContract], tuple[ec.CollectionOp, ...], bool]:
+    """锁内复核合同归属，供 05 回款和 02 计划共用同一批合同。"""
+    from app.services import maintenance_project_operations as operations
+
+    operating_fact_changed = False
     locked_void_contract_nos = {
         str(value)
         for value in db.scalars(
@@ -6843,7 +6790,12 @@ def _apply_project_master_v2(
         )
     needed_contract_nos = sorted(plan_contract_nos | locked_void_contract_nos)
     current_contract_by_no: dict[str, MaintenanceProjectContract] = {}
+    contracts_by_identity: dict[str, MaintenanceProjectContract] = {}
     for contract_no in needed_contract_nos:
+        identity = maintenance_project_identity.normalize_xsdd(contract_no) or contract_no
+        if identity in contracts_by_identity:
+            current_contract_by_no[contract_no] = contracts_by_identity[identity]
+            continue
         contract, contract_created = _ensure_contract_for_xsdd_apply(
             db,
             project=project,
@@ -6852,6 +6804,7 @@ def _apply_project_master_v2(
             assigned_xsdd_nos=assigned_xsdd_nos,
         )
         current_contract_by_no[contract_no] = contract
+        contracts_by_identity[identity] = contract
         operating_fact_changed = contract_created or operating_fact_changed
     receipt_ops = tuple(
         ec.CollectionOp(
@@ -6908,39 +6861,21 @@ def _apply_project_master_v2(
                 after=operations.contract_dict(contract),
             )
             operating_fact_changed = True
-    if plan.assignment_changes:
-        if user_ctx is None:
-            raise WorkbookError(
-                "assignment_permission_denied",
-                "本次回传包含 WBDD 项目归属更正，缺少可审计的登录身份")
-        from app.services import maintenance_source_assignments as source_assignments
+    return current_contract_by_no, receipt_ops, operating_fact_changed
 
-        assignment_changed_project_ids: set[str] = set()
-        try:
-            source_assignments.assign_source_orders(
-                db,
-                project_id=plan.project_id,
-                items=[{
-                    "source_order_id": change.source_order_id,
-                    "expected_assignment_id": change.expected_assignment_id,
-                    "expected_version": change.expected_version,
-                } for change in plan.assignment_changes],
-                reason=f"项目总表人工认证更正 WBDD 归属（{import_batch_id[:8]}）",
-                operated_by=operated_by,
-                user_ctx=user_ctx,
-                _prelocked_states=workbook_states,
-                _changed_project_ids=assignment_changed_project_ids,
-            )
-            operating_fact_changed = (
-                bool(assignment_changed_project_ids)
-                or operating_fact_changed
-            )
-        except source_assignments.SourceAssignmentConflict as exc:
-            raise WorkbookError("stale_assignment", str(exc)) from exc
-        except source_assignments.SourceAssignmentPermissionError as exc:
-            raise WorkbookError("assignment_permission_denied", str(exc)) from exc
-        except source_assignments.SourceAssignmentError as exc:
-            raise WorkbookError("assignment_invalid", str(exc)) from exc
+
+def _apply_v2_demand_costs(
+    db: Session,
+    plan: MasterV2Plan,
+    *,
+    workbook_states: dict[str, MaintenanceProjectWorkbookState],
+    apply_operation_key: str | None,
+    operated_by: str,
+    import_batch_id: str,
+    audit_reason: str,
+) -> bool:
+    """应用 03 需求明细和成本，整单作废复用预锁的项目工作簿状态。"""
+    operating_fact_changed = False
     # 手工新增行需要一个 import_batch（NOT NULL FK）
     manual_batch: SysImportBatch | None = None
     if any(r.is_create for r in plan.cost_refills):
@@ -7160,6 +7095,22 @@ def _apply_project_master_v2(
             )
         except _maintenance_cost.MaintenanceCostRecomputeBusy as exc:
             raise WorkbookError("cost_recompute_busy", str(exc)) from exc
+    return operating_fact_changed
+
+
+def _apply_v2_site_issues(
+    db: Session,
+    plan: MasterV2Plan,
+    *,
+    project: MaintenanceProject,
+    requested_headers: dict[str, tuple[str, date]],
+    revision_drift: bool,
+    operated_by: str,
+    import_batch_id: str,
+    audit_reason: str,
+) -> bool:
+    """按已复核的 06 单头意图和合单计划写入领用事实、返还事件与成本。"""
+    operating_fact_changed = False
     # 2026-08-24：工作簿建行/改量后立即取价——此前建行不调取价，新行成本
     # 为空要等下一次全局回填才恢复（8-24 两个项目新增 38 行无价的根因）。
     # Apply each repeated issue header once.  Parser normalization guarantees
@@ -7480,6 +7431,21 @@ def _apply_project_master_v2(
     if pricing_entries:
         from app.services import maintenance_consumption_cost as _consumption_cost
         _consumption_cost.resolve_lines(db, lines=list(pricing_entries.values()))
+    return operating_fact_changed
+
+
+def _apply_v2_expenses_and_receipts(
+    db: Session,
+    plan: MasterV2Plan,
+    *,
+    receipt_ops: tuple[ec.CollectionOp, ...],
+    workbook_state: MaintenanceProjectWorkbookState,
+    operated_by: str,
+    import_batch_id: str,
+    audit_reason: str,
+) -> tuple[list[dict], bool]:
+    """应用 04 和 05，返回需并入整本回执的作废提示及实际变更标记。"""
+    operating_fact_changed = False
     receipt_voided_rows: list[dict] = []
     if plan.expense_updates or receipt_ops:
         inner_result = ec.apply(
@@ -7492,10 +7458,7 @@ def _apply_project_master_v2(
             bump_revision=False,
             track_change=True,
         )
-        operating_fact_changed = (
-            bool(inner_result.pop("_operating_fact_changed", False))
-            or operating_fact_changed
-        )
+        operating_fact_changed = bool(inner_result.pop("_operating_fact_changed", False))
         # D-02 作废优先（05）：共享写路径跳过的已作废月份并入本表的行级回执，
         # 与 06 表 voided_rows 同一形状；05 导出只带 confirmed 行，V2 解析器把
         # 落在作废月上的新行当 UPDATE 送来，不带回执用户以为改成了。
@@ -7524,6 +7487,19 @@ def _apply_project_master_v2(
                      action="VOID", operated_by=operated_by, reason=audit_reason,
                      before={"data_status": None})
         operating_fact_changed = True
+    return receipt_voided_rows, operating_fact_changed
+
+
+def _apply_v2_milestones(
+    db: Session,
+    plan: MasterV2Plan,
+    *,
+    current_contract_by_no: dict[str, MaintenanceProjectContract],
+    operated_by: str,
+    audit_reason: str,
+) -> bool:
+    """按实体 ID 锁定并复核 02 回款计划，新增期次须确认目标未占用。"""
+    operating_fact_changed = False
     milestone_entity_ids = {
         change.entity_id
         for change in plan.milestone_changes
@@ -7638,49 +7614,4 @@ def _apply_project_master_v2(
         )
         milestone.is_active = True
         operating_fact_changed = True
-    if operating_fact_changed:
-        # One successful workbook transaction invalidates every older V3/data
-        # version exactly once, regardless of how many sheets it changed.
-        operations.bump_locked_workbook_revision(db, state=workbook_state)
-    result = _v2_apply_result(
-        plan,
-        operated_by=operated_by,
-        import_batch_id=import_batch_id,
-        replayed=False,
-        revision_drift=revision_drift,
-    )
-    result["voided_rows"].extend(receipt_voided_rows)
-    result["warnings"].extend(item["message"] for item in receipt_voided_rows)
-    if apply_operation_key is not None:
-        receipt = MaintenanceProjectWorkbookOperation(
-            project_id=plan.project_id,
-            export_id=plan.export_id,
-            file_sha256=plan.file_sha256,
-            operation_key=apply_operation_key,
-            payload_hash=plan.file_sha256,
-            operation_type="file_apply",
-            operated_by=operated_by,
-        )
-        db.add(receipt)
-        db.flush()
-        db.add(MaintenanceProjectOperationAudit(
-            project_id=plan.project_id,
-            entity_type="master_workbook_operation",
-            entity_id=str(receipt.id),
-            action="apply_completed",
-            before_json=None,
-            after_json={
-                "schema": "master_v2_apply_receipt_v1",
-                "operation_key": apply_operation_key,
-                "response": deepcopy(result),
-                "requires_contract_amount_manage": plan.contract_amount_change is not None,
-            },
-            reason=audit_reason,
-            operated_by=operated_by,
-            operated_at=receipt.created_at,
-        ))
-    if reauthorize is not None:
-        # 混合工作簿可能在后续 sheet 等锁，提交前再次核验；拒绝则整本回滚。
-        reauthorize()
-    db.commit()
-    return result
+    return operating_fact_changed

@@ -39,11 +39,11 @@ from app.models.maintenance_project import (
 from app.models.maintenance_source_assignment import MaintenanceSourceOrderAssignment
 from app.services.date_loose import parse_amount_loose, parse_date_loose
 from app.services import maintenance_front_stock as front_stock
+from app.services import maintenance_project_identity
+from app.services.maintenance_doc_parsing import MAX_PREVIEW_BYTES, _WBDD_RE, _clean
 
-MAX_PREVIEW_BYTES = 256 * 1024 * 1024
 _RKD_RE = re.compile(r"(RKD-\d{8}-\d{4})")
 _BXD_RE = re.compile(r"(BXD-\d{8}-\d{4})")
-_WBDD_RE = re.compile(r"(WBDD-\d{8}-\d{4})")
 _XSDD_RE = re.compile(r"(XSDD-\d{8}-\d{4})")
 
 # doc_type → (sheet 名候选, 主表锚列, 主表列, 明细列, 归一化规则)
@@ -193,13 +193,6 @@ def _non_empty(row: tuple) -> bool:
         )
         for v in row
     )
-
-
-def _clean(raw: str | None, pattern: re.Pattern) -> str | None:
-    if not raw:
-        return None
-    match = pattern.search(raw)
-    return match.group(1) if match else None
 
 
 def parse_doc_workbook(
@@ -463,13 +456,21 @@ def _resolve_project_id(db: Session, head: MaintenanceDocHeadRow) -> str | None:
             if assignment is not None:
                 return assignment.project_id
     if head.xsdd_no:
-        contract = db.execute(
-            select(MaintenanceProjectContract).where(
-                MaintenanceProjectContract.contract_no == head.xsdd_no
-            )
-        ).scalar_one_or_none()
-        if contract is not None:
-            return contract.project_id
+        # A project can have several disjoint versions of the same contract.
+        # The document needs a unique project, not a unique version.
+        number = MaintenanceProjectContract.contract_no
+        identity = maintenance_project_identity.normalize_xsdd(head.xsdd_no)
+        matches = (
+            maintenance_project_identity.normalized_xsdd_sql(number) == identity
+            if identity else number == head.xsdd_no
+        )
+        projects = list(db.scalars(
+            select(MaintenanceProjectContract.project_id).where(matches).distinct().limit(2)
+        ))
+        if len(projects) > 1:
+            raise DocBatchError("销售订单关联多个项目，无法确定单据归属")
+        if projects:
+            return projects[0]
     if head.project_name:
         project = db.execute(
             select(MaintenanceProject).where(

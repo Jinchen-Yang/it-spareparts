@@ -48,6 +48,27 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("全员互通池价格分析页", () => {
+  it("自选日期允许上海今天，禁选明天，已有手选窗口不变", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-31T16:00:00Z"));
+      renderAt("/pools?range=custom&from=2026-12-20&to=2026-12-25");
+      const input = screen.getByLabelText("自定义统计日期").querySelector("input")!;
+      fireEvent.focus(input);
+      fireEvent.click(input);
+      await waitFor(() => expect(document.querySelector('.ant-picker-cell-in-view[title="2027-01-02"]'))
+        .toHaveClass("ant-picker-cell-disabled"));
+      const today = document.querySelector('.ant-picker-cell-in-view[title="2027-01-01"]');
+      expect(today).toBeInTheDocument();
+      expect(today).not.toHaveClass("ant-picker-cell-disabled");
+      expect(fetchPoolAnalysisList).toHaveBeenLastCalledWith(expect.objectContaining({
+        date_from: "2026-12-20", date_to: "2026-12-25",
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("默认近90天展示池采购/销售均价、中位、约束与样本，并能深链", async () => {
     renderAt();
     await waitFor(() => expect(fetchPoolAnalysisList).toHaveBeenCalledWith({

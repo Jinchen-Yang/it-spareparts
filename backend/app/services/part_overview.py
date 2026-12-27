@@ -7,13 +7,13 @@
 查询已合并型号自动重定向到目标档案，并在返回中标注 redirected_from。
 """
 import logging
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 
 from sqlalchemy import Integer, String, and_, column, func, or_, select, values
 from sqlalchemy.orm import Session
 
-from app import config, security, tax_policy
+from app import business_time, config, security, tax_policy
 from app.services import inventory as inventory_service
 from app.services import part_resolver
 from app.services.query_filters import active_orders, col_matches_any, keyword_groups_or_substr
@@ -305,10 +305,10 @@ def _profit_summary(db: Session, part_id: int) -> dict:
         return round(float((crev - cost) / crev), 4) if cost is not None and crev else None
 
     return {
-        "avg_purchase_cost": _d(avg_cost.quantize(Decimal("0.01"))) if avg_cost is not None else None,
-        "avg_sale_price": _d(avg_sale.quantize(Decimal("0.01"))) if avg_sale is not None else None,
-        "avg_cost_moving": _d(avg_cost_moving.quantize(Decimal("0.01"))) if avg_cost_moving is not None else None,
-        "avg_cost_fifo": _d(avg_cost_fifo.quantize(Decimal("0.01"))) if avg_cost_fifo is not None else None,
+        "avg_purchase_cost": _d(tax_policy.round_money(avg_cost)) if avg_cost is not None else None,
+        "avg_sale_price": _d(tax_policy.round_money(avg_sale)) if avg_sale is not None else None,
+        "avg_cost_moving": _d(tax_policy.round_money(avg_cost_moving)) if avg_cost_moving is not None else None,
+        "avg_cost_fifo": _d(tax_policy.round_money(avg_cost_fifo)) if avg_cost_fifo is not None else None,
         "avg_margin_moving": _mgn(cma),
         "avg_margin_fifo": _mgn(cff),
         "total_qty_sold": _d(sqty) if sqty is not None else 0,
@@ -337,7 +337,7 @@ _SUB_DEPTH_MAX = 4     # 互替闭包 BFS 深度上限（星型组一跳到齐�
 _SUB_GROUP_MAX = 60    # 组大小上限，防运行时爆炸
 
 
-def _substitutes(db: Session, part_id: int | None) -> list[dict]:
+def _substitutes(db: Session, part_id: int | None, *, as_of: date | None = None) -> list[dict]:
     """已生效(status=active)替代关系 + 互替闭包 + 库存数（宋总 2026-07-03 两条诉求）：
 
     - 通用号成组自动互通：互替(both)边做 BFS 闭包——给 02311JRE 加 1~5 五个通用号后，
@@ -399,7 +399,7 @@ def _substitutes(db: Session, part_id: int | None) -> list[dict]:
     parts = {p.id: p for p in db.execute(
         select(DimPart).where(DimPart.id.in_(ids + [part_id]))).scalars()}
     # 库存口径切换（2026-07-04）：通用号库存 = 锚定动态（快照期初+单据流水），与库存页一致
-    dyn = inventory_service.dynamic_stock_map(db, ids)
+    dyn = inventory_service.dynamic_stock_map(db, ids, as_of=as_of)
     stock = {pid: rec["dynamic_qty"] for pid, rec in dyn.items()}
     out = []
     for oid, meta in info.items():
@@ -417,8 +417,8 @@ def _substitutes(db: Session, part_id: int | None) -> list[dict]:
     return out
 
 
-def _stock_dynamic(db: Session, part_id: int) -> dict:
-    rec = inventory_service.dynamic_stock_map(db, [part_id]).get(part_id)
+def _stock_dynamic(db: Session, part_id: int, *, as_of: date) -> dict:
+    rec = inventory_service.dynamic_stock_map(db, [part_id], as_of=as_of).get(part_id)
     if rec is None:
         return {"dynamic_qty": 0.0, "anchor_qty": 0.0, "anchor_date": None,
                 "in_qty": 0.0, "out_sales": 0.0, "out_maint": 0.0}
@@ -428,11 +428,11 @@ def _stock_dynamic(db: Session, part_id: int) -> dict:
             "out_maint": _d(rec["out_maint"])}
 
 
-def _sales_velocity(db: Session, part_id: int) -> dict:
+def _sales_velocity(db: Session, part_id: int, *, as_of: date) -> dict:
     """近 90 天销售速率（二期采购场景："进 50 个合理吗"需要知道卖多快）。"""
-    since = date.today() - timedelta(days=90)
+    window = business_time.recent_days(90, as_of=as_of)
     stmt = (
-        select(func.sum(FSalesLine.qty).filter(FSalesOrder.order_date >= since),
+        select(func.sum(FSalesLine.qty).filter(FSalesOrder.order_date.between(*window)),
                func.max(FSalesOrder.order_date))
         .select_from(FSalesLine)
         .join(FSalesOrder, FSalesLine.order_id == FSalesOrder.id)
@@ -448,19 +448,19 @@ def _sales_velocity(db: Session, part_id: int) -> dict:
     }
 
 
-def _weighted_recent_sale_price(db: Session, part_id: int) -> dict:
+def _weighted_recent_sale_price(db: Session, part_id: int, *, as_of: date | None = None) -> dict:
     """成交价参考（销售出价用）：近 REF_PRICE_MAX_N 条且 REF_PRICE_DAYS 天内的成交价，
     按名次线性加权平均——rows 按时间倒序，最近一条权重最高、依次递减到 1（越近越高），
     削掉单笔异常价的方差。只取计入营收的真实成交（counts_revenue，排除换货等）。
     不给"建议售价"——加价由销售自行把握，这里只给一个稳的参考价。"""
-    since = date.today() - timedelta(days=config.REF_PRICE_DAYS)
+    window = business_time.recent_days(config.REF_PRICE_DAYS, as_of=as_of)
     stmt = (
         select(FSalesOrder.order_date, FSalesLine.unit_price)
         .join(FSalesOrder, FSalesLine.order_id == FSalesOrder.id)
         .where(FSalesLine.part_id == part_id,
                FSalesLine.unit_price > 0,
                FSalesLine.counts_revenue.is_(True),
-               FSalesOrder.order_date >= since)
+               FSalesOrder.order_date.between(*window))
     )
     stmt = active_orders(stmt, FSalesOrder)
     # 最近 N 条；稳定排序（同日按 line id 降序）防取样不确定性
@@ -480,7 +480,7 @@ def _weighted_recent_sale_price(db: Session, part_id: int) -> dict:
         den += w
     ref = num / Decimal(den)
     return {
-        "ref_sale_price": _d(ref.quantize(Decimal("0.01"))),
+        "ref_sale_price": _d(tax_policy.round_money(ref)),
         "ref_sale_samples": k,
         "ref_window_days": config.REF_PRICE_DAYS,
     }
@@ -507,6 +507,7 @@ def quick_pricing(db: Session, pn_std: str) -> dict:
                 "ref_sale_price": None, "ref_sale_samples": 0,
                 "ref_window_days": config.REF_PRICE_DAYS}
     pid = part.id
+    today = business_time.business_today()
     lp = (
         select(FPurchaseOrder.order_date, FPurchaseLine.unit_price, FPurchaseOrder.source_type)
         .join(FPurchaseOrder, FPurchaseLine.order_id == FPurchaseOrder.id)
@@ -518,7 +519,7 @@ def quick_pricing(db: Session, pn_std: str) -> dict:
     last = db.execute(lp.order_by(FPurchaseOrder.order_date.desc().nullslast()).limit(1)).first()
 
     # 近 N 天采购价窗口（客户要"最近15天采购价"）：均/低/高/笔数
-    win_since = date.today() - timedelta(days=config.RECENT_PURCHASE_DAYS)
+    purchase_window = business_time.recent_days(config.RECENT_PURCHASE_DAYS, as_of=today)
     rp = (
         select(func.avg(FPurchaseLine.unit_price), func.min(FPurchaseLine.unit_price),
                func.max(FPurchaseLine.unit_price), func.count())
@@ -526,24 +527,24 @@ def quick_pricing(db: Session, pn_std: str) -> dict:
         .where(FPurchaseLine.part_id == pid,
                FPurchaseLine.unit_price.is_not(None), FPurchaseLine.unit_price > 0,
                FPurchaseOrder.source_type.in_(config.COST_PURCHASE_TYPES),
-               FPurchaseOrder.order_date >= win_since)
+               FPurchaseOrder.order_date.between(*purchase_window))
     )
     rp = active_orders(rp, FPurchaseOrder)
     r_avg, r_min, r_max, r_cnt = db.execute(rp).one()
 
-    since = date.today() - timedelta(days=90)
+    sale_window = business_time.recent_days(90, as_of=today)
     sp = (
         select(func.sum(FSalesLine.qty * FSalesLine.unit_price), func.sum(FSalesLine.qty))
         .select_from(FSalesLine)
         .join(FSalesOrder, FSalesLine.order_id == FSalesOrder.id)
         .where(FSalesLine.part_id == pid, FSalesLine.unit_price > 0,
-               FSalesOrder.order_date >= since)
+               FSalesOrder.order_date.between(*sale_window))
     )
     sp = active_orders(sp, FSalesOrder)
     samt, sqty = db.execute(sp).one()
 
     # 库存口径切换（2026-07-04）：锚定动态（快照期初+单据流水），与库存页/替代料一致
-    _dyn = inventory_service.dynamic_stock_map(db, [pid]).get(pid)
+    _dyn = inventory_service.dynamic_stock_map(db, [pid], as_of=today).get(pid)
     stock = _dyn["dynamic_qty"] if _dyn else Decimal(0)
     return {
         # 商品身份：用 resolve_part 解析后的 *规范* PN，而非入参 pn_std——
@@ -556,14 +557,14 @@ def quick_pricing(db: Session, pn_std: str) -> dict:
         "last_purchase_type": last[2] if last else None,
         # 近 N 天采购价窗口；窗口内无采购时各值为 None，回退看 last_purchase_*
         "recent_purchase_days": config.RECENT_PURCHASE_DAYS,
-        "recent_purchase_avg": _d(r_avg.quantize(Decimal("0.01"))) if r_avg else None,
+        "recent_purchase_avg": _d(tax_policy.round_money(r_avg)) if r_avg else None,
         "recent_purchase_min": _d(r_min) if r_min else None,
         "recent_purchase_max": _d(r_max) if r_max else None,
         "recent_purchase_count": r_cnt or 0,
-        "avg_sale_price_90d": _d((samt / sqty).quantize(Decimal("0.01"))) if samt and sqty else None,
+        "avg_sale_price_90d": _d(tax_policy.round_money(samt / sqty)) if samt and sqty else None,
         "stock_total": _d(stock),
         # 近期加权成交价参考（销售出价用，越近权重越高）
-        **_weighted_recent_sale_price(db, pid),
+        **_weighted_recent_sale_price(db, pid, as_of=today),
     }
 
 
@@ -646,6 +647,7 @@ def get_overview(db: Session, pn_std: str | None,
         part, redirected_from = resolve_part(db, pn_std)
     if part is None:
         return None
+    today = business_time.business_today()
     return {
         "part": {
             "id": part.id,
@@ -665,11 +667,11 @@ def get_overview(db: Session, pn_std: str | None,
         # 与后端唯一门控 is_scoped_sales 对齐（不再让前端用 canCost 等无关键自行猜测）。
         "sales_recent_restricted": security.is_scoped_sales(user_ctx),
         "inventory": _inventory(db, part.id),
-        "substitutes": _substitutes(db, part.id),
+        "substitutes": _substitutes(db, part.id, as_of=today),
         # 锚定动态库存（型号级主口径）：快照期初 + 快照日后单据流水；分仓行(inventory)作参考
-        "stock_dynamic": _stock_dynamic(db, part.id),
+        "stock_dynamic": _stock_dynamic(db, part.id, as_of=today),
         "profit_summary": _profit_summary(db, part.id),
         "inquiry_ref": _inquiry_ref(db, part.id, part.pn_std),
-        "sales_velocity": _sales_velocity(db, part.id),
-        "sale_price_ref": _weighted_recent_sale_price(db, part.id),
+        "sales_velocity": _sales_velocity(db, part.id, as_of=today),
+        "sale_price_ref": _weighted_recent_sale_price(db, part.id, as_of=today),
     }

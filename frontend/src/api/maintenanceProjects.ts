@@ -97,10 +97,16 @@ export const getMaintenanceProject = (projectId: string) =>
 export const createMaintenanceProject = (body: MaintenanceProjectCreateInput) =>
   api.post<MaintenanceProject>("/maintenance/projects/stable", body);
 
+// When the request synchronizes viewers, PATCH returns account details.
+// The overview endpoint still returns the list of usernames for the form.
+export type MaintenanceProjectUpdateResult = Omit<MaintenanceProject, "visible_usernames"> & {
+  visible_usernames?: { username: string; display_name: string | null }[];
+};
+
 export const updateMaintenanceProject = (
   projectId: string,
   body: MaintenanceProjectUpdateInput,
-) => api.patch<MaintenanceProject>(`/maintenance/projects/stable/${projectId}`, body);
+) => api.patch<MaintenanceProjectUpdateResult>(`/maintenance/projects/stable/${projectId}`, body);
 
 export const archiveMaintenanceProject = (
   projectId: string,

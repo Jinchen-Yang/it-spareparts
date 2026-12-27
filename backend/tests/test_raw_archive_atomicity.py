@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import logging
 import os
@@ -6,6 +7,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -15,7 +17,7 @@ from sqlalchemy import func, select
 from tests.import_job_helpers import drain_job, stage_job
 from app.auth import hash_password
 from app.config import get_settings
-from app.etl import pipeline
+from app.etl import pipeline, raw_archive
 from app.main import app
 from app.models.inventory import Inventory
 from app.models.system import (
@@ -35,7 +37,7 @@ XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 @pytest.fixture(autouse=True)
 def enable_archive_loggers(monkeypatch):
     # Alembic's test-session logging setup disables loggers imported beforehand.
-    monkeypatch.setattr(pipeline._log, "disabled", False)
+    monkeypatch.setattr(raw_archive._log, "disabled", False)
     monkeypatch.setattr(logging.getLogger("imports"), "disabled", False)
 
 
@@ -54,6 +56,93 @@ def _source(tmp_path: Path, content: bytes = b"archive-content") -> tuple[Path, 
 
 def _temp_files(raw_dir: Path) -> list[Path]:
     return [path for path in raw_dir.iterdir() if not path.name.endswith(".xlsx")]
+
+
+@pytest.mark.parametrize("failure", [
+    "makedirs", "mkstemp", "fdopen", "write", "close", "retry-close", "write-and-close",
+])
+def test_archive_bytes_staging_failure_cleans_up_and_preserves_cause(
+    raw_dir, monkeypatch, failure
+):
+    data = b"upload bytes"
+    error = OSError(f"injected {failure} failure")
+    # 只替换归档模块的引用，避免影响 pytest、日志与其他临时文件使用者。
+    archive_os = Mock(wraps=os)
+    archive_tempfile = Mock(wraps=raw_archive.tempfile)
+    monkeypatch.setattr(raw_archive, "os", archive_os)
+    monkeypatch.setattr(raw_archive, "tempfile", archive_tempfile)
+    archive = Mock(side_effect=AssertionError("staging must fail before _archive"))
+    monkeypatch.setattr(raw_archive, "_archive", archive)
+    opened = None
+    handle = None
+
+    def open_upload(fd, mode):
+        nonlocal opened, handle
+        opened = (fd, os.fstat(fd))
+        if failure == "fdopen":
+            raise error
+        handle = os.fdopen(fd, mode)
+        write = handle.write
+
+        def partial_write(payload):
+            write(payload[:1])
+            raise error
+
+        close = handle.close
+        attempts = 0
+
+        def failing_close():
+            nonlocal attempts
+            attempts += 1
+            if failure == "retry-close":
+                if attempts == 1:
+                    raise error
+                return close()
+            close()
+            if failure == "close":
+                raise error
+            raise OSError("secondary cleanup failure")
+
+        if failure in {"write", "write-and-close"}:
+            monkeypatch.setattr(handle, "write", partial_write)
+        if failure in {"close", "retry-close", "write-and-close"}:
+            monkeypatch.setattr(handle, "close", failing_close)
+        return handle
+
+    if failure == "makedirs":
+        archive_os.makedirs.side_effect = error
+    elif failure == "mkstemp":
+        archive_tempfile.mkstemp.side_effect = error
+    else:
+        archive_os.fdopen.side_effect = open_upload
+
+    try:
+        with pytest.raises(pipeline.ArchiveError, match=f"^{ARCHIVE_ERROR}$") as exc_info:
+            pipeline.archive_bytes(data, hashlib.sha256(data).hexdigest())
+        assert exc_info.value.__cause__ is error
+        archive.assert_not_called()
+        assert list(raw_dir.glob("*")) == []
+        if failure not in {"makedirs", "mkstemp"}:
+            assert opened is not None
+        if handle is not None:
+            assert handle.closed
+        elif failure == "fdopen":
+            archive_os.close.assert_called_once_with(opened[0])
+    finally:
+        # 仅清理本次打开的文件，描述符编号可能已被其他线程复用。
+        if handle is not None and not handle.closed:
+            close = type(handle).close
+            close(handle)
+        elif opened is not None and handle is None:
+            fd, original_stat = opened
+            try:
+                current_stat = os.fstat(fd)
+            except OSError as exc:
+                assert exc.errno == errno.EBADF
+            else:
+                if os.path.samestat(current_stat, original_stat):
+                    os.close(fd)
+                    pytest.fail("归档暂存文件的描述符未关闭")
 
 
 @pytest.mark.parametrize(
@@ -127,14 +216,14 @@ def test_archive_rejects_destination_swapped_to_matching_symlink_before_open(
     destination.write_bytes(b"expected")
     outside = tmp_path / "outside.xlsx"
     outside.write_bytes(b"expected")
-    original_digest_regular = pipeline._archive_digest_regular
+    original_digest_regular = raw_archive._archive_digest_regular
 
     def swap_then_digest(path, expected_stat):
         destination.unlink()
         destination.symlink_to(outside)
         return original_digest_regular(path, expected_stat)
 
-    monkeypatch.setattr(pipeline, "_archive_digest_regular", swap_then_digest)
+    monkeypatch.setattr(raw_archive, "_archive_digest_regular", swap_then_digest)
 
     with pytest.raises(pipeline.ArchiveError, match=f"^{ARCHIVE_ERROR}$"):
         pipeline._archive(str(source), file_hash)
@@ -197,7 +286,7 @@ def test_archive_failure_preserves_destination_and_cleans_own_temp(
             args[1].write(b"partial")
         raise OSError(f"injected {failure} failure")
 
-    monkeypatch.setattr(pipeline, target, fail)
+    monkeypatch.setattr(raw_archive, target, fail)
 
     with pytest.raises(pipeline.ArchiveError, match=f"^{ARCHIVE_ERROR}$"):
         pipeline._archive(str(source), file_hash)
@@ -220,9 +309,9 @@ def test_archive_cleanup_failure_does_not_mask_original_error(
         temp_file.write(b"partial")
         raise OSError("original write failure")
 
-    monkeypatch.setattr(pipeline, "_copy_archive_chunks", fail_copy)
+    monkeypatch.setattr(raw_archive, "_copy_archive_chunks", fail_copy)
     monkeypatch.setattr(
-        pipeline,
+        raw_archive,
         "_remove_archive_temp",
         lambda _path: (_ for _ in ()).throw(OSError("cleanup")),
     )
@@ -254,8 +343,8 @@ def test_archive_fdopen_cleanup_failure_does_not_mask_original_error(
     def fail_close(_fd):
         raise OSError("fd cleanup failure")
 
-    monkeypatch.setattr(pipeline, "_open_archive_temp", fail_open)
-    monkeypatch.setattr(pipeline, "_close_archive_fd", fail_close)
+    monkeypatch.setattr(raw_archive, "_open_archive_temp", fail_open)
+    monkeypatch.setattr(raw_archive, "_close_archive_fd", fail_close)
 
     try:
         with (
@@ -345,7 +434,7 @@ def test_concurrent_reader_retries_destination_repaired_after_hash(
                 assert release_reader.wait(timeout=5)
         return real_lstat(path)
 
-    monkeypatch.setattr(pipeline, "_archive_lstat", archive_lstat)
+    monkeypatch.setattr(raw_archive, "_archive_lstat", archive_lstat)
 
     reader_result = []
     reader_error = []
@@ -384,14 +473,14 @@ def test_archive_repair_is_atomically_visible_to_repository_observer(
     destination.write_bytes(old_bytes)
     publication_ready = threading.Event()
     release_publication = threading.Event()
-    original_replace = pipeline._replace_archive_temp
+    original_replace = raw_archive._replace_archive_temp
 
     def pause_before_replace(temp_path, dest_path):
         publication_ready.set()
         assert release_publication.wait(timeout=5)
         original_replace(temp_path, dest_path)
 
-    monkeypatch.setattr(pipeline, "_replace_archive_temp", pause_before_replace)
+    monkeypatch.setattr(raw_archive, "_replace_archive_temp", pause_before_replace)
     observations = []
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(pipeline._archive, str(source), file_hash)
@@ -424,13 +513,13 @@ def test_archive_rejects_source_mutation_during_copy_and_preserves_destination(
         before = destination.stat()
     else:
         before = None
-    original_copy = pipeline._copy_archive_chunks
+    original_copy = raw_archive._copy_archive_chunks
 
     def mutate_then_copy(source_path, temp_file):
         source.write_bytes(b"mutated-before-copy")
         return original_copy(source_path, temp_file)
 
-    monkeypatch.setattr(pipeline, "_copy_archive_chunks", mutate_then_copy)
+    monkeypatch.setattr(raw_archive, "_copy_archive_chunks", mutate_then_copy)
 
     with pytest.raises(pipeline.ArchiveError, match=f"^{ARCHIVE_ERROR}$"):
         pipeline._archive(str(source), file_hash)
@@ -574,13 +663,13 @@ def test_failed_archive_attempt_cannot_poison_successful_import_retry(
     workbook = _inventory_xlsx(tmp_path, "poison.xlsx", "INV-POISON")
     file_hash = pipeline.sha256_file(str(workbook))
     destination = raw_dir / f"{file_hash}.xlsx"
-    original_copy = pipeline._copy_archive_chunks
+    original_copy = raw_archive._copy_archive_chunks
 
     def fail_copy(_source_path, temp_file):
         temp_file.write(b"poison")
         raise OSError("injected first attempt")
 
-    monkeypatch.setattr(pipeline, "_copy_archive_chunks", fail_copy)
+    monkeypatch.setattr(raw_archive, "_copy_archive_chunks", fail_copy)
     with pytest.raises(pipeline.ArchiveError):
         pipeline.run_import(db, str(workbook), "poison.xlsx")
     db.rollback()
@@ -588,7 +677,7 @@ def test_failed_archive_attempt_cannot_poison_successful_import_retry(
     for model in (SysImportBatch, SysRawFile, Inventory, SysAuditLog):
         assert db.scalar(select(func.count()).select_from(model)) == 0
 
-    monkeypatch.setattr(pipeline, "_copy_archive_chunks", original_copy)
+    monkeypatch.setattr(raw_archive, "_copy_archive_chunks", original_copy)
     batch = pipeline.run_import(db, str(workbook), "poison.xlsx")
     db.commit()
 

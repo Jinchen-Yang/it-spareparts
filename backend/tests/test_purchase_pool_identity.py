@@ -1,8 +1,9 @@
 """DEV-04：采购分析/明细行批量装配有效池身份。"""
-from datetime import date, timedelta
+from datetime import timedelta
 
 from sqlalchemy import event, select
 
+from app.business_time import business_today
 from app.db import engine
 from app.etl import loader
 from app.models.dimensions import DimPart
@@ -14,7 +15,7 @@ from tests import factories as f
 def _seed(db):
     batch = SysImportBatch(filename="purchase-pool.xlsx", file_type="purchase", file_hash="ppool")
     db.add(batch); db.flush()
-    today = date.today()
+    today = business_today()
     heads = {
         "PP-1": f.purchase_head("PP-1", on=today - timedelta(days=2)),
         "PP-2": f.purchase_head("PP-2", on=today - timedelta(days=1)),
@@ -45,7 +46,7 @@ def test_recent_and_analysis_rows_include_active_pool_identity(db):
     assert by_pn["NO-POOL-PN"]["pool_group_id"] is None
     assert by_pn["NO-POOL-PN"]["pool_name"] is None
 
-    analysis = purchase_analysis.analysis(db, days=30, as_of=date.today())
+    analysis = purchase_analysis.analysis(db, days=30)
     analyzed = {row["pn_std"]: row for row in analysis["rows"]}
     assert analyzed["POOL-PN-A"]["pool_group_id"] == created["group_id"]
     assert analyzed["POOL-PN-A"]["pool_name"] == "采购参考池"

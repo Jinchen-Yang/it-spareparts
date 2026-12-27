@@ -18,7 +18,7 @@ from app.models.maintenance_doc_import import (
     MaintenanceRkdReturnLine,
 )
 from app.models.maintenance_front_stock import MaintenanceFrontStock
-from app.models.maintenance_project import MaintenanceProject
+from app.models.maintenance_project import MaintenanceProject, MaintenanceProjectContract
 from app.models.maintenance_source_assignment import MaintenanceSourceOrderAssignment
 from app.models.system import SysImportBatch
 from app.services import maintenance_doc_import as docs
@@ -133,6 +133,56 @@ def _seed_front_stock(db, *, part_id, qty):
         operated_by="合成测试员",
     )
     db.commit()
+
+
+def _seed_xsdd_contract_project(db, *, contract_no, intervals):
+    project = MaintenanceProject(
+        project_id="doc-xsdd-only-project", project_code="DOC-XSDD-ONLY",
+        display_name="仅销售单号归属项目", lifecycle_status="ongoing", is_active=True,
+    )
+    db.add(project)
+    db.flush()
+    for index, (effective_from, effective_to) in enumerate(intervals):
+        db.add(MaintenanceProjectContract(
+            project_contract_id=f"doc-xsdd-contract-{index}", project_id=project.project_id,
+            contract_id="doc-xsdd-stable-raw-id", contract_no=contract_no,
+            status_mapping_state="mapped", status_mapping_version="doc-test-v1",
+            included_in_total=True, effective_from=effective_from, effective_to=effective_to,
+            source="doc-test", version=1,
+        ))
+    db.flush()
+    return project
+
+
+def test_resolve_xsdd_only_document_with_adjacent_contract_history(db):
+    number = "XSDD-20250101-0001"
+    project = _seed_xsdd_contract_project(
+        db, contract_no=number,
+        intervals=[
+            (date(2025, 1, 1), date(2025, 7, 1)),
+            (date(2025, 7, 1), date(2026, 1, 1)),
+        ],
+    )
+    # Both legal, adjacent versions identify one project. A document has no
+    # WBDD or project-name hint and must not treat two rows as two owners.
+    head = MaintenanceDocHeadRow(xsdd_no=number)
+    assert head.wbdd_no is None and head.project_name is None
+    assert db.scalar(select(func.count()).select_from(FMaintenanceOrder)) == 0
+    assert db.scalar(select(func.count()).select_from(MaintenanceProjectContract)) == 2
+    assert docs._resolve_project_id(db, head) == project.project_id
+
+
+def test_resolve_xsdd_only_document_when_contract_stores_bare_number(db):
+    number = "20250101-0002"
+    project = _seed_xsdd_contract_project(
+        db, contract_no=number, intervals=[(date(2025, 1, 1), None)],
+    )
+    # Parsed documents retain XSDD-, while a legal historical contract may
+    # store the bare identity. The spelling difference cannot lose its owner.
+    head = MaintenanceDocHeadRow(xsdd_no=f"XSDD-{number}")
+    assert head.wbdd_no is None and head.project_name is None
+    assert db.scalar(select(func.count()).select_from(FMaintenanceOrder)) == 0
+    assert docs._resolve_project_id(db, head) == project.project_id
 
 
 def test_parse_return_order(db, front_stock_seed):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -18,7 +19,7 @@ from app.business_time import business_today
 from app.services import (
     maintenance_periods,
     maintenance_project_identity,
-    maintenance_project_operations as operations,
+    maintenance_workbook_state,
     project_names,
 )
 
@@ -107,6 +108,7 @@ def _lock_project_for_master_write(
     db: Session,
     *,
     project_id: str,
+    reauthorize: Callable[[], None] | None = None,
 ) -> tuple[MaintenanceProject | None, MaintenanceProjectWorkbookState | None]:
     """Lock the workbook state before the project master row.
 
@@ -122,7 +124,7 @@ def _lock_project_for_master_write(
     )
     if exists is None:
         return None, None
-    state = operations.get_or_create_workbook_state(
+    state = maintenance_workbook_state.get_or_create_workbook_state(
         db,
         project_id=project_id,
         lock=True,
@@ -134,6 +136,8 @@ def _lock_project_for_master_write(
         # 锁前的权限/调用者可能已读入旧实体；锁只序列化数据库，不刷新 identity map。
         .execution_options(populate_existing=True)
     )
+    if project is not None and reauthorize is not None:
+        reauthorize()
     return project, state
 
 
@@ -209,6 +213,24 @@ def update_project(
     reason: str,
     operated_by: str,
 ) -> dict | None:
+    result = apply_master_updates(
+        db, project_id=project_id, version=version, updates=updates,
+        reason=reason, operated_by=operated_by,
+    )
+    return project_dict(result[0]) if result is not None else None
+
+
+def apply_master_updates(
+    db: Session,
+    *,
+    project_id: str,
+    version: int,
+    updates: dict,
+    reason: str,
+    operated_by: str,
+    reauthorize: Callable[[], None] | None = None,
+) -> tuple[MaintenanceProject, MaintenanceProjectWorkbookState, bool] | None:
+    """Apply master fields and return both locked rows and whether they changed."""
     allowed = {key: value for key, value in updates.items() if key in {
         "display_name", "salesperson", "project_manager_id", "period_from",
         "period_to", "business_type",
@@ -241,7 +263,9 @@ def update_project(
         # 新名称 identity 必须在 state/project 之前锁，避免与 auto-create
         # 形成 name→state / state→name 反序。
         project_names.lock_display_name_identities(db, [allowed["display_name"]])
-    project, state = _lock_project_for_master_write(db, project_id=project_id)
+    project, state = _lock_project_for_master_write(
+        db, project_id=project_id, reauthorize=reauthorize,
+    )
     if project is None or state is None:
         return None
     if not project.is_active:
@@ -299,7 +323,7 @@ def update_project(
             raise MaintenanceProjectCatalogError(str(exc)) from exc
     changed = project_dict(project) != before
     if not changed:
-        return before
+        return project, state, False
     if project.display_name != previous_display_name:
         maintenance_project_identity.record_alias(
             db,
@@ -325,9 +349,9 @@ def update_project(
         reason=clean_reason,
         operated_by=operated_by,
     )
-    operations.bump_locked_workbook_revision(db, state=state)
+    maintenance_workbook_state.bump_locked_workbook_revision(db, state=state)
     db.flush()
-    return after
+    return project, state, True
 
 
 def set_project_active(
@@ -338,8 +362,11 @@ def set_project_active(
     active: bool,
     reason: str,
     operated_by: str,
+    reauthorize: Callable[[], None] | None = None,
 ) -> dict | None:
-    project, state = _lock_project_for_master_write(db, project_id=project_id)
+    project, state = _lock_project_for_master_write(
+        db, project_id=project_id, reauthorize=reauthorize,
+    )
     if project is None or state is None:
         return None
     if project.version != version:
@@ -364,6 +391,6 @@ def set_project_active(
         reason=clean_reason,
         operated_by=operated_by,
     )
-    operations.bump_locked_workbook_revision(db, state=state)
+    maintenance_workbook_state.bump_locked_workbook_revision(db, state=state)
     db.flush()
     return after

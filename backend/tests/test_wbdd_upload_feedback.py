@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from app.etl import loader
+from app.etl import loader, loader_common, loader_maintenance
 from app.models.maintenance import FMaintenanceLine
 from app.models.maintenance_project import MaintenanceProject
 from app.models.maintenance_source_assignment import MaintenanceSourceOrderAssignment
@@ -248,8 +248,9 @@ def test_feedback_counts_distinct_line_ids_across_upsert_chunks(db, monkeypatch)
 
     # 同一原始身份落在不同 SQL chunk；混合同值重复与先变更再同值的重复。
     # 曾发生有效差异的身份只计一次，且不再同时计入无变化。
-    original_chunks = loader._chunks
-    monkeypatch.setattr(loader, "_chunks", lambda rows, n=2: original_chunks(rows, n))
+    original_chunks = loader_common._chunks
+    for module in (loader_common, loader_maintenance):
+        monkeypatch.setattr(module, "_chunks", lambda rows, n=2: original_chunks(rows, n))
     report = _load(db, [
         _line("changed", qty="3"), _line("protected", qty="5"),
         _line("changed"), _line("legacy", qty="5"),
@@ -270,8 +271,9 @@ def test_feedback_counts_distinct_line_ids_across_upsert_chunks(db, monkeypatch)
 @pytest.mark.parametrize("mode", ["upsert", "skip"])
 def test_duplicate_input_counts_unique_facts(db, monkeypatch, mode):
     _load(db, [_line("known")])
-    original_chunks = loader._chunks
-    monkeypatch.setattr(loader, "_chunks", lambda rows, n=2: original_chunks(rows, n))
+    original_chunks = loader_common._chunks
+    for module in (loader_common, loader_maintenance):
+        monkeypatch.setattr(module, "_chunks", lambda rows, n=2: original_chunks(rows, n))
 
     report = _load(db, [
         _line("known"), _line("new"), _line("known"), _line("new"),

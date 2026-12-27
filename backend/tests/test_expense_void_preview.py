@@ -17,7 +17,7 @@ import pytest
 from openpyxl import Workbook
 from sqlalchemy import func, select
 
-from app.etl import expense_void, pipeline
+from app.etl import expense_void, loader_expense, pipeline
 from app.etl.reader import ReaderError
 from app.models.maintenance import FProjectExpense
 from app.models.maintenance_project import MaintenanceProject, MaintenanceProjectContract
@@ -256,13 +256,13 @@ def test_reader_error_after_expense_write_rolls_back_whole_batch(db, tmp_path, m
                      [["2026-05-01", "甲", "备件", 5500, "BXD-1", 1], R2])   # 改金额 + 删 R3
     pv = pipeline.preview_expense_void(db, page, mode="upsert")
     assert pv["void"]["rows"] == 1
-    real_upsert = pipeline.loader._upsert_facts
+    real_upsert = loader_expense._upsert_facts
 
     def explode_after_write(*args, **kwargs):
         stats = real_upsert(*args, **kwargs)
         raise ReaderError("模拟写入后的解析失败", code="after_write")
 
-    monkeypatch.setattr(pipeline.loader, "_upsert_facts", explode_after_write)
+    monkeypatch.setattr(loader_expense, "_upsert_facts", explode_after_write)
     with pytest.raises(pipeline.loader.ImportIntegrityError) as exc_info:
         pipeline.run_import(db, page, "page.xlsx", mode="upsert",
                             expected_void_fingerprint=pv["fingerprint"],

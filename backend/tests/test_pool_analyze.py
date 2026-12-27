@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 
-from app import permissions, security
+from app import business_time, permissions, security
 from app.api import dashboard as dashboard_api
 from app.db import engine, get_db
 from app.main import app
@@ -74,6 +74,19 @@ def seeded(db):
     db.commit()
     profit.recompute(db)
     return {"gid": created["group_id"], "x": x, "y": y, "z": z}
+
+
+def test_pool_windows_share_business_day_and_respect_as_of(db, seeded, monkeypatch):
+    monkeypatch.setattr(business_time, "business_today", lambda: AS_OF)
+    for as_of in (None, date(2026, 1, 9)):
+        expected = (as_of or AS_OF).isoformat()
+        listing = pool.list_pools(db, as_of=as_of)
+        detail = pool.analyze(db, seeded["gid"], as_of=as_of)
+        assert listing["window"]["as_of"] == detail["window"]["as_of"] == expected
+        assert detail["supply_window"]["date_to"] == expected
+        assert listing["items"][0]["purchase_metrics"]["order_count"] == (
+            2 if as_of is None else 1
+        )
 
 
 def test_benchmark_reliable_needs_distinct_orders(db, seeded):

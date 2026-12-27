@@ -437,6 +437,37 @@ def test_projects_aggregate_shared_contract(db, batch):
     assert rows["项目甲"]["contract_incomplete"] is True
 
 
+def test_half_cent_manual_costs_keep_project_and_contract_rounding_order(db, batch):
+    contract = "XSDD-HALF"
+    _load_maintenance(db, batch, {
+        "M1": f.maintenance_head("M1", project="项目甲", sales_order=contract),
+        "M2": f.maintenance_head("M2", project="项目乙", sales_order=contract),
+    }, [
+        f.maintenance_line("M1", "ML1", "PN-A", qty="1.5", return_qty="1"),
+        f.maintenance_line("M2", "ML2", "PN-B", qty="0.5"),
+    ])
+    for raw_id in ("ML1", "ML2"):
+        db.add(MaintenanceManualCostOverride(
+            line_id=_line(db, raw_id).id, unit_cost_ex_tax=Decimal("0.01"),
+            unit_cost_inc_tax=Decimal("0.01"), active=True, reason="半分补价",
+        ))
+    db.commit()
+
+    rows = maintenance_cost.projects_aggregate(db, lifecycle="all")["rows"]
+    assert len(rows) == 2
+    for row in rows:
+        assert row["actual_cost_inc"] == row["actual_cost_ex"] == 0.01
+        assert row["known_cost_total"] == row["cost_total"] == 0.01
+        assert row["parts_cost_inc_tax"] == row["parts_cost_ex_tax"] == 0.01
+
+    # 分类金额相加用两个项目已取分的值，双税汇总仍先合计两笔 0.005。
+    total, = maintenance_cost.board(db, lifecycle="all")["rows"]
+    assert total["contract"] == contract
+    assert total["actual_cost_inc"] == total["actual_cost_ex"] == 0.02
+    assert total["known_cost_total"] == total["spent_parts"] == 0.02
+    assert total["parts_cost_inc_tax"] == total["parts_cost_ex_tax"] == 0.01
+
+
 def test_projects_aggregate_reads_live_current_contract_amount(db, batch):
     _load_maintenance(db, batch, {
         "M1": f.maintenance_head(

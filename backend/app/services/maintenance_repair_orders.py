@@ -11,7 +11,6 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app import permissions
-from app.api.maintenance_project_scope import resolve_visible_project_ids
 from app.business_time import BUSINESS_TZ
 from app.models.maintenance_doc_import import MaintenanceRkdReturnLine
 from app.models.maintenance_repair_orders import (
@@ -34,6 +33,7 @@ from app.schemas.inspection_repair import (
     ReturnAction,
 )
 from app.security import UserContext
+from app.services.maintenance_project_access import resolve_visible_project_ids
 
 ROLE_PAGES: dict[RepairRole, str] = {
     "supervisor": "page_repair_order_supervisor",

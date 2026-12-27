@@ -6,7 +6,8 @@ from functools import reduce
 from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.orm import Session
 
-from app import config, security, tax_policy
+from app import business_time, config, security, tax_policy
+from app.models._types import Qty
 from app.models.dimensions import DimPart
 from app.models.inventory import Inventory
 from app.models.system import SysAuditLog
@@ -123,13 +124,14 @@ def warehouses(db: Session) -> list[str]:
 def update_inventory(db: Session, inv_id: int, manual_qty: Decimal | None,
                      safety_stock: Decimal | None, clear_override: bool,
                      reason: str | None, operated_by: str | None) -> dict | None:
-    """人工修正：写 manual_qty/safety_stock，不动 source_qty；写审计；重算库存金额。"""
+    """人工修正并写审计，不动 source_qty，只有有效数量变化才重算库存金额。"""
     # 人工数量也写库存金额，取价必须与同一轮成本回填串行。
     db.execute(select(func.pg_advisory_xact_lock(config.DATA_CHANGE_ADVISORY_LOCK_KEY)))
     inv = db.get(Inventory, inv_id, populate_existing=True)
     if inv is None:
         return None
     before = _row(inv)
+    previous_qty = _display_qty(inv)
 
     if clear_override:
         inv.manual_qty = None
@@ -137,12 +139,17 @@ def update_inventory(db: Session, inv_id: int, manual_qty: Decimal | None,
     elif manual_qty is not None:
         inv.manual_qty = manual_qty
         inv.is_qty_overridden = True
+        if manual_qty.as_tuple().exponent < -Qty.scale:
+            # 超精度输入以数据库实际保存的数量为准，避免同量重算。
+            db.flush()
+            db.refresh(inv, ["manual_qty"])
     if safety_stock is not None:
         inv.safety_stock = safety_stock
 
-    # 重算库存金额（display_qty × unit_cost）
-    if inv.unit_cost is not None:
-        inv.inventory_value = (_display_qty(inv) * inv.unit_cost).quantize(Decimal("0.01"))
+    # D-0082：回填按完整精度计价，仅在改量时才按已存的两位单价重算。
+    current_qty = _display_qty(inv)
+    if inv.unit_cost is not None and current_qty != previous_qty:
+        inv.inventory_value = tax_policy.round_money(current_qty * inv.unit_cost)
 
     db.flush()
     after = _row(inv)
@@ -160,7 +167,8 @@ def update_inventory(db: Session, inv_id: int, manual_qty: Decimal | None,
 # 仓库维度：采购单无仓库字段 → 只算型号级；分仓展示用快照行作参考（甲方选定口径）。
 # ============================================================
 
-def dynamic_stock_map(db: Session, part_ids: list[int] | None = None) -> dict[int, dict]:
+def dynamic_stock_map(db: Session, part_ids: list[int] | None = None, *,
+                      as_of: date | None = None) -> dict[int, dict]:
     """按 part 计算锚定动态库存。返回 {part_id: {dynamic_qty, anchor_qty, anchor_date,
     in_qty, out_sales, out_maint}}；无快照的新型号期初=0、流水全算。"""
     from sqlalchemy import case
@@ -172,7 +180,7 @@ def dynamic_stock_map(db: Session, part_ids: list[int] | None = None) -> dict[in
 
     if part_ids is not None and not part_ids:
         return {}
-    today = date.today()
+    today = as_of or business_time.business_today()
     display = case((Inventory.is_qty_overridden, Inventory.manual_qty),
                    else_=Inventory.source_qty)
     anchor_q = (

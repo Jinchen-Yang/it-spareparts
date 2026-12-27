@@ -223,6 +223,27 @@ def test_legacy_v2_void_and_edit_share_one_final_correction(db):
     assert operations.get_or_create_workbook_state(db, project_id=project.project_id).revision == 1
 
 
+@pytest.mark.parametrize(("profile", "expected_ex", "expected_inc"), [
+    ("manual", "0.31", "0.35"),
+    ("v2", "0.31", "0.35"),
+    (None, "0.31", "0.35"),
+    ("v1", "2.44", "2.76"),  # V1 skips amount synchronization during assignment.
+])
+def test_quantity_edit_rounds_dual_tax_half_cents_before_repricing(profile, expected_ex, expected_inc):
+    from app.services.maintenance_site_issue_facts import _assign_line
+
+    line = MaintenanceSiteIssueLine(
+        quantity=Decimal("1.000"), cost_source="maint_demand",
+        unit_cost=Decimal("2.44"), unit_cost_ex_tax=Decimal("2.44"), unit_cost_inc_tax=Decimal("2.76"),
+        cost_amount=Decimal("2.44"), cost_amount_ex_tax=Decimal("2.44"), cost_amount_inc_tax=Decimal("2.76"),
+    )
+    # Observe 0.305 and 0.345 at assignment, before bulk repricing can mask a wrong tie.
+    _assign_line(line, {"quantity": Decimal("0.125")}, profile=profile)
+    assert line.quantity == Decimal("0.125")
+    assert line.cost_amount == line.cost_amount_ex_tax == Decimal(expected_ex)
+    assert line.cost_amount_inc_tax == Decimal(expected_inc)
+
+
 def test_legacy_manual_rename_with_lines_keeps_old_number_price_order(db):
     """The complete manual command historically prices before assigning its header."""
     project, issue, lines, part = _facts(db)

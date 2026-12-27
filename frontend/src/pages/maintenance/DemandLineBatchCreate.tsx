@@ -4,7 +4,7 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { Dayjs } from "dayjs";
-import dayjs from "dayjs";
+import { businessToday } from "../../utils/date";
 import type { MaintenanceProject } from "../../api/maintenanceProjects";
 import { listMaintenanceProjects, searchMaintenanceProjects } from "../../api/maintenanceProjects";
 import type { DemandLineCreateInput } from "../../api/maintenanceDemands";
@@ -81,7 +81,7 @@ export default function DemandLineBatchCreate({
   onCommitted: () => void | Promise<unknown>;
 }) {
   const [projectId, setProjectId] = useState<string | undefined>(fixedProjectId);
-  const [orderDate, setOrderDate] = useState<Dayjs | null>(dayjs());
+  const [orderDate, setOrderDate] = useState<Dayjs | null>(() => businessToday());
   const [reason, setReason] = useState("");
   const [drafts, setDrafts] = useState<DraftRow[]>([newDraft()]);
   const [results, setResults] = useState<Record<string, FrozenRow>>({});

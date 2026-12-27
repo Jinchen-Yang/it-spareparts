@@ -19,6 +19,7 @@ import {
 import ManualSiteIssueSection from "./ManualSiteIssueSection";
 import { readBetaFeatures } from "../../sessionPreferences";
 import SiteIssueAddress from "./SiteIssueAddress";
+import { businessToday, ISO_DATE_FORMAT } from "../../utils/date";
 import type { RegisterPanelRefresh } from "../../pages/maintenance/panel/panelUtils";
 
 const { Text, Title } = Typography;
@@ -33,12 +34,6 @@ const workflowLabel: Record<string, { label: string; color?: string }> = {
 const commandKey = (prefix: string) => {
   const nativeUuid = globalThis.crypto?.randomUUID?.();
   return `${prefix}-${nativeUuid ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
-};
-
-const today = () => {
-  const current = new Date();
-  const offset = current.getTimezoneOffset() * 60_000;
-  return new Date(current.getTime() - offset).toISOString().slice(0, 10);
 };
 
 const amount = (value: string | null | undefined) => value == null
@@ -57,7 +52,7 @@ interface EditorValues {
 }
 
 const emptyEditor = (): EditorValues => ({
-  issueDate: today(),
+  issueDate: businessToday().format(ISO_DATE_FORMAT),
   receiver: "",
   issuedBy: "",
   siteLocation: "",

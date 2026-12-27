@@ -23,6 +23,10 @@ def run(argv, input=None):
                           check=True, timeout=180).stdout
 
 
+@unittest.skipUnless(
+    __name__ == "__main__" or os.environ.get("PRESALES_RESTORE_DRILL") == "1",
+    "explicit isolated jinchen-dev PostgreSQL drill only",
+)
 class SyntheticRestoreTest(unittest.TestCase):
     def test_two_heads_restore_and_same_count_row_update_detection(self):
         self.assertEqual(run(["hostname"]).decode().strip(), "jinchen-dev", "synthetic rehearsal is dev-host only")

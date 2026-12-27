@@ -288,6 +288,43 @@ def test_cost_quality_states(records, expected):
     assert maintenance_cost_quality.summarize_records(records)["cost_quality"] == expected
 
 
+def test_normalized_half_cent_keeps_automatic_evidence_ahead_of_manual_price():
+    cost = maintenance_cost_quality.normalized_line_cost(
+        source="direct", tax_basis="inc", legacy_amount=Decimal("1.00"),
+        normalized_amount=Decimal("1.005"), normalized_basis="inc", anomaly_flags=(),
+        qty=Decimal("1"), return_qty=None, manual_unit_cost=Decimal("99.00"), manual_active=True,
+    )
+    assert cost == {"source": "direct", "tier": "actual", "amount": Decimal("1.01")}
+
+
+def test_manual_cost_rounds_unit_display_without_using_it_to_price_the_line():
+    # 在函数边界传入三位单价以识别提前取分，数据库已有两位单价不重算。
+    fields = maintenance_cost_quality.resolved_line_cost_fields(
+        source="none", tax_basis=None, legacy_unit_cost=None, legacy_amount=None,
+        unit_cost_inc_tax=None, unit_cost_ex_tax=None,
+        cost_amount_inc_tax=None, cost_amount_ex_tax=None,
+        anomaly_flags=(), confidence=None, qty=Decimal("2"), return_qty=None,
+        manual_unit_cost_inc_tax=Decimal("1.145"), manual_unit_cost_ex_tax=Decimal("1.005"),
+        manual_active=True,
+    )
+    assert fields["unit_cost"] == fields["unit_cost_ex_tax"] == Decimal("1.01")
+    assert fields["unit_cost_inc_tax"] == Decimal("1.15")
+    assert fields["cost_amount"] == fields["cost_amount_ex_tax"] == Decimal("2.01")
+    assert fields["cost_amount_inc_tax"] == Decimal("2.29")
+
+
+def test_half_cents_round_per_record_or_per_aggregate_before_summing():
+    half = Decimal("0.005")
+    records = maintenance_cost_quality.summarize_records([("direct", "inc", half)] * 2)
+    assert records["known_cost_total"] == Decimal("0.02")
+
+    summary = maintenance_cost_quality.summarize_aggregate(
+        lines=4, actual_lines=2, estimated_lines=2, missing_cost_lines=0,
+        actual_cost_inc=half, actual_cost_ex=half, estimated_cost_inc=half, estimated_cost_ex=half,
+    )
+    assert summary["known_cost_total"] == Decimal("0.04")
+
+
 def test_aggregate_summary_keeps_cent_quantization_after_fast_return():
     summary = maintenance_cost_quality.summarize_aggregate(
         lines=2,
@@ -378,6 +415,23 @@ def test_tax_estimate_flags_cannot_promote_an_unknown_cost_source(db):
     assert row["parts_cost_ex_tax_missing_lines"] == 1
 
 
+def test_half_cent_spend_rounds_before_budget_decision_but_pct_keeps_its_precision():
+    decision = maintenance_cost_quality.budget_decision(
+        {"known_cost_total": Decimal("100"), "cost_quality": "actual_only"},
+        expense_total=Decimal("0.005"), budget=Decimal("100.01"), warn_pct=Decimal("0.20"),
+    )
+    assert decision["known_spend_total"] == Decimal("100.01")
+    assert decision["remaining"] == Decimal("0.00")
+    assert decision["decision_status"] == "red"
+
+    decision = maintenance_cost_quality.budget_decision(
+        {"known_cost_total": Decimal("199.99"), "cost_quality": "actual_only"},
+        budget=Decimal("200.00"), warn_pct=Decimal("0.20"),
+    )
+    assert decision["remaining"] == Decimal("0.01")
+    assert decision["remaining_pct"] == Decimal("0.00")  # 0.005% 仍按原比例规则取偶。
+
+
 def test_incomplete_cost_blocks_budget_decision_and_remaining_values():
     summary = maintenance_cost_quality.summarize_records([
         ("direct", "inc", Decimal("800.00")),
@@ -424,6 +478,7 @@ def test_missing_expense_watermark_blocks_budget_remaining_without_fabricating_z
     ("known_cost", "budget", "expected_status", "expected_remaining"),
     [
         ("1000.00", "1000.00", "red", "0.00"),
+        ("100.00", "100.005", "yellow", "0.01"),
         ("800.00", "1000.00", "yellow", "200.00"),
         ("799.99", "1000.00", "green", "200.01"),
         ("100.00", None, "no_budget", None),

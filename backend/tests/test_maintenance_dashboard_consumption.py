@@ -143,6 +143,14 @@ def test_period_orders_empty_scope_stays_empty(db):
 
 # ---------- M03 每日每项目已计消耗 ----------
 
+def test_consumption_money_rounds_half_cents_away_from_zero_only_for_amounts():
+    assert consumption._money(Decimal("1.005")) == "1.01"
+    assert consumption._money(Decimal("-1.005")) == "-1.01"
+    assert consumption._money(Decimal("0")) == "0.00"
+    assert consumption._qty(Decimal("1.0005")) == "1.000"
+    assert consumption._coverage(Decimal("1"), Decimal("16")) == 6.2
+
+
 def test_daily_consumption_qty_full_cost_known_only(db):
     """同日两条领用仅一条有成本：数量均计，金额只报已知（M-AC02）。"""
     project = _project(db, "M03-A")

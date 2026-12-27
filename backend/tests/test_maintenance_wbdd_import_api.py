@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from app import permissions
 from app.auth import hash_password
 from app.config import get_settings
-from app.etl import loader, pipeline
+from app.etl import loader, loader_common, loader_maintenance, pipeline
 from app.main import app
 from app.models.maintenance import FMaintenanceLine, FMaintenanceOrder
 from app.models.maintenance_project import (
@@ -738,7 +738,7 @@ def test_non23514_dimension_write_failure_isolated_at_http(db, tmp_path, monkeyp
     path = write_workbook(str(tmp_path / f"{kind}.xlsx"), COLUMNS_91, rows)
 
     if kind == "customer":
-        original = loader._upsert_named_dim
+        original = loader_maintenance._upsert_named_dim
 
         def wrapped(session, model, dim_rows, extra_cols):
             if getattr(model, "__tablename__", "") == "dim_customer" and any(
@@ -747,25 +747,25 @@ def test_non23514_dimension_write_failure_isolated_at_http(db, tmp_path, monkeyp
                 _raise_not_null(session)
             return original(session, model, dim_rows, extra_cols)
 
-        monkeypatch.setattr(loader, "_upsert_named_dim", wrapped)
+        monkeypatch.setattr(loader_maintenance, "_upsert_named_dim", wrapped)
     elif kind == "part":
-        original = loader._upsert_parts
+        original = loader_common._upsert_parts
 
         def wrapped(session, part_attrs, is_sales):
             if "PN-BAD-513" in part_attrs:
                 _raise_not_null(session)
             return original(session, part_attrs, is_sales)
 
-        monkeypatch.setattr(loader, "_upsert_parts", wrapped)
+        monkeypatch.setattr(loader_common, "_upsert_parts", wrapped)
     else:
-        original = loader._upsert_aliases
+        original = loader_maintenance._upsert_aliases
 
         def wrapped(session, line_rows, resolution):
             if any(row.get("pn_raw") == "PN-BAD-513" for row in line_rows):
                 _raise_not_null(session)
             return original(session, line_rows, resolution)
 
-        monkeypatch.setattr(loader, "_upsert_aliases", wrapped)
+        monkeypatch.setattr(loader_maintenance, "_upsert_aliases", wrapped)
 
     client = _client(db, username=f"dim-{kind}", overrides={
         "page_maintenance": True, "action_maintenance_wbdd_import": True,

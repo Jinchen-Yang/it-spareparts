@@ -2,8 +2,9 @@
 销售含税 ÷1.13；采购仅明确含税时 ÷1.13，False/None 均按未税原值。
 原始单据 tax_rate/0%/空税率不被覆盖（本测试只验计算字段，不改单据）。"""
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 
+import pytest
 from sqlalchemy import select
 
 from app import config
@@ -108,3 +109,53 @@ def test_sales_revenue_midpoint_uses_postgresql_money_rounding(db):
         )
     )
     assert revenue == Decimal("0.01")
+
+
+@pytest.mark.parametrize("method", ["moving_avg", "fifo"])
+def test_sales_cost_rounds_unit_then_line_to_even(db, monkeypatch, method):
+    """D-0082：即使外部上下文为四舍五入，两个成本法的两步取分仍取偶数分。"""
+    monkeypatch.setattr(config, "COST_METHOD", method)
+    batch = SysImportBatch(filename="cost.xlsx", file_type="purchase", file_hash="cost-even")
+    db.add(batch)
+    db.flush()
+    loader.load(
+        db,
+        f.purchase_result(
+            {"P1": f.purchase_head("P1", is_tax_inclusive=False)},
+            [
+                f.purchase_line("P1", "PL1", "PN-UNIT", price="1.00"),
+                f.purchase_line("P1", "PL2", "PN-UNIT", price="1.01"),
+                f.purchase_line("P1", "PL3", "PN-LINE", price="2.01"),
+                f.purchase_line("P1", "PL4", "PN-ODD", price="2.03"),
+            ],
+        ),
+        batch.id,
+        date(2026, 6, 1),
+    )
+    loader.load(
+        db,
+        f.sales_result(
+            {"S1": f.sales_head("S1", on=date(2026, 2, 1))},
+            [
+                f.sales_line("S1", "SL-UNIT", "PN-UNIT", qty="2"),
+                f.sales_line("S1", "SL-LINE", "PN-LINE", qty="0.5"),
+                f.sales_line("S1", "SL-ODD", "PN-ODD", qty="0.5"),
+            ],
+        ),
+        batch.id,
+        date(2026, 6, 1),
+    )
+    db.commit()
+
+    with localcontext() as ctx:
+        ctx.rounding = ROUND_HALF_UP
+        profit.recompute(db)
+
+    lines = {line.raw_line_id: line for line in db.scalars(select(FSalesLine))}
+    unit = lines["SL-UNIT"]
+    assert unit.cost_moving_avg == unit.cost_fifo == Decimal("1.00")
+    assert unit.cost_amount == Decimal("2.00")
+    half = lines["SL-LINE"]
+    assert half.cost_moving_avg == half.cost_fifo == Decimal("2.01")
+    assert half.cost_amount == Decimal("1.00")
+    assert lines["SL-ODD"].cost_amount == Decimal("1.02")

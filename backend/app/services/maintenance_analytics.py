@@ -21,6 +21,7 @@ from decimal import Decimal
 from sqlalchemy import Date, and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
+from app import tax_policy
 from app.business_time import business_today
 from app.models.dimensions import DimPart
 from app.models.maintenance import FMaintenanceLine, FMaintenanceOrder
@@ -416,12 +417,12 @@ def pn_ranking(
                 "return_qty": r.return_qty,
                 "effective_qty": effective,
                 "cost_inc": (
-                    Decimal(r.cost_inc).quantize(Decimal("0.01"))
+                    tax_policy.round_money(Decimal(r.cost_inc))
                     if r.cost_inc is not None
                     else None
                 ),
                 "cost_ex": (
-                    Decimal(r.cost_ex).quantize(Decimal("0.01"))
+                    tax_policy.round_money(Decimal(r.cost_ex))
                     if r.cost_ex is not None
                     else None
                 ),
@@ -612,7 +613,7 @@ def _cost_envelope(value, *, can_cost: bool, wbdd_ready: bool) -> dict:
     if not wbdd_ready:
         return not_imported()
     if can_cost:
-        return ready(str(Decimal(value or 0).quantize(Decimal("0.01"))))
+        return ready(str(tax_policy.round_money(Decimal(value or 0))))
     return restricted()
 
 

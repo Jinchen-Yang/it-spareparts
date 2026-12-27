@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import type { Location, NavigateFunction } from "react-router-dom";
-import dayjs from "dayjs";
 
 const dashboardKpi = vi.fn();
 const dashboardPartRanking = vi.fn();
@@ -53,7 +52,6 @@ vi.mock("../../components/PartPicker", () => ({
 import BossBoardPage from "../BossBoardPage";
 import { TaxBasisProvider } from "../../context/TaxBasis";
 
-const D = "YYYY-MM-DD";
 const KPI = {
   window: { date_from: null, date_to: null, as_of: "2026-07-15", future_excluded: true },
   sales_ex_tax: 1000, purchase_ex_tax: 800, sales_costed_ex_tax: 900, gross_profit: 100,
@@ -184,10 +182,30 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("URL 深链与筛选下发", () => {
+  const today = "2027-01-01";
+  const from30 = "2026-12-03";
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-31T16:00:00Z"));
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("跨上海零点后只更改人员筛选也应更新滚动窗口", async () => {
+    vi.setSystemTime(new Date("2026-12-31T15:59:59Z"));
+    renderAt("/boss?range=7d");
+    await waitFor(() => expect(dashboardKpi).toHaveBeenCalledWith({
+      date_from: "2026-12-25", date_to: "2026-12-31",
+    }));
+    vi.setSystemTime(new Date("2026-12-31T16:00:00Z"));
+    act(() => nav("/boss?range=7d&buyer=张"));
+    await waitFor(() => expect(dashboardPurchaseOrders).toHaveBeenLastCalledWith(
+      expect.objectContaining({ date_from: "2026-12-26", date_to: today, purchaser: "张" })));
+  });
+
   it("/boss?range=7d&part_id=5&pool=3&buyer=张&sp=李 打开即按筛选取数", async () => {
     renderAt("/boss?range=7d&part_id=5&pn=PN-X&pool=3&buyer=张&sp=李");
-    const from = dayjs().subtract(6, "day").format(D);
-    const to = dayjs().format(D);
+    const from = "2026-12-26";
+    const to = today;
     await waitFor(() => expect(dashboardPurchaseOrders).toHaveBeenCalledWith(
       expect.objectContaining({ date_from: from, date_to: to, part_id: 5, pool_group_id: 3, purchaser: "张" })));
     await waitFor(() => expect(dashboardSales).toHaveBeenCalledWith(
@@ -203,13 +221,11 @@ describe("URL 深链与筛选下发", () => {
     await screen.findAllByText("最近采购");
     fireEvent.click(screen.getByText("今天"));
     await waitFor(() => expect(curLoc.search).toContain("range=today"));
-    const today = dayjs().format(D);
     await waitFor(() => expect(dashboardPurchaseOrders).toHaveBeenCalledWith(
       expect.objectContaining({ date_from: today, date_to: today })));
 
     act(() => nav(-1));   // 后退：回到默认近30天
     await waitFor(() => expect(curLoc.search).not.toContain("range=today"));
-    const from30 = dayjs().subtract(29, "day").format(D);
     await waitFor(() => expect(dashboardPurchaseOrders).toHaveBeenLastCalledWith(
       expect.objectContaining({ date_from: from30 })));
   });
@@ -220,32 +236,27 @@ describe("URL 深链与筛选下发", () => {
     const clear = await screen.findByRole("button", { name: "清除全部筛选" });
     fireEvent.click(clear);
     await waitFor(() => expect(curLoc.search).not.toContain("range=today"));
-    const from30 = dayjs().subtract(29, "day").format(D);
     await waitFor(() => expect(dashboardPurchaseOrders).toHaveBeenLastCalledWith(
-      expect.objectContaining({ date_from: from30, date_to: dayjs().format(D) })));
+      expect.objectContaining({ date_from: from30, date_to: today })));
   });
 
   it("URL 自定义时间 from>to 不下发反向窗口，退回默认30天且仍可清除", async () => {
     renderAt("/boss?range=custom&from=2026-07-20&to=2026-07-01");
-    const from30 = dayjs().subtract(29, "day").format(D);
     await waitFor(() => expect(dashboardKpi).toHaveBeenCalledWith({
-      date_from: from30, date_to: dayjs().format(D),
+      date_from: from30, date_to: today,
     }));
     expect(screen.getByRole("button", { name: "清除全部筛选" })).toBeInTheDocument();
   });
 
   it("URL 不可能日期不下发，避免后端 422", async () => {
     renderAt("/boss?range=custom&from=2026-02-31&to=2026-03-31");
-    const from30 = dayjs().subtract(29, "day").format(D);
     await waitFor(() => expect(dashboardKpi).toHaveBeenCalledWith({
-      date_from: from30, date_to: dayjs().format(D),
+      date_from: from30, date_to: today,
     }));
   });
 
   it("旧趋势参数不再改变订单时间窗口，也不算当前筛选", async () => {
     renderAt("/boss?od_from=2026-07-01&od_to=2026-07-20&gran=month");
-    const from30 = dayjs().subtract(29, "day").format(D);
-    const today = dayjs().format(D);
     await waitFor(() => expect(dashboardPurchaseOrders).toHaveBeenCalledWith(
       expect.objectContaining({ date_from: from30, date_to: today })));
     expect(dashboardPurchaseOrders).not.toHaveBeenCalledWith(
