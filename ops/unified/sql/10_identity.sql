@@ -62,7 +62,7 @@ JOIN public.sys_user u ON u.id = m.user_id
 JOIN unified.shop_directory d ON d.id = m.shop_user_id
 WHERE m.shop AND NOT m.pending AND u.is_active AND u.deleted_at IS NULL AND d.active
   AND lower(btrim(u.username)) NOT IN (
-      'admin', 'boss', 'itsp-catalog', 'itsp-follow-merge', 'itsp-gallery-integration', 'itsp-nocodb-bridge'
+      'boss', 'itsp-catalog', 'itsp-follow-merge', 'itsp-gallery-integration', 'itsp-nocodb-bridge'
   );
 REVOKE ALL ON unified.active_shop_users FROM PUBLIC;
 GRANT SELECT ON unified.active_shop_users TO shop_app;
@@ -223,7 +223,7 @@ BEGIN
     WHERE s.token_digest = actor_digest AND s.expires_at > statement_timestamp()
       AND u.is_active AND u.deleted_at IS NULL AND u.role = 'admin' AND coalesce(m.itsp, true)
       AND lower(btrim(u.username)) NOT IN (
-          'admin', 'boss', 'itsp-catalog', 'itsp-follow-merge', 'itsp-gallery-integration', 'itsp-nocodb-bridge'
+          'boss', 'itsp-catalog', 'itsp-follow-merge', 'itsp-gallery-integration', 'itsp-nocodb-bridge'
       );
     IF NOT FOUND OR (selected_id IS NOT NULL AND selected_id = bridge_id) THEN
         RETURN false;
@@ -233,7 +233,7 @@ BEGIN
     WHERE id = target_id AND deleted_at IS NULL AND (enable_itsp OR role <> 'admin');
     IF NOT FOUND OR NOT (enable_itsp OR enable_shop)
        OR target_name IN (
-           'admin', 'boss', 'itsp-catalog', 'itsp-follow-merge', 'itsp-gallery-integration', 'itsp-nocodb-bridge'
+           'boss', 'itsp-catalog', 'itsp-follow-merge', 'itsp-gallery-integration', 'itsp-nocodb-bridge'
        )
        OR shop_role NOT IN ('admin', 'user')
        OR (purchase AND (NOT enable_shop OR shop_role = 'admin'))
@@ -291,6 +291,80 @@ END
 $$;
 REVOKE ALL ON FUNCTION unified.set_membership(text,integer,uuid,boolean,boolean,text,boolean,boolean,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION unified.set_membership(text,integer,uuid,boolean,boolean,text,boolean,boolean,uuid) TO itsp_app;
+
+-- D-0085 补充：未配置成员关系的在用主站人员默认开通商城访问。
+-- 仅读 public.sys_user，使用事务咨询锁串行同一 user_id（unified_owner 无 sys_user UPDATE 权限）。
+-- 若 unified.memberships 已有行（含管理员显式关闭 shop=false），绝不覆盖。
+CREATE OR REPLACE FUNCTION unified.ensure_default_shop_membership(
+    target_id integer, bridge_id uuid DEFAULT NULL, allow_privileged_bind boolean DEFAULT true
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    target_name text;
+    target_display text;
+    target_role text;
+    bound_id uuid;
+    candidate_name text;
+BEGIN
+    IF target_id IS NULL THEN
+        RETURN;
+    END IF;
+    PERFORM pg_advisory_xact_lock(86704281, target_id);
+    IF EXISTS (SELECT 1 FROM unified.memberships WHERE user_id = target_id) THEN
+        RETURN;
+    END IF;
+    SELECT lower(btrim(username)), coalesce(nullif(btrim(display_name), ''), btrim(username)), role
+      INTO target_name, target_display, target_role
+      FROM public.sys_user
+     WHERE id = target_id AND is_active AND deleted_at IS NULL;
+    IF NOT FOUND OR target_name = '' OR target_name IN (
+        'boss', 'itsp-catalog', 'itsp-follow-merge', 'itsp-gallery-integration', 'itsp-nocodb-bridge'
+    ) THEN
+        RETURN;
+    END IF;
+    PERFORM pg_advisory_xact_lock(86704282, hashtext(target_name));
+    IF EXISTS (SELECT 1 FROM unified.memberships WHERE user_id = target_id) THEN
+        RETURN;
+    END IF;
+    SELECT d.id INTO bound_id
+      FROM unified.shop_directory d
+     WHERE lower(btrim(d.username)) = target_name
+       AND d.active
+       AND (bridge_id IS NULL OR d.id <> bridge_id)
+       AND (allow_privileged_bind OR target_role = 'admin' OR (d.role = 'user' AND NOT d.can_view_purchase))
+       AND NOT EXISTS (SELECT 1 FROM unified.memberships m WHERE m.shop_user_id = d.id)
+     ORDER BY d.id
+     LIMIT 1
+     FOR UPDATE;
+    IF bound_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM unified.memberships WHERE shop_user_id = bound_id
+    ) THEN
+        bound_id := NULL;
+    END IF;
+    IF bound_id IS NULL THEN
+        candidate_name := target_name;
+        IF EXISTS (SELECT 1 FROM shop.users WHERE lower(btrim(username)) = candidate_name) THEN
+            candidate_name := left(target_name, 50) || '_' || target_id::text;
+            IF EXISTS (SELECT 1 FROM shop.users WHERE lower(btrim(username)) = candidate_name) THEN
+                candidate_name := left(target_name, 43) || '_' || target_id::text || '_'
+                    || substr(replace(gen_random_uuid()::text, '-', ''), 1, 6);
+            END IF;
+        END IF;
+        bound_id := gen_random_uuid();
+        INSERT INTO shop.users
+            (id, username, password_hash, display_name, role, active, can_view_purchase, created_at)
+        VALUES (
+            bound_id, candidate_name, '!', target_display,
+            CASE WHEN target_name = 'admin' AND target_role = 'admin' THEN 'admin' ELSE 'user' END,
+            true, false, clock_timestamp()
+        );
+    END IF;
+    INSERT INTO unified.memberships (user_id, shop_user_id, itsp, shop, pending)
+    VALUES (target_id, bound_id, true, true, false)
+    ON CONFLICT DO NOTHING;
+END
+$$;
+REVOKE ALL ON FUNCTION unified.ensure_default_shop_membership(integer, uuid, boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION unified.ensure_default_shop_membership(integer, uuid, boolean) TO itsp_app;
 
 -- 由安装账号在主站表安装触发器，不向 unified_owner 授予主站表写权限。
 RESET ROLE;

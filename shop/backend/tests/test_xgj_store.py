@@ -68,11 +68,80 @@ def test_only_reads_current_listings_for_exact_shop():
         },
     ]
     assert provider.requests == [
-        ("product/list", {"page_no": 1, "page_size": 20, "sale_status": 2}),
+        ("product/list", {"page_no": 1, "page_size": 100, "sale_status": 2}),
         ("product/detail", {"product_id": 41}),
         ("product/detail", {"product_id": 42}),
         ("product/detail", {"product_id": 43}),
         ("product/detail", {"product_id": 44}),
+    ]
+
+
+def test_detail_cache_reuses_unchanged_product_versions_across_shops():
+    calls = []
+
+    class CachedStub:
+        def __init__(self):
+            self.version = 100
+
+        def post(self, endpoint, payload):
+            calls.append((endpoint, payload))
+            if endpoint == "product/list":
+                return {
+                    "count": 2,
+                    "list": [
+                        {
+                            "product_id": 41,
+                            "update_time": 10,
+                            "product_status": 22,
+                            "price": 400,
+                            "stock": 5,
+                        },
+                        {
+                            "product_id": 42,
+                            "update_time": self.version,
+                            "product_status": 22,
+                            "price": 300,
+                            "stock": 2,
+                        },
+                    ],
+                }
+            pid = payload["product_id"]
+            if pid == 41:
+                return {
+                    "product_id": 41,
+                    "product_status": 22,
+                    "publish_shop": [
+                        {"user_name": "shop-a", "item_id": "9001", "status": 1, "title": "A商品"}
+                    ],
+                }
+            return {
+                "product_id": 42,
+                "product_status": 22,
+                "publish_shop": [
+                    {
+                        "user_name": "shop-b",
+                        "item_id": "9002",
+                        "status": 1,
+                        "title": f"B-{self.version}",
+                    }
+                ],
+            }
+
+    stub = CachedStub()
+    cache = {}
+    rows_a = read_active_listings(stub, "shop-a", detail_cache=cache, max_workers=4)
+    assert [r["item_id"] for r in rows_a] == ["9001"]
+    assert len([c for c in calls if c[0] == "product/detail"]) == 2
+    calls.clear()
+    rows_b = read_active_listings(stub, "shop-b", detail_cache=cache, max_workers=4)
+    assert [r["title"] for r in rows_b] == ["B-100"]
+    assert [c for c in calls if c[0] == "product/detail"] == []
+    stub.version = 101
+    calls.clear()
+    rows_b2 = read_active_listings(stub, "shop-b", detail_cache=cache, max_workers=4)
+    assert [r["title"] for r in rows_b2] == ["B-101"]
+    assert [c for c in calls if c[0] == "product/detail"] == [
+        ("product/detail", {"product_id": 42})
     ]
 
 

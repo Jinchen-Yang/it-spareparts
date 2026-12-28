@@ -110,7 +110,10 @@ def create(admin, name, password, active):
         "display_name": "验收" + name, "is_active": active,
     }, 201)
     row = person(admin, name)
-    check(row["itsp"] and not row["shop"] and row["shop_user"] is None, "建号即自动绑定")
+    if active:
+        check(row["itsp"] and row["shop"] and row["shop_user"]["role"] == "user", "在用账号建号未默认开通商城员工")
+    else:
+        check(row["itsp"] and not row["shop"] and row["shop_user"] is None, "停用账号建号不应自动绑定")
     return row
 
 
@@ -202,15 +205,12 @@ def run(origin, api_only, allow_unavailable):
     b = create(admin, second, other, False)
     browser = Browser(origin)
     browser.login(first, password)
-    check(not browser.request(ME)["shop"], "未授权人员获得商城入口")
-    browser.request(SHOP, expected=401)
-    a = membership(admin, a)
-    browser.revoked()
+    check(browser.request(ME)["shop"], "在用人员未默认获得商城入口")
+    csrf = verify(browser, a)
+    print("PASS 在用账号默认开通商城员工")
     b = membership(admin, b, itsp=False, role="admin")
     admin.request(f"/api/accounts/{second}/active", "PUT", {"is_active": True})
-    browser.login(first, password)
-    csrf = verify(browser, a)
-    print("PASS 显式开通商城、旧会话失效、双模块普通员工")
+    print("PASS 停用账号显式配置仅商城管理员后启用")
     item = {"pn_display": "SMOKE-" + prefix}
     source = browser.request(
         "/api/integrations/resale/parts/price-reference?pn=" + item["pn_display"],

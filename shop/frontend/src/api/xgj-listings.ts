@@ -92,7 +92,7 @@ export const listXgjStoreListings = endpoint(
   (page: number, pageSize: number, signal?: AbortSignal, shop?: string) => {
     const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
     if (shop) params.set("shop", shop);
-    return request<{ items: XgjStoreListing[]; total: number; shop: string }>(`/api/cycle-sell/store-listings?${params}`, { signal, timeoutMs: 40_000 });
+    return request<{ items: XgjStoreListing[]; total: number; shop: string }>(`/api/cycle-sell/store-listings?${params}`, { signal, timeoutMs: 90_000 });
   },
 );
 

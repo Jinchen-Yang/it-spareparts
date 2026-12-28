@@ -45,8 +45,7 @@ from app.xgj.listing_offer import (
 from app.xgj.open_api import OpenApi, OpenApiError
 from app.xgj.open_worker import sync_categories
 from app.xgj.recommend import catalog, category_for, sold_prices
-from app.xgj.shops import available_shops, scope, shop_pro_map
-from app.xgj.store import StoreListings
+from app.xgj.shops import available_shops, shop_pro_map
 from app.xgj_batch_models import XgjListingBatch
 from app.xianguanjia_models import PnListingCategory, XgjPublishJob, XianguanjiaCategory
 
@@ -209,14 +208,14 @@ def store_listings(
         settings = request.app.state.settings
         target = shop or settings.xgj_open_api_shop.strip()
         reader = request.app.state.xgj_store_listings
+        shop_name: str | None = None
         if target:
             with request.app.state.database.sessions() as session:
                 names = available_shops(session, settings)
             if target not in names:
                 raise HTTPException(409, "请先同步并添加该店铺")
-            if target != settings.xgj_open_api_shop.strip():
-                reader = StoreListings(scope(settings, target, names[target]))
-        return reader.page(page, page_size)
+            shop_name = names[target]
+        return reader.page(page, page_size, shop=target or None, shop_name=shop_name)
     except OpenApiError as exc:
         raise HTTPException(503, str(exc)) from None
 

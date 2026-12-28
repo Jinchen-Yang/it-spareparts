@@ -28,7 +28,9 @@ BEGIN
         RAISE EXCEPTION '搜索索引、跨域函数或只追加表权限错误';
     END IF;
     IF has_table_privilege('shop_app', 'unified.sessions', 'SELECT, INSERT, UPDATE, DELETE')
-       OR has_function_privilege('itsp_app', 'unified.shop_principal(text)', 'EXECUTE') THEN
+       OR has_function_privilege('itsp_app', 'unified.shop_principal(text)', 'EXECUTE')
+       OR has_function_privilege('shop_app', 'unified.ensure_default_shop_membership(integer,uuid,boolean)', 'EXECUTE')
+       OR NOT has_function_privilege('itsp_app', 'unified.ensure_default_shop_membership(integer,uuid,boolean)', 'EXECUTE') THEN
         RAISE EXCEPTION '身份权限越界';
     END IF;
     IF to_regclass('unified.return_handoffs') IS NOT NULL THEN

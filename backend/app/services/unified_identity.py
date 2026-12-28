@@ -14,14 +14,24 @@ from app.models.system import SysUser
 
 COOKIE = "itsp_shop_sid"
 RESERVED_NAMES = (
-    "admin", "boss", "itsp-catalog", "itsp-gallery-integration", "itsp-follow-merge",
+    "boss", "itsp-catalog", "itsp-gallery-integration", "itsp-follow-merge",
     "itsp-nocodb-bridge",
 )
 
 
 def is_personal_account(username: str) -> bool:
-    # 迁入旧库的 admin / boss 有 sys_user 行，但可能共用 ADMIN_PASSWORD。
+    # 保留名（boss 及机器账号）不作为个人账号；内置 admin 已按 D-0085 补充解封。
     return bool(username.strip()) and username.strip().casefold() not in RESERVED_NAMES
+
+
+def ensure_default_shop_membership(db: Session, user_id: int, *, allow_privileged_bind: bool = True) -> None:
+    if db.scalar(text(
+        "SELECT to_regprocedure('unified.ensure_default_shop_membership(integer,uuid,boolean)') IS NOT NULL"
+    )):
+        db.execute(
+            text("SELECT unified.ensure_default_shop_membership(:uid, CAST(:bridge AS uuid), :priv)"),
+            {"uid": user_id, "bridge": get_settings().nocodb_bridge_actor_id, "priv": allow_privileged_bind},
+        )
 
 
 def digest(value: str) -> str:
@@ -31,6 +41,11 @@ def digest(value: str) -> str:
 def register(db: Session, user: SysUser, token: str, expires: int,
              request: Request, response: Response) -> None:
     """调用方持有 sys_user 行锁，令牌、密码与版本一起提交。"""
+    if is_personal_account(user.username) and user.is_active and user.deleted_at is None:
+        db.execute(
+            text("SELECT unified.ensure_default_shop_membership(:uid, CAST(:bridge AS uuid), true)"),
+            {"uid": user.id, "bridge": get_settings().nocodb_bridge_actor_id},
+        )
     cookie = secrets.token_urlsafe(32)
     db.execute(text("""
         DELETE FROM unified.sessions WHERE expires_at <= statement_timestamp()
