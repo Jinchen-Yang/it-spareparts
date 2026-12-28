@@ -75,9 +75,10 @@ def test_old_queued_content_never_reaches_marketplace(title, content):
 
 
 def test_old_bad_sku_drafts_do_not_leak_to_either_grade(
-    login_client, postgres_database, users, monkeypatch
+    login_client, postgres_settings, postgres_database, users, monkeypatch
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "test-shop")
     sku_id = _seed_inventory(postgres_database, users)
     with postgres_database.sessions.begin() as db:
         sku = db.get(SKU, sku_id)
@@ -131,9 +132,10 @@ def test_old_bad_sku_drafts_do_not_leak_to_either_grade(
 
 
 def test_existing_listing_needs_explicit_title_and_live_revision(
-    login_client, postgres_database, users, monkeypatch
+    login_client, postgres_settings, postgres_database, users, monkeypatch
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "test-shop")
     sku_id = _seed_inventory(postgres_database, users)
     admin = login_client()
     path = f"{INVENTORY_PATH}/{sku_id}"
@@ -188,11 +190,13 @@ def test_listing_without_specs_uses_pn_and_keeps_valid_manual_fields(
     expected_title,
     expected_body,
     login_client,
+    postgres_settings,
     postgres_database,
     users,
     monkeypatch,
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "test-shop")
     sku_id = _seed_inventory(postgres_database, users)
     admin = login_client()
     path = f"{INVENTORY_PATH}/{sku_id}/publish"
@@ -219,9 +223,10 @@ def test_listing_without_specs_uses_pn_and_keeps_valid_manual_fields(
 
 
 def test_invalid_combination_of_catalog_fields_falls_back_to_safe_pn(
-    login_client, postgres_database, users, monkeypatch
+    login_client, postgres_settings, postgres_database, users, monkeypatch
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "test-shop")
     sku_id = _seed_inventory(postgres_database, users)
     with postgres_database.sessions.begin() as db:
         pn = db.get(PN, db.get(SKU, sku_id).pn_id)
@@ -236,9 +241,10 @@ def test_invalid_combination_of_catalog_fields_falls_back_to_safe_pn(
 
 
 def test_cleared_description_defaults_to_pn_and_can_be_edited_for_listing(
-    login_client, postgres_database, users, monkeypatch
+    login_client, postgres_settings, postgres_database, users, monkeypatch
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "test-shop")
     sku_id = _seed_inventory(postgres_database, users)
     admin = login_client()
     path = f"{INVENTORY_PATH}/{sku_id}/publish"
@@ -266,9 +272,18 @@ def test_cleared_description_defaults_to_pn_and_can_be_edited_for_listing(
     ],
 )
 def test_legacy_worker_accepts_verified_pn_fallback_and_rejects_stale_copy(
-    category, status, source_title, source_body, login_client, postgres_database, users, monkeypatch
+    category,
+    status,
+    source_title,
+    source_body,
+    login_client,
+    postgres_settings,
+    postgres_database,
+    users,
+    monkeypatch,
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "test-shop")
     sku_id = _seed_inventory(postgres_database, users)
     sessions = postgres_database.sessions
     with sessions.begin() as db:
@@ -287,7 +302,6 @@ def test_legacy_worker_accepts_verified_pn_fallback_and_rejects_stale_copy(
             bool(category),
             pn.gallery_revision,
             pn.catalog_revision,
-            sku.qty_on_hand,
         ]
         worker_revision = sha256(json.dumps(source).encode()).hexdigest()
 
