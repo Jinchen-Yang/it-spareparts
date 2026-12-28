@@ -1033,6 +1033,68 @@ it("多店矩阵支持各店独立编辑价量、标题、简介和首图顺序"
   });
 }, 30_000);
 
+it("未上架店铺投影保留库房默认选图，缺失 default_images 回退图库时显式提交 image_ids", async () => {
+  const shops = [
+    { login: "shopA", name: "一店", is_pro: true },
+    { login: "shopB", name: "二店", is_pro: true },
+  ];
+  const writes: { path: string; body: unknown }[] = [];
+  const withDefault: XgjInventoryItem = {
+    ...multiShopItem,
+    sku_id: "sku-default",
+    pn: "DEF-PN",
+    default_images: [galleryPhotos[1]],
+    gallery_images: galleryPhotos,
+    listings: [{
+      ...multiShopItem.listings![0],
+      images: [galleryPhotos[0]],
+      image_ids: ["img-1"],
+    }],
+  };
+  const withoutDefault: XgjInventoryItem = {
+    ...multiShopItem,
+    sku_id: "sku-fallback",
+    pn: "FALLBACK-PN",
+    listing_id: "listing-a",
+    listing_revision: "rev-a",
+    default_images: undefined,
+    gallery_images: galleryPhotos,
+  };
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options: RequestInit) => {
+    if (url === "/api/cycle-sell/categories") return Response.json({ items: [{ id: "680108", name: "固态硬盘" }] });
+    if (url.startsWith("/api/cycle-sell/inventory?")) {
+      return Response.json({ items: [withDefault, withoutDefault], total: 2, enabled: true, warehouse_enabled: true, auto_stock_cap_enabled: false, shops });
+    }
+    if (url.startsWith("/api/cycle-sell/inventory/batches")) return Response.json({ items: [] });
+    if (options.method === "POST" && url.endsWith("/publish")) {
+      writes.push({ path: url, body: JSON.parse(String(options.body)) });
+      return Response.json({ job_id: `job-${writes.length}`, status: "queued" }, { status: 202 });
+    }
+    throw new Error(`未登记请求 ${url}`);
+  }));
+  render(<MemoryRouter><ConfigProvider theme={{ token: { motion: false } }}>
+    <XgjInventoryPage />
+  </ConfigProvider></MemoryRouter>);
+
+  fireEvent.click(await screen.findByText("多店矩阵"));
+  const defaultRowB = within(await screen.findByLabelText("DEF-PN 好件 二店"));
+  expect((defaultRowB.getAllByAltText("DEF-PN 好件 选图")[0] as HTMLImageElement).getAttribute("src")).toBe("/img-2.webp");
+  fireEvent.click(defaultRowB.getByRole("button", { name: /^上\s*架$/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认上架" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect((writes[0].body as { image_ids?: string[] }).image_ids).toBeUndefined();
+
+  const fallbackRowB = within(screen.getByLabelText("FALLBACK-PN 好件 二店"));
+  fireEvent.change(fallbackRowB.getByRole("spinbutton", { name: "单价（元）" }), { target: { value: "25" } });
+  fireEvent.click(fallbackRowB.getByRole("button", { name: /^上\s*架$/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认上架" }));
+  await waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes[1].body).toMatchObject({
+    shop: "shopB",
+    image_ids: ["img-1", "img-2"],
+  });
+}, 30_000);
+
 it("批量上架支持同一 SKU 一次选择多个目标店铺并按店铺展示回执", async () => {
   const shops = [
     { login: "shopA", name: "一店", is_pro: true },

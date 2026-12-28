@@ -167,7 +167,12 @@ function projectForShop(base: XgjInventoryItem, shop: string, shopName?: string)
     };
   }
   if (!base.listings && base.shop === shop) return base;
-  const fallbackImages = base.gallery_images?.slice(0, MAX_IMAGES) ?? base.images;
+  const hasServerDefault = base.default_images !== undefined || !base.listing_id;
+  const fallbackImages =
+    base.default_images ??
+    (!base.listing_id
+      ? base.images
+      : (base.gallery_images?.slice(0, MAX_IMAGES) ?? base.images));
   const categoryLocked = false;
   return {
     ...base,
@@ -186,6 +191,7 @@ function projectForShop(base: XgjInventoryItem, shop: string, shopName?: string)
     listing_description: base.suggested_description ?? base.description ?? pnDescription(base.pn),
     images: fallbackImages,
     image_ids: fallbackImages.map((img) => img.id),
+    explicit_images_on_create: !hasServerDefault && fallbackImages.length > 0,
     category_locked: categoryLocked,
     category_source: base.category_source === "locked" ? "saved" : base.category_source,
     external_listing_id: null,
@@ -336,7 +342,12 @@ function listingActions(
   const validDescription = length >= descriptionMin && length <= descriptionMax && !invalidControl;
   const publishedTitle = mode === "create" && titleChanged && !invalidTitle ? titleTrimmed : undefined;
   const publishedDescription = mode === "create" && textChanged ? description : undefined;
-  const publishedImageIds = mode === "create" && imagesChanged && selectedImages.length > 0 ? selectedImages.map((img) => img.id) : undefined;
+  const publishedImageIds =
+    mode === "create" &&
+    (imagesChanged || Boolean(item.explicit_images_on_create)) &&
+    selectedImages.length > 0
+      ? selectedImages.map((img) => img.id)
+      : undefined;
   const canEditDescription = !item.legacy_conflict && (mode === "create" || item.category_locked);
   const product = `${item.pn} ${item.quality === "good" ? "好件" : "坏件"}`;
   const key = entryKey(item.sku_id, form.shop);

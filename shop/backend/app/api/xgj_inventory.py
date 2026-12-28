@@ -444,6 +444,12 @@ def inventory(
         item["gallery_images"] = [
             preview_image(image.id) for image in gallery_by_sku.get(sku.id, [])
         ]
+        sku_defaults = (
+            sources[sku.id].images
+            if settings.inventree_enabled
+            else images_by_sku.get(sku.id, [])
+        )
+        item["default_images"] = [preview_image(image.id) for image in sku_defaults]
         item["listings"] = [
             build_view(
                 sku,

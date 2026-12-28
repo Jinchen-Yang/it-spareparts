@@ -60,6 +60,8 @@ export interface XgjInventoryItem {
   stock: number;
   images: XgjImageRef[];
   image_ids?: string[];
+  default_images?: XgjImageRef[];
+  explicit_images_on_create?: boolean;
   gallery_images?: XgjImageRef[];
   listings?: XgjShopListing[];
   category_id: string | null;
