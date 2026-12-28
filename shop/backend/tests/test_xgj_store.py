@@ -145,6 +145,53 @@ def test_detail_cache_reuses_unchanged_product_versions_across_shops():
     ]
 
 
+def test_detail_cache_requires_usable_update_time_and_respects_ttl(monkeypatch):
+    import app.xgj.store as store_mod
+
+    clock = [1000.0]
+    monkeypatch.setattr(store_mod, "monotonic", lambda: clock[0])
+
+    class DynamicPostingStub:
+        def __init__(self):
+            self.status = 1
+            self.update_time = None
+
+        def post(self, endpoint, payload):
+            if endpoint == "product/list":
+                row = {"product_id": 51, "product_status": 22}
+                if self.update_time is not None:
+                    row["update_time"] = self.update_time
+                return {"count": 1, "list": [row]}
+            return {
+                "product_id": 51,
+                "product_status": 22,
+                "publish_shop": [
+                    {
+                        "user_name": "shop-a",
+                        "item_id": "9051",
+                        "status": self.status,
+                        "title": "动态挂牌",
+                    }
+                ],
+            }
+
+    stub = DynamicPostingStub()
+    cache = {}
+    assert len(read_active_listings(stub, "shop-a", detail_cache=cache)) == 1
+    assert cache == {}
+    stub.status = 2
+    assert read_active_listings(stub, "shop-a", detail_cache=cache) == []
+
+    stub.status = 1
+    stub.update_time = 200
+    assert len(read_active_listings(stub, "shop-a", detail_cache=cache)) == 1
+    stub.status = 2
+    clock[0] += 10.0
+    assert len(read_active_listings(stub, "shop-a", detail_cache=cache)) == 1
+    clock[0] += 400.0
+    assert read_active_listings(stub, "shop-a", detail_cache=cache) == []
+
+
 def test_provider_total_controls_pagination_when_page_has_fewer_rows():
     class Provider:
         def post(self, endpoint, payload):

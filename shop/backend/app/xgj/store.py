@@ -13,6 +13,8 @@ from app.xgj.open_api import OpenApi, OpenApiError
 
 PROVIDER_PAGE_SIZE = 100
 CACHE_SECONDS = 20
+DETAIL_CACHE_SECONDS = 180
+DETAIL_CACHE_SPREAD_SECONDS = 120
 DETAIL_WORKERS = 8
 STORE_MIN_INTERVAL_SECONDS = 0.055
 DEADLINE_SECONDS = 90
@@ -69,10 +71,11 @@ def _has_listing_identity(brief: dict) -> bool:
 
 
 def _brief_version(brief: dict) -> tuple | None:
-    if "update_time" not in brief and "product_status" not in brief:
+    updated_at = _integer(brief.get("update_time"))
+    if not updated_at:
         return None
     return (
-        brief.get("update_time"),
+        updated_at,
         brief.get("product_status"),
         brief.get("price"),
         brief.get("stock"),
@@ -82,10 +85,15 @@ def _brief_version(brief: dict) -> tuple | None:
     )
 
 
+def _detail_ttl(identifier: str) -> float:
+    spread = (int(identifier) % 13) * (DETAIL_CACHE_SPREAD_SECONDS / 12.0)
+    return DETAIL_CACHE_SECONDS + spread
+
+
 def read_merchant_products(
     api: OpenApi,
     *,
-    detail_cache: dict[str, tuple[tuple, dict]] | None = None,
+    detail_cache: dict[str, tuple[tuple, float, dict]] | None = None,
     max_workers: int = 1,
     deadline_seconds: float = DEADLINE_SECONDS,
 ) -> list[tuple[str, dict, dict]]:
@@ -132,9 +140,10 @@ def read_merchant_products(
     if not exhausted:
         raise OpenApiError("店铺在售商品超过当前接口的分页范围")
 
+    now = monotonic()
     resolved: dict[str, dict] = {}
     missing: list[tuple[str, dict, tuple | None]] = []
-    next_cache: dict[str, tuple[tuple, dict]] = {}
+    next_cache: dict[str, tuple[tuple, float, dict]] = {}
     for identifier, brief in briefs:
         if _has_listing_identity(brief):
             resolved[identifier] = brief
@@ -142,8 +151,8 @@ def read_merchant_products(
         version = _brief_version(brief)
         if detail_cache is not None and version is not None:
             cached = detail_cache.get(identifier)
-            if cached is not None and cached[0] == version:
-                resolved[identifier] = cached[1]
+            if cached is not None and cached[0] == version and now < cached[1]:
+                resolved[identifier] = cached[2]
                 next_cache[identifier] = cached
                 continue
         missing.append((identifier, brief, version))
@@ -163,10 +172,11 @@ def read_merchant_products(
         with ThreadPoolExecutor(max_workers=min(max_workers, len(missing))) as executor:
             fetched = list(executor.map(fetch_detail, missing))
 
+    stored_at = monotonic()
     for identifier, version, details in fetched:
         resolved[identifier] = details
         if detail_cache is not None and version is not None:
-            next_cache[identifier] = (version, details)
+            next_cache[identifier] = (version, stored_at + _detail_ttl(identifier), details)
 
     if detail_cache is not None:
         detail_cache.clear()
@@ -225,7 +235,7 @@ def read_active_listings(
     api: OpenApi,
     shop: str,
     *,
-    detail_cache: dict[str, tuple[tuple, dict]] | None = None,
+    detail_cache: dict[str, tuple[tuple, float, dict]] | None = None,
     max_workers: int = 1,
     deadline_seconds: float = DEADLINE_SECONDS,
 ) -> list[dict]:
@@ -243,7 +253,7 @@ class StoreListings:
         self.settings = settings
         self._lock = Lock()
         self._products: list[tuple[str, dict, dict]] = []
-        self._detail_cache: dict[str, tuple[tuple, dict]] = {}
+        self._detail_cache: dict[str, tuple[tuple, float, dict]] = {}
         self._expires_at = 0.0
 
     def _refresh_locked(self) -> None:
