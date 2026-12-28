@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "started_at": "2026-10-11T20:46:16.681353+00:00",
+  "finished_at": "2026-10-11T20:46:27.406492+00:00",
+  "elapsed_seconds": 10.725,
+  "scope": "Read-only real FC inspect of one existing AI gallery image",
+  "ai_tasks": 10,
+  "ai_cloud_calls": 30,
+  "foreground_cloud_calls": 3,
+  "peak_in_flight_client_operations": {
+    "foreground": 3,
+    "ai": 1
+  },
+  "database_mutations": 0,
+  "new_oss_objects": 0,
+  "model_calls": 0,
+  "results": [
+    {
+      "kind": "foreground",
+      "ok": true,
+      "duration_ms": 5801.76
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 5813.8
+    },
+    {
+      "kind": "foreground",
+      "ok": true,
+      "duration_ms": 5875.92
+    },
+    {
+      "kind": "foreground",
+      "ok": true,
+      "duration_ms": 5876.91
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 205.17
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 264.32
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 194.6
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 101.89
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 189.37
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 181.68
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 197.52
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 188.62
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 175.74
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 214.77
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 195.91
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 101.87
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 99.76
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 202.73
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 195.89
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 181.35
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 193.65
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 102.68
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 108.06
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 105.5
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 220.85
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 192.47
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 179.91
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 186.24
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 188.22
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 201.32
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 103.43
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 106.73
+    },
+    {
+      "kind": "ai",
+      "ok": true,
+      "duration_ms": 115.06
+    }
+  ],
+  "limitations": [
+    "Foreground cloud validation only, not a new browser upload",
+    "Peaks are client operations including busy backoff, not server execution concurrency"
+  ],
+  "release": "8fa5cc1",
+  "private_source_sha256": "066e42f5df9c614cc0bca86443752493e99a0014e4ec4f3885e450b15a5117b9"
+}

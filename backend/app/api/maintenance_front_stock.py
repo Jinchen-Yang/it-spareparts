@@ -59,7 +59,8 @@ def get_front_stock(
         )
     enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
     can_view_cost = _can_view_cost(db, ctx)
-    rows = front_stock.balance_rows(db, project_id)
+    balance = front_stock.balance_summary(db, project_id)
+    rows = balance.rows
     if not can_view_cost:
         for row in rows:
             for key in (
@@ -69,27 +70,14 @@ def get_front_stock(
                 "value_inc_tax",
             ):
                 row[key] = None
-    values_ex = [row["value_ex_tax"] for row in rows]
-    values_inc = [row["value_inc_tax"] for row in rows]
-    complete_ex = all(value is not None for value in values_ex) if rows else True
-    complete_inc = all(value is not None for value in values_inc) if rows else True
-    if not can_view_cost:
         total_ex = None
         total_inc = None
         completeness = "not_visible"
     else:
-        total_ex = (
-            round(sum(v for v in values_ex if v is not None), 2)
-            if complete_ex
-            else None
-        )
-        total_inc = (
-            round(sum(v for v in values_inc if v is not None), 2)
-            if complete_inc
-            else None
-        )
+        total_ex = balance.total_value_ex_tax
+        total_inc = balance.total_value_inc_tax
         completeness = (
-            "complete" if (complete_ex and complete_inc) else "incomplete"
+            "complete" if total_ex is not None and total_inc is not None else "incomplete"
         )
     result: dict = {
         "project_id": project_id,

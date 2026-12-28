@@ -3,16 +3,19 @@
 import io
 import zipfile
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from sqlalchemy import select, text
 
 from app import auth
 from app.api import maintenance_front_stock, maintenance_project_operations
 from app.auth import hash_password
 from app.db import engine
+from app.models.dimensions import DimPart
 from app.models.maintenance_front_stock import MaintenanceFrontStock
 from app.models.maintenance_project import (
     MaintenanceProject,
@@ -21,6 +24,7 @@ from app.models.maintenance_project import (
 from app.models.system import SysUser
 from app.services import import_safety, maintenance_ckd_import as ckd
 from app.services import maintenance_front_stock as front_stock
+from app.services import maintenance_project_workbook_v3 as workbook_v3
 from tests.test_maintenance_ckd_import import _ckd_workbook_bytes, _HEAD_MAINT
 
 
@@ -157,8 +161,47 @@ def test_front_stock_api_denies_other_project(db):
     assert response.status_code == 403
 
 
+def _add_half_cent_stock(db, project_id, pn):
+    part = DimPart(pn_std=pn, description="前置库半分用例")
+    db.add(part)
+    db.flush()
+    front_stock.apply_movement(
+        db, project_id=project_id, part_id=part.id, kind="shipment_in",
+        source_type="f_maintenance_line", source_ref=pn, qty=Decimal("0.5"),
+        unit_cost_ex_tax=Decimal("1.81"), unit_cost_inc_tax=Decimal("2.01"),
+        operated_by="合成测试员",
+    )
+    db.commit()
+
+
+def test_front_stock_api_and_workbook_round_only_after_summing(db):
+    project_id = _project_and_users(db)["project_id"]
+    client = _client(db, "fs_admin")
+    for pn, expected_ex, expected_inc in (
+        ("FS-HALF-1", 0.91, 1.01),
+        ("FS-HALF-2", 1.81, 2.01),
+    ):
+        _add_half_cent_stock(db, project_id, pn)
+        response = client.get(f"/api/maintenance/projects/stable/{project_id}/front-stock")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["value_completeness"] == "complete"
+        assert body["total_value_ex_tax"] == expected_ex
+        assert body["total_value_inc_tax"] == expected_inc
+        for row in body["rows"]:
+            assert row["value_ex_tax"] == 0.905
+            assert row["value_inc_tax"] == 1.005
+
+        data = workbook_v3.build_project_workbook(db, project_id)
+        book = load_workbook(io.BytesIO(data), data_only=True)
+        assert book["01_项目基础信息"]["N2"].value == expected_inc
+        metrics = dict(book["02_概览数据"].iter_rows(max_col=2, values_only=True))
+        assert metrics["前置库存金额(含税)"] == expected_inc
+
+
 def test_front_stock_api_owner_can_read_without_cost(db):
     seed = _project_and_users(db)
+    _add_half_cent_stock(db, seed["project_id"], "FS-HIDDEN")
     # owner 无 data_purchase_cost → 成本字段脱敏，数量可见
     client = _client(db, "fs_owner")
     response = client.get(f"/api/maintenance/projects/stable/{seed['project_id']}/front-stock")
@@ -166,6 +209,10 @@ def test_front_stock_api_owner_can_read_without_cost(db):
     body = response.json()
     assert body["cost_visible"] is False
     assert body["total_value_ex_tax"] is None
+    assert body["total_value_inc_tax"] is None
+    assert body["total_qty"] == 0.5
+    for key in ("unit_cost_ex_tax", "unit_cost_inc_tax", "value_ex_tax", "value_inc_tax"):
+        assert body["rows"][0][key] is None
     assert body["value_completeness"] == "not_visible"
 
 

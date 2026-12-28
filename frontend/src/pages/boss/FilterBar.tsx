@@ -7,6 +7,7 @@ import { Button, DatePicker, Input, Segmented, Select, Tag } from "antd";
 import { ClearOutlined } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
 import PartPicker from "../../components/PartPicker";
+import { businessToday } from "../../utils/date";
 import { dashboardPools, type PoolsResp } from "../../api";
 import {
   MUTED, RANGE_OPTIONS, useGuardedFetch, type BoardFilters, type DateRange, type RangeKey,
@@ -69,7 +70,7 @@ export default function FilterBar({ filters, dateRange, patch, clearAll, hasFilt
         }} />
       {filters.rangeKey === "custom" && (
         <RangePicker size="small" value={customValue} allowClear={false}
-          disabledDate={(d) => d.isAfter(dayjs(), "day")}
+          disabledDate={(d) => d.isAfter(businessToday(), "day")}
           onChange={(v) => {
             if (v && v[0] && v[1]) patch({ from: v[0].format("YYYY-MM-DD"), to: v[1].format("YYYY-MM-DD") });
           }} />

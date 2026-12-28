@@ -9,6 +9,8 @@ from typing import Iterable
 
 from sqlalchemy import and_, case, false, func, or_, true
 
+from app import tax_policy
+
 
 ACTUAL_SOURCES = frozenset({"direct", "window", "month_avg", "manual"})
 ESTIMATED_SOURCES = frozenset({
@@ -172,7 +174,7 @@ def effective_manual_cost(
     amount = unit * max(quantity - returned, _ZERO)
     if not amount.is_finite() or amount >= _MAX_AMOUNT_EXCLUSIVE:
         return None
-    return amount.quantize(_CENT)
+    return tax_policy.round_money(amount)
 
 
 def normalized_line_cost(
@@ -205,7 +207,7 @@ def normalized_line_cost(
     )
     if tier != "missing":
         return {
-            "amount": Decimal(normalized_amount).quantize(_CENT),
+            "amount": tax_policy.round_money(Decimal(normalized_amount)),
             "tier": tier,
             "source": source,
         }
@@ -285,10 +287,10 @@ def resolved_line_cost_fields(
             "source": "manual",
             "tax_basis": "ex",
             "confidence": "high",
-            "unit_cost": Decimal(manual_unit_cost_ex_tax).quantize(_CENT),
+            "unit_cost": tax_policy.round_money(Decimal(manual_unit_cost_ex_tax)),
             "cost_amount": ex["amount"],
-            "unit_cost_inc_tax": Decimal(manual_unit_cost_inc_tax).quantize(_CENT),
-            "unit_cost_ex_tax": Decimal(manual_unit_cost_ex_tax).quantize(_CENT),
+            "unit_cost_inc_tax": tax_policy.round_money(Decimal(manual_unit_cost_inc_tax)),
+            "unit_cost_ex_tax": tax_policy.round_money(Decimal(manual_unit_cost_ex_tax)),
             "cost_amount_inc_tax": inc["amount"],
             "cost_amount_ex_tax": ex["amount"],
             "anomaly_flags": [
@@ -337,7 +339,7 @@ def summarize_records(
         if tier == "missing":
             missing_cost_lines += 1
             continue
-        value = Decimal(amount).quantize(_CENT)
+        value = tax_policy.round_money(Decimal(amount))
         amounts[f"{tier}_cost_{tax_basis}"] += value
         if tier == "actual":
             actual_lines += 1
@@ -368,10 +370,10 @@ def summarize_aggregate(
     if actual_lines + estimated_lines + missing_cost_lines != lines:
         raise ValueError("maintenance cost tier line counts do not add up")
     amounts = {
-        "actual_cost_inc": Decimal(actual_cost_inc or _ZERO).quantize(_CENT),
-        "actual_cost_ex": Decimal(actual_cost_ex or _ZERO).quantize(_CENT),
-        "estimated_cost_inc": Decimal(estimated_cost_inc or _ZERO).quantize(_CENT),
-        "estimated_cost_ex": Decimal(estimated_cost_ex or _ZERO).quantize(_CENT),
+        "actual_cost_inc": tax_policy.round_money(Decimal(actual_cost_inc or _ZERO)),
+        "actual_cost_ex": tax_policy.round_money(Decimal(actual_cost_ex or _ZERO)),
+        "estimated_cost_inc": tax_policy.round_money(Decimal(estimated_cost_inc or _ZERO)),
+        "estimated_cost_ex": tax_policy.round_money(Decimal(estimated_cost_ex or _ZERO)),
     }
     quality = (
         "incomplete"
@@ -380,7 +382,7 @@ def summarize_aggregate(
         if estimated_lines
         else "actual_only"
     )
-    known_cost_total = sum(amounts.values(), _ZERO).quantize(_CENT)
+    known_cost_total = tax_policy.round_money(sum(amounts.values(), _ZERO))
     return {
         **amounts,
         "actual_lines": actual_lines,
@@ -525,7 +527,7 @@ def sql_effective_manual_cost(
     unit_cost_column,
     active_column,
 ):
-    """SQL twin of :func:`effective_manual_cost` plus source/active gating."""
+    """Keep the raw product for analytics and sums. Row projections round it separately."""
     effective_qty = func.greatest(
         func.coalesce(qty_column, _ZERO)
         - func.coalesce(return_qty_column, _ZERO),
@@ -601,9 +603,9 @@ def budget_decision(
     warn_pct: Decimal,
 ) -> dict:
     """按成本与费用完整性决定是否允许计算预算余量。"""
-    known_spend_total = (
+    known_spend_total = tax_policy.round_money(
         Decimal(summary["known_cost_total"]) + Decimal(expense_total or _ZERO)
-    ).quantize(_CENT)
+    )
     if summary["cost_quality"] == "incomplete":
         return {
             "decision_status": "incomplete_cost",
@@ -626,8 +628,8 @@ def budget_decision(
             "remaining_pct": None,
         }
 
-    budget_value = Decimal(budget).quantize(_CENT)
-    remaining = (budget_value - known_spend_total).quantize(_CENT)
+    budget_value = tax_policy.round_money(Decimal(budget))
+    remaining = tax_policy.round_money(budget_value - known_spend_total)
     if known_spend_total >= budget_value:
         status = "red"
     elif remaining <= budget_value * Decimal(warn_pct):

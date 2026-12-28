@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import config, permissions
@@ -33,6 +34,7 @@ from app.business_time import business_today
 from app.db import get_db
 from app.etl import pipeline
 from app.maintenance_boss import require_maintenance_boss
+from app.models.system import SysUser
 from app.security import (
     UserContext,
     get_current_user_context,
@@ -388,7 +390,6 @@ def apply_transfer(
 ) -> dict:
     operator = _operator(ident)
     allow_admin = ctx.role in {"admin", "boss"}
-    allowed_project_ids = resolve_visible_project_ids(db, ctx)
     # 实名判定交给服务层：勾选里含任何写已确认快照 / 台账行的收款行（新建、覆盖、
     # 登记入台账）都要求实名；共享口令 admin 只能应用不写经营事实的行。
     real_operator = real_operator_or_none(db, ident) is not None
@@ -398,6 +399,36 @@ def apply_transfer(
         "maintenance",
         {"selected_rows": len(body.row_keys)},
     )
+
+    def refresh_scope(lock_account: bool) -> set[str] | None:
+        """等待锁后按当前账号权限重读范围，兼容既有共享口令入口。"""
+        current = ctx
+        if ident.get("authn") == "sys_user" and not ident.get("fb"):
+            # 写入路径已持有工作簿状态锁，顺序与负责人变更一致。
+            # 共享锁允许其他项目同时导入，账号变更则须等到本次提交。
+            statement = select(SysUser).where(SysUser.username == ident.get("sub"))
+            if lock_account:
+                statement = statement.with_for_update(read=True)
+            user = db.scalar(statement.execution_options(populate_existing=True))
+            if user is None or not user.is_active or user.deleted_at is not None:
+                raise bulk.BulkImportScopeDenied("账号已失效，请重新登录")
+            if int(ident.get("tv", 0)) != int(user.token_version or 0):
+                raise bulk.BulkImportScopeDenied("登录状态已失效，请重新登录")
+            if config.ENABLE_RBAC and allow_admin and user.role not in {"admin", "boss"}:
+                raise bulk.BulkImportScopeDenied("账号角色已变化，请重新登录")
+            current = UserContext(
+                user_id=user.username, role=user.role,
+                salesperson_name=user.salesperson_name,
+                permissions=permissions.runtime_safe(permissions.effective_for_user(user)),
+                is_authenticated=True,
+            )
+        try:
+            require_page("page_maintenance")(current)
+            require_action(_IMPORT_ACTION, require_data="data_profit")(current)
+        except HTTPException as exc:
+            raise bulk.BulkImportScopeDenied(str(exc.detail)) from exc
+        return resolve_visible_project_ids(db, current)
+
     try:
         return bulk.apply_transfer(
             db,
@@ -407,8 +438,8 @@ def apply_transfer(
             row_keys=body.row_keys,
             operated_by=operator,
             allow_admin=allow_admin,
-            allowed_project_ids=allowed_project_ids,
             real_operator=real_operator,
+            refresh_scope=refresh_scope,
         )
     except bulk.BulkImportScopeDenied as exc:
         db.rollback()

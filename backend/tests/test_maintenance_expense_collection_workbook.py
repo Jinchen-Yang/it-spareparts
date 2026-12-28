@@ -300,6 +300,127 @@ def test_manual_expense_row_without_entity_id_is_created(db, project):
     assert attribution.project_id == project.project_id
 
 
+def test_manual_expenses_and_collection_round_half_cent_away_from_zero(db, project):
+    _expense(db)
+    wb = load_workbook(io.BytesIO(wbk.build_workbook(db, project_id=project.project_id)))
+    ws = wb[wbk.SHEET_EXPENSE]
+    ws["H2"] = "-1.005"
+    ws.append(["BXD-NEW", "2026-07-02", "李四", "差旅", "交通", "现场",
+               "HT-001", 1.005, "", "已结束"])
+    wb[wbk.SHEET_COLLECTION].append(["CREATE", "HT-001", "2026-07", "1.005"])
+    plan = wbk.validate_partial(db, project_id=project.project_id, workbook=wb)
+    assert [(item.is_create, item.amount_ex_tax, item.amount_inc_tax)
+            for item in plan.expense_updates] == [
+        (False, Decimal("-1.01"), Decimal("-1.14")),
+        (True, Decimal("1.01"), Decimal("1.14")),
+    ]
+    assert plan.collection_ops[0].cumulative_amount == Decimal("1.01")
+
+
+def test_replaying_blank_id_expense_keeps_old_half_even_identity(db, project):
+    client = uploader(db)
+    wb = load_workbook(io.BytesIO(_download(client, project)))
+    ws = wb[wbk.SHEET_EXPENSE]
+    ws.append(["BXD-OLD", "2026-07-02", "李四", "差旅", "交通", "现场",
+               "HT-001", "1.00", "", "已结束"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    assert _upload(client, project, buf.getvalue()).status_code == 200
+    # 旧文件的 1.005 生成过同一个 1.00 行标识，不能再创建另一个 1.01。
+    ws.cell(row=ws.max_row, column=8, value="1.005")
+    plan = wbk.validate_partial(db, project_id=project.project_id, workbook=wb)
+    assert not plan.expense_updates
+    ws.cell(row=ws.max_row, column=11, value="仅更新旧备注")
+    plan = wbk.validate_partial(db, project_id=project.project_id, workbook=wb)
+    update, = plan.expense_updates
+    assert update.amount_ex_tax is None and update.amount_inc_tax is None
+    wbk.apply(db, plan, operated_by="legacy", import_batch_id=str(uuid.uuid4()))
+    db.expire_all()
+    expense = db.scalars(select(FProjectExpense)).one()
+    assert expense.remark == "仅更新旧备注"
+    assert expense.amount_ex_tax == Decimal("1.00")
+    assert expense.amount_inc_tax == Decimal("1.13")
+
+
+def test_blank_id_expense_rejects_two_matches_at_validation_and_apply(db, project):
+    client = uploader(db)
+    content = _download(client, project)
+
+    def payload(amount, remark):
+        wb = load_workbook(io.BytesIO(content))
+        # 无单号的手工费用用行标识作 expense_ref，可在同一项目里并存。
+        wb[wbk.SHEET_EXPENSE].append([
+            "", "2026-07-02", "李四", "差旅", "交通", "现场",
+            "HT-001", amount, "", "已结束", remark,
+        ])
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    assert _upload(client, project, payload("1.01", "乙")).status_code == 200
+    replay = payload("1.005", "甲")
+    plan = wbk.validate(db, project_id=project.project_id, data=replay)
+    assert len(plan.expense_updates) == 1 and not plan.expense_updates[0].is_create
+    assert _upload(client, project, payload("1.00", "甲")).status_code == 200
+
+    with pytest.raises(wbk.WorkbookError) as exc:
+        wbk.apply(db, plan, operated_by="recheck", import_batch_id=str(uuid.uuid4()))
+    assert exc.value.code == "ambiguous_expense"
+    db.rollback()
+    rejected = _upload(client, project, replay)
+    assert rejected.status_code == 422
+    detail = rejected.json()["detail"]
+    assert detail["code"] == "ambiguous_expense"
+    assert "带行标识" in detail["message"] and "两位小数" in detail["message"]
+    db.expire_all()
+    assert db.execute(select(FProjectExpense.amount_ex_tax, FProjectExpense.remark)
+                      .order_by(FProjectExpense.amount_ex_tax)).all() == [
+        (Decimal("1.00"), "甲"), (Decimal("1.01"), "乙"),
+    ]
+    exact = _upload(client, project, payload("1.01", "乙改"))
+    assert exact.status_code == 200 and exact.json()["expense_updates"] == 1
+
+
+@pytest.mark.parametrize("amounts", [("1.00", "1.005"), ("1.005", "1.00")])
+def test_blank_id_half_cent_overlap_in_first_upload_is_order_independent(db, project, amounts):
+    client = uploader(db)
+    content = _download(client, project)
+
+    def payload(prices):
+        wb = load_workbook(io.BytesIO(content))
+        for amount, remark in zip(prices, ("甲", "乙")):
+            wb[wbk.SHEET_EXPENSE].append([
+                "", "2026-07-02", "李四", "差旅", "交通", "现场",
+                "HT-001", amount, "", "已结束", remark,
+            ])
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    rejected = _upload(client, project, payload(amounts))
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"]["code"] == "ambiguous_expense"
+    assert not db.scalars(select(FProjectExpense)).all()
+
+    exact = payload(("1.00", "1.01"))
+    created = _upload(client, project, exact)
+    assert created.status_code == 200 and created.json()["expense_creates"] == 2
+    replay = _upload(client, project, exact)
+    assert replay.status_code == 200
+    assert replay.json()["expense_creates"] == replay.json()["expense_updates"] == 0
+    assert len(db.scalars(select(FProjectExpense)).all()) == 2
+
+
+@pytest.mark.parametrize("raw", ["999999999999.995", "-999999999999.995",
+                                 "900000000000", "NaN", "Infinity"])
+def test_manual_expense_validates_rounded_and_tax_inclusive_range(db, project, raw):
+    wb = load_workbook(io.BytesIO(wbk.build_workbook(db, project_id=project.project_id)))
+    wb[wbk.SHEET_EXPENSE].append(["BXD", "2026-07-02", "", "", "", "", "HT-001", raw])
+    with pytest.raises(wbk.WorkbookError) as exc:
+        wbk.validate_partial(db, project_id=project.project_id, workbook=wb)
+    assert exc.value.code == "invalid_amount"
+
+
 def test_shared_current_contract_hides_expense_from_workbook_and_rows_api(db, project):
     """同一 XSDD 被两个项目当前占用时，合同号不能再充当项目授权边界。"""
     _expense(db)

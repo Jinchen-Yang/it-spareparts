@@ -81,9 +81,14 @@ def apply_reconciliation(db: Session, *, batch_id, expected_digest, source_order
     db.execute(select(func.pg_advisory_xact_lock(DATA_CHANGE_ADVISORY_LOCK_KEY)))
     # The API's preceding reads must not leave stale ORM instances in the guard.
     db.expire_all()
-    batch = db.scalar(select(SysImportBatch).where(SysImportBatch.id == batch_id)
-                      .with_for_update().execution_options(populate_existing=True))
-    if batch is None or batch.file_type != "maintenance" or batch.status not in {"success", "superseded"}:
+    # Filter the protocol before locking so WBDD cannot invert another batch's lock order.
+    batch = db.scalar(
+        select(SysImportBatch)
+        .where(SysImportBatch.id == batch_id, SysImportBatch.file_type == "maintenance")
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if batch is None or batch.status not in {"success", "superseded"}:
         raise ReconciliationConflict("原件上传批次不存在或未成功，请重新上传")
     saved = dict((batch.report_json or {}).get("_wbdd_sync_results") or {})
     prior = saved.get(replay_key)

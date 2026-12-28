@@ -149,7 +149,10 @@ beforeEach(() => {
   api.getSiteIssueDemandCandidates.mockResolvedValue({ data: demandCandidatesResult });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const reloadIssues = vi.fn().mockResolvedValue(undefined);
 const onChanged = vi.fn().mockResolvedValue(undefined);
@@ -244,9 +247,14 @@ describe("ManualSiteIssueSection", () => {
   });
 
   it("预览实际消耗后才允许保存；提交消费冻结 payload 并带稳定幂等键", async () => {
+    vi.setSystemTime(new Date("2026-10-31T15:59:59Z"));
     renderSection();
+    vi.setSystemTime(new Date("2026-10-31T16:00:00Z"));
     fireEvent.click(screen.getByRole("button", { name: "人工登记领用" }));
     const dialog = await screen.findByRole("dialog", { name: "人工登记领用" });
+    const date = within(dialog).getByLabelText("领用日期");
+    expect(date).toHaveValue("2026-11-01");
+    fireEvent.change(date, { target: { value: "2026-10-29" } });
     await fillEditor(dialog);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "预览实际消耗" }));
@@ -256,6 +264,7 @@ describe("ManualSiteIssueSection", () => {
     fireEvent.click(await within(dialog).findByRole("button", { name: "确认登记" }));
     await waitFor(() => expect(api.createManualSiteIssue).toHaveBeenCalledTimes(1));
     const createArg = api.createManualSiteIssue.mock.calls[0][1];
+    expect(createArg.issue_date).toBe("2026-10-29");
     expect(createArg.lines).toEqual([
       expect.objectContaining({ part_id: 1, quantity: 2, no_return: null }),
     ]);

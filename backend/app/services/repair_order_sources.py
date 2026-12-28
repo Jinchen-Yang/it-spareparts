@@ -4,10 +4,10 @@ from sqlalchemy import BigInteger, String, cast, column, func, or_, select, tabl
 from sqlalchemy.orm import Session
 
 from app import permissions
-from app.api.maintenance_project_scope import resolve_visible_project_ids
 from app.models.dimensions import DimPart
 from app.models.maintenance_doc_import import MaintenanceRkdReturnLine as Receipt
 from app.security import UserContext
+from app.services.maintenance_project_access import resolve_visible_project_ids
 from app.services.maintenance_repair import (
     BAD_CONDITIONS,
     RepairConflict,

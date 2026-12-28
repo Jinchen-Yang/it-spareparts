@@ -1,6 +1,7 @@
 """Signed 01 round trips the independent project note through the master command."""
 
 import io
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,6 +14,9 @@ from app.models.maintenance_project import MaintenanceProject, MaintenanceProjec
 from app.models.maintenance_project_operations import MaintenanceProjectWorkbookState
 from app.services import maintenance_project_master_workbook as master, maintenance_project_catalog as catalog
 from app.db import SessionLocal
+from app.models.system import SysUser
+from app.services import maintenance_workbook_state
+from tests.test_maintenance_project_manager_assignments import _wait_for_workbook_lock
 from tests.test_maintenance_project_management_api import _admin_client
 from tests.test_maintenance_project_master_v2_editable import _make_project_with_line, _save
 from tests.test_maintenance_master_v2_editor_permissions import _manager_client, _upload
@@ -43,6 +47,29 @@ def _send(client, pid, data, *, action="apply", force=False):
 def _patch(client, pid, version, **updates):
     return client.patch(f"/api/maintenance/projects/stable/{pid}", json={
         "version": version, "reason": "维护项目备注", **updates})
+
+
+def test_note_only_upload_rechecks_login_after_workbook_lock(db):
+    name = "workbook_note_admin"
+    client = _admin_client(db, name)
+    project, *_ = _make_project_with_line(db)
+    pid = project.project_id
+    wb = _book(client, pid)
+    _note_cell(wb).value = "登录已失效，不应写入"
+    data = _save(wb)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with SessionLocal.begin() as holder:
+            maintenance_workbook_state.lock_workbook_states(holder, project_ids=[pid])
+            request = pool.submit(_send, client, pid, data)
+            _wait_for_workbook_lock(holder, request)
+            user = holder.scalar(select(SysUser).where(SysUser.username == name))
+            user.token_version += 1
+        response = request.result(timeout=10)
+    assert response.status_code == 401, response.text
+    db.refresh(project)
+    assert project.project_note is None
+    assert project.version == 1
+    assert db.scalar(select(func.count()).select_from(MaintenanceProjectAuditLog)) == 0
 
 
 def test_signed_note_roundtrip_uses_master_audit_and_replays_once(db):

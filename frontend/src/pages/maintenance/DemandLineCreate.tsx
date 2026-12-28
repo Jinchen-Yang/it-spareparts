@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { App, Alert, Button, DatePicker, Form, Input, InputNumber, Modal, Select, Space, Typography } from "antd";
 import type { Dayjs } from "dayjs";
-import dayjs from "dayjs";
+import { businessToday } from "../../utils/date";
 import type { MaintenanceProject } from "../../api/maintenanceProjects";
 import {
   listMaintenanceProjects,
@@ -272,7 +272,7 @@ export default function DemandLineCreate({
           form={form}
           layout="vertical"
           disabled={submitting}
-          initialValues={{ order_date: dayjs(), return_qty: 0 }}
+          initialValues={{ order_date: businessToday(), return_qty: 0 }}
         >
           {fixedProjectId ? (
             <Form.Item label="项目（当前项目，固定）">

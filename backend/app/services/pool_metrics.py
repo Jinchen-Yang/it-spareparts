@@ -17,10 +17,12 @@ dashboard（订单 parts / 型号排名）与 pool（池清单 / 池详情）共
 - 这些只是历史分析标签：不做报价/审批/拦截，不阻止任何业务写入（产品边界 §1）。
 """
 from datetime import date
+from decimal import Decimal
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
+from app import tax_policy
 from app.models.inventory import PartPool, PartPoolMember, PartPoolPricePolicy
 from app.models.purchase import FPurchaseLine, FPurchaseOrder
 from app.models.sales import FSalesLine, FSalesOrder
@@ -36,8 +38,26 @@ from app.services.pool_price_rules import (
 )
 
 
-def _r(x, n=2):
-    return round(float(x), n) if x is not None else None
+def round_metric(value, digits: int = 2) -> float | None:
+    """D-0082：两位金额按分四舍五入，数量和税率沿用原精度与舍入。"""
+    if value is None:
+        return None
+    if digits == 2:
+        return float(tax_policy.round_money(value))
+    return round(float(value), digits)
+
+
+def weighted_average(amount, qty) -> float | None:
+    """用未取分的总额与原始总量算均价，最后才转成接口数值。"""
+    if amount is None or not qty:
+        return None
+    return round_metric(Decimal(str(amount)) / Decimal(str(qty)))
+
+
+def price_delta(price, reference) -> float | None:
+    if price is None or reference is None:
+        return None
+    return round_metric(Decimal(str(price)) - Decimal(str(reference)))
 
 
 def _iso(d):
@@ -72,19 +92,18 @@ def current_policies(db: Session, group_ids) -> dict[int, dict]:
         .where(PartPoolPricePolicy.group_id.in_(gids),
                PartPoolPricePolicy.valid_to.is_(None))
     ).all()
-    return {gid: {"purchase_ceiling_ex_tax": _r(ceil), "sales_floor_ex_tax": _r(floor)}
+    return {gid: {"purchase_ceiling_ex_tax": round_metric(ceil), "sales_floor_ex_tax": round_metric(floor)}
             for gid, ceil, floor in rows}
 
 
 # ---------------------------------------------------------------- 窗口聚合指标
 
 def _metrics_row(amount, qty, orders, latest) -> dict:
-    qty_f = float(qty) if qty is not None else 0.0
     return {
-        "total_amount": _r(amount),
-        "total_quantity": _r(qty, 3),
+        "total_amount": round_metric(amount),
+        "total_quantity": round_metric(qty, 3),
         # 三元组自洽：均价=总额/总量；数量 0 → null（不给 0 冒充均价）
-        "weighted_avg_unit_price": _r(float(amount) / qty_f) if amount is not None and qty_f else None,
+        "weighted_avg_unit_price": weighted_average(amount, qty),
         "order_count": orders or 0,
         "latest_date": _iso(latest),
     }
@@ -245,7 +264,7 @@ def price_reference(side: str, unit_ex: float | None, in_pool: bool,
     worse_than_pool = (pool_avg is not None
                        and (unit_ex > pool_avg if side == "purchase" else unit_ex < pool_avg))
     if pool_avg is not None:
-        out["pool_avg_delta"] = _r(unit_ex - pool_avg)
+        out["pool_avg_delta"] = price_delta(unit_ex, pool_avg)
         out["pool_avg_delta_pct"] = round((unit_ex - pool_avg) / pool_avg, 4) if pool_avg else None
 
     if manual_restricted:
@@ -258,7 +277,7 @@ def price_reference(side: str, unit_ex: float | None, in_pool: bool,
         return out
 
     if limit is not None:
-        out["manual_limit_delta"] = _r(unit_ex - limit)
+        out["manual_limit_delta"] = price_delta(unit_ex, limit)
         out["manual_limit_delta_pct"] = round((unit_ex - limit) / limit, 4) if limit else None
         crossed = unit_ex > limit if side == "purchase" else unit_ex < limit
         if crossed:

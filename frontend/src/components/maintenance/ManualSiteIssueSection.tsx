@@ -4,6 +4,7 @@ import { App, Alert, AutoComplete, Button, Card, Empty, Input, InputNumber, Moda
 import type { ColumnsType } from "antd/es/table";
 import PartPicker from "../PartPicker";
 import SiteIssueAddress from "./SiteIssueAddress";
+import { businessToday, ISO_DATE_FORMAT } from "../../utils/date";
 import {
   createManualSiteIssue,
   getSiteIssueDemandCandidates,
@@ -49,12 +50,6 @@ const { Text } = Typography;
 const commandKey = (prefix: string) => {
   const nativeUuid = globalThis.crypto?.randomUUID?.();
   return `${prefix}-${nativeUuid ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
-};
-
-const today = () => {
-  const current = new Date();
-  const offset = current.getTimezoneOffset() * 60_000;
-  return new Date(current.getTime() - offset).toISOString().slice(0, 10);
 };
 
 const amount = (value: string | null | undefined) => value == null
@@ -103,7 +98,7 @@ interface EditorValues {
 }
 
 const emptyEditor = (): EditorValues => ({
-  issueDate: today(),
+  issueDate: businessToday().format(ISO_DATE_FORMAT),
   issueNo: "",
   receiver: "",
   issuedBy: "",

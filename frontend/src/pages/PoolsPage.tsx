@@ -19,7 +19,7 @@ import {
   type TaxBasis,
 } from "../context/TaxBasis";
 import { moneyExact, splitFixed } from "../utils/format";
-import { strictIsoDateRange } from "../utils/date";
+import { businessToday, ISO_DATE_FORMAT, strictIsoDateRange } from "../utils/date";
 import { useLocalRestrictions } from "./boss/shared";
 
 const { RangePicker } = DatePicker;
@@ -77,6 +77,7 @@ export default function PoolsPage() {
   const salesBasis = useTaxBasis("sales");
   const [sp, setSp] = useSearchParams();
   const parsedCustom = strictIsoDateRange(sp.get("from"), sp.get("to"));
+  const todayKey = businessToday().format(ISO_DATE_FORMAT);
   const hasCustomInput = sp.has("from") || sp.has("to") || sp.get("range") === "custom";
   const invalidWindow = hasCustomInput && !parsedCustom;
   const rawRange = parsedCustom ? "custom" : sp.get("range") || "90d";
@@ -112,7 +113,7 @@ export default function PoolsPage() {
       .finally(() => { if (seq === requestSeq.current) setLoading(false); });
     return () => { requestSeq.current += 1; };
   }, [range, parsedCustom?.from, parsedCustom?.to, invalidWindow, invalidRange,
-    purchaseType, q, page, reload]);
+    purchaseType, q, page, reload, todayKey]);
 
   const patchUrl = (next: Record<string, string | number | undefined>) => {
     const merged = new URLSearchParams(sp);
@@ -193,7 +194,7 @@ export default function PoolsPage() {
               size="small"
               allowClear
               value={parsedCustom ? [dayjs(parsedCustom.from), dayjs(parsedCustom.to)] : null}
-              disabledDate={(day) => day.isAfter(dayjs(), "day")}
+              disabledDate={(day) => day.isAfter(businessToday(), "day")}
               onChange={(value) => {
                 if (value?.[0] && value[1]) {
                   patchUrl({

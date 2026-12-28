@@ -25,7 +25,6 @@ from app.models.purchase import FPurchaseLine, FPurchaseOrder
 from app.models.sales import FSalesLine, FSalesOrder
 from app.services import cost
 
-_CENT = Decimal("0.01")
 _RATE = Decimal("0.0001")
 
 
@@ -143,8 +142,8 @@ def recompute(db: Session, *, commit: bool = True) -> dict:
             flags.append("no_cost")
             stats["no_cost"] += 1
         else:
-            cost_amount = (active * qty).quantize(_CENT)
-            gross_profit = (revenue - cost_amount).quantize(_CENT)
+            cost_amount = cost.round_sales_cost(active * qty)
+            gross_profit = tax_policy.round_money(revenue - cost_amount)
             gross_margin = (gross_profit / revenue).quantize(_RATE) if revenue > 0 else None
             if gross_margin is not None and gross_margin < 0:
                 flags.append("neg_margin")
@@ -210,8 +209,6 @@ def aggregate(db: Session, dimension: str, date_from: _date | None,
     """
     # 数据层兜底（TOOLS-3）：销售员/客户维度会暴露同事的经营数据，受限销售一律不得聚合。
     # 这道防线不单点依赖 agent 工具记得拦——prompts 也声明"真正的防线在数据层"。
-    # API 侧本就 require_admin（admin 非 scoped，is_scoped_sales=False，不受影响），
-    # 受限销售只可能经 agent 工具到达，此处兜底；正常流里工具已先给出友好提示。
     if dimension in ("salesperson", "customer") and security.is_scoped_sales(user_ctx):
         raise PermissionError("受限销售不得按销售员/客户维度聚合经营数据（防恶性竞争）")
 
@@ -307,3 +304,72 @@ def aggregate(db: Session, dimension: str, date_from: _date | None,
             "excluded_revenue_inc": _f(_inc_from_ex(excluded_revenue_ex)),
         })
     return {"dimension": dimension, "rows": rows}
+
+
+_COUPLED_FINANCIAL_FIELDS = (
+    "revenue_costed",
+    "revenue_costed_ex",
+    "revenue_costed_inc",
+    "no_cost",
+    "cost_moving_avg",
+    "cost_moving_avg_ex",
+    "cost_moving_avg_inc",
+    "gross_profit_moving",
+    "gross_profit_moving_ex",
+    "gross_profit_moving_inc",
+    "gross_margin_moving",
+    "cost_fifo",
+    "cost_fifo_ex",
+    "cost_fifo_inc",
+    "gross_profit_fifo",
+    "gross_profit_fifo_ex",
+    "gross_profit_fifo_inc",
+    "gross_margin_fifo",
+)
+
+
+def _financial_visibility_restricted(ctx: security.UserContext) -> bool:
+    """成本和利润在该报表中可互推，任一数据组隐藏都必须按受限口径输出。"""
+    return (
+        security.is_field_hidden(ctx, "cost_moving_avg")
+        or security.is_field_hidden(ctx, "gross_profit_moving")
+    )
+
+
+def _visible_profit_data(data: dict, ctx: security.UserContext) -> dict:
+    """利润页的成本与毛利必须成组可见，防止通过公开营收做代数反推。
+
+    在这个报表里 ``毛利 = 已配成本营收 - 成本``；只隐藏等式一侧没有意义。只要
+    data_purchase_cost / data_profit 任一关闭，就把两组派生财务值一起置空。营收与
+    行数仍可见，页面权限不会变成菜单可见但接口 403。
+    """
+    visible = security.apply_field_visibility(data, ctx)
+    if _financial_visibility_restricted(ctx):
+        for row in visible.get("rows", []):
+            for field in _COUPLED_FINANCIAL_FIELDS:
+                row[field] = None
+    return visible
+
+
+def aggregate_for_user(
+    db: Session,
+    dimension: str,
+    date_from: date | None,
+    date_to: date | None,
+    only_anomaly: bool,
+    ctx: security.UserContext,
+    *,
+    top: int | None = None,
+) -> dict:
+    """报表、导出与智能体共用维度准入和成本、毛利联动脱敏。"""
+    # 客户名称落在通用 dimension 键上，不能靠递归字段脱敏识别。
+    if dimension == "customer" and security.is_field_hidden(ctx, "customer_name"):
+        raise PermissionError("无客户信息查看权限")
+    if only_anomaly and _financial_visibility_restricted(ctx):
+        raise PermissionError("异常筛选需要同时具备采购成本和利润查看权限")
+    data = aggregate(db, dimension, date_from, date_to, only_anomaly, ctx)
+    # 排名工具只发送前若干行，截断后再递归脱敏。页面与导出保留全部行。
+    if top is not None and len(data["rows"]) > top:
+        data = {**data, "rows": data["rows"][:top],
+                "note": f"共 {len(data['rows'])} 行，仅返回营收前 {top} 行"}
+    return _visible_profit_data(data, ctx)

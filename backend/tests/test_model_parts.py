@@ -333,6 +333,25 @@ def test_existing_integration_keys_cannot_be_assigned_to_model_parts():
             Settings(_env_file=None, **fields)
 
 
+@pytest.mark.parametrize("commit_change", [False, True])
+def test_import_locks_matched_alias_until_membership_is_saved(setup, db, commit_change):
+    client, h, (a, _) = setup
+    mid = submit(client, h, command("create", 0, brand="A", name="T"))["modelId"]
+    request = command("import", 1, modelId=mid, rows=[row(1, "LAB-16", [a])])
+    alias = db.scalar(select(PartAlias).where(PartAlias.pn_raw == "LAB-16"))
+    alias.status = "rejected"
+    db.flush()
+    busy = client.post(URL + "/commands", headers=h, json=request)
+    assert busy.status_code == 423
+    if commit_change:
+        db.commit()
+        stale = client.post(URL + "/commands", headers=h, json=request)
+        assert stale.status_code == 409
+    else:
+        db.rollback()
+        assert submit(client, h, request)["added"] == 1
+
+
 def test_pending_returns_current_candidates_and_rechecks_before_confirming(setup, db):
     client, h, (a, b) = setup
     mid = submit(client, h, command("create", 0, brand="A", name="T", aliases=[]))["modelId"]
@@ -352,6 +371,44 @@ def test_pending_returns_current_candidates_and_rechecks_before_confirming(setup
         h,
         command("resolve", 2, pendingId=pending["id"], partId=a, expectedCandidateIds=[a], source="合成证据"),
     )
+
+
+@pytest.mark.parametrize("commit_merge", [False, True])
+def test_manual_resolution_locks_selected_pn_even_without_candidates(
+    setup, db, commit_merge
+):
+    client, h, (a, b) = setup
+    mid = submit(client, h, command("create", 0, brand="A", name="T"))["modelId"]
+    submit(client, h, command("import", 1, modelId=mid, rows=[row(1, "FIELD", [])]))
+    pending = client.get(URL + "/catalog", headers=h).json()["catalog"]["pending"][0]
+    resolve = command(
+        "resolve",
+        2,
+        pendingId=pending["id"],
+        partId=a,
+        expectedCandidateIds=[],
+        source="现场核实",
+    )
+    # 另一事务正在改变手动选择的 PN。此时自动候选和已有归属都没有锁住它。
+    source = db.get(DimPart, int(a))
+    source.status, source.merged_into_id = "merged", int(b)
+    db.flush()
+    busy = client.post(URL + "/commands", headers=h, json=resolve)
+    assert busy.status_code == 423
+    if commit_merge:
+        db.commit()
+        stale = client.post(URL + "/commands", headers=h, json=resolve)
+        assert stale.status_code == 409
+    else:
+        db.rollback()
+    unchanged = client.get(URL + "/catalog", headers=h).json()["catalog"]
+    assert (
+        unchanged["revision"] == 2
+        and unchanged["pending"] == [pending]
+        and not unchanged["members"]
+    )
+    if not commit_merge:
+        assert submit(client, h, resolve)["revision"] == 3
 
 
 def test_confirmation_during_master_merge_stays_with_selected_identity_on_undo(setup, db):
@@ -819,3 +876,70 @@ def test_unverified_legacy_member_is_preserved_separately_when_evidence_is_added
             "status": "confirmed",
         },
     ]
+
+
+def test_workbook_preview_and_export_through_native_routes(setup, monkeypatch):
+    import io
+
+    from openpyxl import Workbook, load_workbook
+
+    client, editor, (pid, _) = setup
+    reader = headers('readonly', 'catalog-reader')
+    first = submit(client, editor, command('create', 0, brand='LAB', name='文档机型', aliases=[]))
+    mid = first['modelId']
+    submit(client, editor, command('import', 1, modelId=mid, rows=[row(1, 'LAB-16', [pid], partId=pid)]))
+    path = URL + '/export'
+    selection = {'expectedRevision':2, 'modelIds':[mid], 'includeImages':False}
+    assert client.post(path, json=selection).status_code == 401
+    # 库存调用会话仍可走旧目录接口，主数据导出不能依赖它。
+    with monkeypatch.context() as patch:
+        patch.setattr("app.services.model_parts_stock._endpoint", lambda *_: pytest.fail("queried stock"))
+        response = client.post(path, json=selection, headers=reader)
+        line = {
+            "partId": pid, "position": "电源仓", "condition": "1600W配置",
+            "quantity": 2, "unitPriceCents": 12345,
+        }
+        configured = client.post(path, json={**selection, "composition": [line]}, headers=reader)
+        assert configured.status_code == 200
+        config = load_workbook(io.BytesIO(configured.content))
+        assert config.sheetnames == ["整机配置"] and config.active["H4"].value == 246.90
+        outdated = dict(line, condition="未确认配置")
+        assert client.post(path, json={**selection, "composition": [outdated]}, headers=reader).status_code == 409
+    assert response.status_code == 200, response.text[:200] if not response.is_success else ''
+    book = load_workbook(io.BytesIO(response.content))
+    assert book.sheetnames == ['备件清单', '适用明细', '待核对']
+    assert book['备件清单']['A2'].value == 'TEST-P16'
+    assert book['备件清单']['G2'].value == '电源'
+    assert book['备件清单']['H2'].value is None
+    assert client.post(path, json=dict(selection,expectedRevision=1),headers=reader).status_code == 409
+    wb = Workbook()
+    wb.active.append(['PN', '安装位置'])
+    wb.active.append(['0007', '前槽'])
+    source = io.BytesIO()
+    wb.save(source)
+    data = {'file': ('源清单.xlsx', source.getvalue())}
+    path = URL + '/import-preview'
+    assert client.post(path, files=data, headers=reader).status_code == 403
+    assert '0007\t前槽' in client.post(path, files=data, headers=editor).json()['text']
+    assert client.get(URL + '/catalog?v=3',headers=reader).json()['catalog']['revision'] == 2
+
+
+def test_master_catalog_is_independent_of_stock_and_preserves_reader_permissions(setup, monkeypatch):
+    client, editor, (part_id, _) = setup
+    path = URL + "/master-catalog"
+    monkeypatch.setattr("app.api.model_parts.enrich_model_parts_stock", lambda *_: pytest.fail("queried stock"))
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers=headers("readonly", "catalog-hidden", read=False)).status_code == 403
+    machine = submit(client, editor, command("create", 0, brand="LAB", name="服务器", aliases=[]))
+    submit(client, editor, command("import", 1, modelId=machine["modelId"], rows=[row(1, "TEST-P16", [part_id])]))
+    response = client.get(path, headers=editor)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    view = response.json()
+    assert set(view) == {"catalog", "canMaintain", "maintenanceUrl"} and view["canMaintain"] is True
+    assert view["catalog"]["members"][0]["evidence"][0]["position"] == "电源仓"
+    assert set(view["catalog"]["parts"][0]) == {
+        "id", "pn", "name", "category", "majorCategory", "specs", "aliases"
+    }
+    assert view["catalog"]["parts"][0]["majorCategory"] == "电源"
+    assert view["catalog"]["members"][0]["groupName"] is None
+    assert client.get(path, headers=headers("readonly", "catalog-reader")).json()["canMaintain"] is False

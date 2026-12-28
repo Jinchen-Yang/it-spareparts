@@ -15,7 +15,7 @@ from app.models.maintenance import FMaintenanceLine, FMaintenanceOrder, Maintena
 from app.models.maintenance_project import MaintenanceProjectUserAssignment
 from app.models.system import SysUser
 from tests.boss_board_helpers import PASSWORD, client_for, make_project
-from tests.test_maintenance_demand_export_ordering import export_data  # noqa: F401
+from tests.test_maintenance_demand_export_ordering import _xlsx_rows, export_data  # noqa: F401
 
 
 BASE = "/api/maintenance/spare-part-lines"
@@ -198,11 +198,12 @@ def test_legacy_effective_filter_matches_its_existing_manual_projection(db, expo
     assert Decimal(rows[0]["未税单位成本"]) == 10
 
 
-def test_half_cent_cost_filter_matches_project_python_evidence(db, export_data):
+def test_half_cent_cost_filter_matches_project_python_evidence(db, export_data, monkeypatch):
+    from app.api import maintenance_project_master_workbook as master_api
+
     project, _ = export_data
-    line = db.scalar(select(FMaintenanceLine).where(
-        FMaintenanceLine.pn_std == "PN-early-one-a",
-    ))
+    pn = "PN-early-one-a"
+    line = db.scalar(select(FMaintenanceLine).where(FMaintenanceLine.pn_std == pn))
     line.qty = Decimal("0.5")
     db.add(MaintenanceManualCostOverride(
         line_id=line.id, unit_cost_ex_tax=Decimal("0.01"), unit_cost_inc_tax=Decimal("0.01"),
@@ -210,20 +211,51 @@ def test_half_cent_cost_filter_matches_project_python_evidence(db, export_data):
     ))
     db.commit()
     client = client_for(db, username="half-cent-admin", role="admin")
-    filters = json.dumps([
-        {"field": "pn_std", "op": "eq", "value": "PN-early-one-a"},
-        {"field": "effective_cost_amount_inc_tax", "op": "eq", "value": "0.00"},
-    ])
-    for endpoint, params in (
-        (BASE + "/rows", WINDOW),
-        (_project_path(project) + "/rows", {"sheet": "03_备件订单"}),
-    ):
+    project_rows = _project_path(project) + "/rows"
+    pn_filter = {"field": "pn_std", "op": "eq", "value": pn}
+    amounts = ("effective_cost_amount_inc_tax", "effective_cost_amount_ex_tax")
+
+    # D-0082：手工补价 0.01 × 0.5 = 0.005，含税、未税的行金额都应取到 0.01。
+    def dual_tax_filters(**condition):
+        return json.dumps([pn_filter] + [{"field": field, **condition} for field in amounts])
+
+    def read_match(endpoint, params):
+        filters = dual_tax_filters(op="eq", value="0.01")
         response = client.get(endpoint, params={**params, "filters": filters})
         assert response.status_code == 200, response.text
         assert response.json()["total"] == 1
-        row = response.json()["rows"][0]
-        amount = row.get("effective_cost_amount_inc_tax", row.get("cost_amount_inc_tax"))
-        assert Decimal(str(amount)) == Decimal("0.00")
+        row, = response.json()["rows"]
+        assert row["pn_std"] == pn
+        return row
+
+    row = read_match(BASE + "/rows", WINDOW)
+    for field in amounts:
+        assert Decimal(row[field]) == Decimal("0.01")
+        filters = json.dumps([pn_filter, {"field": field, "op": "eq", "value": "0.00"}])
+        response = client.get(BASE + "/rows", params={**WINDOW, "filters": filters})
+        assert response.status_code == 200, response.text
+        assert response.json()["total"] == 0
+        assert response.json()["rows"] == []
+
+    for v2 in (False, True):
+        monkeypatch.setattr(master_api.get_settings(), "maintenance_project_master_v2_enabled", v2)
+        row = read_match(project_rows, {"sheet": "03_备件订单"})
+        assert row["cost_amount_inc_tax"] == ("0.01" if v2 else 0.01)
+
+    filters = dual_tax_filters(op="range", min="0.01", max="0.01")
+    for endpoint, params in (
+        (BASE + "/export", {**WINDOW, "format": "csv"}),
+        (project_rows + "/export", {"format": "xlsx"}),
+    ):
+        response = client.get(endpoint, params={**params, "filters": filters})
+        assert response.status_code == 200, response.text
+        if params["format"] == "csv":
+            exported, = csv.DictReader(io.StringIO(response.content.decode("utf-8-sig")))
+        else:
+            exported, = _xlsx_rows(response.content, "筛选结果（不可回传）")
+        assert exported["PN"] == pn
+        for label in ("有效含税成本金额", "有效未税成本金额"):
+            assert Decimal(str(exported[label])) == Decimal("0.01")
 
 
 def test_mixed_project_amount_scope_and_foreign_project_are_rejected(db, export_data):

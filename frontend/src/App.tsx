@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
-import { Alert, Button, Result } from "antd";
+import { Alert, App as AntdApp, Button, Result } from "antd";
 import type { AxiosError } from "axios";
 import LoginPage from "./pages/LoginPage";
 import AppShell from "./AppShell";
+import UnifiedAccess, { UnifiedContext } from "./UnifiedAccess";
+import { isUnifiedMode } from "./unifiedMode";
+import { logoutUnified } from "./api/unified";
 import { DETAIL_ROUTES, NAV_ITEMS, NAV_REDIRECTS, defaultPath, isNavItemAllowed } from "./nav";
 import { clearSessionScopedPreferences, readBetaFeatures } from "./sessionPreferences";
 import { TaxBasisProvider } from "./context/TaxBasis";
@@ -20,6 +23,60 @@ function readPerms(): Record<string, boolean> {
 
 export default function App() {
   const [token, setToken] = useState<string | null>(localStorage.getItem("token"));
+  const { message } = AntdApp.useApp();
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  useEffect(() => {
+    const syncCrossTabSession = (event: StorageEvent) => {
+      if (event.storageArea === localStorage && (event.key === "token" || event.key === null)) {
+        setToken(localStorage.getItem("token"));
+      }
+    };
+    window.addEventListener("storage", syncCrossTabSession);
+    return () => window.removeEventListener("storage", syncCrossTabSession);
+  }, []);
+
+  if (!token) return <LoginPage onLogin={setToken} />;
+
+  const clearSession = () => {
+    if (localStorage.getItem("token") !== token) return;
+    clearSessionScopedPreferences();
+    for (const key of ["role", "name", "permissions", "beta_features", "token"]) {
+      localStorage.removeItem(key);
+    }
+    setToken(null);
+  };
+  const logout = async () => {
+    if (loggingOut || localStorage.getItem("token") !== token) return;
+    if (isUnifiedMode()) {
+      setLoggingOut(true);
+      try {
+        await logoutUnified();
+      } catch {
+        message.error("未能确认退出，请检查网络后重试。");
+        return;
+      } finally {
+        setLoggingOut(false);
+      }
+    }
+    clearSession();
+  };
+
+  const main = <MainSite token={token} setToken={setToken} logout={logout} />;
+  if (!isUnifiedMode()) return main;
+  return (
+    <UnifiedAccess key={token} token={token} clearSession={clearSession} logout={logout} onToken={setToken}>
+      {main}
+    </UnifiedAccess>
+  );
+}
+
+function MainSite({ token, setToken, logout }: {
+  token: string;
+  setToken: (token: string | null) => void;
+  logout: () => void;
+}) {
+  const membership = useContext(UnifiedContext);
   const [betaFeatures, setBetaFeatures] = useState<Record<string, boolean>>(readBetaFeatures);
   const [inventoryAccess, setInventoryAccess] = useState<{ token: string; granted?: boolean; error?: boolean }>();
   const retryInventoryAccess = useRef<(() => void) | null>(null);
@@ -27,7 +84,6 @@ export default function App() {
   const inventoryError = inventoryAccess?.token === token && inventoryAccess.error;
 
   useEffect(() => {
-    if (!token) return;
     let active = true;
     let latestRequest = 0;
     let lastDecision = 0;
@@ -92,20 +148,6 @@ export default function App() {
   }, [token]);
 
   useEffect(() => {
-    const syncCrossTabSession = (event: StorageEvent) => {
-      if (event.storageArea === localStorage && event.key === "token") {
-        setToken(event.newValue);
-      }
-    };
-    window.addEventListener("storage", syncCrossTabSession);
-    return () => window.removeEventListener("storage", syncCrossTabSession);
-  }, []);
-
-  useEffect(() => {
-    if (!token) {
-      setBetaFeatures({});
-      return;
-    }
     let current = true;
     let latestRequest = 0;
     const expectedToken = token;
@@ -157,7 +199,6 @@ export default function App() {
   // 两者与 Beta 能力共同决定菜单和直达路由。
   const inventoryGranted = inventoryReady && inventoryAccess?.granted === true;
   const { allowed, allowedDetails } = useMemo(() => {
-    if (!token) return { allowed: [], allowedDetails: [] };
     const role = localStorage.getItem("role") || "";
     const perms = { ...readPerms(), page_inventory_analytics: inventoryGranted };
     return {
@@ -165,20 +206,6 @@ export default function App() {
       allowedDetails: DETAIL_ROUTES.filter((item) => isNavItemAllowed(item, role, perms, betaFeatures)),
     };
   }, [token, betaFeatures, inventoryGranted]);
-
-  // 未登录时任何路径都先登录；登录后停留在原地址（支持深链接直达）
-  if (!token) return <LoginPage onLogin={setToken} />;
-
-  const logout = () => {
-    clearSessionScopedPreferences();
-    localStorage.removeItem("token");
-    localStorage.removeItem("role");
-    localStorage.removeItem("name");
-    localStorage.removeItem("permissions");
-    localStorage.removeItem("beta_features");
-    setBetaFeatures({});
-    setToken(null);
-  };
 
   const permissionNotice = inventoryError && (
     <Alert
@@ -204,7 +231,10 @@ export default function App() {
           status="403"
           title="当前账号未分配任何页面权限"
           subTitle="请联系管理员在「账号管理」中为你开通所需页面后重新登录。"
-          extra={<Button type="primary" onClick={logout}>退出登录</Button>}
+          extra={<>
+            {membership?.shop === true && <Button type="primary" href="/shop/">电商子公司</Button>}
+            <Button type={membership?.shop === true ? "default" : "primary"} onClick={logout}>退出登录</Button>
+          </>}
         />
       </>
     );

@@ -25,6 +25,7 @@ from app.models.maintenance_source_assignment import MaintenanceSourceOrderAssig
 from app.models.system import SysUser
 from app.security import FULL_SCOPE_ROLES, UserContext
 from app.business_time import business_today
+from app.services.itsp_staff import active_itsp_staff
 from app.services import (
     maintenance_project_assignments,
     maintenance_project_identity,
@@ -869,7 +870,7 @@ def _backfill_project_owner(
         select(SysUser)
         .where(
             SysUser.salesperson_name == salesperson,
-            SysUser.is_active.is_(True),
+            active_itsp_staff(),
         )
         .order_by(SysUser.id)
     )

@@ -12,6 +12,7 @@ import json
 import secrets
 import zipfile
 from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -23,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.business_time import business_today
 from app.db import SessionLocal
-from app.etl.pipeline import archive_bytes, verify_archive
+from app.etl.raw_archive import archive_bytes, verify_archive
 from app.models.dimensions import DimPart
 from app.models.maintenance import FMaintenanceOrder
 from app.models.maintenance_doc_import import (
@@ -46,7 +47,7 @@ from app.models.system import SysImportBatch, SysRawFile
 from app.services import import_safety
 from app.services import maintenance_return_receipts as ledger
 from app.services.date_loose import parse_date_loose
-from app.services.maintenance_doc_import import _WBDD_RE, MAX_PREVIEW_BYTES, _clean
+from app.services.maintenance_doc_parsing import MAX_PREVIEW_BYTES, _WBDD_RE, _clean
 
 PROTOCOL = "return_receipts_v1"
 CATEGORIES = {"维保拆旧返件", "旧库退返"}
@@ -275,6 +276,86 @@ def _load(db: Session, batch_id: str, *, lock=False) -> Batch:
 
 def _state(batch: Batch, **changes) -> None:
     batch.report_json = {**batch.report_json, **changes}
+
+
+def _matches_preview_token(report: dict, token: str) -> bool:
+    # compare_digest only accepts ASCII strings. Compare bytes so any other
+    # well-formed input follows the normal invalid-token path.
+    return secrets.compare_digest((report.get("preview_token") or "").encode(), token.encode())
+
+
+@dataclass(frozen=True)
+class ApplyPreview:
+    batch_id: str
+    owner: str
+    generation: int
+    preview_token: str = field(repr=False)
+    plan_hash: str
+
+    def matches(self, batch: Batch) -> bool:
+        report = batch.report_json
+        return (
+            batch.uploaded_by == self.owner
+            and report.get("status") == "ready"
+            and report.get("generation") == self.generation
+            and report.get("plan_hash") == self.plan_hash
+            and _matches_preview_token(report, self.preview_token)
+        )
+
+
+def capture_apply_preview(
+    batch: Batch, *, preview_token: str, plan_hash: str
+) -> ApplyPreview | None:
+    # Keep only scalars from the authorized read. Rollback expires the ORM row.
+    generation = batch.report_json.get("generation")
+    if generation is None:
+        return None
+    preview = ApplyPreview(
+        batch.batch_id, batch.uploaded_by, generation, preview_token, plan_hash
+    )
+    return preview if preview.matches(batch) else None
+
+
+def is_apply_busy(exc: Exception) -> bool:
+    return isinstance(exc, DBAPIError) and getattr(exc.orig, "sqlstate", None) in {
+        "55P03",
+        "40P01",
+        "40001",
+    }
+
+
+def record_apply_failure(
+    db: Session, preview: ApplyPreview | None, *, stale: ImportError | None = None
+) -> None:
+    """After rollback, fail only the exact preview that the request observed."""
+    if preview is None:
+        return
+    try:
+        # The failed apply already rolled back its transaction-local timeout.
+        _set_apply_lock_timeout(db)
+        batch = _load(db, preview.batch_id, lock=True)
+        if not preview.matches(batch):
+            db.rollback()
+            return
+        error = (
+            {"code": stale.code, "message": str(stale)}
+            if stale is not None
+            else {"code": "apply_failed", "message": "应用失败，整批已回滚，请重新预览"}
+        )
+        _state(batch, status="failed", preview_token=None, error=error)
+        batch.status = "failed"
+        db.commit()
+    except ImportError as exc:
+        db.rollback()
+        if exc.code == "not_found":
+            return
+        raise
+    except DBAPIError as exc:
+        db.rollback()
+        # A competing writer owns this batch. Preserve the original response
+        # without overwriting its preview or converting stale_preview to 500.
+        if not is_apply_busy(exc):
+            raise
 
 
 def control(db: Session, batch_id: str, action: str) -> Batch:
@@ -790,7 +871,9 @@ def build_plan(
         .order_by(Receipt.rkd_line_id)
     )
     if locked:
-        query = query.with_for_update().execution_options(populate_existing=True)
+        # PostgreSQL applies lock_timeout per row. A set of short waits can
+        # exhaust statement_timeout first. Reject a contended set atomically.
+        query = query.with_for_update(nowait=True).execution_options(populate_existing=True)
     existing = {r.source_ref: r for r in db.scalars(query)} if refs else {}
     if allowed_project_ids is not None and any(
         r.project_id not in allowed_project_ids for r in existing.values()
@@ -890,7 +973,7 @@ def build_plan(
             .order_by(Receipt.rkd_line_id)
         )
         if locked:
-            manual_query = manual_query.with_for_update().execution_options(
+            manual_query = manual_query.with_for_update(nowait=True).execution_options(
                 populate_existing=True
             )
         manual_by_identity = {}
@@ -1124,7 +1207,8 @@ def _guard_repair_deductions(
                     "该型号正在被其他操作处理，请稍后重试",
                     409,
                 )
-    lock_sources_and_intents(db, [row.rkd_line_id for row, _, _ in changes])
+    # 一条返件也可关联多次维修。避免逐行等待累加，让锁冲突保留可重试的预览。
+    lock_sources_and_intents(db, [row.rkd_line_id for row, _, _ in changes], nowait=True)
     for row, canonical, new_part_id in changes:
         try:
             assert_receipt_change(
@@ -1141,6 +1225,31 @@ def _guard_repair_deductions(
             ) from exc
 
 
+def _set_apply_lock_timeout(db: Session) -> None:
+    # Let PostgreSQL report lock contention (55P03) before the request's
+    # 30s statement timeout. Keep a shorter caller budget and scope to this
+    # transaction, including the later workbook, part and row locks.
+    db.execute(
+        text("""
+            SELECT set_config('lock_timeout',
+                least(nullif(setting::int, 0), 5000)::text, true)
+            FROM pg_settings WHERE name = 'lock_timeout'
+        """)
+    )
+
+
+def lock_apply_context(db: Session) -> None:
+    _set_apply_lock_timeout(db)
+    ledger.lock_receipt_context(db)
+
+
+def _require_unexpired_preview(report: dict) -> datetime:
+    now = datetime.now(UTC)
+    if now > datetime.fromisoformat(report["expires_at"]):
+        raise ImportError("stale_preview", "预览已过期，请重新预览")
+    return now
+
+
 def apply(
     db: Session,
     batch_id: str,
@@ -1154,19 +1263,18 @@ def apply(
     allowed_project_ids=None,
     scope_provider=None,
 ) -> dict:
-    ledger.lock_receipt_context(db)
+    lock_apply_context(db)
     _lock(db, "return-receipt-import-apply")
     batch = _load(db, batch_id)
     report = batch.report_json
     if report["status"] != "ready":
         raise ImportError("invalid_state", "任务不处于可应用预览状态，请重新预览")
     if (
-        not secrets.compare_digest(report.get("preview_token") or "", preview_token)
+        not _matches_preview_token(report, preview_token)
         or report["plan_hash"] != plan_hash
     ):
         raise ImportError("invalid_token", "预览令牌或计划摘要不匹配")
-    if datetime.now(UTC) > datetime.fromisoformat(report["expires_at"]):
-        raise ImportError("stale_preview", "预览已过期，请重新预览")
+    _require_unexpired_preview(report)
     # Project editors and viewer/manager assignments use name -> workbook
     # state -> project, not DATA_CHANGE. Freeze that writer boundary too, before
     # the batch/receipt locks. Include original and proposed owners of transfers.
@@ -1207,10 +1315,11 @@ def apply(
     report = batch.report_json
     if (
         report["status"] != "ready"
-        or not secrets.compare_digest(report.get("preview_token") or "", preview_token)
+        or not _matches_preview_token(report, preview_token)
         or report.get("plan_hash") != plan_hash
     ):
         raise ImportError("stale_preview", "预览任务在等待期间已变化，请重新预览")
+    _require_unexpired_preview(report)
     if scope_provider is not None:
         allowed_project_ids = scope_provider()
     verify_archive(report["storage_path"], batch.file_hash)
@@ -1245,7 +1354,9 @@ def apply(
             select(DimPart.id, DimPart.pn_std)
             .where(DimPart.pn_std.in_(write_pns), DimPart.status == "active")
             .order_by(DimPart.id)
-            .with_for_update(read=True)
+            # A single PN can wait for a model merge. For sets, never stack
+            # multiple waits under the one statement deadline.
+            .with_for_update(read=True, nowait=len(write_pns) > 1)
         )
     }
     writes = []
@@ -1262,7 +1373,7 @@ def apply(
         )
         writes.append((item, row, part_id))
     _guard_repair_deductions(db, writes)
-    now = datetime.now(UTC)
+    now = _require_unexpired_preview(report)
     applied = 0
     for item, row, part_id in writes:
         canonical = item["after"]
@@ -1336,10 +1447,16 @@ def apply(
         )
         applied += 1
     try:
-        db.flush()
         batch.status, batch.applied_by, batch.applied_at = "applied", operator, now
         _state(batch, status="applied", preview_token=None, applied_lines=applied)
+        # Flush all writes, including the batch status itself, before the last
+        # expiry check. Any of them may have waited for another writer.
+        db.flush()
+        _require_unexpired_preview(report)
         db.commit()
+    except ImportError:
+        db.rollback()
+        raise
     except DBAPIError as exc:
         db.rollback()
         if getattr(exc.orig, "sqlstate", None) == "23514":

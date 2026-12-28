@@ -25,7 +25,10 @@ export default function ChangePasswordModal({
   };
 
   const submit = async () => {
+    if (loading) return;
+    const originalToken = localStorage.getItem("token");
     const v = await form.validateFields();
+    if (originalToken !== localStorage.getItem("token")) return;
     setLoading(true);
     setErr(null);
     try {
@@ -33,6 +36,8 @@ export default function ChangePasswordModal({
         current_password: v.current_password,
         new_password: v.new_password,
       });
+      // 其他标签页可能已退出或换号，不能用旧身份的改密回执覆盖当前会话。
+      if (originalToken !== localStorage.getItem("token")) return;
       localStorage.setItem("token", data.token);   // 换新 token，本会话继续可用
       onChanged(data.token);
       message.success("密码已修改，其他设备需重新登录");
@@ -58,7 +63,7 @@ export default function ChangePasswordModal({
       okText="确认修改"
       cancelText="取消"
       confirmLoading={loading}
-      destroyOnClose
+      destroyOnHidden
       maskClosable={false}
     >
       <Form form={form} layout="vertical" requiredMark={false} onValuesChange={() => setErr(null)}>

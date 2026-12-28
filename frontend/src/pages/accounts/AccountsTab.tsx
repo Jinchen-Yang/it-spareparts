@@ -1,6 +1,7 @@
 import { formatBusinessDateTime } from "../../utils/date";
 /** 账号列表页签：筛选（模板/角色/状态/关键词）+ 多选批量 + 单账号操作。 */
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
+import { UnifiedContext } from "../../UnifiedAccess";
 import { App, Alert, Button, Checkbox, Descriptions, Drawer, Empty, Form, Input, List, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import ResizableTable from "../../components/ResizableTable";
@@ -24,6 +25,7 @@ export default function AccountsTab({ meta, accounts, loading, onChanged }: {
   onChanged: () => void;
 }) {
   const { message } = App.useApp();
+  const membership = useContext(UnifiedContext);
   const [fTpl, setFTpl] = useState<string>();
   const [fRole, setFRole] = useState<string>();
   const [fActive, setFActive] = useState<string>();
@@ -67,11 +69,11 @@ export default function AccountsTab({ meta, accounts, loading, onChanged }: {
 
   const doCreate = async (v: {
     username: string; password: string; display_name?: string;
-    salesperson_name?: string; template_code: string;
+    salesperson_name?: string; template_code: string; is_active?: boolean;
   }) => {
     try {
       await createAccount(v);
-      message.success("已建号");
+      message.success(v.is_active === false ? "已创建停用账号，请配置模块授权后再启用。" : "已建号");
       setCreateOpen(false);
       cForm.resetFields();
       onChanged();
@@ -201,7 +203,8 @@ export default function AccountsTab({ meta, accounts, loading, onChanged }: {
           <Button type="link" size="small" onClick={() => setPermT(u)}>权限</Button>
           <Button type="link" size="small" onClick={() => setPwT(u)}>改密</Button>
           <Button type="link" size="small" onClick={() => openActivity(u)}>活动</Button>
-          <Popconfirm title={u.is_active ? "停用该账号？" : "启用该账号？"} onConfirm={() => toggleActive(u)}>
+          <Popconfirm title={u.is_active ? "停用该账号？" : "启用该账号？"}
+            description={membership && "此操作影响该账号已授权的全部模块。"} onConfirm={() => toggleActive(u)}>
             <Button type="link" size="small" danger={u.is_active}>{u.is_active ? "停用" : "启用"}</Button>
           </Popconfirm>
           {isAdmin && u.username !== "admin" && u.role !== "admin" && (
@@ -369,7 +372,13 @@ export default function AccountsTab({ meta, accounts, loading, onChanged }: {
       <Modal title="新建账号" open={createOpen} onOk={() => cForm.submit()}
         onCancel={() => setCreateOpen(false)} okText="创建">
         <Form form={cForm} layout="vertical" onFinish={doCreate}
-          initialValues={{ template_code: "readonly" }}>
+          initialValues={{ template_code: "readonly", ...(membership?.manage && { is_active: true }) }}>
+          {membership?.manage && (
+            <Form.Item name="is_active" valuePropName="checked"
+              extra="新账号默认仅开通备件主站。仅需电商子公司时，取消勾选，先在「模块授权」中调整，再启用账号。">
+              <Checkbox>创建后立即启用</Checkbox>
+            </Form.Item>
+          )}
           <Form.Item name="username" label="用户名（登录用）"
             rules={[{ required: true, message: "请输入用户名" }]}>
             <Input autoComplete="off" />

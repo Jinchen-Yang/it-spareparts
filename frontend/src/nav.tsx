@@ -226,7 +226,6 @@ export const NAV_GROUPS: NavGroup[] = [
       // 菜单按角色过滤（§10.8）；数据面遮蔽（金额/对账/客户）由后端按 data_* 键处理
       { key: "sales-analytics", path: "/sales/analytics", label: "销售分析", icon: <BarChartOutlined />, perm: "page_sales_analysis", visibleWhen: analyticsRoleGate("page_sales_analysis"), page: SalesAnalyticsPage, load: loadSalesAnalytics },
       { key: "parts", path: "/parts", label: "型号查询", icon: <SearchOutlined />, perm: "page_parts", page: PartSearchPage, load: loadPartSearch },
-      { key: "model-parts", path: "/model-parts", label: "机型备件池", icon: <DeploymentUnitOutlined />, perm: "page_parts", page: ModelPartsPage, load: loadModelParts },
       { key: "profit", path: "/profit", label: "利润分析", icon: <LineChartOutlined />, perm: "page_profit", page: ProfitPage, load: loadProfit },
     ],
   },
@@ -339,6 +338,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: "import", path: "/import", label: "数据导入", icon: <CloudUploadOutlined />, perm: "page_import", page: ImportPage, load: loadImport },
       { key: "master", path: "/master", label: "备件主数据", icon: <ProfileOutlined />, perm: "page_master_data", page: MasterDataPage, load: loadMasterData },
+      { key: "model-parts", path: "/model-parts", label: "机型备件池", icon: <DeploymentUnitOutlined />, perm: "page_parts", page: ModelPartsPage, load: loadModelParts },
       { key: "governance", path: "/governance", label: "数据治理", icon: <ControlOutlined />, perm: "page_governance", page: GovernancePage, load: loadGovernance },
       // 池维护（action_pool_manage）与约束价设置（action_pool_set_policy）是两种独立授权：
       // 任一权限都必须能进页面（页面内再按各自权限开放对应操作区）

@@ -13,16 +13,13 @@ from app.models.inventory import PartPool, PartPoolMember, PartPoolPricePolicy
 from app.models.purchase import FPurchaseLine, FPurchaseOrder
 from app.models.sales import FSalesLine, FSalesOrder
 from app.services import pool_price_analysis
+from app.services.pool_metrics import round_metric as _r
 from app.services.pool_price_rules import (
     apply_price_window,
     purchase_priced_condition,
     sales_priced_condition,
 )
 from app.services.pricing import purchase_ex_unit, sale_ex_unit
-
-
-def _r(value, digits: int = 2):
-    return round(float(value), digits) if value is not None else None
 
 
 def _violation_rows(lower: date | None, upper: date):

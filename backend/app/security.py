@@ -81,7 +81,10 @@ def get_current_user_context(
     鉴权本身仍由 auth.current_role/require_admin 各接口独立把关。
     token 经 verify_token_db 校验吊销（tv/停用）；被吊销/无效 → 兜底 GUEST（数据侧降权，不硬 401）。
     """
+    unified_mode = config.get_settings().unified_mode
     if not config.ENABLE_RBAC:
+        if unified_mode:
+            raise HTTPException(503, "统一模式必须启用账号权限控制")
         return UserContext(user_id=None, role=config.PHASE1_BYPASS_ROLE, is_authenticated=False)
     # RBAC 开启：解析 token，失败/被吊销兜底 GUEST（绝不默认 admin）
     if creds is not None:
@@ -96,8 +99,10 @@ def get_current_user_context(
             # 不能把鉴权查询超时降级成 guest 后误报页面权限不足。
             raise
         except HTTPException as exc:
-            if exc.status_code != status.HTTP_401_UNAUTHORIZED:
+            if unified_mode or exc.status_code != status.HTTP_401_UNAUTHORIZED:
                 raise
+    if unified_mode:
+        raise HTTPException(401, "请先登录")
     return UserContext(user_id=None, role=config.GUEST_ROLE, is_authenticated=False)
 
 

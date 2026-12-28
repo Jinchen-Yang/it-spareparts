@@ -1,0 +1,2133 @@
+{
+  "schema_version": 2,
+  "captured_at": "2026-10-11 20:59:58.001994+00:00",
+  "scope": "7834b51 deployed release; exactly 10 selected PN / 10 attempts; captured before separately audited Chinese-copy correction",
+  "manual_review_required": true,
+  "acceptance_interpretation": "严格完整覆盖指标不等于安全验收。缺可信来源、低置信字段留空及图片留候选是允许结果；已发布内容来源、身份及人工保护须独立核对。",
+  "limitations": [
+    "缩略图仅检查数据库记录，未请求OSS对象或页面",
+    "中文检测仅检查汉字存在，不等于文案质量验收",
+    "来源仅核对运行记录，未再次打开外部网站",
+    "图片视觉是已保存的模型结果，仍需人工看图",
+    "库存统计仅覆盖快照中的选定PN，不代表全库"
+  ],
+  "summary": {
+    "products": 10,
+    "with_runs": 10,
+    "automated_checks_complete": 0,
+    "allowed_incomplete_products": 10,
+    "execution_failed_products": 8,
+    "products_needing_publication_review": 0,
+    "publication_checks_no_findings_products": 10,
+    "latest_run_statuses": {
+      "failed": 8,
+      "done": 2
+    },
+    "attention_flags": {
+      "no_evidence": 3,
+      "run_not_done": 8,
+      "sku_copy_missing_or_not_chinese": 7,
+      "no_gallery_image": 10
+    },
+    "current_inventory": {
+      "good": 18,
+      "bad": 5,
+      "total": 23
+    },
+    "baseline_same_scope": true,
+    "baseline_inventory": {
+      "good": 18,
+      "bad": 5,
+      "total": 23
+    },
+    "inventory_conserved": true
+  },
+  "products": [
+    {
+      "pn": "0603A00M",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:58:32.949510+00:00",
+        "finished_at": "2026-10-11 20:58:41.611444+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 0,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 3,
+          "total": 3,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 3,
+          "total": 3,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "0V5300",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:58:33.159307+00:00",
+        "finished_at": "2026-10-11 20:58:43.725753+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 15,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "231125-001",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "done",
+        "attempt": 2,
+        "created_at": "2026-10-11 20:58:33.555855+00:00",
+        "finished_at": "2026-10-11 20:59:53.916114+00:00",
+        "evidence_count": 7,
+        "recorded_evidence_count": 7,
+        "offline_rejected_count": 0,
+        "unique_source_count": 7,
+        "source_urls": [
+          "https://cbm.company/231125-001-materinskaya-plata-hp-enterprise",
+          "https://servergear.ru/products/231125-001-materinskaya-plata-hewlett-packard-serverworks-gc-he-quad-socket-604-16ddr-uw160scsi-u100-6pci-x-2scsi-video-atx-400mhz-for-dl580g2/",
+          "https://www.c2-computer.com/zh-hans/products/%E4%BA%8C%E6%89%8B-hp-231125-001-hp-system-board-for-proliant-dl580-g2-server-90-new-1",
+          "https://www.c2-computer.com/zh-hans/products/hp-%E7%B3%BB%E7%BB%9F%E6%9D%BF-for-proliant-dl580-g2-server-231125-001-refurbished-90-new",
+          "https://www.gekko-computer.de/en/p/Compaq-DL580-G2-SYSTEM-BOARD-231125-001-en",
+          "https://www.gotodirect.com/231125-001-hp-system-board-for-proliant-dl580-g2-server",
+          "https://www.proliant-hp.ru/parts/231125-001"
+        ],
+        "rejected_count": 7,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 58,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 58,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 116,
+          "ai_provenance_found": true
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://servergear.ru/products/231125-001-materinskaya-plata-hewlett-packard-serverworks-gc-he-quad-socket-604-16ddr-uw160scsi-u100-6pci-x-2scsi-video-atx-400mhz-for-dl580g2/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.gotodirect.com/231125-001-hp-system-board-for-proliant-dl580-g2-server"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.gotodirect.com/231125-001-hp-system-board-for-proliant-dl580-g2-server"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://www.gotodirect.com/231125-001-hp-system-board-for-proliant-dl580-g2-server"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "status": "processing",
+          "source": "crawl",
+          "source_url": "https://cbm.company/231125-001-materinskaya-plata-hp-enterprise",
+          "width": 500,
+          "height": 500,
+          "bytes": 81674,
+          "thumbnail_status": "pending",
+          "thumbnail_record_ready": false,
+          "visual": {
+            "recorded": false,
+            "passed": false
+          }
+        },
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://www.proliant-hp.ru/parts/231125-001",
+          "width": 640,
+          "height": 480,
+          "bytes": 45508,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.0,
+            "matches_product": false,
+            "match_confidence": 0.0,
+            "quality_ok": true,
+            "quality_confidence": 0.55,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": true,
+            "identity_contract_recorded": true,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        }
+      ],
+      "image_counts": {
+        "processing": 1,
+        "candidate": 1
+      },
+      "inventory": {
+        "current": {
+          "good": 2,
+          "bad": 0,
+          "total": 2,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 2,
+          "bad": 0,
+          "total": 2,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": false,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "375393-005",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:58:32.971473+00:00",
+        "finished_at": "2026-10-11 20:59:52.287871+00:00",
+        "evidence_count": 5,
+        "recorded_evidence_count": 5,
+        "offline_rejected_count": 0,
+        "unique_source_count": 5,
+        "source_urls": [
+          "https://shop.ultratec.co.uk/product/375393-005",
+          "https://st.in.ua/product/modul-hp-storageworks-m5314b-e-m-u-module-375393-005/",
+          "https://www.chipdip.kz/product/modul-hp-ad625b-375393-005-environmental-monitoring-unit-8007682203",
+          "https://www.chipdip.ru/product/modul-hp-ad625b-375393-005-environmental-monitoring-unit-8007682203",
+          "https://www.hardwarejet.com/en/product/hp-375393-005"
+        ],
+        "rejected_count": 6,
+        "eligible_field_count": 2,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://www.chipdip.ru/product/modul-hp-ad625b-375393-005-environmental-monitoring-unit-8007682203"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "category_minor",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://www.chipdip.ru/product/modul-hp-ad625b-375393-005-environmental-monitoring-unit-8007682203"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://www.chipdip.ru/product/modul-hp-ad625b-375393-005-environmental-monitoring-unit-8007682203"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "category_minor",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://www.chipdip.ru/product/modul-hp-ad625b-375393-005-environmental-monitoring-unit-8007682203"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 8,
+          "bad": 0,
+          "total": 8,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 8,
+          "bad": 0,
+          "total": 8,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "other_failure",
+          "reason": "其他失败；请在私有运行记录中复查"
+        },
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "392170-001",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:58:33.083403+00:00",
+        "finished_at": "2026-10-11 20:59:50.039688+00:00",
+        "evidence_count": 3,
+        "recorded_evidence_count": 3,
+        "offline_rejected_count": 0,
+        "unique_source_count": 3,
+        "source_urls": [
+          "https://hpeserver.ru/392170-001",
+          "https://spb.enterprise-russia.com/392170-001-materinskaya-plata-hp-system-board-dlya-ml110-g3-45/",
+          "https://www.lambda-tek.gr/HP-392170-001~sh/B42202632"
+        ],
+        "rejected_count": 7,
+        "eligible_field_count": 8,
+        "applied_fields": [
+          {
+            "field": "brand",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://hpeserver.ru/392170-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://hpeserver.ru/392170-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "category_major",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://hpeserver.ru/392170-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "category_minor",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://hpeserver.ru/392170-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://hpeserver.ru/392170-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://hpeserver.ru/392170-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://hpeserver.ru/392170-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://hpeserver.ru/392170-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 41,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 85,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 31,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 82,
+          "ai_provenance_found": true
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "brand",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://hpeserver.ru/392170-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://hpeserver.ru/392170-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "category_major",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://hpeserver.ru/392170-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "category_minor",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://hpeserver.ru/392170-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://hpeserver.ru/392170-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://hpeserver.ru/392170-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://hpeserver.ru/392170-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://hpeserver.ru/392170-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 1,
+          "bad": 0,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 1,
+          "bad": 0,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "other_failure",
+          "reason": "其他失败；请在私有运行记录中复查"
+        },
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "436010-001",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 2,
+        "created_at": "2026-10-11 20:58:33.635571+00:00",
+        "finished_at": "2026-10-11 20:59:48.795102+00:00",
+        "evidence_count": 3,
+        "recorded_evidence_count": 3,
+        "offline_rejected_count": 0,
+        "unique_source_count": 3,
+        "source_urls": [
+          "http://server-part.ru/sps-pca-hp-blc-pcie4x-mezz436010-001/",
+          "https://parts2b.ru/hp.html/setevaya-karta-i-rejdkontroller-dlya-blejd-serverov-hp-436010-001",
+          "https://www.112it.pl/p/436010-001"
+        ],
+        "rejected_count": 3,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 73,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 59,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "http://server-part.ru/sps-pca-hp-blc-pcie4x-mezz436010-001/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.85,
+          "source_urls": [
+            "http://server-part.ru/sps-pca-hp-blc-pcie4x-mezz436010-001/",
+            "https://www.112it.pl/p/436010-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "http://server-part.ru/sps-pca-hp-blc-pcie4x-mezz436010-001/"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 2,
+          "bad": 0,
+          "total": 2,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 2,
+          "bad": 0,
+          "total": 2,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "other_failure",
+          "reason": "其他失败；请在私有运行记录中复查"
+        },
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "447331-001",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "done",
+        "attempt": 2,
+        "created_at": "2026-10-11 20:58:33.739254+00:00",
+        "finished_at": "2026-10-11 20:59:56.499441+00:00",
+        "evidence_count": 2,
+        "recorded_evidence_count": 2,
+        "offline_rejected_count": 0,
+        "unique_source_count": 2,
+        "source_urls": [
+          "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html",
+          "https://store.emprgroup.com.au/p-138486-447331-001.aspx"
+        ],
+        "rejected_count": 6,
+        "eligible_field_count": 2,
+        "applied_fields": [
+          {
+            "field": "good_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html",
+              "https://store.emprgroup.com.au/p-138486-447331-001.aspx"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html",
+              "https://store.emprgroup.com.au/p-138486-447331-001.aspx"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "done",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 41,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 60,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 45,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 63,
+          "ai_provenance_found": true
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "brand",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "specs.PN",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html",
+            "https://store.emprgroup.com.au/p-138486-447331-001.aspx"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "manufacturer",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "specs.容量",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html",
+            "https://store.emprgroup.com.au/p-138486-447331-001.aspx"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "specs.类型",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html",
+            "https://store.emprgroup.com.au/p-138486-447331-001.aspx"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "category_minor",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://store.emprgroup.com.au/p-138486-447331-001.aspx"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html",
+            "https://store.emprgroup.com.au/p-138486-447331-001.aspx"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html",
+            "https://store.emprgroup.com.au/p-138486-447331-001.aspx"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [
+        {
+          "status": "candidate",
+          "source": "crawl",
+          "source_url": "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html",
+          "width": 500,
+          "height": 500,
+          "bytes": 9332,
+          "thumbnail_status": "ready",
+          "thumbnail_record_ready": true,
+          "visual": {
+            "has_foreign_watermark": false,
+            "confidence": 0.3,
+            "matches_product": false,
+            "match_confidence": 0.0,
+            "quality_ok": true,
+            "quality_confidence": 0.5,
+            "recorded": true,
+            "observed_pn": null,
+            "identity_conflict": true,
+            "identity_contract_recorded": true,
+            "visible_pn_exact_match": false,
+            "manual_image_review_verified": false,
+            "identity_verified": false,
+            "passed": false
+          }
+        }
+      ],
+      "image_counts": {
+        "candidate": 1
+      },
+      "inventory": {
+        "current": {
+          "good": 1,
+          "bad": 0,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 1,
+          "bad": 0,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": false,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "660065-001",
+      "itsp_status": "not_found",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:58:33.457990+00:00",
+        "finished_at": "2026-10-11 20:58:44.042067+00:00",
+        "evidence_count": 0,
+        "recorded_evidence_count": 0,
+        "offline_rejected_count": 0,
+        "unique_source_count": 0,
+        "source_urls": [],
+        "rejected_count": 1,
+        "eligible_field_count": 0,
+        "applied_fields": []
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 1,
+          "bad": 0,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 1,
+          "bad": 0,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "source_unavailable",
+          "reason": "来源为空或不可验证"
+        }
+      ],
+      "attention_flags": [
+        "no_evidence",
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_evidence",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "667862-001",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:58:33.268672+00:00",
+        "finished_at": "2026-10-11 20:59:51.924541+00:00",
+        "evidence_count": 6,
+        "recorded_evidence_count": 6,
+        "offline_rejected_count": 0,
+        "unique_source_count": 6,
+        "source_urls": [
+          "http://m.netcomponents.com/zh/sitemap/667862-001.html",
+          "https://hpeserver.ru/667862-001",
+          "https://www.c2-computer.com/zh-hans/products/hp-667862-001-%E7%B3%BB%E7%BB%9F%E6%9D%BF-for-dl585-g7-sps-bd-io-w-supbpan-refurbished-90-new",
+          "https://www.diy-laptoprepair.com/forum/fix-HP-667862-001-590471-002-serve-repair-guide-schematics.php",
+          "https://www.gekko-computer.de/en/p/HP-Riser-Board-PCI-E-ProLiant-DL585-G7-667862-001-en",
+          "https://www.hardwarejet.com/en/product/hp-667862-001"
+        ],
+        "rejected_count": 11,
+        "eligible_field_count": 2,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://hpeserver.ru/667862-001",
+              "https://www.hardwarejet.com/en/product/hp-667862-001"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://hpeserver.ru/667862-001",
+              "https://www.c2-computer.com/zh-hans/products/hp-667862-001-%E7%B3%BB%E7%BB%9F%E6%9D%BF-for-dl585-g7-sps-bd-io-w-supbpan-refurbished-90-new"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 52,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_title": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        },
+        "bad_description": {
+          "filled": false,
+          "contains_chinese": false,
+          "character_count": 0,
+          "ai_provenance_found": false
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://hpeserver.ru/667862-001",
+            "https://www.hardwarejet.com/en/product/hp-667862-001"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://hpeserver.ru/667862-001",
+            "https://www.c2-computer.com/zh-hans/products/hp-667862-001-%E7%B3%BB%E7%BB%9F%E6%9D%BF-for-dl585-g7-sps-bd-io-w-supbpan-refurbished-90-new"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 3,
+          "bad": 0,
+          "total": 3,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 3,
+          "bad": 0,
+          "total": 3,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "other_failure",
+          "reason": "其他失败；请在私有运行记录中复查"
+        },
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "sku_copy_missing_or_not_chinese",
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    },
+    {
+      "pn": "759548-001",
+      "itsp_status": "exact",
+      "latest_run": {
+        "status": "failed",
+        "attempt": 1,
+        "created_at": "2026-10-11 20:58:33.371258+00:00",
+        "finished_at": "2026-10-11 20:59:48.431143+00:00",
+        "evidence_count": 9,
+        "recorded_evidence_count": 9,
+        "offline_rejected_count": 0,
+        "unique_source_count": 9,
+        "source_urls": [
+          "https://business.brack.ch/en/product/1034686",
+          "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+          "https://partsurfer.hpe.com/ShowPhoto.aspx?partnumber=759548-001",
+          "https://www.digitec.ch/en/s1/product/hpe-759548-001-060-tb-25-hard-drives-14063954",
+          "https://www.idealo.at/preisvergleich/OffersOfProduct/4851778_-sas-iii-600gb-759548-001-hpe.html",
+          "https://www.idealo.de/preisvergleich/OffersOfProduct/4851778_-sas-iii-600gb-759548-001-hpe.html",
+          "https://www.newegg.com/p/2S7-0877-00965",
+          "https://www.sillworks.com/products_image_large2.php?products_id=1475236_HP__HardDrives-759548-001",
+          "https://www.wdpi.com/hp-759548-001-refurbished"
+        ],
+        "rejected_count": 6,
+        "eligible_field_count": 5,
+        "applied_fields": [
+          {
+            "field": "manufacturer",
+            "confidence": 0.9,
+            "source_urls": [
+              "https://partsurfer.hpe.com/ShowPhoto.aspx?partnumber=759548-001",
+              "https://www.idealo.de/preisvergleich/OffersOfProduct/4851778_-sas-iii-600gb-759548-001-hpe.html"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_title",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+              "https://www.wdpi.com/hp-759548-001-refurbished"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "good_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+              "https://www.wdpi.com/hp-759548-001-refurbished"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_title",
+            "confidence": 0.85,
+            "source_urls": [
+              "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+              "https://www.wdpi.com/hp-759548-001-refurbished"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          },
+          {
+            "field": "bad_description",
+            "confidence": 0.8,
+            "source_urls": [
+              "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+              "https://www.wdpi.com/hp-759548-001-refurbished"
+            ],
+            "above_threshold": true,
+            "persisted_matches": true,
+            "citations_in_search_evidence": true
+          }
+        ]
+      },
+      "latest_job_status": "queued",
+      "sku_copy": {
+        "good_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 46,
+          "ai_provenance_found": true
+        },
+        "good_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 68,
+          "ai_provenance_found": true
+        },
+        "bad_title": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 46,
+          "ai_provenance_found": true
+        },
+        "bad_description": {
+          "filled": true,
+          "contains_chinese": true,
+          "character_count": 83,
+          "ai_provenance_found": true
+        }
+      },
+      "current_ai_fields": [
+        {
+          "field": "manufacturer",
+          "confidence": 0.9,
+          "source_urls": [
+            "https://partsurfer.hpe.com/ShowPhoto.aspx?partnumber=759548-001",
+            "https://www.idealo.de/preisvergleich/OffersOfProduct/4851778_-sas-iii-600gb-759548-001-hpe.html"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_title",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+            "https://www.wdpi.com/hp-759548-001-refurbished"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "good_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+            "https://www.wdpi.com/hp-759548-001-refurbished"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_title",
+          "confidence": 0.85,
+          "source_urls": [
+            "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+            "https://www.wdpi.com/hp-759548-001-refurbished"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        },
+        {
+          "field": "bad_description",
+          "confidence": 0.8,
+          "source_urls": [
+            "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+            "https://www.wdpi.com/hp-759548-001-refurbished"
+          ],
+          "above_threshold": true,
+          "stored_value_matches_provenance": true
+        }
+      ],
+      "images": [],
+      "image_counts": {},
+      "inventory": {
+        "current": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "baseline_available": true,
+        "baseline": {
+          "good": 0,
+          "bad": 1,
+          "total": 1,
+          "valid": true
+        },
+        "delta": {
+          "good": 0,
+          "bad": 0,
+          "total": 0
+        },
+        "conserved": true
+      },
+      "failure_reasons": [
+        {
+          "code": "other_failure",
+          "reason": "其他失败；请在私有运行记录中复查"
+        },
+        {
+          "code": "image_failed",
+          "reason": "图片发现或抓取失败"
+        }
+      ],
+      "attention_flags": [
+        "run_not_done",
+        "no_gallery_image"
+      ],
+      "allowed_incomplete_flags": [
+        "no_gallery_image"
+      ],
+      "publication_review_flags": [],
+      "execution_failed": true,
+      "publication_checks_no_findings": true,
+      "automated_checks_complete": false
+    }
+  ],
+  "pool_name": "it-shop-next-ai-postfix-7834b51",
+  "window": {
+    "since": "2026-10-11T20:58:27.297794+00:00",
+    "until": null,
+    "maximum": 10,
+    "watch_seconds": 30,
+    "interval": 5.0
+  },
+  "sampling": {
+    "sample_count": 9,
+    "peaks": {
+      "window_running_jobs": 7,
+      "window_running_runs": 7,
+      "global_running_jobs": 7
+    },
+    "measurement": "Sampled PostgreSQL research state; not model HTTP concurrency",
+    "assumption": "Only the authorized pool creates research runs during this window",
+    "run_lifetime_overlap_peak": 10,
+    "overlap_method": "AgentRun created_at/finished_at区间重叠，非实时采样峰值，也非模型HTTP并发",
+    "sampled_peak_is_lower_bound": true
+  },
+  "window_results": {
+    "attempts": 10,
+    "distinct_pn": 10,
+    "statuses": {
+      "failed": 8,
+      "done": 2
+    },
+    "new_applied_fields": [
+      {
+        "pn": "375393-005",
+        "field": "manufacturer",
+        "confidence": 0.9,
+        "source_urls": [
+          "https://www.chipdip.ru/product/modul-hp-ad625b-375393-005-environmental-monitoring-unit-8007682203"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP（惠普）",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "375393-005",
+        "field": "category_minor",
+        "confidence": 0.9,
+        "source_urls": [
+          "https://www.chipdip.ru/product/modul-hp-ad625b-375393-005-environmental-monitoring-unit-8007682203"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "环境监控模块（EMU）",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "392170-001",
+        "field": "brand",
+        "confidence": 0.9,
+        "source_urls": [
+          "https://hpeserver.ru/392170-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "392170-001",
+        "field": "manufacturer",
+        "confidence": 0.9,
+        "source_urls": [
+          "https://hpeserver.ru/392170-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "392170-001",
+        "field": "category_major",
+        "confidence": 0.9,
+        "source_urls": [
+          "https://hpeserver.ru/392170-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "服务器配件",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "392170-001",
+        "field": "category_minor",
+        "confidence": 0.9,
+        "source_urls": [
+          "https://hpeserver.ru/392170-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "主板",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "392170-001",
+        "field": "good_title",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://hpeserver.ru/392170-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP 392170-001 ML110 G3 系统主板（好件，功能状态以实物为准）",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "392170-001",
+        "field": "good_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://hpeserver.ru/392170-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP 392170-001，SPS-BD System M/B，适用于 ProLiant ML110 G3 服务器。好件状态以 catalog 为准，功能状态以实物为准。",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "392170-001",
+        "field": "bad_title",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://hpeserver.ru/392170-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP 392170-001 ML110 G3 系统主板（坏件）",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "392170-001",
+        "field": "bad_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://hpeserver.ru/392170-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP 392170-001，SPS-BD System M/B，适用于 ProLiant ML110 G3 服务器。坏件出售，不承诺可正常工作，具体状况以实物为准。",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "447331-001",
+        "field": "good_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html",
+          "https://store.emprgroup.com.au/p-138486-447331-001.aspx"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP 447331-001，SPS-MEDIA LTO 1.6TB RW，LTO4 可重写数据磁带。功能状态以实物为准。",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "447331-001",
+        "field": "bad_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html",
+          "https://store.emprgroup.com.au/p-138486-447331-001.aspx"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP 447331-001，SPS-MEDIA LTO 1.6TB RW，LTO4 可重写数据磁带，坏件。功能状态以实物为准。",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "667862-001",
+        "field": "manufacturer",
+        "confidence": 0.9,
+        "source_urls": [
+          "https://hpeserver.ru/667862-001",
+          "https://www.hardwarejet.com/en/product/hp-667862-001"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "667862-001",
+        "field": "good_title",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://hpeserver.ru/667862-001",
+          "https://www.c2-computer.com/zh-hans/products/hp-667862-001-%E7%B3%BB%E7%BB%9F%E6%9D%BF-for-dl585-g7-sps-bd-io-w-supbpan-refurbished-90-new"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HP 667862-001 DL585 G7 系统 I/O 板（SPS-BD IO W SUPBPAN）",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "759548-001",
+        "field": "manufacturer",
+        "confidence": 0.9,
+        "source_urls": [
+          "https://partsurfer.hpe.com/ShowPhoto.aspx?partnumber=759548-001",
+          "https://www.idealo.de/preisvergleich/OffersOfProduct/4851778_-sas-iii-600gb-759548-001-hpe.html"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HPE",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "759548-001",
+        "field": "good_title",
+        "confidence": 0.85,
+        "source_urls": [
+          "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+          "https://www.wdpi.com/hp-759548-001-refurbished"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HPE 759548-001 600GB SAS 12Gb 15K 2.5英寸 硬盘（好件）",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "759548-001",
+        "field": "good_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+          "https://www.wdpi.com/hp-759548-001-refurbished"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HPE 600GB 容量 SAS 接口 12Gb 15K RPM 2.5英寸 HDD，部件号 759548-001。功能状态以实物为准。",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "759548-001",
+        "field": "bad_title",
+        "confidence": 0.85,
+        "source_urls": [
+          "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+          "https://www.wdpi.com/hp-759548-001-refurbished"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HPE 759548-001 600GB SAS 12Gb 15K 2.5英寸 硬盘（坏件）",
+        "citations_in_exact_product_evidence": true
+      },
+      {
+        "pn": "759548-001",
+        "field": "bad_description",
+        "confidence": 0.8,
+        "source_urls": [
+          "https://eshop.evernex.com/product/hp-600gb-15k-12gb-sff-sas-2/",
+          "https://www.wdpi.com/hp-759548-001-refurbished"
+        ],
+        "above_threshold": true,
+        "stored_value_matches_provenance": true,
+        "value": "HPE 600GB 容量 SAS 接口 12Gb 15K RPM 2.5英寸 HDD，部件号 759548-001，本件为坏件，不承诺可正常工作，具体状况以实物为准。",
+        "citations_in_exact_product_evidence": true
+      }
+    ],
+    "new_images": [
+      {
+        "pn": "231125-001",
+        "status": "candidate",
+        "source": "crawl",
+        "source_url": "https://www.proliant-hp.ru/parts/231125-001",
+        "width": 640,
+        "height": 480,
+        "bytes": 45508,
+        "thumbnail_status": "ready",
+        "thumbnail_record_ready": true,
+        "visual": {
+          "has_foreign_watermark": false,
+          "confidence": 0.0,
+          "matches_product": false,
+          "match_confidence": 0.0,
+          "quality_ok": true,
+          "quality_confidence": 0.55,
+          "recorded": true,
+          "observed_pn": null,
+          "identity_conflict": true,
+          "identity_contract_recorded": true,
+          "visible_pn_exact_match": false,
+          "manual_image_review_verified": false,
+          "identity_verified": false,
+          "passed": false
+        }
+      },
+      {
+        "pn": "447331-001",
+        "status": "candidate",
+        "source": "crawl",
+        "source_url": "https://interkom-it.ru/sistemy-khraneniya-dannykh/hp-sps-media-lto-16tb-rw-447331-001.html",
+        "width": 500,
+        "height": 500,
+        "bytes": 9332,
+        "thumbnail_status": "ready",
+        "thumbnail_record_ready": true,
+        "visual": {
+          "has_foreign_watermark": false,
+          "confidence": 0.3,
+          "matches_product": false,
+          "match_confidence": 0.0,
+          "quality_ok": true,
+          "quality_confidence": 0.5,
+          "recorded": true,
+          "observed_pn": null,
+          "identity_conflict": true,
+          "identity_contract_recorded": true,
+          "visible_pn_exact_match": false,
+          "manual_image_review_verified": false,
+          "identity_verified": false,
+          "passed": false
+        }
+      }
+    ]
+  },
+  "existing_field_protection": {
+    "nonempty_or_manual_fields_compared": 54,
+    "manually_locked_fields_compared": 0,
+    "changed": []
+  },
+  "publication_review_flags": [],
+  "manual_content_review": {
+    "status": "completed",
+    "actual_values_read": 19,
+    "new_gallery_images": 0,
+    "remaining_publication_defects_found": 0,
+    "language_correction_separate_from_ai_history": "392170-001 contained a staff-unfriendly catalog expression. The only sentence fragment was corrected and manually locked after this AI snapshot; original AI values remain unchanged in this receipt."
+  },
+  "global_inventory": {
+    "bad": 1999,
+    "good": 2354
+  },
+  "independent_review": {
+    "status": "completed",
+    "values_read": 19,
+    "sku_copy_fields": 11,
+    "catalog_fields": 8,
+    "source_provenance_check": "Each stored value was compared with its proposal, confidence >0.7, accepted full-PN source and existing product context.",
+    "unsupported_authenticity_test_condition_warranty_claims_found": 0,
+    "unsupported_port_count_claims_found": 0,
+    "existing_nonempty_fields_compared": 54,
+    "existing_field_changes": 0,
+    "manual_locked_fields_in_sample": 0,
+    "source_rejection_examples": [
+      {
+        "pn": "0V5300",
+        "returned_models": [
+          "V5300"
+        ],
+        "decision": "Leading zero was not discarded to guess equivalence."
+      },
+      {
+        "pn": "660065-001",
+        "returned_page_title": "PC Boards",
+        "decision": "No exact product identity; no autofill."
+      }
+    ],
+    "corrected_product_results": [
+      {
+        "pn": "231125-001",
+        "field": "good_description",
+        "confidence": 0.7,
+        "applied": false,
+        "current_value": "",
+        "note": "The new candidate removed the authenticity assertion but did not exceed the threshold."
+      },
+      {
+        "pn": "436010-001",
+        "fields": [
+          "good_description",
+          "bad_description"
+        ],
+        "confidence": 0.7,
+        "applied": false,
+        "current_value": "",
+        "note": "Candidates preserve 4x PCI-Express wording without inventing four ports; low-confidence copy remains blank."
+      },
+      {
+        "pn": "447331-001",
+        "fields": [
+          "good_description",
+          "bad_description"
+        ],
+        "confidence": 0.8,
+        "applied": true,
+        "note": "Two descriptions saved without original/genuine, test or warranty promises."
+      }
+    ],
+    "images": {
+      "gallery_published": 0,
+      "candidate_results": 2,
+      "newly_created_candidate_objects": 1,
+      "existing_image_deduplicated": 1,
+      "decisions": [
+        {
+          "pn": "231125-001",
+          "result": "new candidate",
+          "observed_pn": null,
+          "identity_conflict": true,
+          "thumbnail_ready": true
+        },
+        {
+          "pn": "447331-001",
+          "result": "existing candidate deduplicated",
+          "observed_pn": null,
+          "identity_conflict": true,
+          "thumbnail_ready": true
+        }
+      ],
+      "pixel_review_of_new_gallery": "not applicable; no new gallery image"
+    },
+    "automated_checker_limitations_preserved": true,
+    "limitation": "No live concurrent human edit occurred in this sample. Existing protection was checked by snapshot; separate tests cover concurrency."
+  },
+  "cloud_execution": {
+    "http_statuses": {
+      "200": 27,
+      "503": 7
+    },
+    "tracebacks": 0,
+    "log_lines": 42,
+    "cloud_errors": [
+      {
+        "operation": "discover_remote_images",
+        "status": 503,
+        "error": "storage_unavailable",
+        "attempt": 1
+      },
+      {
+        "operation": "discover_remote_images",
+        "status": 503,
+        "error": "storage_unavailable",
+        "attempt": 1
+      },
+      {
+        "operation": "discover_remote_images",
+        "status": 503,
+        "error": "storage_unavailable",
+        "attempt": 1
+      },
+      {
+        "operation": "discover_remote_images",
+        "status": 503,
+        "error": "storage_unavailable",
+        "attempt": 1
+      },
+      {
+        "operation": "discover_remote_images",
+        "status": 503,
+        "error": "storage_unavailable",
+        "attempt": 1
+      },
+      {
+        "operation": "discover_remote_images",
+        "status": 503,
+        "error": "storage_unavailable",
+        "attempt": 1
+      },
+      {
+        "operation": "discover_remote_images",
+        "status": 503,
+        "error": "storage_unavailable",
+        "attempt": 1
+      }
+    ],
+    "cloud_error_counts": {
+      "storage_unavailable": 7
+    },
+    "busy_responses": 0,
+    "rate_limit_429_responses": 0,
+    "failure_scope": "All seven 503 responses were discover_remote_images / storage_unavailable, not busy; the source-page retrieval path makes no OSS write.",
+    "remaining_limitation": "Several discoveries exceeded the 60-second wait/read node budget under one AI cloud slot. They remain explicitly incomplete; saved text survives. This test does not claim complete image coverage or guaranteed sustained throughput."
+  },
+  "failure_stages": {
+    "search_protocol": 1,
+    "no_exact_product_source": 2,
+    "image_stage": 5
+  },
+  "manual_chinese_correction": {
+    "pn": "392170-001",
+    "status": "verified",
+    "changed_fields": [
+      "good_description"
+    ],
+    "manual_locks": {
+      "good_description": 1
+    },
+    "ai_revision": 1,
+    "audit_count": 1,
+    "research_running": 0,
+    "inventory_unchanged": true,
+    "other_catalog_values_unchanged": true,
+    "idempotent_replay": "already_applied",
+    "old_phrase": "好件状态以 catalog 为准",
+    "new_phrase": "好坏件分类以库存记录为准",
+    "old_value": "HP 392170-001，SPS-BD System M/B，适用于 ProLiant ML110 G3 服务器。好件状态以 catalog 为准，功能状态以实物为准。",
+    "new_value": "HP 392170-001，SPS-BD System M/B，适用于 ProLiant ML110 G3 服务器。好坏件分类以库存记录为准，功能状态以实物为准。",
+    "transaction": "Worker advisory lock, no running research, PN/SKU locks, exact old text and ai_revision=0 assertion; record_manual_fields and refresh_catalog; one atomic audit preserves old text and source.",
+    "historical_ai_proposal_modified": false,
+    "manual_field_revision": 1,
+    "tests": "Preview/apply/repeat and changed-revision rejection passed; combined private PostgreSQL repair tests 8 passed."
+  },
+  "section_snapshot": {
+    "historical_ai_readback": {
+      "captured_at": "2026-10-11 20:59:58.001994+00:00",
+      "sections": [
+        "summary",
+        "products",
+        "window_results"
+      ],
+      "meaning": "19 actual AI values before the separate manual wording correction; do not reinterpret their stored-value checks as a post-manual snapshot."
+    },
+    "later_manual_correction": {
+      "sections": [
+        "manual_chinese_correction"
+      ],
+      "meaning": "The one subsequent human-language correction is recorded separately and locks only good_description."
+    }
+  },
+  "decision": {
+    "result": "限定10PN的内容、来源、图片发布保护与库存核验通过；允许恢复单实例常驻，继续观察外站失败和图片排队超时，不承诺全部补齐。",
+    "statuses": {
+      "done": 2,
+      "failed": 8
+    },
+    "missing_fields_allowed": true,
+    "no_unreviewed_gallery_published": true,
+    "permanent_agent_resumed": true,
+    "permanent_start_marker_utc": "2026-10-11T21:03:12Z",
+    "deployed_revision": "7834b51",
+    "text_task_concurrency": 10,
+    "ai_cloud_slots": 1,
+    "observation_boundary": "This receipt certifies the bounded 10-PN window. It does not claim a second exhaustive content review of the unlimited queue after resumption."
+  }
+}

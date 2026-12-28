@@ -201,17 +201,19 @@ def _project_note_operator(db: Session, ident: dict, ctx: UserContext) -> str:
 
 def _reauthorize_site_workbook(
     db: Session, *, ident: dict, plan: master.MasterV2Plan, operated_by: str,
+    lock_operator: bool = False,
 ) -> UserContext:
     """等待锁后重读实名登录、项目范围与本次实际修改字段的既有权限。"""
     from app import permissions
 
     if (ident.get("authn") != "sys_user" or ident.get("fb")
             or not ident.get("sub") or ident.get("sub") != operated_by):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "领用编辑必须使用实名系统账号")
-    user = db.scalar(select(SysUser).where(
-        SysUser.username == operated_by,
-    ).execution_options(populate_existing=True))
-    if user is None or not user.is_active:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "工作簿编辑必须使用实名系统账号")
+    account = select(SysUser).where(SysUser.username == operated_by)
+    if lock_operator:
+        account = account.with_for_update(read=True)
+    user = db.scalar(account.execution_options(populate_existing=True))
+    if user is None or not user.is_active or user.deleted_at is not None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "账号已失效，请重新登录")
     if int(ident.get("tv", 0)) != int(user.token_version or 0):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "登录状态已失效，请重新登录")
@@ -1025,15 +1027,28 @@ def _apply_project_master_in_worker(
                     },
                 )
             reauthorize = None
-            if plan.site_flags or plan.site_issue_merges:
+            reauthorize_before_commit = None
+            overview_changed = (
+                plan.project_note_change is not None or plan.contract_amount_change is not None
+            )
+            if plan.site_flags or plan.site_issue_merges or overview_changed:
                 def reauthorize():
                     return _reauthorize_site_workbook(
                         db, ident=ident, plan=plan, operated_by=operator,
                     )
-                reauthorize()
+                if plan.site_flags or plan.site_issue_merges:
+                    reauthorize()
+                if overview_changed:
+                    # 01 合同额与备注各自复核原权限。等后续回款等表写完再锁账号，避免提前阻塞撤权。
+                    def reauthorize_before_commit():
+                        return _reauthorize_site_workbook(
+                            db, ident=ident, plan=plan, operated_by=operator,
+                            lock_operator=True,
+                        )
             result = master.apply_project_master_v2(
                 db, plan, operated_by=operator, import_batch_id=str(uuid.uuid4()),
                 user_ctx=ctx, reauthorize=reauthorize,
+                reauthorize_before_commit=reauthorize_before_commit,
             )
         else:
             plan = master.validate(db, project_id=project_id, data=data)

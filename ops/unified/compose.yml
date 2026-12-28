@@ -1,0 +1,198 @@
+name: itsp-unified-dev
+
+# One-shot installation jobs only. Neither backend inherits the installer credentials.
+x-installer: &installer
+  image: postgres:15
+  environment: &installer-env
+    PGHOST: db
+    PGUSER: installer
+    PGDATABASE: itsp_unified
+    PGPASSWORD: ${DEV_PG_PASSWORD:?Run bootstrap.sh init}
+    ITSP_PASSWORD: ${DEV_ITSP_PASSWORD:?Run bootstrap.sh init}
+    SHOP_PASSWORD: ${DEV_SHOP_PASSWORD:?Run bootstrap.sh init}
+    INSTALL_RETURNS: ${INSTALL_RETURNS:-false}
+  volumes:
+    - ./sql:/setup/sql:ro
+    - ./tests/database.sql:/setup/database.sql:ro
+  entrypoint: ["/bin/sh", "-ec"]
+  working_dir: /setup
+  networks: [private]
+
+x-migration: &migration
+  environment:
+    UNIFIED_MODE: "true"
+    DATABASE_URL: postgresql+psycopg://installer:${DEV_PG_PASSWORD:?Run bootstrap.sh init}@db:5432/itsp_unified
+  command: ["alembic", "upgrade", "head"]
+  networks: [private]
+
+x-shop: &shop
+  build: ../../shop/backend
+  env_file:
+    - path: ./shop/.env
+      required: false
+  environment:
+    APP_ENV: development
+    UNIFIED_MODE: "true"
+    UNIFIED_RETURN_HANDOFFS_ENABLED: ${INSTALL_RETURNS:-false}
+    DATABASE_URL: postgresql+psycopg://shop_app:${DEV_SHOP_PASSWORD:?Run bootstrap.sh init}@db:5432/itsp_unified
+  depends_on:
+    shop-api:
+      condition: service_healthy
+  networks: [private]
+
+x-ready: &ready
+  db-check:
+    condition: service_completed_successfully
+
+services:
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: installer
+      POSTGRES_DB: itsp_unified
+      POSTGRES_PASSWORD: ${DEV_PG_PASSWORD:?Run bootstrap.sh init}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "installer", "-d", "itsp_unified"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [private]
+
+  db-prepare:
+    <<: *installer
+    depends_on:
+      db:
+        condition: service_healthy
+    command:
+      - |
+        case "$$INSTALL_RETURNS" in true|false) ;; *) exit 2 ;; esac
+        psql -Xw -v ON_ERROR_STOP=1 -f sql/00_bootstrap.sql
+        # Non-TTY psql reads two password prompts from stdin and sends SCRAM verifiers.
+        printf '%s\n%s\n' "$$ITSP_PASSWORD" "$$ITSP_PASSWORD" | psql -Xw -v ON_ERROR_STOP=1 -c '\password itsp_app'
+        printf '%s\n%s\n' "$$SHOP_PASSWORD" "$$SHOP_PASSWORD" | psql -Xw -v ON_ERROR_STOP=1 -c '\password shop_app'
+
+  migrate-itsp:
+    <<: *migration
+    build: ../../backend
+    depends_on:
+      db-prepare:
+        condition: service_completed_successfully
+
+  migrate-shop:
+    <<: *migration
+    build: ../../shop/backend
+    depends_on:
+      migrate-itsp:
+        condition: service_completed_successfully
+
+  db-check:
+    <<: *installer
+    environment:
+      <<: *installer-env
+      CYCLE_CUTOVER_CONFIRM: "${CYCLE_CUTOVER_CONFIRM:-}"
+    depends_on:
+      migrate-shop:
+        condition: service_completed_successfully
+    command:
+      - |
+        psql -Xw -v ON_ERROR_STOP=1 -f sql/10_identity.sql
+        if [ "$$INSTALL_RETURNS" = true ]; then
+          psql -Xw -v ON_ERROR_STOP=1 -f sql/20_returns.sql
+        fi
+        psql -Xw -v ON_ERROR_STOP=1 -f sql/90_grants.sql
+        psql -Xw -v ON_ERROR_STOP=1 -f database.sql
+        # Test real logins as well as the role switches exercised by database.sql.
+        test "$$(PGPASSWORD="$$ITSP_PASSWORD" psql -XwAt -U itsp_app -c 'SELECT current_schema()')" = public
+        test "$$(PGPASSWORD="$$SHOP_PASSWORD" psql -XwAt -U shop_app -c 'SELECT current_schema()')" = shop
+        psql -Xw -v ON_ERROR_STOP=1 -f sql/95_cycle_cutover.sql
+
+  itsp-api:
+    build: ../../backend
+    env_file:
+      - path: ./itsp/.env
+        required: false
+    environment:
+      ENVIRONMENT: dev
+      UNIFIED_MODE: "true"
+      UNIFIED_RETURN_HANDOFFS_ENABLED: ${INSTALL_RETURNS:-false}
+      DATABASE_URL: postgresql+psycopg://itsp_app:${DEV_ITSP_PASSWORD:?Run bootstrap.sh init}@db:5432/itsp_unified
+      RAW_FILE_DIR: /app/data/raw
+      ADMIN_PASSWORD: ${DEV_DISABLED_PASSWORD:?Run bootstrap.sh init}
+      SECRET_KEY: ${DEV_SIGNING_KEY:?Run bootstrap.sh init}
+      MAINTENANCE_MANIFEST_ACTIVE_HMAC_KEY: ${DEV_MANIFEST_KEY:?Run bootstrap.sh init}
+    volumes:
+      - raw:/app/data/raw
+    depends_on: *ready
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health/db', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks: [private]
+
+  shop-api:
+    <<: *shop
+    depends_on: *ready
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/ready', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  web:
+    build:
+      context: ../..
+      dockerfile: ops/unified/Dockerfile.web
+      args:
+        VITE_RETURN_HANDOFFS_ENABLED: ${INSTALL_RETURNS:-false}
+    depends_on:
+      itsp-api:
+        condition: service_healthy
+      shop-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${UNIFIED_PORT:-8080}:8080"
+    networks: [entry, private]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8080/ && wget -qO /dev/null http://127.0.0.1:8080/shop/"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  shop-worker:
+    <<: *shop
+    profiles: [workers]
+    command: ["python", "-m", "app.worker"]
+
+  shop-agent:
+    <<: *shop
+    profiles: [ai]
+    command: ["python", "-m", "app.agents.worker"]
+
+  stock-reconcile:
+    <<: *shop
+    profiles: [stock]
+    command: ["python", "-m", "app.warehouse_worker"]
+
+  stock-order-sync:
+    <<: *shop
+    profiles: [stock-orders]
+    command: ["python", "-m", "app.xgj.order_worker"]
+
+  stock-listings:
+    <<: *shop
+    profiles: [stock-listings]
+    command: ["python", "-m", "app.xgj.open_worker"]
+
+networks:
+  entry: {}
+  private:
+    internal: true
+
+volumes:
+  pgdata: {}
+  raw: {}

@@ -1,0 +1,119 @@
+name: 商城持续集成
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  ci-postgres-contract:
+    name: CI PostgreSQL 生命周期契约
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 验证持久回执、精确清理与数据库门禁
+        # 标准库隔离行为测试；不占用应用分片的测试时间，不操作 Docker。
+        env:
+          SHOP_CI_PG_DRILL: '0'
+        run: python3 shop/.github/scripts/test_ci_postgres.py
+
+  backend-shard:
+    name: 后端测试分片 ${{ matrix.shard }}/3
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    # 每片独占托管虚机及数据库。沿用商城的 PG15 摘要，不使用原仓的持久 runner。
+    services:
+      postgres:
+        image: postgres@sha256:64b99032e218b66b1d1a6334995056e1aa57f50a0c522cc856e72dff0e4b0d63
+        env:
+          POSTGRES_USER: shop
+          POSTGRES_PASSWORD: shop
+          POSTGRES_DB: shop_test
+        ports:
+          - "127.0.0.1::5432"
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U shop -d shop_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    env:
+      APP_ENV: test
+    defaults:
+      run:
+        working-directory: shop/backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.12.23'
+          # 避开本次故障中挂起的远端缓存恢复/保存；锁定依赖安装与离线测试保持不变。
+          enable-cache: false
+      - name: 安装锁定依赖
+        run: uv sync --locked --extra dev
+      - name: 离线运行测试（仅允许访问本地测试数据库）
+        env:
+          SHOP_SERVICE_PORT: ${{ job.services.postgres.ports[5432] }}
+          DATABASE_URL: postgresql+psycopg://shop:shop@127.0.0.1:${{ job.services.postgres.ports[5432] }}/shop_test
+          TEST_DATABASE_URL: postgresql+psycopg://shop:shop@127.0.0.1:${{ job.services.postgres.ports[5432] }}/shop_test
+        run: |
+          set -euo pipefail
+          uv run --offline python ../../.github/scripts/verify_shop_postgres.py
+          files=$(find tests -name 'test_*.py' -printf '%s %p\n' | sort -k1,1nr -k2,2 \
+            | awk -v n=3 -v k=${{ matrix.shard }} '(NR-1)%n==k {sub(/^[0-9]+ /, ""); print}')
+          test -n "$files"
+          mapfile -t shard_files <<< "$files"
+          uv run --offline pytest "${shard_files[@]}"
+
+  # 分支保护要求的检查名保持不变：汇总三个分片的结果。
+  backend:
+    name: 后端离线测试与数据库迁移
+    needs: [backend-shard, ci-postgres-contract]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 汇总分片结果
+        run: |
+          test "${{ needs.backend-shard.result }}" = success
+          test "${{ needs.ci-postgres-contract.result }}" = success
+
+  frontend:
+    name: 前端类型、构建与接口契约
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: shop/frontend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: 安装锁定依赖
+        run: npm ci
+      - name: 检查 TypeScript 类型
+        run: npm run typecheck
+      - name: 运行离线页面测试
+        # 沿用既有并行上限，避免恢复 CI 时改变测试执行参数。
+        run: npm test -- --maxWorkers=4
+      - name: 构建前端
+        run: npm run build
+      - name: 重新生成并检查接口契约
+        run: |
+          npm run api-contract
+          git diff --exit-code -- ../docs/api-contract.md

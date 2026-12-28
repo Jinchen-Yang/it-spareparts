@@ -40,6 +40,8 @@ def _upsert(db, username, role, display_name, salesperson_name, password):
 
 def main() -> None:
     s = get_settings()
+    if s.unified_mode:
+        raise SystemExit("统一模式禁止示例账号初始化，请使用 python -m app.services.unified_admin")
     db = SessionLocal()
     try:
         out = []

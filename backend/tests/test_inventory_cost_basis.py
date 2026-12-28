@@ -87,3 +87,52 @@ def test_backfill_costs_only_explicit_true_is_tax_inclusive(db):
     assert rows["PN-COST-FALSE"].inventory_value == Decimal("226.00")
     assert rows["PN-COST-NONE"].unit_cost == Decimal("113.00")
     assert rows["PN-COST-NONE"].inventory_value == Decimal("226.00")
+
+
+def test_manual_save_reprices_only_when_effective_quantity_changes(db):
+    """D-0082：回填用完整均价 2.005，人工改量才使用已存单价 2.01。"""
+    purchase = SysImportBatch(filename="purchase.xlsx", file_type="purchase", file_hash="cost")
+    stock = SysImportBatch(filename="inventory.xlsx", file_type="inventory", file_hash="stock")
+    db.add_all([purchase, stock])
+    db.flush()
+    loader.load(
+        db,
+        f.purchase_result(
+            {"P1": f.purchase_head("P1", is_tax_inclusive=False)},
+            [
+                f.purchase_line("P1", "PL1", "PN-MID", price="2.00"),
+                f.purchase_line("P1", "PL2", "PN-MID", price="2.01"),
+            ],
+        ),
+        purchase.id,
+        date(2026, 7, 29),
+    )
+    loader.load(
+        db,
+        f.inventory_result([f.inventory_row("INV-MID", "PN-MID", qty="2")]),
+        stock.id,
+        date(2026, 7, 29),
+    )
+    db.commit()
+    inventory.backfill_costs(db)
+    row = db.scalar(select(Inventory).where(Inventory.pn_std == "PN-MID"))
+    assert row.unit_cost == Decimal("2.01")
+    assert row.inventory_value == Decimal("4.01")
+
+    def save(*, qty=None, safety=None, clear=False):
+        after = inventory.update_inventory(db, row.id, qty, safety, clear, "盘点", "tester")
+        db.refresh(row)
+        assert after["inventory_value"] == float(row.inventory_value)
+        return row.inventory_value
+
+    assert save(safety=Decimal("1")) == Decimal("4.01")
+    assert row.safety_stock == Decimal("1")
+    assert save(qty=Decimal("2")) == Decimal("4.01")
+    assert row.is_qty_overridden
+    assert save(qty=Decimal("2.0004")) == Decimal("4.01")
+    assert row.manual_qty == Decimal("2")
+    assert save(clear=True) == Decimal("4.01")
+    assert not row.is_qty_overridden
+    assert save(qty=Decimal("0.5")) == Decimal("1.01")
+    assert save(qty=Decimal("-0.5")) == Decimal("-1.01")
+    assert save(clear=True) == Decimal("4.02")

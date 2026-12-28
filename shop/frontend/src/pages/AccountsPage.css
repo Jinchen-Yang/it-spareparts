@@ -1,0 +1,65 @@
+.accounts-page {
+  min-width: 0;
+  width: 100%;
+}
+
+.accounts-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 360px) 140px 140px auto;
+  justify-content: start;
+  gap: var(--c-space-sm);
+  margin-bottom: var(--c-space-lg);
+}
+
+.accounts-actions {
+  display: flex;
+  gap: var(--c-space-xs);
+}
+
+.accounts-pagination {
+  justify-content: flex-end;
+  margin-top: var(--c-space-lg);
+}
+
+.accounts-cards {
+  display: grid;
+  gap: var(--c-space-md);
+  min-height: 80px;
+}
+
+.accounts-cards article {
+  display: grid;
+  min-width: 0;
+  gap: var(--c-space-sm);
+  padding: var(--c-space-md);
+  overflow-wrap: anywhere;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border-soft);
+  border-radius: var(--c-radius-lg);
+}
+
+.accounts-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--c-space-sm);
+  font-size: var(--c-font-size-lg);
+}
+
+.accounts-identity strong { margin-right: auto; }
+.accounts-identity .ant-tag { margin: 0; }
+
+@media (--shop-mobile) {
+  .accounts-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  }
+
+  .accounts-filters .ant-input-search { grid-column: 1 / -1; }
+  .accounts-filters > .ant-btn { padding-inline: var(--c-space-sm); }
+  .accounts-page .ant-btn,
+  .accounts-filters .ant-select,
+  .accounts-filters .ant-input-affix-wrapper { min-height: 44px; }
+  .accounts-actions { gap: var(--c-space-sm); margin-top: var(--c-space-xs); }
+  .accounts-actions .ant-btn { flex: 1; }
+  .accounts-pagination { justify-content: center; }
+}

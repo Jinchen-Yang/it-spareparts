@@ -1,0 +1,27 @@
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["oss:GetObject"],
+      "Resource": [
+        "acs:oss:*:*:REPLACE_WITH_BUCKET/uploads/*",
+        "acs:oss:*:*:REPLACE_WITH_BUCKET/img/*",
+        "acs:oss:*:*:REPLACE_WITH_BUCKET/thumb/*",
+        "acs:oss:*:*:REPLACE_WITH_BUCKET/vision/*",
+        "acs:oss:*:*:REPLACE_WITH_BUCKET/bundle/*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["oss:PutObject"],
+      "Resource": [
+        "acs:oss:*:*:REPLACE_WITH_BUCKET/uploads/ai/*",
+        "acs:oss:*:*:REPLACE_WITH_BUCKET/img/*",
+        "acs:oss:*:*:REPLACE_WITH_BUCKET/thumb/*",
+        "acs:oss:*:*:REPLACE_WITH_BUCKET/vision/*",
+        "acs:oss:*:*:REPLACE_WITH_BUCKET/bundle/*"
+      ]
+    }
+  ]
+}

@@ -12,9 +12,14 @@
 from collections import deque
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_EVEN
 
 _CENT = Decimal("0.01")
+
+
+def round_sales_cost(value: Decimal) -> Decimal:
+    """D-0082：销售回放先取单价再取行成本，两步的半分都取偶数分。"""
+    return value.quantize(_CENT, rounding=ROUND_HALF_EVEN)
 
 
 @dataclass
@@ -126,8 +131,8 @@ def replay(purchases: list[PurchaseEvent], sales: list[SaleEvent],
             source = "computed"
 
         out[ev.sale_id] = LineCost(
-            moving_avg=mov_unit.quantize(_CENT) if mov_unit is not None else None,
-            fifo=fifo_unit.quantize(_CENT) if fifo_unit is not None else None,
+            moving_avg=round_sales_cost(mov_unit) if mov_unit is not None else None,
+            fifo=round_sales_cost(fifo_unit) if fifo_unit is not None else None,
             source=source,
         )
     return out

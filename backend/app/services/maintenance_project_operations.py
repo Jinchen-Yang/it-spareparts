@@ -18,7 +18,6 @@ import re
 from uuid import uuid4
 
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models.maintenance import FMaintenanceOrder, FProjectExpense
@@ -62,6 +61,15 @@ from app.services import maintenance_project
 from app.services import maintenance_project_assignments
 from app.services import maintenance_project_identity
 from app.services import maintenance_warehouse_site_issue_bridge
+from app.services.maintenance_site_issue_return_payload import _site_issue_return_payload
+# Keep the existing operations entry points as the shared function objects.
+from app.services.maintenance_workbook_state import (
+    _workbook_data_version,
+    bump_locked_workbook_revision,
+    bump_workbook_revision,
+    get_or_create_workbook_state,
+    lock_workbook_states,
+)
 from app.services.query_filters import active_beta_maintenance_orders
 
 
@@ -288,103 +296,6 @@ def _resolve_site_issue_costs(
         return maintenance_consumption_cost.resolve_lines(db, lines=lines)
     except maintenance_consumption_cost.CostResolutionError as exc:
         raise MaintenanceOperationError(str(exc)) from exc
-
-
-def _workbook_data_version(project_id: str, revision: int) -> str:
-    return hashlib.sha256(f"{project_id}:{revision}".encode("utf-8")).hexdigest()
-
-
-def get_or_create_workbook_state(
-    db: Session,
-    *,
-    project_id: str,
-    lock: bool = False,
-) -> MaintenanceProjectWorkbookState:
-    """Return the project concurrency row, creating revision zero idempotently."""
-
-    db.execute(
-        insert(MaintenanceProjectWorkbookState)
-        .values(
-            project_id=project_id,
-            revision=0,
-            data_version=_workbook_data_version(project_id, 0),
-        )
-        .on_conflict_do_nothing(index_elements=["project_id"])
-    )
-    statement = select(MaintenanceProjectWorkbookState).where(
-        MaintenanceProjectWorkbookState.project_id == project_id
-    )
-    if lock:
-        statement = statement.with_for_update()
-    return db.execute(statement).scalar_one()
-
-
-def lock_workbook_states(
-    db: Session,
-    *,
-    project_ids: Iterable[str | None],
-) -> dict[str, MaintenanceProjectWorkbookState]:
-    """Create and lock project workbook states in one canonical order.
-
-    Callers must invoke this before locking project/order/assignment/detail
-    facts.  Lock one row at a time: ``ORDER BY`` on a multi-row ``FOR UPDATE``
-    query does not itself guarantee the physical row-lock acquisition order.
-    """
-
-    states: dict[str, MaintenanceProjectWorkbookState] = {}
-    for project_id in sorted(
-        {str(value).strip() for value in project_ids if str(value or "").strip()}
-    ):
-        states[project_id] = get_or_create_workbook_state(
-            db,
-            project_id=project_id,
-            lock=True,
-        )
-    return states
-
-
-def bump_workbook_revision(
-    db: Session,
-    *,
-    project_id: str,
-) -> MaintenanceProjectWorkbookState:
-    """Bump once inside the caller's transaction after an operating-fact write."""
-
-    state = get_or_create_workbook_state(db, project_id=project_id, lock=True)
-    return bump_locked_workbook_revision(db, state=state)
-
-
-def bump_locked_workbook_revision(
-    db: Session,
-    *,
-    state: MaintenanceProjectWorkbookState,
-) -> MaintenanceProjectWorkbookState:
-    """Bump a locked state at most once per root Session transaction.
-
-    ``Session.info`` outlives a commit, so the registry is paired with the
-    actual root ``SessionTransaction`` object.  A later transaction receives a
-    fresh set even when the same Session instance is reused.
-    """
-
-    transaction = db.get_transaction()
-    registry_key = "_maintenance_workbook_revision_bumps"
-    registry = db.info.get(registry_key)
-    if (
-        not isinstance(registry, tuple)
-        or len(registry) != 2
-        or registry[0] is not transaction
-    ):
-        registry = (transaction, set())
-        db.info[registry_key] = registry
-    bumped_project_ids = registry[1]
-    if state.project_id in bumped_project_ids:
-        return state
-
-    state.revision += 1
-    state.data_version = _workbook_data_version(state.project_id, state.revision)
-    db.flush()
-    bumped_project_ids.add(state.project_id)
-    return state
 
 
 def contract_dict(row: MaintenanceProjectContract) -> dict:
@@ -1141,8 +1052,7 @@ def mark_expense_readiness(
             "data_version": state.data_version,
         }
     state.expense_ready_through = ready_through
-    state.revision += 1
-    state.data_version = _workbook_data_version(project_id, state.revision)
+    bump_locked_workbook_revision(db, state=state)
     after = {
         "expense_ready_through": ready_through.isoformat(),
         "version": state.revision,
@@ -1296,39 +1206,6 @@ def _consume_site_issue_return_event(
         raise MaintenanceOperationConflict(str(exc)) from exc
     except maintenance_bad_returns.BadReturnError as exc:
         raise MaintenanceOperationError(str(exc)) from exc
-
-
-def _site_issue_return_payload(
-    issue: MaintenanceSiteIssue,
-    lines: list[MaintenanceSiteIssueLine],
-) -> dict:
-    """Expose only stable return-obligation inputs, never inventory mutations."""
-
-    return {
-        "schema_version": "maintenance-return-obligation-interface-v1",
-        "project_id": issue.project_id,
-        "issue_id": issue.issue_id,
-        "issue_no": issue.issue_no,
-        "issue_date": issue.issue_date.isoformat(),
-        "receiver": issue.receiver,
-        "issued_by": issue.issued_by,
-        "site_location": issue.site_location,
-        "lines": [
-            {
-                "issue_line_id": line.issue_line_id,
-                "delivery_line_id": line.delivery_line_id,
-                "source_order_id": line.source_order_id,
-                "source_line_id": line.source_line_id,
-                "part_id": line.part_id,
-                "pn": line.pn,
-                "serial_number": line.serial_number,
-                "no_return": line.no_return,
-                "quantity": _qty(line.quantity),
-            }
-            for line in lines
-            if line.delivery_line_id is not None
-        ],
-    }
 
 
 def _clone_site_issue_line(line: MaintenanceSiteIssueLine) -> MaintenanceSiteIssueLine:
@@ -3438,13 +3315,19 @@ def _normalized_contract_sql(column):
     )
 
 
-def _prepare_contract_expense_resync(
+def prepare_contract_expense_scope(
     db: Session,
     *,
     contract_nos: Iterable[str | None],
     target_project_ids: Iterable[str],
-) -> dict:
-    """Lock the full contract→BXD projection envelope before contract writes."""
+) -> tuple[list[str], set[str]]:
+    """Serialize contracts and discover the full expense projection scope.
+
+    This acquires the data-change and contract-ledger advisory locks before
+    reading the current projection owners, without taking workbook-state,
+    project, or contract row locks.  Batch callers can combine scopes before
+    locking all workbook states in canonical order.
+    """
 
     from app.services.maintenance_expense_integrity import (
         expense_id_for,
@@ -3463,6 +3346,10 @@ def _prepare_contract_expense_resync(
     # identity locks additionally serialize ledger apply, which intentionally
     # does not take the broad data-change lock.
     db.execute(select(func.pg_advisory_xact_lock(DATA_CHANGE_ADVISORY_LOCK_KEY)))
+    # A contract number correction takes both old and new identities here.
+    # Waiting until the UPDATE trigger would invert the independent ledger's
+    # XSDD -> contract advisory order.
+    maintenance_project_identity.lock_xsdd_identities(db, original_nos)
     advisory_names = set(original_nos)
     for identity in identities:
         advisory_names.update({identity, f"XSDD-{identity}"})
@@ -3512,22 +3399,58 @@ def _prepare_contract_expense_resync(
         if raw_ids
         else set()
     )
+    # Match each expense to its own contract identity and historical window.
+    # Existing owners above stay protected even when the match has changed.
     matching_contract_project_ids = (
         set(
             db.scalars(
-                select(MaintenanceProjectContract.project_id).where(
-                    _normalized_contract_sql(
-                        MaintenanceProjectContract.contract_no
-                    ).in_(sorted(identities))
+                select(MaintenanceProjectContract.project_id)
+                .join(
+                    FProjectExpense,
+                    _normalized_contract_sql(MaintenanceProjectContract.contract_no)
+                    == _normalized_contract_sql(FProjectExpense.linked_sales_order_no),
                 )
+                .where(
+                    FProjectExpense.raw_line_id.in_(raw_ids),
+                    MaintenanceProjectContract.effective_from <= FProjectExpense.expense_date,
+                    or_(
+                        MaintenanceProjectContract.effective_to.is_(None),
+                        MaintenanceProjectContract.effective_to > FProjectExpense.expense_date,
+                    ),
+                )
+                .distinct()
             )
         )
-        if identities
+        if raw_ids
         else set()
     )
     project_ids = {
         str(value) for value in target_project_ids if str(value or "").strip()
     } | existing_owner_ids | matching_contract_project_ids
+    return raw_ids, project_ids
+
+
+def _prepare_contract_expense_resync(
+    db: Session,
+    *,
+    contract_nos: Iterable[str | None],
+    target_project_ids: Iterable[str],
+    prelocked_project_ids: set[str] | None = None,
+) -> dict:
+    """Lock the full contract→BXD projection envelope before contract writes."""
+
+    raw_ids, project_ids = prepare_contract_expense_scope(
+        db,
+        contract_nos=contract_nos,
+        target_project_ids=target_project_ids,
+    )
+    if (
+        prelocked_project_ids is not None
+        and not project_ids.issubset(prelocked_project_ids)
+    ):
+        raise MaintenanceOperationConflict(
+            "合同变更产生了预锁范围外的项目，请刷新后重试"
+        )
     states = lock_workbook_states(db, project_ids=project_ids)
     projects: dict[str, MaintenanceProject] = {}
     for project_id in sorted(project_ids):
@@ -3769,6 +3692,7 @@ def create_contract(
     source: str,
     reason: str,
     operated_by: str,
+    prelocked_project_ids: set[str] | None = None,
 ) -> dict | None:
     if db.scalar(select(MaintenanceProject.project_id).where(
         MaintenanceProject.project_id == project_id
@@ -3792,6 +3716,7 @@ def create_contract(
         db,
         contract_nos={contract_no},
         target_project_ids={project_id},
+        prelocked_project_ids=prelocked_project_ids,
     )
     project = envelope["projects"].get(project_id)
     if project is None:
@@ -3856,6 +3781,7 @@ def update_contract(
     updates: dict,
     reason: str,
     operated_by: str,
+    prelocked_project_ids: set[str] | None = None,
 ) -> dict | None:
     probe = db.execute(
         select(
@@ -3872,6 +3798,7 @@ def update_contract(
         db,
         contract_nos={old_contract_no, updates.get("contract_no")},
         target_project_ids={project_id},
+        prelocked_project_ids=prelocked_project_ids,
     )
     project = envelope["projects"].get(project_id)
     if project is None:

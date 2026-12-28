@@ -19,6 +19,7 @@ export interface PoolReferenceCardProps {
   compact?: boolean;
   summary?: boolean;
   forceRestricted?: boolean;
+  onDetailClick?: React.MouseEventHandler<HTMLAnchorElement>;
 }
 
 function deltaLabel(value: number | null, target: "池均价" | "人工约束") {
@@ -111,6 +112,7 @@ export default function PoolReferenceCard({
   compact = false,
   summary = false,
   forceRestricted = false,
+  onDetailClick,
 }: PoolReferenceCardProps) {
   const purchaseBasis = useTaxBasis("purchase");
   const salesBasis = useTaxBasis("sales");
@@ -152,7 +154,7 @@ export default function PoolReferenceCard({
   if (summary) {
     return (
       <section aria-label={label}>
-        <Link to={`/pool-analysis/${reference.pool.group_id}?${qs.toString()}`} aria-label="查看互通池详情">
+        <Link to={`/pool-analysis/${reference.pool.group_id}?${qs.toString()}`} onClick={onDetailClick} aria-label="查看互通池详情">
           {reference.pool.name}
         </Link>
         <div style={mutedStyle}>{reference.pool.member_count} 个 PN</div>
@@ -183,7 +185,7 @@ export default function PoolReferenceCard({
           </span>
         )}
         extra={(
-          <Link to={`/pool-analysis/${reference.pool.group_id}?${qs.toString()}`} aria-label="查看互通池详情">
+          <Link to={`/pool-analysis/${reference.pool.group_id}?${qs.toString()}`} onClick={onDetailClick} aria-label="查看互通池详情">
             查看池详情
           </Link>
         )}

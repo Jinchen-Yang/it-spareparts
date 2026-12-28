@@ -8,7 +8,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.services.excel_text_safety import has_illegal_excel_chars
-from app.api.maintenance_project_scope import require_maintenance_project_access
+from app import config, permissions
+from app.api.maintenance_project_scope import (
+    enforce_maintenance_project_access,
+    require_maintenance_project_access,
+)
 from app.auth import current_identity, current_role
 from app.business_time import business_today
 from app.db import get_db
@@ -20,12 +24,11 @@ from app.security import (
     require_action,
     require_page,
 )
-from app.models.maintenance_project import MaintenanceProject
 from app.services import maintenance_business_type_backfill as business_type_backfill
 from app.services import maintenance_project
 from app.services import maintenance_project_assignments as assignments
 from app.services import maintenance_project_catalog as catalog
-from app.services import maintenance_project_operations as operations
+from app.services import maintenance_project_commands as commands
 
 router = APIRouter(prefix="/maintenance/projects/stable", tags=["maintenance"])
 
@@ -114,6 +117,43 @@ def _real_operator(db: Session, ident: dict) -> str:
     return username
 
 
+def _recheck_project_write(
+    db: Session, project_id: str, ident: dict, operated_by: str,
+    *, visible_usernames: list[str] | None = None,
+) -> None:
+    """已持有工作簿和项目锁。操作员及新增名单涉及的账号按批量账号管理的顺序锁定。"""
+    names = {operated_by, *(v.strip() for v in visible_usernames or () if v.strip())}
+    # 先单锁操作员再插入名单会在外键检查时反向等待较早的账号。
+    accounts = db.scalars(
+        select(SysUser)
+        .where(SysUser.username.in_(names))
+        .order_by(SysUser.username)
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    ).all()
+    user = next((account for account in accounts if account.username == operated_by), None)
+    if (user is None or not user.is_active or user.deleted_at is not None
+            or int(ident.get("tv", 0)) != int(user.token_version or 0)):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "登录状态已失效，请重新登录")
+    if config.ENABLE_RBAC:
+        current = UserContext(
+            user_id=user.username,
+            role=user.role,
+            salesperson_name=user.salesperson_name,
+            permissions=permissions.runtime_safe(permissions.effective_for_user(user)),
+            is_authenticated=True,
+        )
+        require_page("page_maintenance")(current)
+        require_action("action_maintenance_project_manage", require_data="data_profit")(current)
+        enforce_maintenance_project_access(db, project_id=project_id, ctx=current)
+    # 等待操作员锁时新建的账号可能在后续查询中出现，但不在本次已锁定的集合里。
+    missing = names - {a.username for a in accounts if a.is_active and a.deleted_at is None}
+    if missing:
+        raise assignments.MaintenanceProjectAssignmentError(
+            f"账号不存在或已停用：{', '.join(sorted(missing))}"
+        )
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_stable_project(
     body: StableProjectCreate,
@@ -166,75 +206,18 @@ def patch_stable_project(
         exclude={"version", "reason", "visible_usernames"},
     )
     try:
-        payload = None
-        master_changed = False
-        project = None
-        state = None
-        if updates:
-            payload = catalog.update_project(
-                db,
-                project_id=project_id,
-                version=body.version,
-                updates=updates,
-                reason=body.reason,
-                operated_by=operated_by,
-            )
-            if payload is None:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "维保项目不存在")
-            master_changed = payload["version"] != body.version
-        if body.visible_usernames is not None:
-            if not updates:
-                # viewer-only PATCH 也必须做乐观锁（评审阻塞点：陈旧提交静默
-                # 覆盖整份名单）——按 state→project 锁序，与主档字段同口径。
-                exists = db.scalar(
-                    select(MaintenanceProject.project_id).where(
-                        MaintenanceProject.project_id == project_id
-                    )
-                )
-                if exists is None:
-                    raise HTTPException(status.HTTP_404_NOT_FOUND, "维保项目不存在")
-                state = operations.lock_workbook_states(
-                    db, project_ids=[project_id]
-                )[project_id]
-                project = db.scalar(
-                    select(MaintenanceProject)
-                    .where(MaintenanceProject.project_id == project_id)
-                    .with_for_update()
-                )
-                if project is None:
-                    raise HTTPException(status.HTTP_404_NOT_FOUND, "维保项目不存在")
-                if project.version != body.version:
-                    raise HTTPException(
-                        status.HTTP_409_CONFLICT,
-                        f"项目主档已被他人修改（当前版本 {project.version}），请刷新后重试")
-            else:
-                # catalog.update_project 已在本事务按 state→project 持锁。
-                project = db.scalar(select(MaintenanceProject).where(
-                    MaintenanceProject.project_id == project_id
-                ))
-                state = operations.get_or_create_workbook_state(
-                    db, project_id=project_id, lock=True
-                )
-            viewers, viewers_changed = assignments.sync_project_viewers(
-                db,
-                project_id=project_id,
-                usernames=body.visible_usernames,
-                operated_by=operated_by,
-                reason=body.reason,
-            )
-            patch_changed = master_changed or viewers_changed
-            if patch_changed:
-                if not master_changed:
-                    project.version += 1
-                # catalog.update_project 已 bump 的路径在同一根事务内
-                # 会被 bump_locked_workbook_revision 去重；因此两类变更
-                # 无论如何组合都是真实变更 +1、全 no-op +0。
-                operations.bump_locked_workbook_revision(db, state=state)
-                db.flush()
-            payload = {
-                **catalog.project_dict(project),
-                "visible_usernames": viewers,
-            }
+        payload = commands.patch_project(
+            db,
+            project_id=project_id,
+            version=body.version,
+            updates=updates,
+            visible_usernames=body.visible_usernames,
+            reason=body.reason,
+            operated_by=operated_by,
+            reauthorize=lambda: _recheck_project_write(
+                db, project_id, ident, operated_by, visible_usernames=body.visible_usernames,
+            ),
+        )
         if payload is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "维保项目不存在")
         db.commit()
@@ -273,6 +256,7 @@ def _set_project_active(
             active=active,
             reason=body.reason,
             operated_by=operated_by,
+            reauthorize=lambda: _recheck_project_write(db, project_id, ident, operated_by),
         )
         if payload is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "维保项目不存在")

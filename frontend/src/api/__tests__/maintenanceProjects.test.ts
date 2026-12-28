@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 const get = vi.fn();
 const post = vi.fn();
@@ -88,6 +88,26 @@ describe("maintenance project master API", () => {
       salesperson: null,
       project_manager_id: null,
       reason: "负责人离任",
+    });
+  });
+
+  it("sends only viewer changes and distinguishes PATCH accounts from GET usernames", () => {
+    type Updated = Awaited<ReturnType<typeof updateMaintenanceProject>>["data"];
+    type Overview = Awaited<ReturnType<typeof getMaintenanceProject>>["data"];
+    expectTypeOf<Pick<Updated, "visible_usernames">>().toEqualTypeOf<{
+      visible_usernames?: { username: string; display_name: string | null }[];
+    }>();
+    expectTypeOf<Overview["project"]["visible_usernames"]>().toEqualTypeOf<string[] | undefined>();
+
+    updateMaintenanceProject("project-1", {
+      version: 2,
+      visible_usernames: ["viewer"],
+      reason: "归档后补充查阅账号",
+    });
+    expect(patch).toHaveBeenCalledWith("/maintenance/projects/stable/project-1", {
+      version: 2,
+      visible_usernames: ["viewer"],
+      reason: "归档后补充查阅账号",
     });
   });
 

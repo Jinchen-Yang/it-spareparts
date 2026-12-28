@@ -5,64 +5,28 @@ import json
 from collections import defaultdict
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from app import permissions
 from app.models.dimensions import DimPart
 from app.models.model_parts import (
-    MachineModel,
     MachineModelCommand,
     MachineModelEvidence,
     MachineModelMember,
-    MachineModelName,
     MachineModelPending,
 )
-from app.schemas.model_parts import Create, Import, Remove, Resolve
+from app.models.system import SysUser
+from app.schemas.model_parts import Import, Remove, Resolve
 from app.services import model_parts_catalog as catalog
-
-
-def compact(value):
-    return "".join(catalog.key(value).split())
-
-
-def create_model(db: Session, body: Create):
-    brand_key = compact(body.brand)
-    if brand_key in {"h3c", "华三", "新华三"}:
-        brand_key = "h3c"
-    names = {}
-    for value in [body.name, *body.aliases]:
-        names.setdefault(compact(value), value)
-    if any(len((brand_key + name).encode()) > 2048 for name in names):
-        raise HTTPException(422, "规范化后的品牌或机型名称过长")
-    existing = db.scalar(
-        select(MachineModelName).where(
-            MachineModelName.brand_key == brand_key, MachineModelName.name_key.in_(names)
-        )
-    )
-    if existing:
-        raise HTTPException(409, "该品牌下已有同名机型或搜索别名")
-    model = MachineModel(brand=body.brand, name=body.name)
-    db.add(model)
-    db.flush()
-    db.add_all(
-        MachineModelName(
-            model_id=model.id, brand_key=brand_key, name_key=key, name=name, is_primary=name == body.name
-        )
-        for key, name in names.items()
-    )
-    return {"modelId": str(model.id)}, True, {}
-
-
-def original_snapshot(member, stored):
-    return {
-        "modelId": str(member.model_id),
-        "partId": str(member.part_id),
-        "rawPns": list(member.raw_pns),
-        "position": member.position,
-        "condition": member.condition,
-        "source": member.source,
-        "evidence": catalog.origin_evidence(member, stored),
-    }
+from app.services.model_parts_common import (
+    compact as compact,
+    create_model,
+    original_snapshot,
+    require_model,
+)
+from app.services.model_pool_operations import MANAGEMENT_COMMANDS, accept_copied_member
 
 
 class MembershipEditor:
@@ -158,11 +122,6 @@ class MembershipEditor:
         return counts
 
 
-def require_model(db, model_id):
-    if db.get(MachineModel, int(model_id)) is None:
-        raise HTTPException(404, "机型不存在，请刷新目录")
-
-
 def import_rows(db, body: Import):
     mid = int(body.modelId)
     require_model(db, mid)
@@ -215,11 +174,14 @@ def import_rows(db, body: Import):
             members.confirm(target, row.rawPn, row.position, row.condition, row.source)
     counts = members.save()
     pending = len(new_pending)
+    before = {"affectedParts": sorted({str(detail.part_id) for detail in members.new_evidence})}
+    if members.before:
+        before["members"] = list(members.before.values())
     changed = members.added + members.evidence_added + pending
     return (
         {**counts, "pending": pending, "skipped": len(body.rows) - changed},
         bool(changed),
-        {"members": list(members.before.values())} if members.before else {},
+        before,
     )
 
 
@@ -227,20 +189,28 @@ def resolve_pending(db, body: Resolve):
     row = db.get(MachineModelPending, int(body.pendingId))
     if row is None:
         raise HTTPException(409, "待核记录已处理，请刷新")
+    require_model(db, row.model_id)
     if body.expectedCandidateIds is None:
         raise HTTPException(409, "缺少核对时的候选清单，请刷新页面并重新核对")
-    allowed = catalog.lookup(db, [row.raw_pn])[catalog.key(row.raw_pn)]
+    allowed = catalog.pending_choices(db, [row])[row.id]
     if allowed != {int(pid) for pid in body.expectedCandidateIds}:
         raise HTTPException(409, "待核原号的档案候选已变更，请刷新后重新核对")
     part_id = int(body.partId)
-    part = db.get(DimPart, part_id)
-    if part is None or part.status != "active":
-        raise HTTPException(409, "所选备件档案已变更，请重新核对")
     if allowed and part_id not in allowed:
         raise HTTPException(409, "请从当前匹配的备件档案中核对")
+    # 无候选时，人工指定的 PN 不在匹配查询的锁定范围内。核实身份并持锁到归属提交。
+    status = db.scalar(
+        select(DimPart.status)
+        .where(DimPart.id == part_id)
+        .with_for_update(read=True, nowait=True)
+    )
+    if status != "active":
+        raise HTTPException(409, "所选备件档案已变更，请重新核对")
     before = {"pending": catalog.pending_view(row, row.candidate_ids)}
     # 人工核对明确指向所选规范身份。即使另一条旧归属已合并到它，新增证据
     # 也要挂当前 ID；将来撤销主库合并时，两次独立确认各自保留。
+    if row.copied_member:
+        return accept_copied_member(db, row, part_id, body.source, before)
     members = MembershipEditor(db, row.model_id)
     members.confirm(
         part_id,
@@ -261,7 +231,7 @@ def remove_member(db, body: Remove):
     require_model(db, body.modelId)
     target = int(body.partId)
     mid = int(body.modelId)
-    rows = catalog.member_groups(db, mid).get((mid, target), ())
+    rows = catalog.member_groups(db, mid, selected={target}).get((mid, target), ())
     if (
         not rows
         or catalog.membership_version(int(body.modelId), target, (row.part_id for row in rows))
@@ -275,9 +245,39 @@ def remove_member(db, body: Remove):
     return {}, True, before
 
 
-def execute(db: Session, actor: str, body) -> dict:
-    # 模块使用一份全局清单版本。序列化维护写入，读请求在可重复读快照中不持此锁。
-    db.execute(select(func.pg_advisory_xact_lock(0x4D504F4F, 76)))
+def can_edit(db: Session, actor: str, token_version: int, *, lock: bool = False) -> bool:
+    query = select(SysUser).where(
+        SysUser.username == actor, SysUser.is_active.is_(True), SysUser.deleted_at.is_(None)
+    )
+    if lock:
+        # 排队期间权限可能被收回。重新加载，持共享锁直到归属和回执一起提交。
+        query = query.with_for_update(read=True, nowait=True).execution_options(populate_existing=True)
+    user = db.scalar(query)
+    if user is None or token_version != (user.token_version or 0):
+        return False
+    actual = permissions.runtime_safe(permissions.effective_for_user(user))
+    return all(
+        permissions.page_permission_allowed(role=user.role, permission_map=actual, page_key=required)
+        for required in ("page_parts", "page_master_data")
+    )
+
+
+def execute(db: Session, actor: str, body, *, token_version: int) -> dict:
+    # 目录共用一个修订号。只在写事务串行，读者仍用不加锁的快照。
+    try:
+        db.execute(text("SET LOCAL lock_timeout = '1000ms'"))
+        db.execute(select(func.pg_advisory_xact_lock(0x4D504F4F, 76)))
+        if not can_edit(db, actor, token_version, lock=True):
+            raise HTTPException(403, "账号或维护权限已变化，请重新登录并核对清单")
+        return _apply_locked(db, actor, body)
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) not in {"55P03", "40P01"}:
+            raise
+        db.rollback()
+        raise HTTPException(423, "机型备件池或相关档案正在更新，暂时无法确认保存结果，请稍后重试") from exc
+
+
+def _apply_locked(db: Session, actor: str, body) -> dict:
     # 表中明确提供空的核对结论，与未提供该列的普通 PN 清单具有不同语义。
     payload = body.model_dump(mode="json", exclude_unset=True)
     fingerprint = hashlib.sha256(
@@ -287,11 +287,18 @@ def execute(db: Session, actor: str, body) -> dict:
     if receipt:
         if receipt.actor != actor or receipt.fingerprint != fingerprint:
             raise HTTPException(409, "该请求编号已用于其他操作，请重新预览")
-        return dict(receipt.result)
+        result = dict(receipt.result)
+        db.rollback()  # 回执重放没有新写入，立即释放目录和账号锁。
+        return result
     old = catalog.revision(db)
     if old != body.expectedRevision:
+        if body.action == "group":
+            raise HTTPException(409, "机型目录已变更，请关闭弹窗，刷新清单后重新选择。")
         raise HTTPException(409, "机型目录已变更，请刷新后重新预览")
+    # Master-data merges do not take the directory revision lock. Lock only inspected identities.
+    db.info["model_parts_lock_identities"] = True
     handlers = {
+        **MANAGEMENT_COMMANDS,
         "create": create_model,
         "import": import_rows,
         "resolve": resolve_pending,

@@ -12,7 +12,6 @@ from fastapi import (
     Response,
 )
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -64,7 +63,7 @@ def _owned(db, batch_id, operator, *, lock=False):
     return batch
 
 
-def _error(db, exc, ctx=None, batch_id=None):
+def _error(db, exc, ctx=None, batch_id=None, *, preview=None):
     db.rollback()
     if ctx:
         record_access_log(
@@ -74,17 +73,8 @@ def _error(db, exc, ctx=None, batch_id=None):
             {"batch_id": batch_id, "code": getattr(exc, "code", "archive_failed")},
         )
     if isinstance(exc, service.ImportError):
-        if batch_id and exc.code == "stale_preview":
-            batch = service._load(db, batch_id, lock=True)
-            if batch.report_json["status"] == "ready":
-                service._state(
-                    batch,
-                    status="failed",
-                    error={"code": exc.code, "message": str(exc)},
-                    preview_token=None,
-                )
-                batch.status = "failed"
-                db.commit()
+        if exc.code == "stale_preview":
+            service.record_apply_failure(db, preview, stale=exc)
         raise HTTPException(
             exc.status, {"code": exc.code, "message": str(exc)}
         ) from exc
@@ -244,10 +234,14 @@ def apply(
     ident=Depends(current_identity),
     ctx: UserContext = Depends(get_current_user_context),
 ):
+    preview = None
     try:
         operator = _real_operator(db, ident)
-        service.ledger.lock_receipt_context(db)
-        _owned(db, batch_id, operator)
+        service.lock_apply_context(db)
+        batch = _owned(db, batch_id, operator)
+        preview = service.capture_apply_preview(
+            batch, preview_token=body.preview_token, plan_hash=body.plan_hash
+        )
         return service.apply(
             db,
             batch_id,
@@ -256,13 +250,12 @@ def apply(
             scope_provider=lambda: resolve_visible_project_ids(db, ctx),
         )
     except (service.ImportError, ArchiveError) as exc:
-        _error(db, exc, ctx, batch_id)
+        _error(db, exc, ctx, batch_id, preview=preview)
     except HTTPException:
         raise
     except Exception as exc:
         db.rollback()
-        sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
-        if isinstance(exc, DBAPIError) and sqlstate in {"55P03", "40P01", "40001"}:
+        if service.is_apply_busy(exc):
             raise HTTPException(
                 409,
                 {
@@ -270,19 +263,7 @@ def apply(
                     "message": "该型号正在被其他操作处理，请稍后重试",
                 },
             ) from exc
-        batch = service._load(db, batch_id, lock=True)
-        if batch.report_json["status"] == "ready":
-            service._state(
-                batch,
-                status="failed",
-                preview_token=None,
-                error={
-                    "code": "apply_failed",
-                    "message": "应用失败，整批已回滚，请重新预览",
-                },
-            )
-            batch.status = "failed"
-            db.commit()
+        service.record_apply_failure(db, preview)
         raise HTTPException(
             500, {"code": "apply_failed", "message": "应用失败，请重新查询任务状态"}
         ) from None

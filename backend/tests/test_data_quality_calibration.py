@@ -367,12 +367,7 @@ def test_preview_validates_date_range_and_sample_limit(db, monkeypatch):
     _seed_calibration_facts(db)
     client = _client(db, "calibration_validation", page=True, cost=True)
 
-    class FixedDate(date):
-        @classmethod
-        def today(cls):
-            return cls(2026, 7, 16)
-
-    monkeypatch.setattr("app.api.data_quality_calibration.date", FixedDate)
+    monkeypatch.setattr("app.business_time.business_today", lambda: date(2026, 7, 16))
     default_window = client.get(
         "/api/data-quality/calibration/purchase-price", params={"sample_limit": 1},
     )

@@ -86,7 +86,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("DemandLineBatchCreate", () => {
   it("两行一成一败后只重试失败行，且请求内容与幂等键完全不变", async () => {
@@ -116,6 +119,7 @@ describe("DemandLineBatchCreate", () => {
   });
 
   it("全成功后按钮禁用，成功行不会再次发送", async () => {
+    vi.setSystemTime(new Date("2026-10-31T16:00:00Z"));
     mocks.create
       .mockResolvedValueOnce(created("PAGE-1"))
       .mockResolvedValueOnce(created("PAGE-2"));
@@ -125,6 +129,7 @@ describe("DemandLineBatchCreate", () => {
     await fillTwoRows();
     fireEvent.click(screen.getByRole("button", { name: "提交整批" }));
     await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
+    expect(mocks.create.mock.calls.map(([row]) => row.order_date)).toEqual(["2026-11-01", "2026-11-01"]);
     const retry = screen.getByRole("button", { name: /重试未完成行/ });
     await waitFor(() => expect(retry).toBeDisabled());
     fireEvent.click(retry);

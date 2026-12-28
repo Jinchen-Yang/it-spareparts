@@ -661,6 +661,49 @@ def test_global_download_and_refill_roundtrip(db, project_with_lines):
     assert override.unit_cost_ex_tax == Decimal("88.00")
 
 
+def test_signed_global_half_cent_and_legacy_unsigned_amounts(db, project_with_lines):
+    content = master.build_global_lines(
+        db, preset="custom", date_from=date(2026, 1, 1), date_to=date(2026, 12, 31),
+        allowed_project_ids={project_with_lines.project_id},
+    )
+    wb = load_workbook(io.BytesIO(content))
+    ws = wb[master.GLOBAL_SHEET]
+    ws["J2"] = "1.005"
+    ws["J3"] = None
+    ws["K3"] = "1.005"
+    buf = io.BytesIO()
+    wb.save(buf)
+    plan = master.validate_global(db, data=buf.getvalue())
+    assert [(r.unit_cost_ex_tax, r.unit_cost_inc_tax) for r in plan.cost_refills] == [
+        (Decimal("1.01"), Decimal("1.14")),
+        (Decimal("0.89"), Decimal("1.01")),
+    ]
+    # 0.125 → 含税 0.13 → 未税 0.12，再正算为 0.14，数据库不接受这组价格。
+    ws["K3"] = "0.125"
+    buf = io.BytesIO()
+    wb.save(buf)
+    with pytest.raises(ec.WorkbookError, match="请填写未税单位成本"):
+        master.validate_global(db, data=buf.getvalue())
+    ws["K3"] = "1.005"
+    ws["J2"] = "900000000000"
+    buf = io.BytesIO()
+    wb.save(buf)
+    with pytest.raises(ec.WorkbookError) as exc:
+        master.validate_global(db, data=buf.getvalue())
+    assert exc.value.code == "invalid_amount"
+
+    # 旧 03 表没有签名金额基线，不能判断是否改过，数量也沿用原取舍。
+    legacy = master.build_project_master(
+        db, project_id=project_with_lines.project_id, sheets=(master.SHEET_PARTS,))
+    wb = load_workbook(io.BytesIO(legacy))
+    wb[master.SHEET_PARTS]["L2"] = "1.005"
+    buf = io.BytesIO()
+    wb.save(buf)
+    plan = master.validate(db, data=buf.getvalue(), project_id=project_with_lines.project_id)
+    assert plan.cost_refills[0].unit_cost_ex_tax == Decimal("1.00")
+    assert master._decimal("1.005", label="领用数量", row_no=2) == Decimal("1.00")
+
+
 def test_global_export_is_scoped_by_range(db, project_with_lines):
     """今天没有单 → 表里只有表头（不报错、不塞别的期间的行）。"""
     client = uploader(db, "g-range")

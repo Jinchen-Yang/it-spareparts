@@ -7,9 +7,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import permissions
+from app.config import get_settings
 from app.models.system import SysUser
 from app.models.workflow import SubjectEvent, WorkItem
 from app.security import UserContext
+from app.services.itsp_staff import active_itsp_staff
 from app.services.workflow import events
 from app.services.workflow.registry import (
     Conflict, Forbidden, InvalidTransition, NotFound, Subject, as_subject, get_spec, registered,
@@ -34,7 +36,9 @@ def actor_context(db: Session, actor: int | UserContext) -> tuple[SysUser, UserC
         predicate = SysUser.id == actor
     else:
         raise Forbidden("待办操作需要实名账号")
-    user = db.scalar(select(SysUser).where(predicate).execution_options(populate_existing=True))
+    user = db.scalar(select(SysUser).where(
+        predicate, active_itsp_staff(),
+    ).execution_options(populate_existing=True))
     if user is None or not user.is_active or user.deleted_at is not None:
         raise Forbidden("账号不存在或已离职停用")
     ctx = UserContext(user_id=user.username, role=user.role,
@@ -429,7 +433,7 @@ def candidates(db, ctx, pool_key):
     if not specs:
         raise NotFound("未注册的 pool_key")
     result = []
-    for user in db.scalars(select(SysUser).where(SysUser.is_active.is_(True), SysUser.deleted_at.is_(None))
+    for user in db.scalars(select(SysUser).where(active_itsp_staff(), SysUser.deleted_at.is_(None))
                             .order_by(SysUser.id)).all():
         graph = permissions.effective_for_user(user)
         if graph.get(specs[0].pool_permission, False) and (
@@ -506,5 +510,7 @@ def reopen(db: Session, item_id: int, actor, expected_version=None) -> WorkItem:
     _version(item, expected_version)
     if item.status not in ("done", "declined"):
         raise InvalidTransition("只能重新打开已回复的待办")
+    if item.assignee_id is not None and get_settings().unified_mode:
+        _target(db, item.assignee_id, spec)
     item.status, item.closed_at, item.paused = "pending", None, False
     return _changed(db, item, "reopen", user.id)

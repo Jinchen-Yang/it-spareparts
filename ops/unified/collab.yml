@@ -1,0 +1,35 @@
+# 可选叠加到 compose.yml。仅开发专用网络连接 NocoDB 服务面。
+x-bridge-identity: &bridge-identity
+  environment: &bridge-env
+    NOCODB_BRIDGE_ACTOR_ID: ${NOCODB_BRIDGE_ACTOR_ID:?Dedicated bridge UUID required}
+
+services:
+  itsp-api: *bridge-identity
+  shop-api:
+    environment:
+      <<: *bridge-env
+      NOCODB_NATIVE_USERS: "${NOCODB_NATIVE_USERS:-}"
+  shop-worker: *bridge-identity
+  shop-agent: *bridge-identity
+  stock-reconcile: *bridge-identity
+  stock-order-sync: *bridge-identity
+  stock-listings: *bridge-identity
+
+  shop-collab:
+    image: nginx:1.27-alpine
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    volumes:
+      - ./collab.conf:/etc/nginx/conf.d/default.conf:ro
+    read_only: true
+    tmpfs: [/var/cache/nginx, /var/run]
+    networks: [private, nocodb-frontend]
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+networks:
+  nocodb-frontend:
+    external: true
+    name: itsp-unified-collab-dev_frontend

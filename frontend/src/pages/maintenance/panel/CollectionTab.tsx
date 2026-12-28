@@ -22,6 +22,7 @@ import WorkbookRoundTrip from "../../../components/maintenance/WorkbookRoundTrip
 import PanelActionBar from "./PanelActionBar";
 import CollectionBatchMaintenance from "./CollectionBatchMaintenance";
 import { readPermissionMap } from "../../../nav";
+import { businessToday } from "../../../utils/date";
 import {
   COLLECTION_STATUS,
   type RegisterPanelRefresh,
@@ -400,6 +401,7 @@ export function CollectionTab({
     : mode === "restore" ? "如：误作废，恢复该月回款"
     : "如：核对银行回单后修正金额";
   const selectedCollectionRows = rows.filter((row) => selectedCollectionIds.includes(row.collection_id));
+  const currentMonth = businessToday().format("YYYY-MM");
 
   return (
     <Space direction="vertical" size={12} style={{ width: "100%" }}>
@@ -469,8 +471,7 @@ export function CollectionTab({
                 const text = raw(value);
                 // 未来月份照常显示但打标（2026-08-21：此前静默隐藏导致页面空白）
                 const month = value ? value.slice(0, 7) : "";
-                const now = new Date();
-                const isFuture = month > `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+                const isFuture = month > currentMonth;
                 return isFuture ? <Tag color="gold">{text}（未来月份）</Tag> : text;
               },
             },

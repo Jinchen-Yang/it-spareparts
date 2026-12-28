@@ -1,0 +1,23 @@
+# 第二份 -f 叠加到 shop/deploy/nocodb/compose.yml，路径基于第一份文件。
+# 复用锁定版本与原生元数据、投影及附件卷。开发项目名和网络独立。
+name: itsp-unified-collab-dev
+services:
+  nocodb:
+    ports: !reset []
+
+  nocodb-bridge:
+    image: !reset null
+    build: ../../backend
+    environment:
+      APP_ENV: development
+      UNIFIED_MODE: "true"
+      DATABASE_URL: postgresql+psycopg://shop_app:${DEV_SHOP_PASSWORD:?Run bootstrap.sh init}@db:5432/itsp_unified
+      NOCODB_BRIDGE_ACTOR_ID: ${NOCODB_BRIDGE_ACTOR_ID:?Dedicated bridge UUID required}
+      NOCODB_SHOP_ORIGIN: ${NOCODB_SITE_URL:?Unified web origin required}
+      NOCODB_PROJECTION_DATABASE_URL: postgresql+psycopg://projection_owner:${NOCODB_PROJECTION_OWNER_PASSWORD:?required}@nocodb-db:5432/shop_nocodb_projection
+
+networks:
+  frontend:
+    name: itsp-unified-collab-dev_frontend
+  shop:
+    name: itsp-unified-dev_private

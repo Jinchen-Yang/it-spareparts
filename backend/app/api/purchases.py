@@ -30,6 +30,11 @@ from app.services import purchase_return_cost
 router = APIRouter(prefix="/purchases", tags=["purchases"])
 
 
+def _guard_supplier_filter(ctx: UserContext, supplier: str | None) -> None:
+    if purchase_query.supplier_filter_denied(ctx, supplier):
+        raise HTTPException(status_code=403, detail="当前账号无供应商权限，不能按供应商筛选")
+
+
 @router.get("/recent")
 def recent(
     q: str | None = Query(None, description="型号/描述/品牌关键词"),
@@ -43,6 +48,7 @@ def recent(
     _page: None = Depends(require_page("page_purchases")),
     ctx: UserContext = Depends(get_current_user_context),
 ) -> dict:
+    _guard_supplier_filter(ctx, supplier)
     record_access_log(ctx, "recent", "purchases",
                       {"q": q, "days": days, "supplier": supplier, "status": status})
     data = purchase_query.recent_purchases(db, ctx, q=q, days=days,
@@ -81,6 +87,7 @@ def analysis(
     ctx: UserContext = Depends(get_current_user_context),
 ) -> dict:
     """采购分析面板：逐型号频次/总量/逐日/价格/来源拆分 + KPI 概览 + 来源构成。"""
+    _guard_supplier_filter(ctx, supplier)
     record_access_log(ctx, "analysis", "purchases", {"days": days, "q": q})
     data = purchase_analysis.analysis(
         db, ctx, days=days, exclude_designated=exclude_designated,
@@ -138,8 +145,7 @@ def _guard_customer_filter(filters: dict, ctx: UserContext,
     """data_customer 不可见时不允许按客户筛选/分组/下钻（dashboard 同款 fail-closed；
     本页面向老板/管理员的全程口径，不像 dashboard 给 scoped sales 留口）。"""
     hidden = is_field_hidden(ctx, "customer_id")
-    if is_field_hidden(ctx, "supplier") and (filters.get("supplier") or "").strip():
-        raise HTTPException(status_code=403, detail="当前账号无供应商权限，不能按供应商筛选")
+    _guard_supplier_filter(ctx, filters.get("supplier"))
     if hidden and filters["customer_id"]:
         raise HTTPException(status_code=403, detail="当前账号无客户信息权限，不能按客户筛选")
     if hidden and group_by == "customer":

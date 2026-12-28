@@ -10,12 +10,15 @@ from xlsxwriter import Workbook
 
 from app import config, permissions
 from app.config import get_settings
-from app.api.maintenance_project_scope import (
-    enforce_maintenance_project_access, resolve_visible_project_ids,
-)
 from app.models.maintenance import FMaintenanceLine, FMaintenanceOrder
 from app.services import maintenance_project_assignments as assignments
-from app.services import maintenance_project_master_workbook as master
+from app.services.maintenance_assigned_lines import assigned_lines_query
+from app.services.maintenance_project_access import (
+    MaintenanceProjectForbidden,
+    MaintenanceProjectNotFound,
+    enforce_maintenance_project_access as check_maintenance_project_access,
+    resolve_visible_project_ids,
+)
 from app.services.maintenance_row_filter_registry import FIELDS, apply_row_filters, field_expression
 from app.services.maintenance_expense_integrity import normalized_contract_no_sql, normalize_contract_no
 from app.services.excel_text_safety import excel_safe
@@ -25,6 +28,16 @@ MAX_EXPORT_ROWS = 1_048_575
 # 与既有逐单 XLSX 的资源门槛一致；触发时在响应文件前明确拒绝。
 MAX_DYNAMIC_TEXT_BYTES = 64 * 1024 * 1024
 MAX_WORKBOOK_BYTES = 256 * 1024 * 1024
+
+
+def enforce_maintenance_project_access(db, *, project_id, ctx):
+    """Preserve the workbench's existing HTTP error contract for direct reads."""
+    try:
+        check_maintenance_project_access(db, project_id=project_id, ctx=ctx)
+    except MaintenanceProjectNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except MaintenanceProjectForbidden as exc:
+        raise HTTPException(403, str(exc)) from exc
 
 
 def project_projection():
@@ -75,7 +88,7 @@ def query(db, ctx, *, project_id=None, window=None, filters=(), export_order=Fal
     if project_id:
         enforce_maintenance_project_access(db, project_id=project_id, ctx=ctx)
     # 单项目直达与全局目录有既有权限差异（canonical 销售），不可相互替换。
-    stmt = master.assigned_lines_query(
+    stmt = assigned_lines_query(
         project_id=project_id, window=window,
         allowed_project_ids=None if direct_project else resolve_visible_project_ids(db, ctx),
         export_order=export_order,

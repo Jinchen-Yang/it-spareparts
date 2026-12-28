@@ -14,7 +14,9 @@ import app.models  # noqa: F401 —— 触发所有模型注册到 Base.metadata
 config = context.config
 
 # 连接串取自应用配置（环境变量 / .env），不写死在 alembic.ini
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
+settings = get_settings()
+config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
+version_schema = "public" if settings.unified_mode else None
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
@@ -28,6 +30,27 @@ target_metadata = Base.metadata
 # can be acquired:
 # my_important_option = config.get_main_option("my_important_option")
 # ... etc.
+
+
+def include_unified_name(name, type_, parent_names) -> bool:
+    # check 反射默认 schema 时使用 None，与显式的 public.alembic_version 不匹配。
+    return not (
+        type_ == "table" and name == "alembic_version" and parent_names["schema_name"] is None
+    )
+
+
+def migrate() -> None:
+    with context.begin_transaction():
+        if settings.unified_mode:
+            # 旧迁移以 public 检查存量，再按未限定名操作，二者必须指向同一张表。
+            # d8f6a2c4b9e7 并发建索引会中途提交，必须跨事务保持属主和搜索路径。
+            # 在线迁移独占 NullPool 连接，异常时也会物理关闭，不返回业务连接池。
+            context.execute("SET ROLE itsp_owner")
+            context.execute("SET search_path TO public")
+        context.run_migrations()
+        if settings.unified_mode:
+            context.execute("RESET search_path")
+            context.execute("RESET ROLE")
 
 
 def run_migrations_offline() -> None:
@@ -45,13 +68,13 @@ def run_migrations_offline() -> None:
     url = config.get_main_option("sqlalchemy.url")
     context.configure(
         url=url,
+        version_table_schema=version_schema,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
 
-    with context.begin_transaction():
-        context.run_migrations()
+    migrate()
 
 
 def run_migrations_online() -> None:
@@ -70,14 +93,14 @@ def run_migrations_online() -> None:
     with connectable.connect() as connection:
         context.configure(
             connection=connection, target_metadata=target_metadata,
-            # 整个命令共用一个事务：任一 revision 的保护检查失败时，前面已经执行的
-            # upgrade/downgrade 也必须全部回滚，绝不允许数据库停在“部分升级/部分降级”状态。
+            version_table_schema=version_schema,
+            include_name=include_unified_name if settings.unified_mode else None,
+            # 除历史并发索引的显式 autocommit_block 外，各 revision 共用一个事务。
             # 生产迁移在维护窗口执行；锁持有时间由发布前副本演练与 lock_timeout 控制。
             transaction_per_migration=False,
         )
 
-        with context.begin_transaction():
-            context.run_migrations()
+        migrate()
 
 
 if context.is_offline_mode():

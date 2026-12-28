@@ -916,10 +916,8 @@ class MaintenanceProjectWorkbookAdapter:
                 operated_by=self.operator,
             )
         )
-        state.revision += 1
-        state.data_version = hashlib.sha256(
-            f"{validation.project_id}:{state.revision}".encode("utf-8")
-        ).hexdigest()
+        operations.bump_locked_workbook_revision(self.db, state=state)
+        # 本事务已递增过版本时，仍须将本次文件回执写入数据库。
         self.db.flush()
 
     def load_error_workbook(self, validation_id: str) -> bytes | None:

@@ -3,7 +3,7 @@
 生产容器可能使用 UTC；所有面向甲方的“今天”必须按中国标准时间判断，
 不能依赖宿主机或容器的本地时区。
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 
@@ -16,3 +16,11 @@ def business_today(now: datetime | None = None) -> date:
     if current.tzinfo is None:
         current = current.replace(tzinfo=BUSINESS_TZ)
     return current.astimezone(BUSINESS_TZ).date()
+
+
+def recent_days(days: int, *, as_of: date | None = None) -> tuple[date, date]:
+    """近 N 个自然日的闭区间，含截止日。多窗口查询可共用一个业务日。"""
+    if days < 1:
+        raise ValueError("近 N 天的天数必须为正数")
+    end = as_of or business_today()
+    return end - timedelta(days=days - 1), end

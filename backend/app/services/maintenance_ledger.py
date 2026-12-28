@@ -1082,8 +1082,22 @@ def _load_sales_order_evidence(
     returned separately and deliberately omitted from the usable map.
     """
 
+    from app.services import maintenance_project_identity
+
     if not order_nos:
         return {}, set()
+
+    def identity(order_no: str) -> tuple[str, str]:
+        normalized = maintenance_project_identity.normalize_xsdd(order_no)
+        return ("xsdd", normalized) if normalized else ("exact", order_no)
+
+    requested = {order_no: identity(order_no) for order_no in order_nos}
+    normalized_nos = {
+        value for kind, value in requested.values() if kind == "xsdd"
+    }
+    exact_nos = {
+        value for kind, value in requested.values() if kind == "exact"
+    }
     candidates = list(db.scalars(
         select(FSalesOrder)
         .join(
@@ -1091,25 +1105,31 @@ def _load_sales_order_evidence(
             SysImportBatch.id == FSalesOrder.import_batch_id,
         )
         .where(
-            FSalesOrder.order_no.in_(sorted(order_nos)),
+            or_(
+                FSalesOrder.order_no.in_(sorted(exact_nos)),
+                maintenance_project_identity.normalized_xsdd_sql(
+                    FSalesOrder.order_no
+                ).in_(sorted(normalized_nos)),
+            ),
             FSalesOrder.data_status == config.ACTIVE_STATUS,
             SysImportBatch.file_type == "sales",
             SysImportBatch.status == "success",
         )
         .order_by(
-            FSalesOrder.order_no,
             SysImportBatch.uploaded_at.desc().nullslast(),
             FSalesOrder.created_at.desc().nullslast(),
             SysImportBatch.id.desc(),
             FSalesOrder.id.desc(),
         )
+        .execution_options(populate_existing=True)
     ).all())
-    resolved: dict[str, FSalesOrder] = {}
+    resolved: dict[tuple[str, str], FSalesOrder] = {}
     economics: dict[
-        str, set[tuple[Decimal | None, Decimal | None, Decimal | None]]
+        tuple[str, str], set[tuple[Decimal | None, Decimal | None, Decimal | None]]
     ] = {}
     for sales_order in candidates:
-        resolved.setdefault(sales_order.order_no, sales_order)
+        key = identity(sales_order.order_no)
+        resolved.setdefault(key, sales_order)
         amount_ex_tax = (
             Decimal(str(sales_order.amount_ex_tax))
             if sales_order.amount_ex_tax is not None else None
@@ -1118,19 +1138,58 @@ def _load_sales_order_evidence(
             Decimal(str(sales_order.tax_rate))
             if sales_order.tax_rate is not None else None
         )
-        economics.setdefault(sales_order.order_no, set()).add((
+        economics.setdefault(key, set()).add((
             amount_ex_tax,
             tax_rate,
             _sales_order_inc_tax(sales_order),
         ))
     conflicts = {
-        order_no
-        for order_no, values in economics.items()
+        key
+        for key, values in economics.items()
         if len(values) > 1
     }
-    for order_no in conflicts:
-        resolved.pop(order_no, None)
-    return resolved, conflicts
+    # Preserve the caller's spelling as the lookup key while reconciling all
+    # successful facts for a standard XSDD identity together.  Other historical
+    # order numbers retain the exact-match behavior.
+    return (
+        {
+            order_no: resolved[key]
+            for order_no, key in requested.items()
+            if key in resolved and key not in conflicts
+        },
+        {order_no for order_no, key in requested.items() if key in conflicts},
+    )
+
+
+def _validate_contract_row_windows(
+    rows: list[MaintenanceLedgerContractRow],
+    sales_orders: dict[str, FSalesOrder],
+) -> None:
+    """Keep same-number historical windows without applying one row twice."""
+
+    windows: dict[str, list[tuple[date | None, date | None]]] = {}
+    for row in rows:
+        if row.order_no is None:
+            continue
+        sales_order = sales_orders.get(row.order_no)
+        effective_from = row.project_period_from or row.order_date
+        if effective_from is None and sales_order is not None:
+            effective_from = sales_order.order_date
+        effective_to = row.project_period_to
+        prior_windows = windows.setdefault(row.order_no, [])
+        for prior_from, prior_to in prior_windows:
+            if effective_from is None or prior_from is None:
+                raise LedgerBatchError(
+                    "同号合同的多条台账行缺少可区分的有效期，整批未应用"
+                )
+            if (
+                (prior_to is None or effective_from < prior_to)
+                and (effective_to is None or prior_from < effective_to)
+            ):
+                raise LedgerBatchError(
+                    "同号合同的多条台账行有效期重叠，整批未应用"
+                )
+        prior_windows.append((effective_from, effective_to))
 
 
 def _upsert_contract(
@@ -1150,6 +1209,7 @@ def _upsert_contract(
     版本噪声。no-op / 纯 provenance 变化不改变 ``changed``。
     """
     from app.services import maintenance_project_operations as operations
+    from app.services.maintenance_expense_integrity import normalize_contract_no
 
     sales_amount_inc_tax = _sales_order_inc_tax(sales_order)
     effective_from = row.project_period_from or row.order_date
@@ -1158,12 +1218,28 @@ def _upsert_contract(
     if effective_from is None:
         summary["skipped_rows"] += 1
         return None, False, False
-    contract = db.execute(
+    # The batch already owns the normalized identities and project states.
+    # Use that same identity for the upsert: a prior sales upload may have
+    # stored the bare number. Preserve disjoint historical [from, to) windows.
+    matching = (
         select(MaintenanceProjectContract).where(
             MaintenanceProjectContract.project_id == project.project_id,
-            MaintenanceProjectContract.contract_no == row.order_no,
-        ).with_for_update().execution_options(populate_existing=True)
-    ).scalar_one_or_none()
+            _normalized_contract_sql(MaintenanceProjectContract.contract_no)
+            == normalize_contract_no(row.order_no),
+            or_(
+                MaintenanceProjectContract.effective_to.is_(None),
+                MaintenanceProjectContract.effective_to > effective_from,
+            ),
+        )
+    )
+    if row.project_period_to is not None:
+        matching = matching.where(MaintenanceProjectContract.effective_from < row.project_period_to)
+    matches = list(db.scalars(
+        matching.with_for_update().execution_options(populate_existing=True)
+    ))
+    if len(matches) > 1:
+        raise LedgerBatchError("同号合同的有效期与多条历史关系重叠，整批未应用")
+    contract = matches[0] if matches else None
     if contract is None:
         # 台账未给含税额时，只有销售单税率明确才可换算；未知税率保持 NULL。
         inc_from_sales = (
@@ -1661,6 +1737,13 @@ def apply_batch(db: Session, batch_id: str, operated_by: str) -> dict:
     contract_order_nos = {
         row.order_no for row in contract_rows if row.order_no is not None
     }
+    # Acquire the shared identities before reading any sales evidence. A
+    # concurrent writer can commit a different sales amount while we wait.
+    # Order: batch -> XSDD -> contract -> project code -> state -> project.
+    from app.services import maintenance_project_identity
+
+    maintenance_project_identity.lock_xsdd_identities(db, contract_order_nos)
+    _lock_contract_evidence_identities(db, contract_order_nos)
     sales_orders, sales_conflicts = _load_sales_order_evidence(
         db, contract_order_nos
     )
@@ -1793,22 +1876,7 @@ def apply_batch(db: Session, batch_id: str, operated_by: str) -> dict:
         .scalars()
         .all()
     )
-    # Global order for contract evidence writers/readers:
-    # import batch -> XSDD advisory -> contract advisory -> project-code
-    # advisory -> workbook states (one sorted pass) -> projects (sorted) ->
-    # contracts/milestones.  Direct contract writes use the same XSDD ->
-    # contract-advisory order, avoiding an AB-BA deadlock on the two identities.
-    # The remediation utility uses the same advisory identities after it has
-    # locked the matching batch/row evidence envelope, so neither side can hold
-    # workbook state while waiting for the other's batch lock.
-    from app.services import maintenance_project_identity
-
-    # XSDD identity must be locked before workbook/project rows.  Otherwise
-    # the database trigger would first acquire it during contract INSERT while
-    # this transaction already holds project locks, inverting the lock order
-    # used by manual assignment and master-workbook apply.
-    maintenance_project_identity.lock_xsdd_identities(db, contract_order_nos)
-    _lock_contract_evidence_identities(db, contract_order_nos)
+    _validate_contract_row_windows(contract_rows, sales_orders)
     locked_project_ids, workbook_states, related_by_contract = _lock_target_projects(
         db,
         contract_rows,
@@ -1831,7 +1899,8 @@ def apply_batch(db: Session, batch_id: str, operated_by: str) -> dict:
     changed_project_ids: set[str] = set()
     new_project_ids: set[str] = set()
     ownership_changed_identities: set[str] = set()
-    contract_by_order: dict[str, MaintenanceProjectContract] = {}
+    contracts_by_order: dict[str, list[MaintenanceProjectContract]] = {}
+    contracts_by_source_row: dict[tuple[str, int], MaintenanceProjectContract] = {}
     from app.services.maintenance_expense_integrity import normalize_contract_no
 
     for row in contract_rows:
@@ -1863,7 +1932,13 @@ def apply_batch(db: Session, batch_id: str, operated_by: str) -> dict:
             sales_order=sales_orders.get(row.order_no),
         )
         if contract is not None:
-            contract_by_order[row.order_no] = contract
+            source_key = (row.order_no, row.row_no)
+            if source_key in contracts_by_source_row:
+                raise LedgerBatchError(
+                    "同号合同的台账源行重复，无法唯一映射，整批未应用"
+                )
+            contracts_by_source_row[source_key] = contract
+            contracts_by_order.setdefault(row.order_no, []).append(contract)
         if ownership_changed:
             normalized = normalize_contract_no(row.order_no)
             if normalized:
@@ -1877,7 +1952,16 @@ def apply_batch(db: Session, batch_id: str, operated_by: str) -> dict:
                 related_by_contract.get(row.order_no, ())
             )
     for row in plan_rows:
-        contract = contract_by_order.get(row.order_no)
+        if batch.source_kind == LEDGER_SOURCE:
+            # Old horizontal plans keep their contract sheet's source row.
+            contract = contracts_by_source_row.get((row.order_no, row.row_no))
+        else:
+            # New plans live on a separate sheet: its row number cannot select
+            # a contract row from 01_项目与合同.
+            candidates = contracts_by_order.get(row.order_no, [])
+            if len(candidates) > 1:
+                raise LedgerBatchError("回款计划无法唯一映射到本批同号合同，整批未应用")
+            contract = candidates[0] if candidates else None
         if contract is None:
             summary["skipped_rows"] += 1
             continue
@@ -2039,13 +2123,12 @@ def apply_batch(db: Session, batch_id: str, operated_by: str) -> dict:
             expected_contract = None
             existing_attribution = attribution_by_raw_id.get(raw_id)
             if expense_plan is not None:
-                expected_contract = contract_by_order.get(
-                    expense_plan.target_order_no
-                )
-                if expected_contract is None:
+                expense_contracts = contracts_by_order.get(expense_plan.target_order_no, [])
+                if len(expense_contracts) != 1:
                     raise LedgerBatchError(
-                        f"{expense_plan.bxd_no}: 合同应用后不存在，整批未写入"
+                        f"{expense_plan.bxd_no}: 合同应用后不存在或不唯一，整批未写入"
                     )
+                expected_contract = expense_contracts[0]
                 target_project_id = expected_contract.project_id
                 status_mapping_version = LEDGER_SOURCE
                 ownership_mapping_version = OWNERSHIP_MAPPING_VERSION

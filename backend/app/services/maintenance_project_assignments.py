@@ -7,6 +7,7 @@ from uuid import uuid4
 from sqlalchemy import false, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models.maintenance_project import (
     MaintenanceProject,
     MaintenanceProjectAuditLog,
@@ -14,6 +15,8 @@ from app.models.maintenance_project import (
 )
 from app.models.system import SysUser
 from app.security import FULL_SCOPE_ROLES, UserContext
+from app.services import maintenance_workbook_state
+from app.services.itsp_staff import active_itsp_staff, eligible_after_lock
 
 if TYPE_CHECKING:
     from app.models.maintenance_project_operations import (
@@ -339,7 +342,7 @@ def search_active_users(
     page: int,
     page_size: int,
 ) -> dict:
-    filters = [SysUser.is_active.is_(True)]
+    filters = [active_itsp_staff()]
     if q_text and (search := q_text.strip()):
         filters.append(
             or_(
@@ -405,11 +408,9 @@ def assign_primary_manager(
         )
     ) is None:
         return None
-    from app.services import maintenance_project_operations as operations
-
     state = _prelocked_state
     if state is None and not _skip_workbook_bump:
-        state = operations.lock_workbook_states(
+        state = maintenance_workbook_state.lock_workbook_states(
             db, project_ids=[project_id]
         )[project_id]
     project = db.scalar(
@@ -458,6 +459,8 @@ def assign_primary_manager(
         raise MaintenanceProjectAssignmentError("负责人账号不存在")
     if not target_user.is_active:
         raise MaintenanceProjectAssignmentError("负责人账号已停用")
+    if not eligible_after_lock(db, target_user):
+        raise MaintenanceProjectAssignmentError("负责人账号未开通主站")
     if sync_salesperson:
         from app.services import maintenance_project_catalog as catalog
 
@@ -530,7 +533,7 @@ def assign_primary_manager(
     if state is not None:
         # primary_manager 是导出投影（旧 V2 task owner）的输入：真实变更抬高
         # 同一根事务 revision 恰好一次（bump 内部按事务去重）。
-        operations.bump_locked_workbook_revision(db, state=state)
+        maintenance_workbook_state.bump_locked_workbook_revision(db, state=state)
     return after
 
 
@@ -555,11 +558,9 @@ def archive_primary_manager(
     if assignment is None:
         return None
     project_id = assignment.project_id
-    from app.services import maintenance_project_operations as operations
-
-    state = operations.lock_workbook_states(db, project_ids=[project_id])[
-        project_id
-    ]
+    state = maintenance_workbook_state.lock_workbook_states(
+        db, project_ids=[project_id]
+    )[project_id]
     project = db.scalar(
         select(MaintenanceProject)
         .where(MaintenanceProject.project_id == project_id)
@@ -604,7 +605,7 @@ def archive_primary_manager(
         )
     )
     db.flush()
-    operations.bump_locked_workbook_revision(db, state=state)
+    maintenance_workbook_state.bump_locked_workbook_revision(db, state=state)
     return after
 
 
@@ -667,6 +668,14 @@ def sync_project_viewers(
         ).all()
     )
     current_names = {user.username for _assignment, user in current}
+    added = set(wanted) - current_names
+    if added and get_settings().unified_mode:
+        # 原名单中的历史关联允许保留和移除，仅对新增名单要求主站资格。
+        eligible = set(db.scalars(select(SysUser.username).where(
+            SysUser.username.in_(added), active_itsp_staff(),
+        )))
+        if added != eligible:
+            raise MaintenanceProjectAssignmentError("新增可见账号须为有效主站账号")
     changed = current_names != set(wanted)
     if not changed:
         return project_viewers(db, project_id=project_id), False
@@ -718,6 +727,6 @@ def sync_project_viewers(
             )
         )
     db.flush()
-    # project.version 与 workbook revision 由 API 与同次主档 PATCH 聚合：
+    # project.version 与 workbook revision 由项目 PATCH 命令统一处理：
     # 混合修改最多 +1，viewer-only 真实变化 +1，全 no-op +0。
     return project_viewers(db, project_id=project_id), True

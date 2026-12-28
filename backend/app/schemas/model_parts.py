@@ -1,5 +1,7 @@
 """机型备件池的命令边界与预览基线。"""
 
+import re
+import unicodedata
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -139,4 +141,93 @@ class Remove(Command):
     expectedMembershipVersion: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 
 
-CommandBody = Annotated[Create | Import | Resolve | Remove, Field(discriminator="action")]
+class Rename(Command):
+    action: Literal["rename"]
+    modelId: Id
+    name: Name
+
+
+class Archive(Command):
+    action: Literal["archive", "restore"]
+    modelId: Id
+
+
+class Merge(Command):
+    action: Literal["merge"]
+    modelId: Id
+    targetModelId: Id
+
+
+class SelectedMember(Payload):
+    partId: Id
+    expectedMembershipVersion: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+
+
+class SelectedCommand(Command):
+    modelId: Id
+    items: list[SelectedMember] = Field(min_length=1, max_length=1000)
+
+    @field_validator("items")
+    @classmethod
+    def distinct_items(cls, values):
+        if len({item.partId for item in values}) != len(values):
+            raise ValueError("已选清单中有重复备件")
+        return values
+
+
+class Group(SelectedCommand):
+    action: Literal["group"]
+    groupName: Annotated[str, StringConstraints(min_length=1, max_length=64)] | None
+
+    @field_validator("groupName", mode="before")
+    @classmethod
+    def single_line(cls, value):
+        if isinstance(value, str):
+            if re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ufffe\uffff]", value):
+                raise ValueError("组名不能包含换行、控制字符或 Excel 不支持的字符")
+            if not any(unicodedata.category(ch)[0] in "LNPS" for ch in value):
+                raise ValueError("组名需包含可见字符")
+            return value.strip(PN_EDGE_SPACE)
+        return value
+
+
+class Transfer(SelectedCommand):
+    action: Literal["transfer"]
+    mode: Literal["add", "move", "remove"]
+    targetModelId: Id | None = None
+
+    @model_validator(mode="after")
+    def destination(self):
+        if (self.mode == "remove") != (self.targetModelId is None):
+            raise ValueError("加入或移动需要目标池，移出只选择来源池")
+        return self
+
+
+class Clone(SelectedCommand):
+    action: Literal["copy", "split"]
+    brand: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+    name: Name
+    keepSource: bool = False
+
+
+class EditedEvidence(Payload):
+    # Legacy evidence can exceed current import limits; read-only identity fields are checked against storage.
+    rawPns: list[str]
+    position: Position
+    condition: Position
+    source: str
+    status: Literal["confirmed", "needs_review"]
+
+
+class Annotate(Command, SelectedMember):
+    action: Literal["annotate"]
+    modelId: Id
+    quantity: int | None = Field(ge=1, le=2147483647, strict=True)
+    note: Source = ""
+    evidence: list[EditedEvidence] | None = Field(default=None, min_length=1, max_length=1000)
+
+
+CommandBody = Annotated[
+    Create | Import | Resolve | Remove | Rename | Archive | Merge | Transfer | Clone | Annotate | Group,
+    Field(discriminator="action"),
+]

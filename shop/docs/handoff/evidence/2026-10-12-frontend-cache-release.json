@@ -1,0 +1,236 @@
+{
+  "recorded_on": "2026-10-12",
+  "application_source_commit": "96fe00e6c9586d303ace10f4846e0844205ae709",
+  "application_pull_request": "https://github.com/Jinchen-Yang/spareparts-shop/pull/38",
+  "merge_commit": "b2f9c37ceecb6d8ed4d73bafc828cd761c21c9df",
+  "ci": {
+    "run_url": "https://github.com/Jinchen-Yang/spareparts-shop/actions/runs/38230807830",
+    "head_sha": "96fe00e6c9586d303ace10f4846e0844205ae709",
+    "conclusion": "success",
+    "backend_tests": 1639,
+    "frontend_tests": 316
+  },
+  "static_release": {
+    "phase": "complete",
+    "captured_at": "2026-10-12T09:51:56.561364+00:00",
+    "source_commit": "96fe00e6c9586d303ace10f4846e0844205ae709",
+    "candidate_image": "sha256:a0d56d545827a891ad2a7a1fe893145793311559591a07b622a55d0314695f44",
+    "candidate_name": "it-shop-cache-assets-96fe00e",
+    "index_sha256": "1854504c3bbf493214acca8b3f3359b0b5f382db8b1e785395eaa45cf1c56b31",
+    "existing_services_unchanged": true,
+    "execute": false,
+    "database_migration": false,
+    "runtime_restart": false,
+    "caddy_change": false,
+    "old_assets_retained": 3,
+    "protected_containers": 24,
+    "rollback_config": "/root/IT-shop/private/frontend-cache-0b972df1204d42a0a08ab7caa74c27d1/rollback-html.conf",
+    "verification_started_at": "2026-10-12T09:51:56.561876+00:00",
+    "completed_at": "2026-10-12T09:52:02.293461+00:00",
+    "config_written_at": "2026-10-12T09:47:58.975916+00:00",
+    "readback_only_no_second_reload": true,
+    "entry": "/assets/index-BHruaX1B.js",
+    "public_index_matches": true,
+    "public_gzip_bytes": 296686,
+    "public_uncompressed_bytes": 886374,
+    "public_script_sha256": "86352b429ec6872636fb21c6302ab354066495781942c49342151701ac8458f2",
+    "html_cache_control": "no-cache",
+    "asset_cache_control": "max-age=2592000, public, immutable",
+    "api_anonymous_status": 401,
+    "api_http_cache_control": "no-store",
+    "native_anonymous_status": 302,
+    "all_old_assets_read_back": true,
+    "entry_master_unchanged": true,
+    "business_test_writes_performed": false,
+    "rollback_is_html_only_with_both_resource_sets": true
+  },
+  "switch_preflight_at_utc": "2026-10-12T09:47:58.977797+00:00",
+  "edge_container_release": "ae658b2",
+  "backend_release": "ae658b2",
+  "head": "0019_catalog_tasks",
+  "prepared_directory": "/root/IT-shop/private/frontend-cache-0b972df1204d42a0a08ab7caa74c27d1",
+  "configuration_backup": "/root/IT-shop/private/frontend-cache-0b972df1204d42a0a08ab7caa74c27d1/previous-nginx.conf",
+  "configuration_sha256": {
+    "previous": "d22d0021797161c3bd32d746e935f343d6840a188c4b8d041438d587b8be607e",
+    "active": "b4561094ddb0b8b49b6018b3eb66d4eaafb12f318912d358b54271c9a1a23960"
+  },
+  "baseline": {
+    "entry": "/assets/index-D_Z3PPX3.js",
+    "wire_bytes": 433194,
+    "encoding": "gzip",
+    "decoded_bytes": 1309220,
+    "cache_control": "max-age=2592000",
+    "before_static_switch": true
+  },
+  "public_script_wire_reduction_percent": 31.51,
+  "old_assets": {
+    "vendor-react-DW9bnpOU.js": "b15e8b3acd9f15c5c8019f925fa169c9ce0f383f58a55f31c6aad7f1c531bc33",
+    "index-D_Z3PPX3.js": "52ad45c65e653d4fb63eda8bf023dcf50baf55ede0ee20f51eaf8db8ab8e75ab",
+    "index-DArev2jS.css": "0e786a8cde24b7ff9dc02869b518c8ac99876e8cfe92271852a8a787e1df8cdf"
+  },
+  "business_readback": {
+    "captured_at": "2026-10-12T09:53:25.923899+00:00",
+    "containers": [
+      {
+        "name": "it-shop-next-backend",
+        "image": "it-shop-next-backend:ae658b2",
+        "image_id": "sha256:7800c11ddb30d911a682415a6c47a6cdff3730addb8c2e40a9788c7c20a5b821",
+        "state": "running",
+        "started_at": "2026-10-12T06:17:10.506349559Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-next-frontend",
+        "image": "it-shop-next-frontend:ae658b2",
+        "image_id": "sha256:6957db6d1de9d269029421d1969f2deae1bb7a13a8b345ad99a1fb302f3cd3d0",
+        "state": "running",
+        "started_at": "2026-10-12T06:17:19.625870406Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-next-db",
+        "image": "postgres:15",
+        "image_id": "sha256:c2ca90969ca293925ab474466e837689cc712321afdd9e4640bd0cf942fdca3a",
+        "state": "running",
+        "started_at": "2026-10-11T17:26:05.204819827Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-next-worker",
+        "image": "it-shop-next-backend:ae658b2",
+        "image_id": "sha256:7800c11ddb30d911a682415a6c47a6cdff3730addb8c2e40a9788c7c20a5b821",
+        "state": "running",
+        "started_at": "2026-10-12T06:17:33.314802072Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-next-agent",
+        "image": "it-shop-next-backend:ae658b2",
+        "image_id": "sha256:7800c11ddb30d911a682415a6c47a6cdff3730addb8c2e40a9788c7c20a5b821",
+        "state": "running",
+        "started_at": "2026-10-12T06:17:33.313006905Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-nocodb-nocodb-1",
+        "image": "nocodb/nocodb:2026.09.1@sha256:27d2fd14670db892ac721849d4f071edce47e386a1e74c921a0162644b9c213d",
+        "image_id": "sha256:27d2fd14670db892ac721849d4f071edce47e386a1e74c921a0162644b9c213d",
+        "state": "running",
+        "started_at": "2026-10-12T05:57:22.305314833Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-nocodb-nocodb-db-1",
+        "image": "postgres:15",
+        "image_id": "sha256:c2ca90969ca293925ab474466e837689cc712321afdd9e4640bd0cf942fdca3a",
+        "state": "running",
+        "started_at": "2026-10-12T05:26:34.174558925Z",
+        "restarts": 0,
+        "oom_killed": false
+      },
+      {
+        "name": "it-shop-nocodb-nocodb-bridge-1",
+        "image": "it-shop-next-backend:ae658b2",
+        "image_id": "sha256:7800c11ddb30d911a682415a6c47a6cdff3730addb8c2e40a9788c7c20a5b821",
+        "state": "running",
+        "started_at": "2026-10-12T06:20:09.060351294Z",
+        "restarts": 0,
+        "oom_killed": false
+      }
+    ],
+    "core": {
+      "captured_at": "2026-10-12T09:53:25.240642+00:00",
+      "head": "0019_catalog_tasks",
+      "stock": {
+        "bad": 1999,
+        "good": 2354
+      },
+      "active_pns": 1429,
+      "archive_rows": 4359,
+      "shared_photos": 165,
+      "jobs": {
+        "failed": 977,
+        "cancelled": 179,
+        "done": 1603
+      },
+      "cloud": {
+        "state": "ready",
+        "reason_code": null,
+        "generation": 40,
+        "last_failure_at": "2026-10-12T08:43:45.749375+00:00",
+        "last_probe_at": "2026-10-12T08:44:46.36326+00:00",
+        "recovered_at": "2026-10-12T08:44:46.594879+00:00",
+        "next_probe_at": null
+      }
+    },
+    "native": {
+      "admin_login_passed": true,
+      "stock_list_read_passed": true,
+      "stock_visible_rows": 25,
+      "stock_total_rows": 1608,
+      "native_rollups": [
+        "备件明细·好件",
+        "备件明细·坏件"
+      ],
+      "reverse_links": [
+        {
+          "title": "备件明细原行",
+          "http_read_passed": true,
+          "visible_rows": 1,
+          "total_rows": 1
+        },
+        {
+          "title": "台账原行",
+          "http_read_passed": true,
+          "visible_rows": 0,
+          "total_rows": 0
+        }
+      ],
+      "route": "/nc/pd9mmnjefgcb8wa/ms0jdw380fbijnc",
+      "source_cells_or_row_values_recorded": false,
+      "production_raw_row_edit_performed": false
+    },
+    "business_test_writes_performed": false
+  },
+  "browser_readback": {
+    "real_production_browser": true,
+    "query": "6248R",
+    "suggestions": [
+      "XEON.6248R",
+      "4102A0AB"
+    ],
+    "detail_pn": "XEON.6248R",
+    "search_list_back_navigation_passed": true,
+    "no_business_test_write": true,
+    "viewport_or_camera_acceptance_not_implied": true
+  },
+  "verification_note": "First readback flattened repeated HTTP header fields and falsely rejected immutable; corrected multi-value parsing and completed read-only verification without a second reload.",
+  "limits": {
+    "camera_on_actual_device_not_tested": true,
+    "search_5_concurrent_p95_150ms_target_still_open": true,
+    "frontend_cache_is_current_account_memory_only": true,
+    "raw_workbook_and_upload_credentials_not_cached": true
+  },
+  "switch_preflight": {
+    "phase": "preflight",
+    "captured_at": "2026-10-12T09:47:58.977797+00:00",
+    "source_commit": "96fe00e6c9586d303ace10f4846e0844205ae709",
+    "candidate_image": "sha256:a0d56d545827a891ad2a7a1fe893145793311559591a07b622a55d0314695f44",
+    "candidate_name": "it-shop-cache-assets-96fe00e",
+    "index_sha256": "1854504c3bbf493214acca8b3f3359b0b5f382db8b1e785395eaa45cf1c56b31",
+    "existing_services_unchanged": true,
+    "execute": true,
+    "database_migration": false,
+    "runtime_restart": false,
+    "caddy_change": false,
+    "old_assets_retained": 3,
+    "protected_containers": 24,
+    "rollback_config": "/root/IT-shop/private/frontend-cache-0b972df1204d42a0a08ab7caa74c27d1/rollback-html.conf"
+  }
+}

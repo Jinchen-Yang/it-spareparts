@@ -1,0 +1,23 @@
+flowchart LR
+  subgraph IN["输入（系统外产生）"]
+    H3["氚云导出 Excel<br/>退货 / 换货 / 坏件 / 问题件<br/>（SN、PN、测试结果…）"]
+    PH["人工实拍图片<br/>检测报告 / 描述 PDF"]
+    ISP["it-spareparts<br/>该 PN 的售价 / 采购成本"]
+  end
+  subgraph SYS["spareparts-shop"]
+    IMP["① 导入中心<br/>预检 · 勾选 · 建档"]
+    DOS["② 单件档案<br/>每个 SN 一条"]
+    ENR["③ 信息补全<br/>检测 · 拍照 · 型号 · 参考价"]
+    DRS["④ 打扮<br/>文案 · 联网补全 · 海报 · 报告打包"]
+    KIT["⑤ 上架准备包<br/>一键复制 / 打包下载"]
+    CLM["⑥ 领单<br/>我来卖（可多人并列）"]
+    DEAL["⑧ 成交回填<br/>成交价 · 买家 · 卖出人"]
+    BRD["统计 / 审计"]
+  end
+  XY["⑦ 闲鱼<br/>人工发布 · 议价 · 发货"]
+  H3 --> IMP --> DOS --> ENR --> DRS --> KIT --> CLM
+  PH --> ENR
+  ISP -. 只读参考 .-> ENR
+  CLM -. 人工复制上架 .-> XY
+  XY -. 卖掉后回来登记 .-> DEAL
+  DEAL --> BRD
