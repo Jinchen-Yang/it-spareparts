@@ -25,16 +25,16 @@ from app.xgj.listing_description import (
     validate_listing_title,
 )
 from app.xgj.listing_offer import (
+    all_sku_gallery_images,
     balances_for_publication,
-    default_gallery,
     legacy_copy_revision,
     listing_offer,
     queue_sold_out,
-    relist_image_blocked,
+    relist_image_blocked_by_gallery,
 )
 from app.xgj.open_api import OpenApi, OpenApiError, OpenApiRejected
 from app.xgj.order_inbox import has_shortage
-from app.xgj.shops import available_shops, scope
+from app.xgj.shops import available_shops, scope, shop_pro_map
 from app.xgj.store import _image_url
 from app.xianguanjia_models import XgjPublishJob, XianguanjiaCategory
 
@@ -215,6 +215,7 @@ def finish(
         row.error = error
         row.locked_until = None
         row.finished_at = now_utc()
+        row.updated_at = row.finished_at
         if needs_review is None:
             phase = row.result.get("phase", "")
             needs_review = phase == "creating" or phase.startswith("wait_")
@@ -230,6 +231,8 @@ def finish(
             snapshot = {**detail["request"], "content": job.request["content"]}
             if "title" in job.request:
                 snapshot["title"] = job.request["title"]
+            if "image_keys" in job.request:
+                snapshot["image_keys"] = job.request["image_keys"]
             listing.publish_detail = {**detail, "request": snapshot}
             listing.updated_at = now_utc()
             return
@@ -262,7 +265,7 @@ def stock_fields(request: dict) -> dict:
 
 
 def _current_cap(sessions: sessionmaker, settings: Settings, job: Job) -> int | None:
-    if not settings.inventree_enabled:
+    if not settings.inventree_enabled or not settings.xgj_auto_stock_cap_enabled:
         return None
     sku_id = UUID(job.request["outer_id"])
     with sessions() as session:
@@ -279,11 +282,16 @@ def check_stock(
         quantity = stock_fields(job.request)["stock"]
     if settings.inventree_enabled != ("content_revision" in job.request):
         raise JobError("库存来源已切换，请重新确认上架")
+    check_cap = settings.xgj_auto_stock_cap_enabled
     with sessions() as session:
+        shop_name = job.request.get("shop")
+        if shop_name and shop_pro_map(session, settings).get(shop_name) is False and quantity > 1:
+            raise JobError("非鱼小铺账号单件商品只能挂 1 件库存")
+        balance = None
         if settings.inventree_enabled:
             sku_id = UUID(job.request["outer_id"])
             balance = balances_for_publication(session, settings, [sku_id]).get(sku_id)
-            if balance is None or balance.available < quantity:
+            if check_cap and (balance is None or balance.available < quantity):
                 raise JobError("可售库存不足或未知，请核对仓库")
         row = session.execute(
             select(SKU, PN, CycleSellListing)
@@ -298,12 +306,14 @@ def check_stock(
         if not settings.inventree_enabled:
             if has_warehouse_binding(session, pn.id):
                 raise JobError("已由独立仓接管，请核对仓库配置")
-            if sku.qty_on_hand < quantity:
+            if check_cap and sku.qty_on_hand < quantity:
                 raise JobError("当前商城库存不足，请重新填写挂出数量")
             if job.request.get("mode") == "relist":
-                images = default_gallery(session, [sku.id]).get(sku.id, [])
-                if blocked := relist_image_blocked(
-                    listing.publish_detail.get("request", {}), [i.oss_key for i in images]
+                available_keys = {
+                    image.oss_key for image in all_sku_gallery_images(session, [sku]).get(sku.id, [])
+                }
+                if blocked := relist_image_blocked_by_gallery(
+                    listing.publish_detail.get("request", {}), available_keys
                 ):
                     raise JobError(blocked)
             revision = job.request.get("legacy_content_revision")
@@ -312,6 +322,9 @@ def check_stock(
             return
         if str(sku.id) != job.request["outer_id"]:
             raise JobError("挂牌对应的 SKU 已变化")
+        available_keys = {
+            image.oss_key for image in all_sku_gallery_images(session, [sku]).get(sku.id, [])
+        }
         offer = listing_offer(
             session,
             pn,
@@ -319,6 +332,8 @@ def check_stock(
             balance,
             job.request["mode"],
             listing.publish_detail.get("request", {}),
+            check_stock_cap=check_cap,
+            available_keys=available_keys,
         )
         if offer.blocked:
             raise JobError(offer.blocked)
@@ -467,7 +482,7 @@ def update_fields(sessions: sessionmaker, settings: Settings, job: Job, details:
     remote_quantity = provider_quantity(details)
     if type(prior_quantity) is not int or remote_quantity is None:
         raise JobError("无法核实已挂牌数量，请核对闲管家后台")
-    if settings.inventree_enabled and not fields_match(
+    if settings.inventree_enabled and settings.xgj_auto_stock_cap_enabled and not fields_match(
         details, {"price": previous.get("list_price_cents")}
     ):
         raise JobError("闲鱼当前售价已变化，请先核对闲管家后台")
@@ -475,7 +490,7 @@ def update_fields(sessions: sessionmaker, settings: Settings, job: Job, details:
         # 仅改价时不把本地快照里的旧数量写回，保留闲鱼已售后的余量。
         check_stock(sessions, settings, job, remote_quantity)
         return {"price": desired["price"]}
-    if remote_quantity != prior_quantity:
+    if settings.xgj_auto_stock_cap_enabled and remote_quantity != prior_quantity:
         raise JobError("闲鱼剩余数量已变化，请先核对闲管家后台")
     if desired["price"] == previous.get("list_price_cents") and not fields_match(
         details, {"price": desired["price"]}
@@ -493,10 +508,14 @@ def begin_remote_write(
     endpoint: str,
     product_id: int,
     extra: dict[str, Any],
+    *,
+    previous_images: list[str] | None = None,
 ) -> None:
     result = {"phase": phase, "external_listing_id": str(product_id), "polls": 0}
     if phase == "wait_update":
         result["expected"] = extra
+    if phase == "wait_description" and previous_images is not None:
+        result["previous_images"] = previous_images
     record_step(sessions, job, result)
     try:
         api.post(endpoint, {"product_id": product_id, **extra})
@@ -610,20 +629,29 @@ def reconcile(
             )
             publish(sessions, api, settings, job, product_id)
             return
-        if phase == "wait_delist" and status == 31:
+        if phase == "wait_delist" and status in {23, 31, 33, 36}:
             finish(sessions, job, product_id=product_id, item_id=shop_item_id(shop))
             return
-        if (
-            phase == "wait_description"
-            and description_state_matches(details, shop, job)
-            and shop.get("content") == job.request["content"]
-            and (
+        if phase == "wait_description" and description_state_matches(details, shop, job):
+            copy_ok = shop.get("content") == job.request["content"] and (
                 "previous_title" not in job.request
                 or shop.get("title") == job.request.get("title", job.request["previous_title"])
             )
-        ):
-            finish(sessions, job, product_id=product_id, item_id=shop_item_id(shop))
-            return
+            images_ok = True
+            if "image_keys" in job.request:
+                raw_imgs = shop.get("images")
+                urls = [_image_url(u) for u in raw_imgs] if isinstance(raw_imgs, list) else []
+                expected_count = len(job.request["image_keys"][:9])
+                prev_imgs = job.result.get("previous_images")
+                images_ok = (
+                    len(urls) == expected_count
+                    and None not in urls
+                    and len(set(urls)) == len(urls)
+                    and (prev_imgs is None or urls != prev_imgs)
+                )
+            if copy_ok and images_ok:
+                finish(sessions, job, product_id=product_id, item_id=shop_item_id(shop))
+                return
         if phase in {"wait_publish", "wait_update"} and listing_is_live(details, shop):
             expected = job.result.get("expected", stock_fields(job.request))
             quantity = provider_quantity(details)
@@ -762,7 +790,7 @@ def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job)
                 )
             return
     if job.action == "delist":
-        if status == 31:
+        if status in {23, 31, 33, 36}:
             finish(sessions, job, product_id=product_id, item_id=shop_item_id(shop))
         elif status == 22:
             begin_remote_write(
@@ -781,7 +809,8 @@ def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job)
             job.request["content"],
         )
         previous = shop.get("content")
-        if previous == content and current_title == title:
+        changing_images = "image_keys" in job.request
+        if not changing_images and previous == content and current_title == title:
             finish(sessions, job, product_id=product_id, item_id=shop_item_id(shop))
             return
         if (
@@ -790,6 +819,17 @@ def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job)
             raise JobError("闲管家商品标题已变化或无法确认，请先核对闲管家后台")
         if previous != job.request["previous_content"]:
             raise JobError("闲管家商品简介已变化或无法确认，请先核对闲管家后台")
+        previous_images = None
+        edit_shop = {**shop, "title": title}
+        if changing_images:
+            raw_prev = shop.get("images")
+            prev_urls = [_image_url(u) for u in raw_prev] if isinstance(raw_prev, list) else []
+            if prev_urls and None not in prev_urls:
+                previous_images = prev_urls
+            edit_shop["images"] = [
+                f"{settings.xgj_open_api_image_base}/{quote(key, safe='/')}"
+                for key in job.request["image_keys"][:9]
+            ]
         begin_remote_write(
             sessions,
             api,
@@ -797,7 +837,8 @@ def dispatch(sessions: sessionmaker, api: OpenApi, settings: Settings, job: Job)
             "wait_description",
             "product/edit",
             product_id,
-            {"publish_shop": [description_shop_fields({**shop, "title": title}, content)]},
+            {"publish_shop": [description_shop_fields(edit_shop, content)]},
+            previous_images=previous_images,
         )
         return
 

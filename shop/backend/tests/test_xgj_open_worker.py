@@ -49,7 +49,11 @@ def seed_listing(sessions, users):
         session.add(sku)
         session.flush()
         listing = CycleSellListing(
-            pn_id=pn.id, sku_id=sku.id, condition_bucket="good", part_id=None
+            pn_id=pn.id,
+            sku_id=sku.id,
+            shop_login="test-shop",
+            condition_bucket="good",
+            part_id=None,
         )
         session.add(listing)
         session.flush()
@@ -423,7 +427,9 @@ def test_existing_listing_waits_for_provider_readback(
             }
         )
 
-    settings = provider_settings()
+    settings = provider_settings().model_copy(
+        update={"xgj_auto_stock_cap_enabled": operation is None}
+    )
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         api = OpenApi(client, settings)
         process_one(sessions, api, settings)
@@ -622,3 +628,221 @@ def test_edit_description_only_rewrites_confirmed_content(
         assert listing.publish_detail["request"]["channel_cat_id"] == "test-leaf"
         assert listing.publish_detail["result"] == {"item_id": "99"}
         assert session.get(SKU, listing.sku_id).qty_on_hand == 5
+
+
+@pytest.mark.parametrize("remote_status", [23, 33, 36])
+def test_delist_converges_when_remote_already_offline(postgres_database, users, remote_status):
+    sessions = postgres_database.sessions
+    listing_id, job_id, outer_id = seed_listing(sessions, users)
+    with sessions.begin() as session:
+        job = session.get(XgjPublishJob, job_id)
+        job.action = "delist"
+        job.request = {**job.request, "mode": None, "product_id": "42"}
+        listing = session.get(CycleSellListing, listing_id)
+        listing.external_listing_id = "42"
+        listing.publish_status = "published"
+        listing.publish_detail = {
+            "shop": "test-shop",
+            "request": {**job.request, "qty": 2, "list_price_cents": 500},
+            "result": {"item_id": "99"},
+        }
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        assert request.url.path.endswith("/detail")
+        return envelope(
+            {
+                "product_id": 42,
+                "product_status": remote_status,
+                "outer_id": outer_id,
+                "price": 500,
+                "stock": 2,
+                "publish_shop": [{"user_name": "test-shop", "item_id": None, "status": 0}],
+            }
+        )
+
+    settings = provider_settings()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert process_one(sessions, OpenApi(client, settings), settings) == job_id
+    assert calls == ["/api/open/product/detail"]
+    with sessions() as session:
+        assert session.get(XgjPublishJob, job_id).status == "done"
+        assert session.get(CycleSellListing, listing_id).publish_status == "offline"
+
+
+def test_edit_description_with_image_keys_replaces_images_and_waits_readback(
+    postgres_database, users
+):
+    sessions = postgres_database.sessions
+    listing_id, job_id, outer_id = seed_listing(sessions, users)
+    original = "TEST-123 内存\n内存商品说明"
+    revised = "换图后的新简介"
+    new_keys = ["gallery/cover-b.png", "gallery/second.png"]
+    with sessions.begin() as session:
+        job = session.get(XgjPublishJob, job_id)
+        listing = session.get(CycleSellListing, listing_id)
+        listing.external_listing_id = "42"
+        listing.publish_status = "published"
+        listing.list_price_cents = 550
+        listing.publish_detail = {
+            "route": "xgj_open_api",
+            "shop": "test-shop",
+            "request": job.request,
+            "result": {"item_id": "99"},
+        }
+        job.request = {
+            "route": "xgj_open_api",
+            "mode": "description",
+            "shop": "test-shop",
+            "outer_id": outer_id,
+            "product_id": "42",
+            "listing_status": "published",
+            "previous_content": original,
+            "content": revised,
+            "image_keys": new_keys,
+        }
+    calls = []
+    readback = False
+    shop_fields = {
+        "user_name": "test-shop",
+        "images": ["https://img.alicdn.com/old.jpg"],
+        "title": "保留的店铺标题",
+        "province": 110000,
+        "city": 110100,
+        "district": 110105,
+    }
+    expected_urls = [
+        "https://gallery.example.com/assets/gallery/cover-b.png",
+        "https://gallery.example.com/assets/gallery/second.png",
+    ]
+
+    def provider(request):
+        endpoint = request.url.path.rsplit("/", 1)[1]
+        calls.append(endpoint)
+        if endpoint == "edit":
+            payload = json.loads(request.content)
+            assert payload["publish_shop"][0]["images"] == expected_urls
+            assert payload["publish_shop"][0]["content"] == revised
+            return envelope({"product_status": 80})
+        assert endpoint == "detail"
+        return envelope(
+            {
+                "product_id": 42,
+                "product_status": 22,
+                "outer_id": outer_id,
+                "price": 550,
+                "stock": 3,
+                "publish_shop": [
+                    {
+                        **shop_fields,
+                        "content": revised if readback else original,
+                        "images": (
+                            ["https://img.alicdn.com/rehost-1.jpg", "https://img.alicdn.com/rehost-2.jpg"]
+                            if readback
+                            else shop_fields["images"]
+                        ),
+                        "status": 1,
+                        "item_id": "99",
+                    }
+                ],
+            }
+        )
+
+    settings = provider_settings()
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        api = OpenApi(client, settings)
+        assert process_one(sessions, api, settings) == job_id
+        make_job_due(sessions, job_id)
+        assert process_one(sessions, api, settings) == job_id
+        readback = True
+        make_job_due(sessions, job_id)
+        assert process_one(sessions, api, settings) == job_id
+
+    assert calls == ["detail", "edit", "detail", "detail"]
+    with sessions() as session:
+        assert session.get(XgjPublishJob, job_id).status == "done"
+        listing = session.get(CycleSellListing, listing_id)
+        assert listing.publish_detail["request"]["content"] == revised
+        assert listing.publish_detail["request"]["image_keys"] == new_keys
+
+
+def test_edit_description_image_swap_rejects_unchanged_same_length_readback(
+    postgres_database, users
+):
+    sessions = postgres_database.sessions
+    listing_id, job_id, outer_id = seed_listing(sessions, users)
+    original = "TEST-123 内存\n内存商品说明"
+    revised = "等长换图后的简介"
+    old_urls = ["https://img.alicdn.com/old-1.jpg", "https://img.alicdn.com/old-2.jpg"]
+    new_urls = ["https://img.alicdn.com/new-1.jpg", "https://img.alicdn.com/new-2.jpg"]
+    with sessions.begin() as session:
+        job = session.get(XgjPublishJob, job_id)
+        listing = session.get(CycleSellListing, listing_id)
+        listing.external_listing_id = "42"
+        listing.publish_status = "published"
+        listing.list_price_cents = 550
+        listing.publish_detail = {
+            "route": "xgj_open_api",
+            "shop": "test-shop",
+            "request": job.request,
+            "result": {"item_id": "99"},
+        }
+        job.request = {
+            "route": "xgj_open_api",
+            "mode": "description",
+            "shop": "test-shop",
+            "outer_id": outer_id,
+            "product_id": "42",
+            "listing_status": "published",
+            "previous_content": original,
+            "content": revised,
+            "image_keys": ["gallery/new-1.png", "gallery/new-2.png"],
+        }
+    stage = {"images": old_urls, "content": original}
+    calls = []
+
+    def provider(request):
+        endpoint = request.url.path.rsplit("/", 1)[1]
+        calls.append(endpoint)
+        if endpoint == "edit":
+            return envelope({"product_status": 80})
+        return envelope(
+            {
+                "product_id": 42,
+                "product_status": 22,
+                "outer_id": outer_id,
+                "price": 550,
+                "stock": 3,
+                "publish_shop": [
+                    {
+                        "user_name": "test-shop",
+                        "title": "保留的店铺标题",
+                        "province": 110000,
+                        "city": 110100,
+                        "district": 110105,
+                        "content": stage["content"],
+                        "images": stage["images"],
+                        "status": 1,
+                        "item_id": "99",
+                    }
+                ],
+            }
+        )
+
+    settings = provider_settings()
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        api = OpenApi(client, settings)
+        assert process_one(sessions, api, settings) == job_id
+        # 简介已更新但图片仍是等长旧图 URL，必须继续等待不能误判 done
+        stage["content"] = revised
+        make_job_due(sessions, job_id)
+        assert process_one(sessions, api, settings) == job_id
+        with sessions() as session:
+            assert session.get(XgjPublishJob, job_id).status == "running"
+        # 远端图片 URL 更新后才确认完成
+        stage["images"] = new_urls
+        make_job_due(sessions, job_id)
+        assert process_one(sessions, api, settings) == job_id
+    with sessions() as session:
+        assert session.get(XgjPublishJob, job_id).status == "done"

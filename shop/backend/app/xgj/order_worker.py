@@ -144,14 +144,21 @@ def _check_identity(session: Session, row: StockOrder, detail: Detail) -> UUID:
         select(CycleSellListing).where(
             CycleSellListing.sku_id == sku_id,
             CycleSellListing.part_id.is_(None),
+            CycleSellListing.shop_login == row.shop,
             CycleSellListing.external_listing_id == str(goods.product_id),
         )
     )
     saved = listing.publish_detail if listing else {}
+    saved_shop = saved.get("shop")
+    try:
+        outer_matches = UUID(str((saved.get("request") or {}).get("outer_id"))) == sku_id
+    except ValueError:
+        outer_matches = False
     if (
         saved.get("route") != "xgj_open_api"
-        or saved.get("shop") != row.shop
-        or (saved.get("request") or {}).get("outer_id") != goods.outer_id
+        or listing.shop_login != row.shop
+        or (saved_shop is not None and saved_shop != row.shop)
+        or not outer_matches
         or str((saved.get("result") or {}).get("item_id")) != str(goods.item_id)
     ):
         raise Review("未匹配原店铺、管家商品和闲鱼挂牌，请核对后重试")

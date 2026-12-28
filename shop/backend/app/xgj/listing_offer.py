@@ -100,9 +100,58 @@ def default_gallery(session, sku_ids):
     return images_by_sku
 
 
+def all_sku_gallery_images(session, skus: list[SKU]) -> dict[UUID, list[Image]]:
+    """返回每条 SKU 的全部合规图库图片，供各店铺独立选图与切换首图。"""
+    result = {sku.id: [] for sku in skus}
+    pn_ids = {sku.pn_id for sku in skus}
+    if not pn_ids:
+        return result
+    by_pn: dict[UUID, list[Image]] = {}
+    for image in session.scalars(gallery_images().where(Image.pn_id.in_(pn_ids))):
+        by_pn.setdefault(image.pn_id, []).append(image)
+    for sku in skus:
+        result[sku.id] = [
+            image
+            for image in by_pn.get(sku.pn_id, [])
+            if sku.grade == "bad" or not image.is_defect
+        ]
+    return result
+
+
+def resolve_custom_images(session, sku: SKU, image_ids: list[UUID]) -> list[Image]:
+    """校验并按管理员指定顺序解析单店铺选图（1–9 张，均须属于当前 PN 合规图库）。"""
+    if not 1 <= len(image_ids) <= 9:
+        raise ValueError("每个店铺最多选择 1 至 9 张商品图片")
+    if len(set(image_ids)) != len(image_ids):
+        raise ValueError("同一店铺的选图不能重复")
+    found = {
+        image.id: image for image in session.scalars(gallery_images().where(Image.id.in_(image_ids)))
+    }
+    ordered = []
+    for image_id in image_ids:
+        image = found.get(image_id)
+        if image is None or image.pn_id != sku.pn_id or (sku.grade != "bad" and image.is_defect):
+            raise ValueError("所选图片已失效、带有外部水印或不适用于当前件况")
+        ordered.append(image)
+    return ordered
+
+
 def relist_image_blocked(saved: dict, keys: list[str]) -> str | None:
     # 闲管家重上只调整原商品的价量，不能用图库新图代替远端原图。
     if not keys or saved.get("image_keys") != keys:
+        return "原挂牌选图已变化，请先核对店铺图片再重新上架"
+    return None
+
+
+def relist_image_blocked_by_gallery(saved: dict, available_keys: set[str]) -> str | None:
+    # 多店铺独立选图时，只需确认原挂牌选中的每张图仍在当前 SKU 的合规图库中。
+    saved_keys = saved.get("image_keys")
+    if (
+        not isinstance(saved_keys, list)
+        or not 1 <= len(saved_keys) <= 9
+        or not all(isinstance(key, str) and key in available_keys for key in saved_keys)
+        or len(set(saved_keys)) != len(saved_keys)
+    ):
         return "原挂牌选图已变化，请先核对店铺图片再重新上架"
     return None
 
@@ -199,7 +248,6 @@ def legacy_copy_revision(pn, sku, *, preview: bool = False) -> str:
         source.structured,
         pn.gallery_revision,
         pn.catalog_revision,
-        sku.qty_on_hand,
     ]
     if preview:
         draft = listing_draft(pn, sku, standard)
@@ -209,7 +257,16 @@ def legacy_copy_revision(pn, sku, *, preview: bool = False) -> str:
 
 
 def listing_offer(
-    session, pn, sku, balance, mode: str, saved: dict, *, source: ListingSource | None = None
+    session,
+    pn,
+    sku,
+    balance,
+    mode: str,
+    saved: dict,
+    *,
+    source: ListingSource | None = None,
+    check_stock_cap: bool = False,
+    available_keys: set[str] | None = None,
 ) -> ListingOffer:
     source = source or listing_sources(session, [sku])[sku.id]
     offer = source.offer
@@ -218,20 +275,25 @@ def listing_offer(
     draft = listing_draft(pn, sku, standard_listing_copy(pn))
     title, description = draft.title, draft.description
     blocked = None
-    if source.shortage:
-        blocked = "该商品有未解决的缺货订单，暂停销售"
-    elif balance is None:
-        blocked = "可售量未知，请先核对仓库绑定与连接"
-    elif balance.available <= 0:
-        blocked = "没有可售库存"
-    elif mode in {"create", "relist"}:
+    if check_stock_cap:
+        if source.shortage:
+            blocked = "该商品有未解决的缺货订单，暂停销售"
+        elif balance is None:
+            blocked = "可售量未知，请先核对仓库绑定与连接"
+        elif balance.available <= 0:
+            blocked = "没有可售库存"
+    if not blocked and mode in {"create", "relist"}:
         blocked = copy_blocked(draft)
     if not blocked and mode == "create" and not images:
         blocked = "请先核对该件况的上架图片，选图为空或已失效"
     elif not blocked and mode == "relist":
         # 重上沿用原商品。已撤图或被改为瑕疵图时不能继续使用原图。
         blocked = relist_copy_blocked(saved)
-        blocked = blocked or relist_image_blocked(saved, [image.oss_key for image in images])
+        if not blocked:
+            if available_keys is not None:
+                blocked = relist_image_blocked_by_gallery(saved, available_keys)
+            else:
+                blocked = relist_image_blocked(saved, [image.oss_key for image in images])
     fingerprint = [
         str(sku.id),
         sku.grade,
@@ -245,14 +307,16 @@ def listing_offer(
         price,
         offer.version if offer else None,
         [(str(im.id), im.oss_key, im.is_defect) for im in images],
-        (balance.version, balance.available) if balance is not None else None,
+        ((balance.version, balance.available) if balance is not None else None)
+        if check_stock_cap
+        else None,
     ]
     revision = sha256(json.dumps(fingerprint).encode()).hexdigest()
     return ListingOffer(revision, title, description, images, price, blocked)
 
 
 def queue_sold_out(session, sku_id: UUID, shop: str, available: int = 0) -> UUID | None:
-    """按已查实的余量下调或下架。只对本店既有挂牌执行，绝不补量。"""
+    """按已查实的余量下调或下架。只对指定店铺既有挂牌执行，绝不补量。"""
     if type(available) is not int or available < 0:
         return None
     listing = session.scalar(
@@ -260,6 +324,7 @@ def queue_sold_out(session, sku_id: UUID, shop: str, available: int = 0) -> UUID
         .where(
             CycleSellListing.sku_id == sku_id,
             CycleSellListing.part_id.is_(None),
+            CycleSellListing.shop_login == shop,
             CycleSellListing.publish_status == "published",
         )
         .with_for_update(skip_locked=True)
@@ -285,7 +350,7 @@ def queue_sold_out(session, sku_id: UUID, shop: str, available: int = 0) -> UUID
         or (
             latest.status == "failed"
             and latest.request.get("warehouse_limit") == available
-            and latest.updated_at > now_utc() - timedelta(minutes=5)
+            and (latest.finished_at or latest.updated_at) > now_utc() - timedelta(minutes=5)
         )
     ):
         return None
@@ -310,3 +375,26 @@ def queue_sold_out(session, sku_id: UUID, shop: str, available: int = 0) -> UUID
     session.add(job)
     session.flush()
     return job.id
+
+
+def queue_sku_stock_caps(session, sku_id: UUID, available: int) -> list[UUID]:
+    """对同一 SKU 下所有在售店铺统一收紧可售上限。"""
+    if type(available) is not int or available < 0:
+        return []
+    shops = list(
+        session.scalars(
+            select(CycleSellListing.shop_login)
+            .where(
+                CycleSellListing.sku_id == sku_id,
+                CycleSellListing.part_id.is_(None),
+                CycleSellListing.publish_status == "published",
+                CycleSellListing.shop_login.is_not(None),
+            )
+            .order_by(CycleSellListing.shop_login)
+        )
+    )
+    queued = []
+    for shop in shops:
+        if job_id := queue_sold_out(session, sku_id, shop, available):
+            queued.append(job_id)
+    return queued

@@ -27,7 +27,25 @@ function needsPrice(item: XgjInventoryItem) {
   return (item.price == null || item.price_source === "last_sale") &&
     ((item.publish_mode === "create" && item.state === "unlisted") ||
      (item.publish_mode === "relist" && item.state === "offline")) &&
-    item.stock > 0 && !item.legacy_conflict && !item.publish_blocked;
+    !item.legacy_conflict && !item.publish_blocked;
+}
+
+function needsPriceAnyShop(item: XgjInventoryItem, shopLogins?: string[]) {
+  if (needsPrice(item)) return true;
+  if (item.legacy_conflict) return false;
+  if (item.listings?.some((entry) =>
+    (entry.price == null || entry.price_source === "last_sale") &&
+    ((entry.publish_mode === "create" && entry.state === "unlisted") ||
+     (entry.publish_mode === "relist" && entry.state === "offline")) &&
+    !entry.publish_blocked
+  )) {
+    return true;
+  }
+  if (shopLogins && shopLogins.some((login) => !item.listings?.some((l) => l.shop === login))) {
+    // 尚有未挂牌店铺。若未挂牌时需按建议价预填（无手填价且无库房价，或需对比同档成交价）则预先查询。
+    return item.last_sale_price_cents != null || item.listing_id != null || item.price == null;
+  }
+  return false;
 }
 
 function keyFor(item: XgjInventoryItem) {
@@ -44,10 +62,25 @@ async function fetchQuote(item: XgjInventoryItem, signal: AbortSignal): Promise<
 }
 
 // 只保留当前页和跨页勾选项的建议价。库存轮询不重新请求，也不缓存采购原价。
-export function useListingPrices(active: boolean, items: XgjInventoryItem[] | undefined,
-  selected: Map<string, XgjInventoryItem>) {
+export function useListingPrices(
+  active: boolean,
+  items: XgjInventoryItem[] | undefined,
+  selected: Map<string, XgjInventoryItem>,
+  shopLogins?: string[],
+) {
   const [quotes, setQuotes] = useState(() => new Map<string, ListingQuote>());
   const requests = useRef(new Map<string, AbortController>());
+  const shopKey = shopLogins ? shopLogins.join("\0") : "";
+
+  const needed = new Map<string, XgjInventoryItem>();
+  if (active) {
+    const current = new Map((items ?? []).map(item => [item.sku_id, item]));
+    for (const [id, item] of selected) if (!current.has(id)) current.set(id, item);
+    for (const item of current.values()) {
+      if (needsPriceAnyShop(item, shopLogins)) needed.set(keyFor(item), item);
+    }
+  }
+  const neededKeys = new Set(needed.keys());
 
   useEffect(() => {
     const pending = requests.current;
@@ -58,21 +91,23 @@ export function useListingPrices(active: boolean, items: XgjInventoryItem[] | un
   }, []);
 
   useEffect(() => {
-    const needed = new Map<string, XgjInventoryItem>();
+    const activeNeeded = new Map<string, XgjInventoryItem>();
     if (active) {
       const current = new Map((items ?? []).map(item => [item.sku_id, item]));
       for (const [id, item] of selected) if (!current.has(id)) current.set(id, item);
-      for (const item of current.values()) if (needsPrice(item)) needed.set(keyFor(item), item);
+      for (const item of current.values()) {
+        if (needsPriceAnyShop(item, shopLogins)) activeNeeded.set(keyFor(item), item);
+      }
     }
     const pending = requests.current;
     for (const [key, request] of pending) {
-      if (!needed.has(key)) request.abort();
-      if (!needed.has(key) || quotes.has(key)) pending.delete(key);
+      if (!activeNeeded.has(key)) request.abort();
+      if (!activeNeeded.has(key) || quotes.has(key)) pending.delete(key);
     }
-    if (Array.from(quotes.keys()).some(key => !needed.has(key))) {
-      setQuotes(old => new Map(Array.from(old).filter(([key]) => needed.has(key))));
+    if (Array.from(quotes.keys()).some(key => !activeNeeded.has(key))) {
+      setQuotes(old => new Map(Array.from(old).filter(([key]) => activeNeeded.has(key))));
     }
-    for (const [key, item] of needed) {
+    for (const [key, item] of activeNeeded) {
       if (pending.size >= MAX_CONCURRENT) break;
       if (quotes.has(key) || pending.has(key)) continue;
       const controller = new AbortController();
@@ -81,10 +116,13 @@ export function useListingPrices(active: boolean, items: XgjInventoryItem[] | un
         if (!controller.signal.aborted) setQuotes(old => new Map(old).set(key, quote));
       });
     }
-  }, [active, items, selected, quotes]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, items, selected, quotes, shopKey]);
 
   function quoteFor(item: XgjInventoryItem): ListingQuote | undefined {
-    if (active && needsPrice(item)) return quotes.get(keyFor(item)) ?? { status: "loading" };
+    const key = keyFor(item);
+    if (!active || !needsPrice(item)) return undefined;
+    return quotes.get(key) ?? (neededKeys.has(key) ? { status: "loading" } : undefined);
   }
   function refreshPrices() {
     for (const request of requests.current.values()) request.abort();

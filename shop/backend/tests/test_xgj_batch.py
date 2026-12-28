@@ -186,6 +186,7 @@ def test_batch_idempotency_partial_acceptance_and_owner(
 def test_publication_requires_local_binding_latest_stock_and_valid_photos(
     stock, login_client, postgres_database, postgres_settings, monkeypatch
 ):
+    monkeypatch.setattr(postgres_settings, "xgj_auto_stock_cap_enabled", True)
     admin = login_client()
 
     def good():
@@ -312,8 +313,9 @@ def test_pn_only_batch_uses_manual_price_and_gallery_through_readback(
 
 
 def test_batch_rechecks_before_create_and_clamps_after_publish(
-    stock, login_client, postgres_database, postgres_settings
+    stock, login_client, postgres_database, postgres_settings, monkeypatch
 ):
+    monkeypatch.setattr(postgres_settings, "xgj_auto_stock_cap_enabled", True)
     sessions = postgres_database.sessions
     admin = login_client()
     good, bad = admin.get(INVENTORY).json()["items"]
@@ -383,8 +385,9 @@ def test_batch_rechecks_before_create_and_clamps_after_publish(
 
 
 def test_stock_decrease_never_auto_increases_or_edits_remote_price(
-    stock, login_client, postgres_database, postgres_settings
+    stock, login_client, postgres_database, postgres_settings, monkeypatch
 ):
+    monkeypatch.setattr(postgres_settings, "xgj_auto_stock_cap_enabled", True)
     sessions = postgres_database.sessions
     admin = login_client()
     good = admin.get(INVENTORY).json()["items"][0]
@@ -426,8 +429,9 @@ def test_stock_decrease_never_auto_increases_or_edits_remote_price(
 
 
 def test_stock_can_be_lost_after_create_before_publish(
-    stock, login_client, postgres_database, postgres_settings
+    stock, login_client, postgres_database, postgres_settings, monkeypatch
 ):
+    monkeypatch.setattr(postgres_settings, "xgj_auto_stock_cap_enabled", True)
     sessions = postgres_database.sessions
     admin = login_client()
     good = admin.get(INVENTORY).json()["items"][0]
@@ -468,8 +472,9 @@ def test_stock_can_be_lost_after_create_before_publish(
 
 
 def test_order_shortage_blocks_queued_and_new_listings(
-    stock, login_client, postgres_database, postgres_settings
+    stock, login_client, postgres_database, postgres_settings, monkeypatch
 ):
+    monkeypatch.setattr(postgres_settings, "xgj_auto_stock_cap_enabled", True)
     sessions = postgres_database.sessions
     admin = login_client()
     good, bad = admin.get(INVENTORY).json()["items"]
@@ -515,3 +520,57 @@ def test_order_shortage_blocks_queued_and_new_listings(
     make_due(sessions, down)
     assert process_one(sessions, store, postgres_settings) == down
     assert admin.get(INVENTORY).json()["items"][1]["state"] == "offline"
+
+
+def test_batch_allows_same_sku_across_two_shops_and_oversell_by_default(
+    stock, login_client, postgres_database, postgres_settings
+):
+    from app.xianguanjia_models import XianguanjiaAuthorization
+
+    import time
+
+    with postgres_database.sessions.begin() as session:
+        session.add(
+            XianguanjiaAuthorization(
+                authorize_id=901,
+                shop_login="shop-b",
+                shop_name="二店",
+                identity_digest="f" * 64,
+                valid_until=int(time.time()) + 3600,
+                status="active",
+            )
+        )
+    admin = login_client()
+    good = admin.get(INVENTORY).json()["items"][0]
+    sku_id = UUID(good["sku_id"])
+    stock[sku_id] = balance(sku_id, 0, version=3)
+    with postgres_database.sessions.begin() as session:
+        session.add(
+            StockOrder(
+                shop=SHOP,
+                order_no="shortage-1",
+                notice_time=1,
+                notice_status=20,
+                notice_refund=0,
+                sku_id=sku_id,
+                shortage=True,
+                quantity=5,
+            )
+        )
+    row = admin.get(INVENTORY).json()["items"][0]
+    assert row["stock"] == 0 and not row["publish_blocked"]
+    item_a = publish(row, shop=SHOP, quantity=3)
+    item_b = publish(row, shop="shop-b", quantity=2)
+    dup = {"request_id": str(uuid4()), "items": [item_a, item_a]}
+    assert admin.post(BATCHES, json=dup).status_code == 422
+    # 省略/null shop 与显式默认店铺 SHOP 归一化后应判定重复并返回 422
+    item_default_null = publish(row, shop=None, quantity=2)
+    dup_default = {"request_id": str(uuid4()), "items": [item_default_null, item_a]}
+    assert admin.post(BATCHES, json=dup_default).status_code == 422
+    batch = {"request_id": str(uuid4()), "items": [item_a, item_b]}
+    res = admin.post(BATCHES, json=batch)
+    assert res.status_code == 202, res.text
+    first, second = res.json()["items"]
+    assert (first["shop"], first["status"]) == (SHOP, "queued")
+    assert (second["shop"], second["status"]) == ("shop-b", "queued")
+    assert first["job_id"] != second["job_id"]

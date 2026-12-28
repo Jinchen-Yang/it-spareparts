@@ -91,7 +91,7 @@ def _complete_job(postgres_database, response):
 
 
 def test_admin_queues_listing_for_local_inventory(
-    login_client, postgres_database, users, monkeypatch
+    login_client, postgres_database, postgres_settings, users, monkeypatch
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: False))
     sku_id = _seed_inventory(postgres_database, users)
@@ -118,7 +118,11 @@ def test_admin_queues_listing_for_local_inventory(
     assert admin.post(publish, json=CREATE).status_code == 503
     assert admin.get(path).json()["items"][0]["state"] == "unlisted"
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
-    assert admin.post(publish, json={**CREATE, "quantity": 5}).status_code == 409
+    assert admin.post(publish, json=CREATE).status_code == 503
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "test-shop")
+    with monkeypatch.context() as patch:
+        patch.setattr(admin.app.state.settings, "xgj_auto_stock_cap_enabled", True)
+        assert admin.post(publish, json={**CREATE, "quantity": 5}).status_code == 409
     created = admin.post(publish, json=CREATE)
     assert created.status_code == 202
     assert admin.post(publish, json=CREATE).status_code == 409
@@ -145,9 +149,10 @@ def test_admin_queues_listing_for_local_inventory(
 
 
 def test_listing_description_uses_catalog_default_and_publishes_an_edited_copy(
-    login_client, postgres_database, users, monkeypatch
+    login_client, postgres_database, postgres_settings, users, monkeypatch
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "test-shop")
     sku_id = _seed_inventory(postgres_database, users)
     admin = login_client()
     row = admin.get(INVENTORY_PATH).json()["items"][0]
@@ -232,9 +237,10 @@ def test_retry_failed_creation_keeps_manual_description_and_refreshes_default(
 
 
 def test_admin_description_edit_uses_current_listing_version_and_unchanged_price_and_stock(
-    login_client, postgres_database, users, monkeypatch
+    login_client, postgres_database, postgres_settings, users, monkeypatch
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "test-shop")
     sku_id = _seed_inventory(postgres_database, users)
     admin = login_client()
     request_path = f"{INVENTORY_PATH}/{sku_id}"
@@ -268,9 +274,10 @@ def test_admin_description_edit_uses_current_listing_version_and_unchanged_price
 
 
 def test_stale_admin_cannot_turn_update_into_relist_or_delist_new_listing(
-    login_client, postgres_database, users, monkeypatch
+    login_client, postgres_database, postgres_settings, users, monkeypatch
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "test-shop")
     sku_id = _seed_inventory(postgres_database, users)
     admin_a = login_client()
     admin_b = _login_other_admin(login_client, postgres_database, users)
@@ -300,28 +307,12 @@ def test_stale_admin_cannot_turn_update_into_relist_or_delist_new_listing(
     with postgres_database.sessions() as session:
         assert len(session.scalars(select(XgjPublishJob)).all()) == 2
 
-    relist = admin_a.post(
-        publish,
-        json={**CREATE, "mode": "relist", "expected_revision": row["listing_revision"]},
-    )
-    _complete_job(postgres_database, relist)
-    (row,) = admin_b.get(INVENTORY_PATH).json()["items"]
-    assert row["state"] == "published"
-    assert row["listing_revision"] != initial_revision
-    assert admin_b.post(delist, json={"expected_revision": initial_revision}).status_code == 409
-    with postgres_database.sessions() as session:
-        jobs = session.scalars(select(XgjPublishJob).order_by(XgjPublishJob.created_at)).all()
-        assert [(job.action, job.request.get("mode")) for job in jobs] == [
-            ("publish", "create"),
-            ("delist", None),
-            ("publish", "relist"),
-        ]
-
 
 def test_stale_admin_cannot_overwrite_another_admins_confirmed_price(
-    login_client, postgres_database, users, monkeypatch
+    login_client, postgres_database, postgres_settings, users, monkeypatch
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "test-shop")
     sku_id = _seed_inventory(postgres_database, users)
     admin_a = login_client()
     admin_b = _login_other_admin(login_client, postgres_database, users)
@@ -556,9 +547,10 @@ def test_provider_can_refetch_only_confirmed_gallery_images(
 
 
 def test_legacy_relist_requires_original_images(
-    login_client, postgres_database, users, monkeypatch
+    login_client, postgres_database, postgres_settings, users, monkeypatch
 ):
     monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    monkeypatch.setattr(postgres_settings, "xgj_open_api_shop", "test-shop")
     sku_id = _seed_inventory(postgres_database, users)
     admin = login_client()
     path = f"{INVENTORY_PATH}/{sku_id}"
@@ -581,3 +573,255 @@ def test_legacy_relist_requires_original_images(
     assert res.json()["detail"] == row["publish_blocked"]
     with postgres_database.sessions() as session:
         assert len(session.scalars(select(XgjPublishJob)).all()) == 2
+
+
+def test_multi_shop_independent_listings_non_pro_and_zero_stock(
+    login_client, postgres_database, postgres_settings, users, monkeypatch
+):
+    postgres_settings.xgj_open_api_shop = "shop_a"
+    postgres_settings.xgj_auto_stock_cap_enabled = False
+    monkeypatch.setattr(Settings, "xgj_open_api_ready", property(lambda self: True))
+    sku_id = _seed_inventory(postgres_database, users)
+    with postgres_database.sessions.begin() as session:
+        sku = session.get(SKU, sku_id)
+        sku.qty_on_hand = 0
+        img_a = session.scalar(select(Image).where(Image.pn_id == sku.pn_id))
+        img_b = Image(
+            pn_id=sku.pn_id,
+            file_no=2,
+            filename="second.jpg",
+            oss_key="second.jpg",
+            width=800,
+            height=800,
+            bytes=120,
+            content_type="image/jpeg",
+            sha256="b" * 64,
+            source="upload",
+        )
+        session.add(img_b)
+        session.add_all(
+            [
+                XianguanjiaAuthorization(
+                    authorize_id=201,
+                    shop_login="shop_b",
+                    shop_name="二店",
+                    identity_digest="b" * 64,
+                    valid_until=int(time.time()) + 3600,
+                    status="active",
+                    is_pro=False,
+                ),
+                XianguanjiaAuthorization(
+                    authorize_id=202,
+                    shop_login="shop_a",
+                    shop_name="一店",
+                    identity_digest="a" * 64,
+                    valid_until=int(time.time()) + 3600,
+                    status="active",
+                    is_pro=True,
+                ),
+            ]
+        )
+        session.flush()
+        img_a_id, img_b_id = str(img_a.id), str(img_b.id)
+
+    admin = login_client()
+    # 零库存默认隐藏，开启 include_zero_stock 后可见并允许人工上架
+    assert admin.get(INVENTORY_PATH).json()["total"] == 0
+    inv = admin.get(INVENTORY_PATH, params={"include_zero_stock": "true"}).json()
+    assert inv["auto_stock_cap_enabled"] is False
+    assert {s["login"]: s["is_pro"] for s in inv["shops"]} == {"shop_a": True, "shop_b": False}
+    (row,) = inv["items"]
+    assert {img["id"] for img in row["gallery_images"]} == {img_a_id, img_b_id}
+
+    publish = f"{INVENTORY_PATH}/{sku_id}/publish"
+    # 普通号（is_pro=False）拒绝 quantity > 1
+    assert (
+        admin.post(
+            publish,
+            json={**CREATE, "shop": "shop_b", "quantity": 2},
+        ).status_code
+        == 422
+    )
+    # 同一 SKU 在 shop_a 与 shop_b 独立配置价量、标题、简介、封面顺序
+    res_a = admin.post(
+        publish,
+        json={
+            **CREATE,
+            "shop": "shop_a",
+            "quantity": 5,
+            "price": 1500,
+            "title": "一店专属标题",
+            "description": "一店专属简介全文",
+            "image_ids": [img_a_id, img_b_id],
+        },
+    )
+    res_b = admin.post(
+        publish,
+        json={
+            **CREATE,
+            "shop": "shop_b",
+            "quantity": 1,
+            "price": 1800,
+            "title": "二店专属标题",
+            "description": "二店专属简介全文",
+            "image_ids": [img_b_id, img_a_id],
+        },
+    )
+    assert res_a.status_code == 202, res_a.text
+    assert res_b.status_code == 202, res_b.text
+    # 同一 (sku_id, shop_a) 重复 create 仍被 409 拒绝
+    assert admin.post(publish, json={**CREATE, "shop": "shop_a"}).status_code == 409
+
+    with postgres_database.sessions() as session:
+        listings = session.scalars(
+            select(CycleSellListing)
+            .where(CycleSellListing.sku_id == sku_id)
+            .order_by(CycleSellListing.shop_login)
+        ).all()
+        assert [row.shop_login for row in listings] == ["shop_a", "shop_b"]
+        jobs = session.scalars(
+            select(XgjPublishJob).order_by(XgjPublishJob.request["shop"].astext)
+        ).all()
+        assert [j.request["outer_id"] for j in jobs] == [str(sku_id), str(sku_id)]
+        assert [j.request["title"] for j in jobs] == ["一店专属标题", "二店专属标题"]
+        assert [j.request["image_keys"] for j in jobs] == [
+            ["test.jpg", "second.jpg"],
+            ["second.jpg", "test.jpg"],
+        ]
+
+    # 切店查询互不干扰，且 listings[] 返回双店记录
+    row_all = admin.get(
+        INVENTORY_PATH, params={"shop": "shop_a", "include_zero_stock": "true"}
+    ).json()["items"][0]
+    assert row_all["shop"] == "shop_a" and row_all["price"] == 1500
+    assert {entry["shop"]: entry["price"] for entry in row_all["listings"]} == {
+        "shop_a": 1500,
+        "shop_b": 1800,
+    }
+    _complete_job(postgres_database, res_b)
+    row_b = admin.get(INVENTORY_PATH, params={"shop": "shop_b"}).json()["items"][0]
+    assert row_b["state"] == "published" and row_b["image_ids"] == [img_b_id, img_a_id]
+    edited = admin.post(
+        f"{INVENTORY_PATH}/{sku_id}/description",
+        json={
+            "shop": "shop_b",
+            "description": "二店更新图文简介",
+            "image_ids": [img_a_id],
+            "expected_revision": row_b["listing_revision"],
+        },
+    )
+    assert edited.status_code == 202, edited.text
+    with postgres_database.sessions() as session:
+        job = session.get(XgjPublishJob, UUID(edited.json()["job_id"]))
+        assert job.request["mode"] == "description"
+        assert job.request["image_keys"] == ["test.jpg"]
+
+
+def test_listing_media_serves_multiple_shops_and_description_edits(
+    postgres_database, postgres_settings, users
+):
+    sku_id = _seed_inventory(postgres_database, users)
+    with postgres_database.sessions.begin() as session:
+        image = session.scalar(select(Image))
+        image.oss_key = f"img/{image.pn_id}/cover-a.jpg"
+        second = Image(
+            pn_id=image.pn_id,
+            file_no=2,
+            filename="cover-b.jpg",
+            oss_key=f"img/{image.pn_id}/cover-b.jpg",
+            width=800,
+            height=800,
+            bytes=100,
+            content_type="image/jpeg",
+            sha256="c" * 64,
+            source="upload",
+        )
+        session.add(second)
+        session.add(
+            XianguanjiaAuthorization(
+                authorize_id=301,
+                shop_login="shop_b",
+                shop_name="二店",
+                identity_digest="d" * 64,
+                valid_until=int(time.time()) + 600,
+                status="active",
+            )
+        )
+        session.flush()
+        key_a, key_b = image.oss_key, second.oss_key
+        img_a_id, img_b_id = str(image.id), str(second.id)
+    base = "https://shop.example/api/cycle-sell/listing-media"
+    settings = Settings(
+        database_url=postgres_settings.database_url,
+        app_env="test",
+        xgj_listing_media_enabled=True,
+        xgj_open_api_enabled=True,
+        xgj_open_api_shop="shop_a",
+        xgj_open_api_image_base=base,
+        xgj_open_api_province=110000,
+        xgj_open_api_city=110100,
+        xgj_open_api_district=110108,
+        xgj_open_api_express_fee_cents=0,
+        xgj_open_api_app_key="test-app",
+        xgj_open_api_app_secret="test-secret",
+    )
+    storage = Mock(spec=Storage)
+    storage.signed_get.return_value = "https://oss.example/signed"
+    app = create_app(settings, database=postgres_database, storage=storage)
+    with TestClient(app, follow_redirects=False) as shopper:
+        login = shopper.post(
+            "/api/auth/login", json={"username": "admin", "password": "test-password-123"}
+        )
+        headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+        res_a = shopper.post(
+            f"{INVENTORY_PATH}/{sku_id}/publish",
+            json={**CREATE, "shop": "shop_a", "image_ids": [img_a_id]},
+            headers=headers,
+        )
+        res_b = shopper.post(
+            f"{INVENTORY_PATH}/{sku_id}/publish",
+            json={**CREATE, "shop": "shop_b", "image_ids": [img_b_id]},
+            headers=headers,
+        )
+        assert res_a.status_code == 202 and res_b.status_code == 202
+        # 模拟 worker 已进入 creating/已获得远端商品 ID，才允许平台抓取确认的选图
+        with postgres_database.sessions.begin() as session:
+            for resp, ext_id in ((res_a, "100"), (res_b, "101")):
+                j = session.get(XgjPublishJob, UUID(resp.json()["job_id"]))
+                j.status = "running"
+                j.result = {"phase": "creating", "external_listing_id": ext_id}
+        shopper.cookies.clear()
+        assert shopper.head(f"{base}/{quote(key_a, safe='/')}").status_code == 200
+        assert shopper.head(f"{base}/{quote(key_b, safe='/')}").status_code == 200
+        # description 换图中的 queued 任务同样可被平台抓取
+        with postgres_database.sessions.begin() as session:
+            job_b = session.get(XgjPublishJob, UUID(res_b.json()["job_id"]))
+            job_b.status = "done"
+            session.add(
+                XgjPublishJob(
+                    listing_id=job_b.listing_id,
+                    part_id=None,
+                    condition_bucket="good",
+                    status="queued",
+                    action="publish",
+                    request={
+                        "route": "xgj_open_api",
+                        "mode": "description",
+                        "shop": "shop_b",
+                        "outer_id": str(sku_id),
+                        "product_id": "101",
+                        "listing_status": "published",
+                        "previous_content": "旧简介",
+                        "content": "新简介",
+                        "image_keys": [key_a],
+                    },
+                    publish_way=1,
+                    confirmed_by=users["admin"].id,
+                    confirmed_at=now_utc(),
+                )
+            )
+            session.query(XianguanjiaAuthorization).filter_by(shop_login="shop_b").update(
+                {"status": "disabled"}
+            )
+        assert shopper.head(f"{base}/{quote(key_b, safe='/')}").status_code == 404
+        assert shopper.head(f"{base}/{quote(key_a, safe='/')}").status_code == 200

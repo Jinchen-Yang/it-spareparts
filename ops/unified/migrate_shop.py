@@ -12,9 +12,9 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 
-HEAD = "0041_xgj_shops_sales"
+HEAD = "0042_xgj_multi_shop_listings"
 SEED = "catalog_queue_state"
-# 0041 的全量清单。即使两份副本恰好缺失同一张表也不能出具成功报告。
+# 0042 的全量清单（表结构与 0041 一致）。即使两份副本恰好缺失同一张表也不能出具成功报告。
 TABLES = frozenset("""
     users auth_session pn sku audit_log image agent_job upload_session upload_intent
     bundle_request agent_run import_batch import_row stock_txn pn_merge pn_merge_reservation

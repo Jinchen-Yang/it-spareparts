@@ -89,13 +89,14 @@ export default function XgjBatchHistory({ active, cache, receipt, busy, locate }
             onChange={(event) => setExceptionOnly(event.target.checked)}>仅看需处理</Checkbox>}
         </div>
         <ul className="xgj-batch-items">
-          {(showOnlyExceptions ? exceptions : batch.items).map((row) => {
+          {(showOnlyExceptions ? exceptions : batch.items).map((row, index) => {
             const name = row.action === "publish" ? "上架" : "下架";
             const result = row.status === "done" ? (row.action === "publish" ? "已在售" : "已下架") :
               row.status === "running" && row.awaiting_readback ? "待回读" : status[row.status].label;
-            return <li key={row.sku_id}>
+            return <li key={`${row.sku_id}:${row.shop ?? ""}:${index}`}>
               <div>
                 {row.pn ?? row.sku_id} {row.quality === "good" ? "好件" : row.quality === "bad" ? "坏件" : ""}
+                {row.shop && <Tag>{row.shop}</Tag>}
                 {row.pn && needsAttention(row) && <Button type="link" size="small" disabled={busy}
                   onClick={() => { setExpanded(false); locate(row.pn!); }}>查找商品</Button>}
               </div>

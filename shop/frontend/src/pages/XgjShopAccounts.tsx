@@ -50,6 +50,8 @@ export default function ShopAccounts({ active }: { active: boolean }) {
     {shops.data?.items.map(row => <article className="xgj-account" key={row.login}>
       <div>
         <Typography.Text strong>{row.name}</Typography.Text> {row.default && <Tag>默认店铺</Tag>}
+        {row.is_pro === true && <Tag color="blue">鱼小铺</Tag>}
+        {row.is_pro === false && <Tag>普通号（限1件）</Tag>}
         <div><Typography.Text type="secondary">{row.login} · {row.checked_at
           ? row.valid && row.valid_until ? "有效至 " + new Date(row.valid_until * 1000).toLocaleString("zh-CN") : "请在闲管家核对授权和 ERP 权益"
           : "沿用原配置，待同步核实"}</Typography.Text></div>

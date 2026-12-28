@@ -3,6 +3,37 @@ import { CONTRACT, endpoint } from "./registry.ts";
 
 export type XgjPublishMode = "create" | "update" | "relist";
 
+export interface XgjImageRef {
+  id: string;
+  url: string;
+}
+
+export interface XgjShopListing {
+  shop: string;
+  shop_name?: string;
+  listing_id: string | null;
+  listing_revision: string | null;
+  publish_mode: XgjPublishMode;
+  state: XgjInventoryItem["state"];
+  price: number | null;
+  previous_price_cents?: number | null;
+  price_source?: "last_sale";
+  quantity: number | null;
+  title?: string;
+  listing_description: string;
+  images: XgjImageRef[];
+  image_ids?: string[];
+  category_id: string | null;
+  category_name?: string | null;
+  category_source?: "rule" | "saved" | "locked" | "missing";
+  category_locked: boolean;
+  external_listing_id?: string | null;
+  item_id?: string | null;
+  error: string | null;
+  publish_blocked?: string | null;
+  content_revision?: string;
+}
+
 export interface XgjInventoryItem {
   sku_id: string;
   pn_id: string;
@@ -11,6 +42,7 @@ export interface XgjInventoryItem {
   category_name?: string | null;
   category_source?: "rule" | "saved" | "locked" | "missing";
   shop?: string;
+  shop_name?: string;
   shop_locked?: boolean;
   price_source?: "last_sale";
   last_sale_price_cents?: number;
@@ -26,7 +58,10 @@ export interface XgjInventoryItem {
   description: string | null;
   listing_description: string;
   stock: number;
-  images: { id: string; url: string }[];
+  images: XgjImageRef[];
+  image_ids?: string[];
+  gallery_images?: XgjImageRef[];
+  listings?: XgjShopListing[];
   category_id: string | null;
   category_locked: boolean;
   legacy_conflict?: boolean;
@@ -36,6 +71,8 @@ export interface XgjInventoryItem {
   state: "unlisted" | "queued" | "running" | "published" | "offline" | "failed" | "needs_review" | "legacy";
   quantity: number | null;
   price: number | null;
+  external_listing_id?: string | null;
+  item_id?: string | null;
   error: string | null;
 }
 
@@ -65,7 +102,9 @@ export interface XgjListingInput {
   mode: XgjPublishMode;
   expected_revision: string | null;
   content_revision?: string;
+  title?: string;
   description?: string;
+  image_ids?: string[];
 }
 
 export interface XgjDelistInput {
@@ -76,6 +115,7 @@ export interface XgjDelistInput {
 export interface XgjDescriptionInput extends XgjDelistInput {
   title?: string;
   description: string;
+  image_ids?: string[];
 }
 
 export type XgjBatchOperation = { sku_id: string } & (
@@ -88,6 +128,7 @@ export interface XgjBatch {
   created_at: string;
   items: {
     sku_id: string;
+    shop?: string | null;
     pn: string | null;
     quality: XgjInventoryItem["quality"] | null;
     action: XgjBatchOperation["action"];
@@ -99,10 +140,12 @@ export interface XgjBatch {
 }
 
 export const listXgjInventory = endpoint(
-  { method: "GET", path: "/api/cycle-sell/inventory", summary: "管理员查看闲鱼上架库存与任务状态", pages: ["库存上架"], request: "query: q, page, page_size", response: "{ items: XgjInventoryItem[]（含 publish_mode、listing_revision、listing_description，独立库存下含可售量与 content_revision）, total, enabled, warehouse_enabled, shops }" },
-  (q: string, page: number, pageSize: number, signal?: AbortSignal) => {
+  { method: "GET", path: "/api/cycle-sell/inventory", summary: "管理员查看闲鱼上架库存与多店任务状态", pages: ["库存上架"], request: "query: q, page, page_size, shop?, include_zero_stock?", response: "{ items: XgjInventoryItem[]（含 listings[] 多店挂牌摘要与 gallery_images[] 可选图库）, total, enabled, warehouse_enabled, auto_stock_cap_enabled?, shops }" },
+  (q: string, page: number, pageSize: number, signal?: AbortSignal, options?: { shop?: string; includeZeroStock?: boolean }) => {
     const params = new URLSearchParams({ q, page: String(page), page_size: String(pageSize) });
-    return request<{ items: XgjInventoryItem[]; total: number; enabled: boolean; warehouse_enabled?: boolean; shops?: ShopOption[] }>(`/api/cycle-sell/inventory?${params}`, { signal });
+    if (options?.shop) params.set("shop", options.shop);
+    if (options?.includeZeroStock) params.set("include_zero_stock", "true");
+    return request<{ items: XgjInventoryItem[]; total: number; enabled: boolean; warehouse_enabled?: boolean; auto_stock_cap_enabled?: boolean; shops?: ShopOption[] }>(`/api/cycle-sell/inventory?${params}`, { signal });
   },
 );
 
@@ -112,14 +155,14 @@ export const listXgjCategories = endpoint(
 );
 
 export const publishXgjInventory = endpoint(
-  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/publish", summary: "提交闲鱼上架或更新任务", pages: ["库存上架"], request: "{ quantity, price（分）, shop?, category_id?（省略时自动匹配）, mode, expected_revision, description?（仅首次创建时）, content_revision?（独立库存时必填） }", response: "202 { job_id, status }" },
+  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/publish", summary: "提交闲鱼上架或更新任务", pages: ["库存上架"], request: "{ quantity, price（分）, shop?, category_id?（省略时自动匹配）, mode, expected_revision, title?（仅首次创建时）, description?（仅首次创建时）, image_ids?（仅首次创建时，1–9 张）, content_revision?（独立库存时必填） }", response: "202 { job_id, status }" },
   (skuId: string, body: XgjListingInput, signal?: AbortSignal) => request<{ job_id: string; status: "queued" }>(`/api/cycle-sell/inventory/${encodeURIComponent(skuId)}/publish`, { method: "POST", body, signal }),
 );
 
 const batchPath = "/api/cycle-sell/inventory/batches";
 
 export const submitXgjBatch = endpoint(
-  { method: "POST", path: batchPath, summary: "管理员按请求号提交批量上架或下架", pages: ["库存上架"], request: "{ request_id, items: [{ sku_id, action, payload }]（1–200 条） }", response: "202 XgjBatch（逐项任务及拒绝原因）" },
+  { method: "POST", path: batchPath, summary: "管理员按请求号提交批量上架或下架", pages: ["库存上架"], request: "{ request_id, items: [{ sku_id, action, payload }]（1–200 条，批内按 (sku_id, shop) 去重） }", response: "202 XgjBatch（逐项任务、店铺及拒绝原因）" },
   (requestId: string, items: XgjBatchOperation[], signal?: AbortSignal) =>
     request<XgjBatch>(batchPath, { method: "POST", body: { request_id: requestId, items }, signal, timeoutMs: 60_000 }),
 );
@@ -140,7 +183,7 @@ export const delistXgjInventory = endpoint(
 );
 
 export const updateXgjDescription = endpoint(
-  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/description", summary: "提交已有闲鱼挂牌的商品简介编辑任务", pages: ["库存上架"], request: "{ description, title?, expected_revision, shop? }", response: "202 { job_id, status }" },
+  { method: "POST", path: "/api/cycle-sell/inventory/{sku_id}/description", summary: "提交已有闲鱼挂牌的商品图文编辑任务", pages: ["库存上架"], request: "{ description, title?, image_ids?, expected_revision, shop? }", response: "202 { job_id, status }" },
   (skuId: string, body: XgjDescriptionInput, signal?: AbortSignal) => request<{ job_id: string; status: "queued" }>(`/api/cycle-sell/inventory/${encodeURIComponent(skuId)}/description`, { method: "POST", body, signal }),
 );
 
@@ -153,7 +196,7 @@ CONTRACT.push({
   response: "302 跳转至 OSS",
 });
 
-export type ShopOption = { login: string; name: string };
+export type ShopOption = { login: string; name: string; is_pro?: boolean | null };
 export type ShopRegistry = {
   read_enabled: boolean;
   items: (ShopOption & {

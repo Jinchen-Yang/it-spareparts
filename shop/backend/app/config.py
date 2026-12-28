@@ -107,6 +107,8 @@ class Settings(BaseSettings):
     xgj_worker_poll_seconds: float = Field(default=5, ge=1, le=300)
     xgj_open_api_read_enabled: bool = False
     xgj_open_api_enabled: bool = False
+    # 默认关闭卖超拦截、自动降量与自动下架；所有上下架与改量由人工确认触发。
+    xgj_auto_stock_cap_enabled: bool = False
     xgj_open_api_app_key: SecretStr = SecretStr("")
     xgj_open_api_app_secret: SecretStr = SecretStr("")
     xgj_open_api_shop: str = ""

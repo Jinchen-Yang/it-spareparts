@@ -551,17 +551,28 @@ def test_shop_locked_pn_does_not_consume_request(local, product, postgres_databa
 
 
 def test_reconcile_routes_each_grade_to_current_shop(product, postgres_database):
+    import time
     from types import SimpleNamespace
 
     from sqlalchemy import select
 
     from app.cycle_sell_models import CycleSellListing
     from app.warehouse_worker import restrict_sales
-    from app.xianguanjia_models import XgjPublishJob
+    from app.xianguanjia_models import XgjPublishJob, XianguanjiaAuthorization
 
     sessions = postgres_database.sessions
     with sessions.begin() as db:
-        for sku in product.skus:
+        for idx, sku in enumerate(product.skus):
+            db.add(
+                XianguanjiaAuthorization(
+                    authorize_id=800 + idx,
+                    shop_login="店铺" + sku.grade,
+                    shop_name="店铺" + sku.grade,
+                    identity_digest=f"{idx + 1}" * 64,
+                    valid_until=int(time.time()) + 3600,
+                    status="active",
+                )
+            )
             db.add(
                 CycleSellListing(
                     pn_id=product.id,
@@ -576,8 +587,20 @@ def test_reconcile_routes_each_grade_to_current_shop(product, postgres_database)
                     },
                 )
             )
-    config = SimpleNamespace(xgj_open_api_ready=True, xgj_open_api_shop="默认店")
+    disabled_config = SimpleNamespace(
+        xgj_open_api_ready=True,
+        xgj_open_api_shop="默认店",
+        xgj_open_api_shop_name="默认店",
+        xgj_auto_stock_cap_enabled=False,
+    )
     rows = {sku.id: SimpleNamespace(available=int(sku.grade == "good")) for sku in product.skus}
+    assert restrict_sales(sessions, disabled_config, rows) == 0
+    config = SimpleNamespace(
+        xgj_open_api_ready=True,
+        xgj_open_api_shop="默认店",
+        xgj_open_api_shop_name="默认店",
+        xgj_auto_stock_cap_enabled=True,
+    )
     assert restrict_sales(sessions, config, rows) == 2
     assert restrict_sales(sessions, config, rows) == 0
     with sessions() as db:
@@ -585,6 +608,84 @@ def test_reconcile_routes_each_grade_to_current_shop(product, postgres_database)
         assert {j.request["shop"]: j.request["warehouse_limit"] for j in jobs} == {
             "店铺good": 1,
             "店铺bad": 0,
+        }
+
+
+def test_restrict_sales_fans_out_to_all_shops_when_enabled(product, postgres_database):
+    import time
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from app.cycle_sell_models import CycleSellListing
+    from app.warehouse_worker import restrict_sales
+    from app.xianguanjia_models import XgjPublishJob, XianguanjiaAuthorization
+
+    sessions = postgres_database.sessions
+    sku = product.skus[0]
+    with sessions.begin() as db:
+        db.add(
+            XianguanjiaAuthorization(
+                authorize_id=810,
+                shop_login="shop-b",
+                shop_name="二店",
+                identity_digest="b" * 64,
+                valid_until=int(time.time()) + 3600,
+                status="active",
+            )
+        )
+        db.add(
+            XianguanjiaAuthorization(
+                authorize_id=811,
+                shop_login="shop-disabled",
+                shop_name="停用店",
+                identity_digest="c" * 64,
+                valid_until=int(time.time()) + 3600,
+                status="disabled",
+            )
+        )
+        for shop_name, ext_id in [("shop-a", "101"), ("shop-b", "102"), ("shop-disabled", "103")]:
+            db.add(
+                CycleSellListing(
+                    pn_id=product.id,
+                    sku_id=sku.id,
+                    shop_login=shop_name,
+                    condition_bucket=sku.grade,
+                    publish_status="published",
+                    external_listing_id=ext_id,
+                    publish_detail={
+                        "route": "xgj_open_api",
+                        "shop": shop_name,
+                        "request": {"qty": 3, "list_price_cents": 100},
+                    },
+                )
+            )
+    rows = {sku.id: SimpleNamespace(available=1)}
+    assert (
+        restrict_sales(
+            sessions,
+            SimpleNamespace(
+                xgj_open_api_ready=True,
+                xgj_open_api_shop="shop-a",
+                xgj_open_api_shop_name="一店",
+                xgj_auto_stock_cap_enabled=False,
+            ),
+            rows,
+        )
+        == 0
+    )
+    config = SimpleNamespace(
+        xgj_open_api_ready=True,
+        xgj_open_api_shop="shop-a",
+        xgj_open_api_shop_name="一店",
+        xgj_auto_stock_cap_enabled=True,
+    )
+    assert restrict_sales(sessions, config, rows) == 2
+    with sessions() as db:
+        jobs = db.scalars(select(XgjPublishJob)).all()
+        assert {j.request["shop"]: j.request["warehouse_limit"] for j in jobs} == {
+            "shop-a": 1,
+            "shop-b": 1,
         }
 
 

@@ -70,14 +70,14 @@
 | POST | `/api/model-parts/images` | 批量读取备件主图 | { partIds } | { items } | — | 机型备件池 |
 | POST | `/api/model-parts/export` | 导出整机备件池 Excel | { modelIds, partIds?, pendingIds?, memberKeys?, includeImages, expectedRevision, composition? } | Excel 工作簿 | 分组目录的筛选和勾选导出在 memberKeys 中附归属版本、组名、大类和分类。目录或范围已变更时返回 409，需刷新重选。 | 机型备件池 |
 | GET | `/api/cycle-sell/store-listings` | 管理员查看配置店铺的真实在售商品 | query: page, page_size, shop? | { items: XgjStoreListing[], total, shop } | — | 库存上架 |
-| GET | `/api/cycle-sell/inventory` | 管理员查看闲鱼上架库存与任务状态 | query: q, page, page_size | { items: XgjInventoryItem[]（含 publish_mode、listing_revision、listing_description，独立库存下含可售量与 content_revision）, total, enabled, warehouse_enabled, shops } | — | 库存上架 |
+| GET | `/api/cycle-sell/inventory` | 管理员查看闲鱼上架库存与多店任务状态 | query: q, page, page_size, shop?, include_zero_stock? | { items: XgjInventoryItem[]（含 listings[] 多店挂牌摘要与 gallery_images[] 可选图库）, total, enabled, warehouse_enabled, auto_stock_cap_enabled?, shops } | — | 库存上架 |
 | GET | `/api/cycle-sell/categories` | 管理员查看闲鱼可选类目 | — | { items: { id, name }[] } | — | 库存上架 |
-| POST | `/api/cycle-sell/inventory/{sku_id}/publish` | 提交闲鱼上架或更新任务 | { quantity, price（分）, shop?, category_id?（省略时自动匹配）, mode, expected_revision, description?（仅首次创建时）, content_revision?（独立库存时必填） } | 202 { job_id, status } | — | 库存上架 |
-| POST | `/api/cycle-sell/inventory/batches` | 管理员按请求号提交批量上架或下架 | { request_id, items: [{ sku_id, action, payload }]（1–200 条） } | 202 XgjBatch（逐项任务及拒绝原因） | — | 库存上架 |
+| POST | `/api/cycle-sell/inventory/{sku_id}/publish` | 提交闲鱼上架或更新任务 | { quantity, price（分）, shop?, category_id?（省略时自动匹配）, mode, expected_revision, title?（仅首次创建时）, description?（仅首次创建时）, image_ids?（仅首次创建时，1–9 张）, content_revision?（独立库存时必填） } | 202 { job_id, status } | — | 库存上架 |
+| POST | `/api/cycle-sell/inventory/batches` | 管理员按请求号提交批量上架或下架 | { request_id, items: [{ sku_id, action, payload }]（1–200 条，批内按 (sku_id, shop) 去重） } | 202 XgjBatch（逐项任务、店铺及拒绝原因） | — | 库存上架 |
 | GET | `/api/cycle-sell/inventory/batches` | 查看本人最近提交的库存上架批次 | query: limit | { items: XgjBatch[] } | — | 库存上架 |
 | GET | `/api/cycle-sell/inventory/batches/{request_id}` | 按请求号回查上架批次中每项任务的执行结果 | — | XgjBatch | — | 库存上架 |
 | POST | `/api/cycle-sell/inventory/{sku_id}/delist` | 提交闲鱼下架任务 | { expected_revision, shop? } | 202 { job_id, status } | — | 库存上架 |
-| POST | `/api/cycle-sell/inventory/{sku_id}/description` | 提交已有闲鱼挂牌的商品简介编辑任务 | { description, title?, expected_revision, shop? } | 202 { job_id, status } | — | 库存上架 |
+| POST | `/api/cycle-sell/inventory/{sku_id}/description` | 提交已有闲鱼挂牌的商品图文编辑任务 | { description, title?, image_ids?, expected_revision, shop? } | 202 { job_id, status } | — | 库存上架 |
 | GET | `/api/cycle-sell/inventory/images/{image_id}` | 管理员通过短时签名查看库存图库图片 | — | 302 跳转至 OSS | — | 库存上架、库房管理 |
 | GET | `/api/cycle-sell/shops` | 查看已同步的闲管家店铺与 ERP 权益 | — | ShopRegistry | — | 库存上架 |
 | POST | `/api/cycle-sell/shops/sync` | 同步当前自研应用的店铺授权列表 | — | ShopRegistry | — | 库存上架 |
@@ -258,14 +258,14 @@
 
 - `GET /api/pn/{id}/price-ref` — 只读查询有权查看的历史售价、采购价及双税基均价
 - `GET /api/cycle-sell/store-listings` — 管理员查看配置店铺的真实在售商品
-- `GET /api/cycle-sell/inventory` — 管理员查看闲鱼上架库存与任务状态
+- `GET /api/cycle-sell/inventory` — 管理员查看闲鱼上架库存与多店任务状态
 - `GET /api/cycle-sell/categories` — 管理员查看闲鱼可选类目
 - `POST /api/cycle-sell/inventory/{sku_id}/publish` — 提交闲鱼上架或更新任务
 - `POST /api/cycle-sell/inventory/batches` — 管理员按请求号提交批量上架或下架
 - `GET /api/cycle-sell/inventory/batches` — 查看本人最近提交的库存上架批次
 - `GET /api/cycle-sell/inventory/batches/{request_id}` — 按请求号回查上架批次中每项任务的执行结果
 - `POST /api/cycle-sell/inventory/{sku_id}/delist` — 提交闲鱼下架任务
-- `POST /api/cycle-sell/inventory/{sku_id}/description` — 提交已有闲鱼挂牌的商品简介编辑任务
+- `POST /api/cycle-sell/inventory/{sku_id}/description` — 提交已有闲鱼挂牌的商品图文编辑任务
 - `GET /api/cycle-sell/inventory/images/{image_id}` — 管理员通过短时签名查看库存图库图片
 - `GET /api/cycle-sell/shops` — 查看已同步的闲管家店铺与 ERP 权益
 - `POST /api/cycle-sell/shops/sync` — 同步当前自研应用的店铺授权列表

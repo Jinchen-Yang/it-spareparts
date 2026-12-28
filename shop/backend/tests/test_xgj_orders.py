@@ -761,3 +761,61 @@ def test_two_shops_same_order_number_do_not_share_a_stock_hold(order):
     with order.sessions() as db:
         item = db.get(WarehouseSku, order.sku_id)
         assert (item.reserved, item.available, item.on_hand) == (0, 2, 2)
+
+
+@pytest.mark.postgres
+def test_multi_shop_listings_route_orders_by_shop_and_ids(order):
+    from app.xianguanjia_models import XianguanjiaAuthorization
+
+    with order.sessions.begin() as db:
+        db.add(
+            XianguanjiaAuthorization(
+                authorize_id=501,
+                shop_login="shop-two",
+                shop_name="二店",
+                identity_digest="e" * 64,
+                valid_until=int(time.time()) + 3600,
+                status="active",
+            )
+        )
+        db.add(
+            CycleSellListing(
+                pn_id=order.pn.id,
+                sku_id=order.sku_id,
+                shop_login="shop-two",
+                condition_bucket="good",
+                external_listing_id="555",
+                publish_status="published",
+                publish_detail={
+                    "shop": "shop-two",
+                    "route": "xgj_open_api",
+                    "result": {"item_id": "666"},
+                    "request": {"outer_id": str(order.sku_id)},
+                },
+            )
+        )
+    # 订单来自 shop-two 但携带 shop-one 的 product_id/item_id，应进入 review 人工核对
+    order.raw.update(
+        order_no="9990000000000001",
+        seller_name="shop-two",
+        goods=dict(quantity=1, outer_id=str(order.sku_id), product_id=222, item_id=333),
+    )
+    with order.sessions.begin() as session:
+        enqueue(session, "shop-two", _notice(order="9990000000000001"))
+    order.drain()
+    with order.sessions() as session:
+        assert session.get(StockOrder, ("shop-two", "9990000000000001")).sync_status == "review"
+    order.run.assert_not_called()
+
+    # 订单携带 shop-two 的正确 product_id/item_id，正常预占
+    order.raw.update(
+        order_no="9990000000000002",
+        seller_name="shop-two",
+        goods=dict(quantity=1, outer_id=str(order.sku_id), product_id=555, item_id=666),
+    )
+    with order.sessions.begin() as session:
+        enqueue(session, "shop-two", _notice(order="9990000000000002"))
+    order.drain()
+    with order.sessions() as session:
+        assert session.get(StockOrder, ("shop-two", "9990000000000002")).stock_status == "reserved"
+    order.run.assert_called_once()

@@ -114,7 +114,7 @@ it.each([
 ])("已在售且$reason的商品仍能提交下架", async ({ stock, legacy_conflict }) => {
   const { writes } = openInventory({ ...item, state: "published", category_locked: true, stock, legacy_conflict, listing_id: "listing-a", listing_revision: "revision-a", publish_mode: "update", quantity: 3 });
   expect(await screen.findByText("在售")).toBeTruthy();
-  expect((screen.getByRole("button", { name: "更新挂牌" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "更新挂牌" }) as HTMLButtonElement).disabled).toBe(legacy_conflict);
   fireEvent.click(screen.getByRole("button", { name: /^下\s*架$/ }));
   fireEvent.click(await screen.findByRole("button", { name: "确认下架" }));
   expect(await screen.findByText("等待执行")).toBeTruthy();
@@ -410,10 +410,11 @@ const damaged: XgjInventoryItem = {
   content_revision: "b".repeat(64),
 };
 
-function openWarehouse(rows: XgjInventoryItem[], warehouseEnabled = true, shops?: { login: string; name: string }[],
+function openWarehouse(rows: XgjInventoryItem[], warehouseEnabled = true, shops?: { login: string; name: string; is_pro?: boolean | null }[],
   reference?: (url: string) => Promise<Response>) {
   const posts: { request_id: string; items: { sku_id: string; action: string; payload: unknown }[] }[] = [];
   const reads: string[] = [];
+  const inventoryUrls: string[] = [];
   const results = new Map<string, unknown>();
   const modes = { interrupt: false, drop: false, rejectLast: false };
   const path = "/api/cycle-sell/inventory/batches";
@@ -421,6 +422,7 @@ function openWarehouse(rows: XgjInventoryItem[], warehouseEnabled = true, shops?
     if (url.endsWith("/price-ref") && reference) return reference(url);
     if (url === "/api/cycle-sell/categories") return Response.json({ items: [{ id: "680108", name: "固态硬盘" }] });
     if (url.startsWith("/api/cycle-sell/inventory?")) {
+      inventoryUrls.push(url);
       const params = new URL(url, "https://example.org").searchParams;
       const start = (Number(params.get("page")) - 1) * Number(params.get("page_size"));
       const data = params.get("page_size") === "20" ? rows.slice(start, start + 2) : rows.slice(start, start + 50);
@@ -432,10 +434,11 @@ function openWarehouse(rows: XgjInventoryItem[], warehouseEnabled = true, shops?
       const posted = posts.at(-1)!;
       if (!modes.drop) results.set(posted.request_id, {
         request_id: posted.request_id, created_at: "2026-01-01T00:00:00Z",
-        items: posted.items.map(({ sku_id, action }, i) => {
+        items: posted.items.map(({ sku_id, action, payload }, i) => {
           const rejected = modes.rejectLast && i === posted.items.length - 1;
           const product = rows.find((row) => row.sku_id === sku_id)!;
-          return { sku_id, action, pn: product.pn, quality: product.quality,
+          const shop = (payload as { shop?: string } | undefined)?.shop ?? null;
+          return { sku_id, shop, action, pn: product.pn, quality: product.quality,
             job_id: rejected ? null : "job-" + i, status: rejected ? "rejected" : "queued", awaiting_readback: false,
             error: rejected ? "批次版本冲突" : null };
         }),
@@ -455,7 +458,7 @@ function openWarehouse(rows: XgjInventoryItem[], warehouseEnabled = true, shops?
     <XgjInventoryPage />
   </ConfigProvider></MemoryRouter>);
   const view = mount();
-  return { posts, reads, modes, results, remount: () => { view.unmount(); mount(); } };
+  return { posts, reads, inventoryUrls, modes, results, remount: () => { view.unmount(); mount(); } };
 }
 
 async function confirmSelected() {
@@ -473,11 +476,11 @@ it("独立库存按可售数量和各档价格预填，未知不发帖，仍可�
   const good = within(await screen.findByRole("article", { name: "MZ7LH960 好件" }));
   expect((screen.getByLabelText("搜索库存") as HTMLInputElement).value).toBe("MZ7LH960");
   expect(good.getByRole("link", { name: "维护库存、图文和默认价" }).getAttribute("href")).toBe("/warehouse?q=MZ7LH960");
-  expect(good.getByText("可售 4 件")).toBeTruthy();
+  expect(good.getByText("可售 4 件（参考）")).toBeTruthy();
   expect(good.getByText("在手 9 件")).toBeTruthy();
   expect((good.getByRole("spinbutton", { name: "上架数量" }) as HTMLInputElement).value).toBe("4");
   const bad = within(screen.getByRole("article", { name: "MZ7LH960 坏件" }));
-  expect(bad.getByText("可售库存未知")).toBeTruthy();
+  expect(bad.getByText("可售库存未知（参考）")).toBeTruthy();
   expect(bad.getByText("库存服务暂不可用")).toBeTruthy();
   expect((bad.getByRole("button", { name: "更新挂牌" }) as HTMLButtonElement).disabled).toBe(true);
   expect((bad.getByRole("button", { name: /^下\s*架$/ }) as HTMLButtonElement).disabled).toBe(false);
@@ -500,7 +503,7 @@ it("跨页选择保留两档草稿和版本，单个请求提交，已入队和�
   fireEvent.click(await screen.findByRole("checkbox", { name: "全选本页" }));
   fireEvent.click(screen.getByTitle("2"));
   const bad = within(await screen.findByRole("article", { name: "MZ7LH960 坏件" }));
-  await screen.findByText("可售 2 件");
+  await screen.findByText("可售 2 件（参考）");
   fireEvent.change(bad.getByRole("textbox", { name: "商品简介" }), { target: { value: "坏件单独修改，按图发货。" } });
   const confirm = await confirmSelected();
   const preview = within(screen.getByRole("dialog"));
@@ -749,16 +752,18 @@ it("草稿店铺失效时须手动重选唯一可用店铺，并保留手填价�
   const shops = [{ login: "A", name: "一店" }, { login: "B", name: "二店" }];
   const { posts } = openWarehouse([{ ...available, shop: "A" }], true, shops);
   const choose = async (name: string) => {
-    fireEvent.mouseDown(await screen.findByRole("combobox", { name: "上架店铺" }));
+    fireEvent.mouseDown(await screen.findByRole("combobox", { name: "当前操作店铺" }));
     fireEvent.click((await screen.findAllByText(name)).find(node => node.classList.contains("ant-select-item-option-content"))!);
   };
+  fireEvent.change(await screen.findByRole("spinbutton", { name: "单价（元）" }), { target: { value: "45.67" } });
   await choose("二店 · B");
-  fireEvent.change(screen.getByRole("spinbutton", { name: "单价（元）" }), { target: { value: "45.67" } });
+  await screen.findByRole("spinbutton", { name: "单价（元）" });
   shops.pop();
   fireEvent.click(screen.getByRole("button", { name: /^刷\s*新$/ }));
   expect(await screen.findByText("所选店铺已不可用，请重新选择上架店铺")).toBeTruthy();
   expect((screen.getByRole("button", { name: /^上\s*架$/ }) as HTMLButtonElement).disabled).toBe(true);
   await choose("一店 · A");
+  expect(((await screen.findByRole("spinbutton", { name: "单价（元）" })) as HTMLInputElement).value).toBe("45.67");
   fireEvent.click(await confirmSelected());
   await waitFor(() => expect(posts[0]?.items).toMatchObject([{ payload: { shop: "A", price: 4567 } }]));
 }, 30_000);
@@ -767,14 +772,13 @@ it("追加选中行后再次选择同一店铺，批次每项均锁定该店", a
   const { posts } = openWarehouse([{ ...available, shop: "A" }, { ...damaged, shop: "A" }], true,
     [{ login: "A", name: "一店" }, { login: "B", name: "二店" }]);
   const pick = async () => {
-    fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量选择店铺" }));
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量目标店铺" }));
     fireEvent.click((await screen.findAllByText("二店 · B")).find(node => node.classList.contains("ant-select-item-option-content"))!);
   };
   const targets = await screen.findAllByRole("checkbox", { name: /^选择 / });
   fireEvent.click(targets[0]);
   await pick();
   fireEvent.click(targets[1]);
-  await pick();
   fireEvent.click(screen.getByRole("button", { name: "批量上架" }));
   fireEvent.click(await screen.findByRole("button", { name: "确认批量上架" }));
   await waitFor(() => expect(posts[0]?.items).toMatchObject([{ payload: { shop: "B" } }, { payload: { shop: "B" } }]));
@@ -910,4 +914,229 @@ it("跳过慢查询后回退同档成交价，迟到的采购价不能替换确�
   await act(async () => release(referenceFor("155")));
   fireEvent.click(await screen.findByRole("button", { name: "确认批量上架" }));
   await waitFor(() => expect(writes[0]?.body).toMatchObject({ price: 1999 }));
+}, 30_000);
+
+const galleryPhotos = [
+  { id: "img-1", url: "/img-1.webp" },
+  { id: "img-2", url: "/img-2.webp" },
+];
+
+const multiShopItem: XgjInventoryItem = {
+  ...available,
+  shop: "shopA",
+  shop_name: "一店",
+  price: 1500,
+  images: galleryPhotos,
+  image_ids: ["img-1", "img-2"],
+  gallery_images: galleryPhotos,
+  listings: [
+    {
+      shop: "shopA",
+      shop_name: "一店",
+      listing_id: "listing-a",
+      listing_revision: "rev-a",
+      publish_mode: "update",
+      state: "published",
+      price: 1500,
+      quantity: 2,
+      title: "一店在售标题",
+      listing_description: "一店在售简介全文",
+      images: galleryPhotos,
+      image_ids: ["img-1", "img-2"],
+      category_id: "680108",
+      category_locked: true,
+      error: null,
+      content_revision: available.content_revision,
+    },
+  ],
+};
+
+it("单店视图显示他店状态摘要，支持原地展开多店与含零库存筛选", async () => {
+  const shops = [
+    { login: "shopA", name: "一店", is_pro: true },
+    { login: "shopB", name: "二店", is_pro: true },
+  ];
+  const { inventoryUrls } = openWarehouse([{ ...multiShopItem, shop: "shopB", state: "unlisted", publish_mode: "create", listing_id: null, listing_revision: null }], true, shops);
+  expect(await screen.findByLabelText("其他店铺状态")).toBeTruthy();
+  expect(screen.getByText(/一店 在售/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "展开多店（已挂 1/2）" }));
+  expect(await screen.findByRole("button", { name: "收起多店" })).toBeTruthy();
+  expect(screen.getByLabelText("MZ7LH960 好件 一店")).toBeTruthy();
+  expect(screen.getByLabelText("MZ7LH960 好件 二店")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "含零库存" }));
+  await waitFor(() => expect(inventoryUrls.some((u) => u.includes("include_zero_stock=true"))).toBe(true));
+}, 30_000);
+
+it("多店矩阵支持各店独立编辑价量、标题、简介和首图顺序", async () => {
+  const shops = [
+    { login: "shopA", name: "一店", is_pro: true },
+    { login: "shopB", name: "二店", is_pro: true },
+  ];
+  const writes: { path: string; body: unknown }[] = [];
+  const row: XgjInventoryItem = {
+    ...available,
+    shop: "shopA",
+    shop_name: "一店",
+    price: 1500,
+    images: galleryPhotos,
+    image_ids: ["img-1", "img-2"],
+    gallery_images: galleryPhotos,
+    listings: [],
+  };
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options: RequestInit) => {
+    if (url === "/api/cycle-sell/categories") return Response.json({ items: [{ id: "680108", name: "固态硬盘" }] });
+    if (url.startsWith("/api/cycle-sell/inventory?")) {
+      return Response.json({ items: [row], total: 1, enabled: true, warehouse_enabled: true, auto_stock_cap_enabled: false, shops });
+    }
+    if (url.startsWith("/api/cycle-sell/inventory/batches")) return Response.json({ items: [] });
+    if (options.method === "POST" && url.endsWith("/publish")) {
+      writes.push({ path: url, body: JSON.parse(String(options.body)) });
+      return Response.json({ job_id: `job-${writes.length}`, status: "queued" }, { status: 202 });
+    }
+    throw new Error(`未登记请求 ${url}`);
+  }));
+  render(<MemoryRouter><ConfigProvider theme={{ token: { motion: false } }}>
+    <XgjInventoryPage />
+  </ConfigProvider></MemoryRouter>);
+
+  fireEvent.click(await screen.findByText("多店矩阵"));
+  const rowA = within(await screen.findByLabelText("MZ7LH960 好件 一店"));
+  const rowB = within(screen.getByLabelText("MZ7LH960 好件 二店"));
+
+  fireEvent.change(rowA.getByRole("spinbutton", { name: "单价（元）" }), { target: { value: "21" } });
+  fireEvent.change(rowA.getByRole("textbox", { name: "商品标题" }), { target: { value: "一店独立标题" } });
+  fireEvent.change(rowA.getByRole("textbox", { name: "商品简介" }), { target: { value: "一店独立简介全文" } });
+
+  fireEvent.change(rowB.getByRole("spinbutton", { name: "上架数量" }), { target: { value: "2" } });
+  fireEvent.change(rowB.getByRole("spinbutton", { name: "单价（元）" }), { target: { value: "29" } });
+  fireEvent.change(rowB.getByRole("textbox", { name: "商品标题" }), { target: { value: "二店独立标题" } });
+  fireEvent.change(rowB.getByRole("textbox", { name: "商品简介" }), { target: { value: "二店独立简介全文" } });
+  fireEvent.click(rowB.getByRole("button", { name: "设为首图" }));
+
+  fireEvent.click(rowA.getByRole("button", { name: /^上\s*架$/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认上架" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+
+  fireEvent.click(rowB.getByRole("button", { name: /^上\s*架$/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认上架" }));
+  await waitFor(() => expect(writes).toHaveLength(2));
+
+  expect(writes[0].body).toMatchObject({
+    shop: "shopA", quantity: 4, price: 2100, title: "一店独立标题", description: "一店独立简介全文",
+  });
+  expect((writes[0].body as { image_ids?: string[] }).image_ids).toBeUndefined();
+  expect(writes[1].body).toMatchObject({
+    shop: "shopB", quantity: 2, price: 2900, title: "二店独立标题", description: "二店独立简介全文",
+    image_ids: ["img-2", "img-1"],
+  });
+}, 30_000);
+
+it("批量上架支持同一 SKU 一次选择多个目标店铺并按店铺展示回执", async () => {
+  const shops = [
+    { login: "shopA", name: "一店", is_pro: true },
+    { login: "shopB", name: "二店", is_pro: true },
+  ];
+  const { posts } = openWarehouse([{ ...available, shop: "shopA", listings: [] }], true, shops);
+  fireEvent.click(await screen.findByRole("checkbox", { name: "全选本页" }));
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量目标店铺" }));
+  fireEvent.click((await screen.findAllByText("一店 · shopA")).find((n) => n.classList.contains("ant-select-item-option-content"))!);
+  fireEvent.click((await screen.findAllByText("二店 · shopB")).find((n) => n.classList.contains("ant-select-item-option-content"))!);
+  fireEvent.click(screen.getByRole("button", { name: "批量上架" }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认批量上架" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].items.map((entry) => [entry.sku_id, (entry.payload as { shop?: string }).shop])).toEqual([
+    [available.sku_id, "shopA"],
+    [available.sku_id, "shopB"],
+  ]);
+  const history = within(await screen.findByRole("region", { name: "最近批次" }));
+  expect(history.getByText("shopA")).toBeTruthy();
+  expect(history.getByText("shopB")).toBeTruthy();
+}, 30_000);
+
+it("普通号限制单件数量为 1，鱼小铺零库存仍允许人工上架", async () => {
+  const shops = [
+    { login: "proShop", name: "鱼小铺店", is_pro: true },
+    { login: "plainShop", name: "普通号店", is_pro: false },
+  ];
+  const { posts } = openWarehouse([{ ...available, shop: "proShop", stock: 0, on_hand: 0, listings: [] }], true, shops);
+  const proPublish = await screen.findByRole("button", { name: /^上\s*架$/ }) as HTMLButtonElement;
+  expect(screen.getByText("可售 0 件（参考）")).toBeTruthy();
+  expect(proPublish.disabled).toBe(false);
+
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "当前操作店铺" }));
+  fireEvent.click((await screen.findAllByText("普通号店 · plainShop（普通号限1件）")).find((n) => n.classList.contains("ant-select-item-option-content"))!);
+  expect(await screen.findByText("普通号限1件")).toBeTruthy();
+  const qty = screen.getByRole("spinbutton", { name: "上架数量" }) as HTMLInputElement;
+  expect(qty.value).toBe("1");
+  expect(qty.getAttribute("aria-valuemax")).toBe("1");
+  fireEvent.change(qty, { target: { value: "2" } });
+  fireEvent.blur(qty);
+  await waitFor(() => expect(qty.value).toBe("1"));
+  await waitFor(() => expect((screen.getByRole("button", { name: /^上\s*架$/ }) as HTMLButtonElement).disabled).toBe(false));
+  expect(posts).toEqual([]);
+}, 30_000);
+
+it("批量目标店铺对批量下架同样生效，且只下架所选店铺", async () => {
+  const shops = [
+    { login: "shopA", name: "一店", is_pro: true },
+    { login: "shopB", name: "二店", is_pro: true },
+  ];
+  const row: XgjInventoryItem = {
+    ...multiShopItem,
+    shop: "shopA",
+    shop_name: "一店",
+    state: "published",
+    publish_mode: "update",
+    listing_id: "listing-a",
+    listing_revision: "rev-a",
+    category_locked: true,
+    listings: [
+      { ...multiShopItem.listings![0] },
+      {
+        ...multiShopItem.listings![0],
+        shop: "shopB",
+        shop_name: "二店",
+        listing_id: "listing-b",
+        listing_revision: "rev-b",
+        price: 1900,
+      },
+    ],
+  };
+  const { posts } = openWarehouse([row], true, shops);
+  fireEvent.click(await screen.findByRole("checkbox", { name: "全选本页" }));
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量目标店铺" }));
+  fireEvent.click((await screen.findAllByText("二店 · shopB")).find((n) => n.classList.contains("ant-select-item-option-content"))!);
+  fireEvent.click(screen.getByRole("button", { name: "批量下架" }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认批量下架" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].items).toEqual([
+    { sku_id: row.sku_id, action: "delist", payload: { shop: "shopB", expected_revision: "rev-b" } },
+  ]);
+}, 30_000);
+
+it("多店矩阵下已在一店在售且二店未上架缺价时，仍会为二店拉取采购建议价", async () => {
+  const shops = [
+    { login: "shopA", name: "一店", is_pro: true },
+    { login: "shopB", name: "二店", is_pro: true },
+  ];
+  const row: XgjInventoryItem = {
+    ...multiShopItem,
+    shop: "shopA",
+    shop_name: "一店",
+    state: "published",
+    publish_mode: "update",
+    listing_id: "listing-a",
+    listing_revision: "rev-a",
+    category_locked: true,
+    price: 1500,
+    last_sale_price_cents: undefined,
+  };
+  const lookup = vi.fn(async () => referenceFor("100.00"));
+  openWarehouse([row], true, shops, lookup);
+  fireEvent.click(await screen.findByText("多店矩阵"));
+  const rowB = within(await screen.findByLabelText("MZ7LH960 好件 二店"));
+  expect(await rowB.findByText(/建议 ¥60/)).toBeTruthy();
+  expect(lookup).toHaveBeenCalledTimes(1);
 }, 30_000);

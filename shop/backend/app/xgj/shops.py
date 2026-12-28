@@ -25,5 +25,16 @@ def available_shops(session, settings, *, for_orders=False):
     return result
 
 
+def shop_pro_map(session, settings) -> dict[str, bool | None]:
+    default = settings.xgj_open_api_shop.strip()
+    result: dict[str, bool | None] = {default: None} if default else {}
+    for row in shop_rows(session):
+        if row.status == "active" and (row.valid_until or 0) > time.time():
+            result[row.shop_login] = row.is_pro
+        else:
+            result.pop(row.shop_login, None)
+    return result
+
+
 def scope(settings, shop, name):
     return settings.model_copy(update={"xgj_open_api_shop": shop, "xgj_open_api_shop_name": name})

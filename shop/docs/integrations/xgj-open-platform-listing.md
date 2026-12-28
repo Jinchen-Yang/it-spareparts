@@ -6,28 +6,29 @@
 
 - `XGJ_OPEN_API_READ_ENABLED` 默认 false。开启后可用 AppKey、AppSecret 和店铺账号查看在售，或运行 `python -m app.xgj.open_worker --sync-categories` 同步类目。
 - `XGJ_OPEN_API_ENABLED` 默认 false。开启写入还需发货区划、运费和可供闲管家抓取的 HTTPS 图库前缀。任务需要独立 worker，生产模板通过 Compose 的 `xgj` profile 显式启用。
+- `XGJ_AUTO_STOCK_CAP_ENABLED` 默认 false。关闭时不启用卖超拦截、自动降量或自动下架；所有上下架和数量调整以管理员手工确认为准。
 - 账号与凭据来自运行时配置。商品调用仅走 `open.goofish.pro` 官方网关。此前 #94 的实验桥接为独立历史路线，本候选由官方链路替代。存量映射和任务用于核对并保留远端身份，官方 worker 仅处理官方路由任务。
 
 ## 商城 API
 
 | 接口 | 行为 |
 | --- | --- |
-| `GET /api/cycle-sell/inventory` | 分页搜索库存和本地挂牌状态。|
-| `GET /api/cycle-sell/shops` | 查询已同步的店铺及有效期。授权号以字符串返回，保留 64 位精度。 |
-| `POST /api/cycle-sell/shops/sync` | 读取官方授权列表。新增店铺待管理员添加。授权和 ERP 权益均有效才能发布。 |
+| `GET /api/cycle-sell/inventory` | 分页搜索库存和挂牌状态；支持 `shop`（指定投影店铺）与 `include_zero_stock`（含零库存，搜索时自动包含）。同时返回每条 SKU 的全部店铺挂牌 `listings[]` 与可选图库 `gallery_images[]`。|
+| `GET /api/cycle-sell/shops` | 查询已同步的店铺及有效期（含 `is_pro` 是否鱼小铺）。授权号以字符串返回，保留 64 位精度。 |
+| `POST /api/cycle-sell/shops/sync` | 读取官方授权列表并记录 `is_pro`。新增店铺待管理员添加。授权和 ERP 权益均有效才能发布。 |
 | `POST /api/cycle-sell/shops/{authorize_id}/enable` | 在商城添加同一应用的有效授权店铺，重复添加无副作用。 |
 | `POST /api/cycle-sell/categories/sync` | 刷新官方叶子类目。失效项只保留历史引用，停止参与自动推荐。 |
 | `GET /api/cycle-sell/categories` | 读取本地快照中的官方闲鱼叶子类目。|
 | `GET /api/cycle-sell/store-listings` | 回读目标店铺在售商品。读取关闭或上游不可用时返回 503。|
-| `POST /api/cycle-sell/inventory/{sku_id}/publish` | 提交正整数件数、整数分价格及确认过的店铺和类目。省略店铺时使用默认店铺。省略类目时按档案自动匹配。新建时可提交完整商品简介。确认人和请求快照随任务提交，返回 202。已建挂牌保留原类目。确认时固定新建、更新或重新上架动作，并携带页面读到的挂牌版本。服务器在挂牌锁内核对两者，漂移时返回 409。|
-| `POST /api/cycle-sell/inventory/{sku_id}/delist` | 对确认时的官方挂牌版本提交下架，返回 202。版本漂移时返回 409。|
-| `POST /api/cycle-sell/inventory/{sku_id}/description` | 对已有官方商品提交完整简介、可选标题和已读挂牌版本，返回 202。使用挂牌任务队列及同一状态和版本校验。 |
+| `POST /api/cycle-sell/inventory/{sku_id}/publish` | 按 `(sku_id, shop)` 提交正整数件数（非鱼小铺限 1 件）、整数分价格、店铺和类目。省略店铺时使用默认店铺。省略类目时按档案自动匹配。新建时可提交独立标题 `title`、完整商品简介 `description` 及图库子集/顺序 `image_ids`（1–9 张）。确认人和请求快照随任务提交，返回 202。已建挂牌保留原类目与原商品 ID。确认时固定新建、更新或重新上架动作，并携带页面读到的挂牌版本。服务器在挂牌锁内核对两者，漂移时返回 409。|
+| `POST /api/cycle-sell/inventory/{sku_id}/delist` | 对确认时的 `(sku_id, shop)` 官方挂牌版本提交下架，返回 202。版本漂移时返回 409。远端状态为 `23/31/33/36` 时均视为已离架并收敛为 `offline`。|
+| `POST /api/cycle-sell/inventory/{sku_id}/description` | 对已有 `(sku_id, shop)` 官方商品提交完整简介、可选标题 `title`、可选选图 `image_ids` 和已读挂牌版本，返回 202。使用挂牌任务队列及同一状态和版本校验。 |
 
-开始编辑价量或文案时，页面固定挂牌版本和原价量。后台刷新发现版本变化时，保留输入并暂停提交，管理员须先载入最新挂牌值，再重新编辑和确认。
+开始编辑价量、图文或选图时，页面按 `${sku_id}::${shop}` 固定挂牌版本和原值。后台刷新发现版本变化时，保留输入并暂停提交，管理员须先载入最新挂牌值，再重新编辑和确认。
 
-管理员在同一应用下添加多店。未建挂牌的 SKU 支持单项或批量选店。已建挂牌必须沿用原店。任务领取时再次核对有效授权，远端详情核对唯一店铺，避免跨店修改。在库存中显示当前挂牌价与已核实的同 SKU 上次成交价，新建和重新上架保留已设售价，未设时从商城 `GET /api/pn/{id}/price-ref` 取同 PN 的人民币未税采购均价，按 60% 四舍五入到元。查询失败、无可用值或用户跳过查询时，预填同档上次成交价或留空。仅发送确认后的单价（分）。相关订单金额和限制见[订单说明](../../backend/XGJ-ORDERS.md)。
+管理员在同一应用下添加多店。同一 SKU（共用商家编码 `outer_id = sku_id`）允许在多个已启用店铺各自创建独立挂牌（唯一键 `uq_cycle_sell_open_sku_shop (sku_id, shop_login) WHERE part_id IS NULL`）；同一店铺内每个 SKU 仍保留唯一挂牌。任务领取时再次核对有效授权，远端详情核对唯一店铺，避免跨店修改。在库存中显示当前挂牌价与已核实的同 SKU 上次成交价，新建和重新上架保留已设售价，未设时从商城 `GET /api/pn/{id}/price-ref` 取同 PN 的人民币未税采购均价，按 60% 四舍五入到元。查询失败、无可用值或用户跳过查询时，预填同档上次成交价或留空。仅发送确认后的单价（分）。相关订单金额和限制见[订单说明](../../backend/XGJ-ORDERS.md)。
 
-批量上架和下架各用一次确认，`POST /api/cycle-sell/inventory/batches` 按管理员和请求号去重。单批最多 200 项，支持跨页勾选。每项独立返回任务号或拒绝原因。受理不代表平台已上架，应通过原批次号和平台详情回读确认。这里的批量是本地队列逐条执行，官方批量创建接口另有 50 项的限制。
+批量上架和下架各用一次确认，`POST /api/cycle-sell/inventory/batches` 按管理员和请求号去重。单批最多 200 项，批内按 `(sku_id, shop)` 去重，支持同一 SKU 在同一批中发布/下架到多个店铺。每项独立返回任务号、店铺或拒绝原因。受理不代表平台已上架，应通过原批次号和平台详情回读确认。这里的批量是本地队列逐条执行，官方批量创建接口另有 50 项的限制。
 
 新建挂牌时，标准文案由 PN、品牌、品类和结构化规格生成，末尾为“细节详聊。”。缺少品类和规格、文案被清空或无法用于上架时，缺少的字段可仅用 PN。简介不足 5 个计权字符的 PN 加前缀“PN：”。页面对清空或过短的简介展示替代内容，提交前仍须确认。接口省略简介时使用上架稿，显式传入的简介仍须符合原校验。没有自动匹配类目时可直接选择已同步的有效类目。
 

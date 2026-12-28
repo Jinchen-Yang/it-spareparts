@@ -19,30 +19,45 @@ logger = logging.getLogger(__name__)
 
 
 def restrict_sales(sessions, settings, rows):
-    if not rows or not settings.xgj_open_api_ready:
+    if (
+        not rows
+        or not settings.xgj_open_api_ready
+        or not getattr(settings, "xgj_auto_stock_cap_enabled", False)
+    ):
         return 0
     from app.xgj.order_inbox import shortage_ids
+    from app.xgj.shops import available_shops
 
     with sessions.begin() as db:
-        published = dict(
-            db.execute(
-                select(CycleSellListing.sku_id, CycleSellListing.publish_detail).where(
-                    CycleSellListing.sku_id.in_(rows.keys()),
-                    CycleSellListing.part_id.is_(None),
-                    CycleSellListing.publish_status == "published",
-                )
-            ).all()
-        )
-        shortage = shortage_ids(db, list(published))
+        valid_shops = available_shops(db, settings)
+        published_rows = db.execute(
+            select(
+                CycleSellListing.sku_id,
+                CycleSellListing.shop_login,
+                CycleSellListing.publish_detail,
+            )
+            .where(
+                CycleSellListing.sku_id.in_(rows.keys()),
+                CycleSellListing.part_id.is_(None),
+                CycleSellListing.publish_status == "published",
+            )
+            .order_by(CycleSellListing.sku_id, CycleSellListing.shop_login)
+        ).all()
+        shortage = shortage_ids(db, list({row.sku_id for row in published_rows}))
         queued = 0
-        for sku_id in sorted(published):
-            detail = published[sku_id]
-            shop = detail.get("shop") if isinstance(detail, dict) else None
+        for row in published_rows:
+            shop = row.shop_login or (
+                row.publish_detail.get("shop") if isinstance(row.publish_detail, dict) else None
+            )
             if not isinstance(shop, str) or not shop.strip():
-                logger.warning("已发布商品缺少店铺，暂缓降量 %s", sku_id)
+                logger.warning("已发布商品缺少店铺，暂缓降量 %s", row.sku_id)
                 continue
-            limit = 0 if sku_id in shortage else rows[sku_id].available
-            if queue_sold_out(db, sku_id, shop, limit):
+            shop = shop.strip()
+            if shop not in valid_shops:
+                logger.warning("已发布商品所属店铺不可用，跳过降量 %s %s", row.sku_id, shop)
+                continue
+            limit = 0 if row.sku_id in shortage else rows[row.sku_id].available
+            if queue_sold_out(db, row.sku_id, shop, limit):
                 queued += 1
         return queued
 

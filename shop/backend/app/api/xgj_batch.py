@@ -24,15 +24,43 @@ class BatchItem(BaseModel):
     payload: dict
 
 
+def _shop_key_from_payload(payload: object, default_shop: str = "") -> str | object:
+    raw = payload.get("shop") if isinstance(payload, dict) else None
+    if raw is None:
+        return default_shop
+    if isinstance(raw, str):
+        return raw.strip() or default_shop
+    return object()
+
+
 class BatchInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
     items: list[BatchItem] = Field(min_length=1, max_length=200)
 
+    def check_distinct(self, default_shop: str = "") -> None:
+        keys = set()
+        for row in self.items:
+            shop_key = _shop_key_from_payload(row.payload, default_shop)
+            if not isinstance(shop_key, str):
+                # 非字符串 shop 交由单行校验报错，不与合法行误撞
+                continue
+            key = (row.sku_id, shop_key)
+            if key in keys:
+                raise HTTPException(422, "同一批次中同一 SKU 在同一店铺只能操作一次")
+            keys.add(key)
+
     @model_validator(mode="after")
     def distinct(self):
-        if len({row.sku_id for row in self.items}) != len(self.items):
-            raise ValueError("同一批次中每个 SKU 只能操作一次")
+        keys = set()
+        for row in self.items:
+            shop_key = _shop_key_from_payload(row.payload)
+            if not isinstance(shop_key, str):
+                continue
+            key = (row.sku_id, shop_key)
+            if key in keys:
+                raise ValueError("同一批次中同一 SKU 在同一店铺只能操作一次")
+            keys.add(key)
         return self
 
 
@@ -84,6 +112,8 @@ def _replay(session, batch, digest):
 
 
 def submit_batch(request, admin_id: UUID, payload: BatchInput, queue_one):
+    default_shop = request.app.state.settings.xgj_open_api_shop.strip()
+    payload.check_distinct(default_shop)
     canonical = json.dumps(payload.model_dump(mode="json"), sort_keys=True)
     digest = sha256(canonical.encode()).hexdigest()
     sessions = request.app.state.database.sessions
@@ -118,16 +148,24 @@ def submit_batch(request, admin_id: UUID, payload: BatchInput, queue_one):
             )
         }
 
+        def item_shop(item):
+            key_val = _shop_key_from_payload(item.payload, default_shop)
+            return key_val if isinstance(key_val, str) else None
+
         # 与合并、仓库改价、其他批次使用一致的 PN 锁顺序。回执按原顺序展示。
         def lock_order(item):
             row = info.get(item.sku_id)
-            return (row.pn_id.int if row else -1, item.sku_id)
+            shop = item_shop(item)
+            return (row.pn_id.int if row else -1, item.sku_id, shop if shop is not None else "")
 
         receipts = {}
-        for item in sorted(payload.items, key=lock_order):
+        ordered_items = list(enumerate(payload.items))
+        for idx, item in sorted(ordered_items, key=lambda pair: lock_order(pair[1])):
             row = info.get(item.sku_id)
+            shop = item_shop(item)
             result = {
                 "sku_id": str(item.sku_id),
+                "shop": shop or None,
                 "pn": row.pn_display if row else None,
                 "quality": row.grade if row else None,
                 "action": item.action,
@@ -145,7 +183,7 @@ def submit_batch(request, admin_id: UUID, payload: BatchInput, queue_one):
                 result["error"] = (
                     exc.detail if isinstance(exc.detail, str) else exc.detail["message"]
                 )
-            receipts[item.sku_id] = result
-        batch.items = [receipts[item.sku_id] for item in payload.items]
+            receipts[idx] = result
+        batch.items = [receipts[idx] for idx in range(len(payload.items))]
         session.flush()
         return batch_results(session, [batch])[0]

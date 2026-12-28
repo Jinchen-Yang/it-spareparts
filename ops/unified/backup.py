@@ -18,7 +18,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 INVENTORY = (HERE / "backup_inventory.sql").read_text(encoding="utf-8")
-HEADS = {"public": "c54a04bb4419", "shop": "0041_xgj_shops_sales"}
+HEADS = {"public": "c54a04bb4419", "shop": "0042_xgj_multi_shop_listings"}
 SRC = "itsp_unified"
 DST = "itsp_restore_test"
 OWNER = "com.itsp.unified.restore"

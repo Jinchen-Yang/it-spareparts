@@ -15,7 +15,7 @@ from app.catalog_import_models import CatalogImportConflict, CatalogImportState,
 from app.models import PN, now_utc
 
 ALEMBIC_CONFIG = Path(__file__).resolve().parents[1] / "alembic.ini"
-CURRENT_HEAD = "0041_xgj_shops_sales"
+CURRENT_HEAD = "0042_xgj_multi_shop_listings"
 
 
 def test_all_migrations_render_postgresql_sql_without_a_database():
@@ -59,6 +59,10 @@ def test_all_migrations_render_postgresql_sql_without_a_database():
     assert "ck_cycle_sell_delivery_schema_version" in sql
     assert "qty BETWEEN 1 AND 1000" in sql
     assert "ck_cycle_sell_listing_reserved" in sql
+    assert "ck_cycle_sell_open_shop_required" in sql
+    assert "uq_cycle_sell_open_sku_shop" in sql
+    assert "uq_cycle_sell_open_external_id" in sql
+    assert "is_pro" in sql
     assert "ck_xgj_authorization_status" in sql
     assert "ck_pn_listing_category_source" in sql
     assert "ck_xgj_publish_job_confirm_required" in sql

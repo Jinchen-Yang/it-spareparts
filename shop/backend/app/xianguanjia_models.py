@@ -45,6 +45,7 @@ class XianguanjiaAuthorization(Base):
     authorize_id: Mapped[int] = mapped_column(BigInteger)
     shop_login: Mapped[str | None] = mapped_column(String(128))
     identity_digest: Mapped[str | None] = mapped_column(String(64))
+    is_pro: Mapped[bool | None] = mapped_column(Boolean)
     valid_until: Mapped[int | None] = mapped_column(BigInteger)
     shop_name: Mapped[str] = mapped_column(String(200), default="")
     status: Mapped[str] = mapped_column(String(16), default="active")

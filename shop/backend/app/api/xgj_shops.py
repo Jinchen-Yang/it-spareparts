@@ -23,6 +23,7 @@ class Authorization(BaseModel):
     user_name: str = Field(min_length=1, max_length=128, pattern=r"^[^\x00-\x1f]+$")
     user_identity: str = Field(min_length=1, max_length=256)
     shop_name: str | None = Field(default=None, max_length=200, pattern=r"^[^\x00]*$")
+    is_pro: bool | None = None
     authorize_expires: int = Field(ge=0, le=2**63 - 1)
     valid_end_time: int = Field(ge=0, le=2**63 - 1)
     is_valid: bool
@@ -35,6 +36,7 @@ def _list(session, settings):
             authorize_id=str(row.authorize_id),
             login=row.shop_login,
             name=row.shop_name or row.shop_login,
+            is_pro=row.is_pro,
             enabled=row.status == "active",
             valid=(row.valid_until or 0) > time.time(),
             valid_until=row.valid_until,
@@ -50,6 +52,7 @@ def _list(session, settings):
                 authorize_id=None,
                 login=default,
                 name=settings.xgj_open_api_shop_name.strip() or default,
+                is_pro=None,
                 enabled=True,
                 valid=True,
                 default=True,
@@ -133,6 +136,7 @@ def synchronize(request: Request, response: Response, admin: AdminDep):
             row.shop_login = login
             row.identity_digest = digest
             row.shop_name = entry.shop_name or login
+            row.is_pro = entry.is_pro
             row.valid_until = (
                 min(entry.authorize_expires, entry.valid_end_time) if entry.is_valid else 0
             )

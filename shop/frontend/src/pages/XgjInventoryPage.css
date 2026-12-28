@@ -309,12 +309,20 @@
 
 .xgj-account {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding-block: 16px;
   border-top: 1px solid var(--c-border-soft);
   overflow-wrap: anywhere;
+}
+
+.xgj-account-select {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .xgj-listing-category .ant-select,
@@ -326,3 +334,107 @@
 
 .xgj-listing-price .ant-typography,
 .xgj-category-hint { font-size: var(--c-font-size-sm); }
+
+.xgj-listing-shop-body {
+  display: contents;
+}
+
+.xgj-listing.is-matrix {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.xgj-matrix-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.xgj-matrix-shop-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(136px, 168px);
+  gap: 12px 16px;
+  padding: 12px;
+  border: 1px solid var(--c-border-soft);
+  border-radius: var(--c-radius-lg);
+  background-color: var(--c-surface);
+}
+
+.xgj-matrix-shop-head {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.xgj-other-shops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.xgj-other-shop-tag {
+  cursor: pointer;
+}
+
+.xgj-expand-shops {
+  padding-inline: 4px;
+}
+
+.xgj-image-picker {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xgj-image-picker-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xgj-image-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--c-border-soft);
+  border-radius: 4px;
+  background-color: var(--c-surface);
+}
+
+.xgj-image-picker-item.is-selected {
+  border-color: var(--c-accent);
+}
+
+.xgj-image-picker-item img {
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.xgj-image-picker-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.2;
+}
+
+@media (--shop-mobile) {
+  .xgj-matrix-shop-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .xgj-matrix-shop-head .ant-checkbox-wrapper,
+  .xgj-image-picker-controls .ant-checkbox-wrapper,
+  .xgj-image-picker-controls .ant-btn,
+  .xgj-other-shop-tag,
+  .xgj-expand-shops {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+  }
+}
