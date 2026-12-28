@@ -421,7 +421,9 @@ def create_account(body: CreateAccount, db: Session = Depends(get_db),
         _combo_or_400(eff)
     account_policy.dual_write_legacy(u)
     db.add(u)
-    db.flush()   # 取 u.id 供审计
+    db.flush()   # 取 u.id 供审计与默认商城授权
+    if config.get_settings().unified_mode and u.is_active:
+        unified_identity.ensure_default_shop_membership(db, u.id, allow_privileged_bind=_op_is_admin(ident))
     _audit(db, u.id, "account_create", None, _acct_snapshot(u), ident["sub"])
     db.commit()
     tpls = _template_map(db)
@@ -539,6 +541,9 @@ def set_active(username: str, body: ActiveToggle, db: Session = Depends(get_db),
     u.is_active = body.is_active
     if not body.is_active:
         _bump_token(u)   # 停用即吊销旧 token（立即踢线）
+    db.flush()
+    if config.get_settings().unified_mode and body.is_active:
+        unified_identity.ensure_default_shop_membership(db, u.id, allow_privileged_bind=_op_is_admin(ident))
     _audit(db, u.id, "account_set_active", before, _acct_snapshot(u), ident["sub"])
     db.commit()
     return {"username": username, "is_active": u.is_active}

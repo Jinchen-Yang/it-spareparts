@@ -112,13 +112,24 @@ def test_no_ambient_access_or_shared_or_unregistered_login(site, db):
         client.headers["Authorization"] = f"Bearer {forged}"
         assert client.get(PEOPLE).status_code == 401
     user = login(site, "member")
+    member_id = db.scalar(select(SysUser.id).where(SysUser.username == "member"))
     assert user.get(ME).json() == {
-        "id": db.scalar(select(SysUser.id).where(SysUser.username == "member")),
-        "itsp": True, "shop": False, "shop_admin": False, "manage": False,
+        "id": member_id,
+        "itsp": True, "shop": True, "shop_admin": False, "manage": False,
     }
     assert user.get(PEOPLE).status_code == 403
-    assert principal(db, user) is None
-    assert db.scalar(text("SELECT count(*) FROM shop.users")) == 0
+    member_shop_id = principal(db, user)
+    assert member_shop_id is not None
+    assert db.execute(
+        text("SELECT role, can_view_purchase FROM shop.users WHERE id = :id"),
+        {"id": member_shop_id},
+    ).one() == ("user", False)
+    admin = login(site, "chief")
+    revoked = update(admin, person(admin), shop=False)
+    assert revoked.status_code == 200, revoked.text
+    relogin = login(site, "member")
+    assert relogin.get(ME).json()["shop"] is False
+    assert principal(db, relogin) is None
 
 
 def test_shop_only_password_rotation_and_logout(site, db):
@@ -272,18 +283,19 @@ def test_bootstrap_only_without_a_named_itsp_admin(site, db):
         create_admin(db, "other", "陈经理", PASSWORD)
     db.rollback()
     with pytest.raises(ValueError, match="实名"):
-        create_admin(db, "admin", "陈经理", PASSWORD)
+        create_admin(db, "boss", "陈经理", PASSWORD)
     create_admin(db, "new-chief", "陈经理", PASSWORD)
     db.commit()
+    assert db.scalar(text("SELECT count(*) FROM shop.users")) == 0
     access = login(site, "new-chief").get(ME).json()
-    assert access["manage"] and not access["shop"]
+    assert access["manage"] and access["shop"] and not access["shop_admin"]
     created = db.get(SysUser, access["id"])
     assert created.role == created.template_code == "admin"
     assert created.template_version >= 1 and created.perm_overrides is None
     assert created.permissions == permissions.effective_for_user(created)
     row = db.scalar(select(SysAuditLog).where(SysAuditLog.action == "unified_bootstrap"))
     assert row.entity_id == access["id"] and PASSWORD not in str(row.after_json)
-    assert db.scalar(text("SELECT count(*) FROM shop.users")) == 0
+    assert db.scalar(text("SELECT count(*) FROM shop.users")) == 1
 
 
 def test_bootstrap_unavailable_in_standalone_mode(db, monkeypatch):
@@ -329,22 +341,31 @@ def test_deactivation_is_atomic_with_shop_research_and_grants(site, db, action):
         response = update(admin, row, shop=False)
     assert response.status_code == 200, response.text
     assert principal(db, member) is None
-    assert not db.scalar(text("SELECT EXISTS(SELECT FROM unified.active_shop_users)"))
-    assert db.execute(text("SELECT active, can_view_purchase FROM shop.users")).one() == (False, False)
+    assert not db.scalar(text(
+        "SELECT EXISTS(SELECT FROM unified.active_shop_users WHERE id = CAST(:actor AS uuid))"
+    ), {"actor": actor})
+    assert db.execute(text(
+        "SELECT active, can_view_purchase FROM shop.users WHERE id = CAST(:actor AS uuid)"
+    ), {"actor": actor}).one() == (False, False)
     assert not db.scalar(text("SELECT count(*) FROM shop.auth_session"))
+    chief_shop_id = person(admin, "chief")["shop_user"]["id"]
     assert db.scalar(text("""
         SELECT count(*) FROM shop.audit_log WHERE action='user.purchase_revoke'
           AND detail->>'reason'='deactivated' AND detail->>'itsp_operator'='chief'
-          AND actor_id IS NULL
-    """)) == 1
+          AND actor_id = CAST(:chief AS uuid)
+    """), {"chief": chief_shop_id}) == 1
     if action == "delete":
         assert admin.post(path + "/restore").status_code == 200
     if action == "revoke":
         assert update(admin, person(admin)).status_code == 200
     else:
         assert admin.put(path + "/active", json={"is_active": True}).status_code == 200
-    assert db.execute(text("SELECT active, can_view_purchase FROM shop.users")).one() == (True, False)
-    assert str(db.scalar(text("SELECT id FROM unified.active_shop_users"))) == actor
+    assert db.execute(text(
+        "SELECT active, can_view_purchase FROM shop.users WHERE id = CAST(:actor AS uuid)"
+    ), {"actor": actor}).one() == (True, False)
+    assert db.scalar(text(
+        "SELECT EXISTS(SELECT FROM unified.active_shop_users WHERE id = CAST(:actor AS uuid))"
+    ), {"actor": actor})
     assert db.scalar(text("""
         SELECT count(*) FROM shop.agent_job j JOIN shop.manual_research_request r
           ON j.manual_request_id = r.request_id
@@ -382,18 +403,24 @@ def test_inactive_user_preconfigured_and_renamed(site, db):
     assert update(admin, target, itsp=False, shop_user_id=str(old_id)).status_code == 409
     row = update(admin, target, itsp=False, shop_user_id=str(old_id), can_view_purchase=True).json()
     assert row["pending"] and row["shop"] and not row["itsp"] and row["shop_user"]["active"]
-    assert not db.scalar(text("SELECT count(*) FROM unified.active_shop_users"))
-    assert db.scalar(text("SELECT can_view_purchase FROM shop.users"))
+    assert not db.scalar(text(
+        "SELECT count(*) FROM unified.active_shop_users WHERE id = :id"
+    ), {"id": old_id})
+    assert db.scalar(text(
+        "SELECT can_view_purchase FROM shop.users WHERE id = :id"
+    ), {"id": old_id})
     assert update(admin, row, shop=False).status_code == 409
     assert admin.put(path, json={"display_name": "陈经理"}).status_code == 200
     assert admin.put(path + "/active", json={"is_active": True}).status_code == 200
     assert not person(admin)["pending"]
     assert db.scalar(text("SELECT status FROM shop.agent_job")) == "running"
-    assert db.scalar(text("SELECT can_view_purchase FROM shop.users"))
+    assert db.scalar(text(
+        "SELECT can_view_purchase FROM shop.users WHERE id = :id"
+    ), {"id": old_id})
     assert not db.scalar(text("SELECT count(*) FROM shop.audit_log"))
-    assert db.execute(text("SELECT id, username, display_name, active FROM shop.users")).one() == (
-        old_id, "original", "陈经理", True,
-    )
+    assert db.execute(text(
+        "SELECT id, username, display_name, active FROM shop.users WHERE id = :id"
+    ), {"id": old_id}).one() == (old_id, "original", "陈经理", True)
     member = login(site, "member")
     assert principal(db, member) == old_id and not member.get(ME).json()["itsp"]
 
@@ -441,29 +468,56 @@ def test_shared_seeded_admin_cannot_manage_people_or_block_bootstrap(site, db):
     site.include_router(accounts.router, prefix="/api")
     site.include_router(role_templates.router, prefix="/api")
     db.execute(text("UPDATE sys_user SET is_active = false WHERE username = 'chief'"))
-    for name in ("admin", "boss"):
-        db.add(SysUser(username=name, role="admin", password_hash=auth.hash_password(PASSWORD)))
+    db.add(SysUser(username="boss", role="admin", password_hash=auth.hash_password(PASSWORD)))
     db.commit()
-    for name in ("admin", "boss"):
-        legacy = login(site, name)
-        assert legacy.get(ME).json()["itsp"] and not legacy.get(ME).json()["manage"]
-        assert legacy.get("/api/auth/session-permissions").status_code == 200
-        assert legacy.get(PEOPLE).status_code == 403
-        assert legacy.get("/api/accounts").status_code == 403
-        assert legacy.put("/api/accounts/member/password", json={"password": "new-choice"}).status_code == 403
-        assert legacy.get("/api/role-templates").status_code == 403
-        assert legacy.post("/api/role-templates", json={
-            "code": "new-role", "name": "测试", "base_role": "readonly", "permissions": {},
-        }).status_code == 403
+    legacy = login(site, "boss")
+    assert legacy.get(ME).json()["itsp"] and not legacy.get(ME).json()["manage"]
+    assert legacy.get("/api/auth/session-permissions").status_code == 200
+    assert legacy.get(PEOPLE).status_code == 403
+    assert legacy.get("/api/accounts").status_code == 403
+    assert legacy.put("/api/accounts/member/password", json={"password": "new-choice"}).status_code == 403
+    assert legacy.get("/api/role-templates").status_code == 403
+    assert legacy.post("/api/role-templates", json={
+        "code": "new-role", "name": "测试", "base_role": "readonly", "permissions": {},
+    }).status_code == 403
     create_admin(db, "new-chief", "新主管", PASSWORD)
     db.commit()
     admin = login(site, "new-chief")
     assert admin.get(ME).json()["manage"] and accounts._active_admin_count(db) == 1
-    assert {"admin", "boss"}.isdisjoint(p["username"] for p in admin.get(PEOPLE).json()["people"])
-    for username in ("admin", "boss"):
-        legacy_id = db.scalar(select(SysUser.id).where(SysUser.username == username))
-        assert update(admin, {"id": legacy_id, "shop_user": None, "version": 0}).status_code == 403
-    assert db.scalar(text("SELECT count(*) FROM shop.users")) == 0
+    assert "boss" not in {p["username"] for p in admin.get(PEOPLE).json()["people"]}
+    boss_id = db.scalar(select(SysUser.id).where(SysUser.username == "boss"))
+    assert update(admin, {"id": boss_id, "shop_user": None, "version": 0}).status_code == 403
+    assert db.scalar(text("SELECT count(*) FROM shop.users")) == 1
+
+
+def test_builtin_admin_unlocked_and_default_shop_provisioning(site, db):
+    from app.api import accounts, role_templates
+
+    site.include_router(accounts.router, prefix="/api")
+    site.include_router(role_templates.router, prefix="/api")
+    admin_shop_id = uuid4()
+    db.execute(text("""
+        INSERT INTO shop.users VALUES
+          (:id, 'admin', '!', '商城管理员', 'admin', true, false, now())
+    """), {"id": admin_shop_id})
+    db.add(SysUser(username="admin", role="admin", password_hash=auth.hash_password(PASSWORD)))
+    db.commit()
+    admin = login(site, "admin")
+    me = admin.get(ME).json()
+    assert me["itsp"] and me["shop"] and me["shop_admin"] and me["manage"]
+    assert principal(db, admin) == admin_shop_id
+    assert admin.get(PEOPLE).status_code == 200
+    assert admin.get("/api/accounts").status_code == 200
+    assert admin.get("/api/role-templates").status_code == 200
+    created = admin.post("/api/accounts", json={
+        "username": "staff01", "password": PASSWORD, "role": "readonly", "display_name": "新员工",
+    })
+    assert created.status_code == 201, created.text
+    staff_row = person(admin, "staff01")
+    assert staff_row["itsp"] and staff_row["shop"] and staff_row["shop_user"]["role"] == "user"
+    staff = login(site, "staff01")
+    assert str(principal(db, staff)) == staff_row["shop_user"]["id"]
+    assert staff.get(ME).json()["shop"] and not staff.get(ME).json()["shop_admin"]
 
 
 def test_deactivation_rolls_back_if_audit_fails(site, db):
@@ -482,5 +536,7 @@ def test_deactivation_rolls_back_if_audit_fails(site, db):
     with pytest.raises(IntegrityError):
         admin.put("/api/accounts/member/active", json={"is_active": False})
     assert person(admin)["is_active"] and principal(db, user)
-    assert db.execute(text("SELECT active, can_view_purchase FROM shop.users")).one() == (True, True)
+    assert db.execute(text(
+        "SELECT active, can_view_purchase FROM shop.users WHERE username = 'member'"
+    )).one() == (True, True)
     assert not db.scalar(text("SELECT count(*) FROM sys_audit_log WHERE action='account_set_active'"))

@@ -24,6 +24,11 @@ def memberships(monkeypatch):
     members = {}
     default = {"itsp": True, "shop": False, "shop_admin": False, "shop_user_id": None}
     monkeypatch.setattr(unified_identity, "membership", lambda db, user_id: members.get(user_id, default))
+    monkeypatch.setattr(
+        unified_identity,
+        "ensure_default_shop_membership",
+        lambda db, user_id, *, allow_privileged_bind=True: None,
+    )
     return members
 
 
@@ -167,3 +172,27 @@ def test_real_delegated_account_and_shop_session(site, db):
     assert principal(db, member)
     assert admin.put(path + "/password", json=new).status_code == 200
     assert principal(db, member) is None
+
+
+def test_delegated_manager_create_does_not_hijack_privileged_shop_user(site, db):
+    from sqlalchemy import text
+
+    site.include_router(accounts.router, prefix="/api")
+    shop_admin_id = uuid4()
+    db.execute(text("""
+        INSERT INTO shop.users VALUES
+          (:id, 'vipshop', '!', '商城高管', 'admin', true, false, now())
+    """), {"id": shop_admin_id})
+    db.commit()
+    admin = login(site, "chief")
+    assert admin.put("/api/accounts/other", json={
+        "overrides": {"page_accounts": True, "action_account_manage": True},
+    }).status_code == 200
+    manager = login(site, "other")
+    created = manager.post("/api/accounts", json={
+        "username": "vipshop", "password": "test-password", "role": "readonly",
+    })
+    assert created.status_code == 201, created.text
+    row = person(admin, "vipshop")
+    assert row["shop"] and row["shop_user"]["role"] == "user"
+    assert row["shop_user"]["id"] != str(shop_admin_id)

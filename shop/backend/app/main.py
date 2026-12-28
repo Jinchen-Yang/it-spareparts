@@ -83,6 +83,7 @@ def create_app(
         logging.basicConfig(level=settings.log_level)
         application.state.settings = settings
         application.state.xgj_store_listings = StoreListings(settings)
+        application.state.xgj_store_listings.start_background_warmup()
         application.state.database = database or Database(settings)
         application.state.database.configure_inventory(settings)
         application.state.storage = storage if storage is not None else create_storage(settings)
