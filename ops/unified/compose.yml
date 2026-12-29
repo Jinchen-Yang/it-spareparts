@@ -118,6 +118,12 @@ services:
       ENVIRONMENT: dev
       UNIFIED_MODE: "true"
       UNIFIED_RETURN_HANDOFFS_ENABLED: ${INSTALL_RETURNS:-false}
+      MAINTENANCE_BATCH_RECEIPT_CONFLICTS: ${MAINTENANCE_BATCH_RECEIPT_CONFLICTS:-true}
+      MAINTENANCE_WORKBOOK_ROW_COUNTER: ${MAINTENANCE_WORKBOOK_ROW_COUNTER:-true}
+      MAINTENANCE_BOARD_PRECOMPUTE: ${MAINTENANCE_BOARD_PRECOMPUTE:-true}
+      MAINTENANCE_BOARD_REFRESH_SECONDS: ${MAINTENANCE_BOARD_REFRESH_SECONDS:-5}
+      MAINTENANCE_READ_ACCELERATION: ${MAINTENANCE_READ_ACCELERATION:-true}
+      MAINTENANCE_READ_CONCURRENCY: ${MAINTENANCE_READ_CONCURRENCY:-2}
       DATABASE_URL: postgresql+psycopg://itsp_app:${DEV_ITSP_PASSWORD:?Run bootstrap.sh init}@db:5432/itsp_unified
       RAW_FILE_DIR: /app/data/raw
       ADMIN_PASSWORD: ${DEV_DISABLED_PASSWORD:?Run bootstrap.sh init}
@@ -149,6 +155,11 @@ services:
       dockerfile: ops/unified/Dockerfile.web
       args:
         VITE_RETURN_HANDOFFS_ENABLED: ${INSTALL_RETURNS:-false}
+        VITE_MAINTENANCE_PAGED_ORDERS: ${VITE_MAINTENANCE_PAGED_ORDERS:-true}
+        VITE_MAINTENANCE_LAZY_RECEIPTS: ${VITE_MAINTENANCE_LAZY_RECEIPTS:-true}
+        VITE_MAINTENANCE_MERGE_REFRESH: ${VITE_MAINTENANCE_MERGE_REFRESH:-true}
+        VITE_MAINTENANCE_WALL_POSITION: ${VITE_MAINTENANCE_WALL_POSITION:-true}
+        VITE_PART_DEFER_SIMILAR: ${VITE_PART_DEFER_SIMILAR:-true}
     depends_on:
       itsp-api:
         condition: service_healthy
@@ -186,6 +197,7 @@ services:
   stock-listings:
     <<: *shop
     profiles: [stock-listings]
+    stop_grace_period: 2m
     command: ["python", "-m", "app.xgj.open_worker"]
 
 networks:

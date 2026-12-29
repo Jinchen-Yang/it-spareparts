@@ -19,6 +19,8 @@ stack=(docker compose --env-file ops/unified/.env -f ops/unified/compose.yml -f 
 
 ## 备份并立即演练
 
+本版支持商城 `0042_xgj_multi_shop_listings` 对应的三种主站迁移头，分别为加速升级前的 `c54a04bb4419`、项目预计算 `b871eb9298d3` 和型号搜索索引 `8a7ee280df36`。旧清单仍用格式 1。演练按原迁移头还原，逐项比对清单与恢复库，在 `verified-*.json` 的 `heads` 中记录实测结果。遇到迁移头缺失、多头、组合未知或与清单不符时，演练失败。
+
 在仓库根目录执行。父目录须是受限的本机目录，备份目录本身由工具新建。不要将包、清单、环境文件及密钥放入 Git。所有备份和核验记录按敏感资料保管。
 
 ```bash
