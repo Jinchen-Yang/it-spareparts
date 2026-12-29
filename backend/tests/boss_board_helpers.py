@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app import permissions
 from app.auth import hash_password
@@ -152,3 +152,10 @@ def set_costs(db, *, source="direct", amount="100.00"):
         ln.confidence = "high"
     db.commit()
     return lines
+
+
+def insert_import_batch(db, kind, status):
+    return db.scalar(text("""
+        INSERT INTO sys_import_batch (filename, file_hash, file_type, status)
+        VALUES ('board.xlsx', repeat('a', 64), :kind, :status) RETURNING id
+    """), {"kind": kind, "status": status})

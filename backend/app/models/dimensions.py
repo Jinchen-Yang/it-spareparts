@@ -88,6 +88,10 @@ class DimPart(Base):
               postgresql_using="gin", postgresql_ops={"pn_compact": "gin_trgm_ops"}),
         Index("ix_part_search_doc_trgm", "search_doc",
               postgresql_using="gin", postgresql_ops={"search_doc": "gin_trgm_ops"}),
+        Index("ix_part_pn_std_trgm", "pn_std",
+              postgresql_using="gin", postgresql_ops={"pn_std": "gin_trgm_ops"}),
+        Index("ix_part_description_trgm", "description",
+              postgresql_using="gin", postgresql_ops={"description": "gin_trgm_ops"}),
         # (id, pn_std) 冗余唯一：供 part_alias 复合外键强制「part_id 与 pn_std 文本」永远一致
         UniqueConstraint("id", "pn_std", name="uq_part_id_pn"),
         CheckConstraint("status IN ('active','merged')", name="ck_part_status"),

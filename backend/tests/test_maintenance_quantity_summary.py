@@ -2,10 +2,12 @@
 
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import event, select
 
+from app.config import get_settings
 from app.models.dimensions import DimPart
 from app.models.maintenance import FMaintenanceLine
+from app.services.maintenance_quantity_summary import project_quantities
 from tests.boss_board_helpers import boss_client, make_project
 from tests.test_maintenance_boss_board_return_summary import _demand
 from tests.test_maintenance_demand_safe_delete import _admin_client
@@ -19,6 +21,56 @@ def _setup(db):
     db.commit()
     order = _demand(db, project, part, 1, "10")
     return project, part, order, f"/api/maintenance/boss-board/projects/{project.project_id}"
+
+
+def test_project_quantities_batch_conflicts_do_not_multiply_or_leak_receipts(db, monkeypatch):
+    """同一原单跨项目多笔实收只记一次冲突。单项目查询也须发现范围外的冲突。"""
+    low, high = sorted(
+        (make_project(db, "跨项目甲"), make_project(db, "跨项目乙")),
+        key=lambda project: project.project_id,
+    )
+    part = DimPart(pn_std="QTY-BATCH")
+    db.add(part)
+    db.commit()
+    for owner, other in ((low, high), (high, low)):
+        order = _demand(db, owner, part, 1, "10")
+        _receipt(db, owner, part, "1", source_order_id=order.raw_order_id).return_type = "unused"
+        _receipt(db, other, part, "2", source_order_id=order.raw_order_id).return_type = "unused"
+        _receipt(db, other, part, "3", source_order_id=order.raw_order_id).return_type = "unused"
+    clean = _demand(db, low, part, 2, "7")
+    _receipt(db, high, part, "90", source_order_id=clean.raw_order_id, status="voided")
+    _receipt(db, high, part, "8").return_type = "unused"
+    db.commit()
+    ids = [low.project_id, high.project_id]
+    statements = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if " AS ownership_conflict" in statement:
+            statements.append(statement)
+
+    connection = db.connection()
+    event.listen(connection, "before_cursor_execute", capture)
+    try:
+        result = project_quantities(db, ids, wbdd_ready=True)
+        # 语句总数不变也可能发生 SQL 内部逐单重复扫描。
+        assert len(statements) == 1 and "EXISTS" not in statements[0]
+        for pid, demand, received, unlinked in (
+            (ids[0], "17.000", "6.000", "5.000"),
+            (ids[1], "10.000", "14.000", "13.000"),
+        ):
+            summary = result[pid]
+            assert summary["ownership_conflicts"] == 1 and summary["pending_return_qty"] is None
+            assert summary["demand_qty"] == demand
+            assert summary["unused_qty"] == received
+            assert summary["unlinked_receipt_qty"] == unlinked
+            assert project_quantities(db, [pid], wbdd_ready=True) == {pid: summary}
+
+        statements.clear()
+        monkeypatch.setattr(get_settings(), "maintenance_batch_receipt_conflicts", False)
+        assert project_quantities(db, ids, wbdd_ready=True) == result
+        assert len(statements) == 1 and "EXISTS" in statements[0]
+    finally:
+        event.remove(connection, "before_cursor_execute", capture)
 
 
 def test_project_wall_card_and_orders_share_actual_cumulative_quantities(db):

@@ -1,8 +1,7 @@
 """FastAPI 入口。"""
 
-import asyncio
 import logging
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -91,17 +90,14 @@ from app.api import (
     work_items,
     workbooks,
 )
+from app.background_tasks import background_workers
 from app.config import check_security, get_settings
-from app.db import SessionLocal, engine
+from app.db import engine
 from app.http_access import HttpAccessMiddleware
 from app.http_controls import MigrationHttpControlsMiddleware
 from app.maintenance_beta import require_maintenance_beta
 from app.maintenance_boss import require_maintenance_boss
 from app.request_diagnostics import RequestDiagnosticsMiddleware
-from app.services import master_recompute
-from app.services.catalog_delivery import DeliveryWorker
-from app.services.import_job_queue import BatchImportWorker
-from app.services.cycle_sell_delivery import SellIntentWorker
 
 _log = logging.getLogger("startup")
 settings = get_settings()
@@ -116,32 +112,17 @@ if _sec_warns:
             "[安全告警] %s（部署到生产前务必在 .env 覆盖，并设 ENVIRONMENT=prod）", w
         )
 
-async def _run_governance_recompute(stop: asyncio.Event) -> None:
-    while not stop.is_set():
-        try:
-            if await asyncio.to_thread(master_recompute.process_pending, SessionLocal):
-                continue
-        except Exception:
-            _log.exception("无法处理治理重算作业")
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=10)
-        except TimeoutError:
-            pass
-
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    async with AsyncExitStack() as stack:
-        for worker in (DeliveryWorker(settings), SellIntentWorker(settings), BatchImportWorker()):
-            await worker.start()
-            stack.push_async_callback(worker.close)
-        stop = asyncio.Event()
-        task = asyncio.create_task(_run_governance_recompute(stop))
-        try:
-            yield
-        finally:
-            stop.set()
-            await task
+    workers = background_workers(settings)
+    if settings.unified_mode and settings.environment == "prod":
+        # 统一生产模板只读挂载该模块。缺失时禁止直接启动后台任务。
+        from worker_gate import gated_tasks
+
+        workers = gated_tasks(workers)
+    async with workers:
+        yield
 
 
 def _require_itsp_module(request: Request) -> None:
