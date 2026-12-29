@@ -135,7 +135,7 @@ def _require_itsp_module(request: Request) -> None:
     relative = path[len(settings.api_prefix):]
     if relative.startswith("/integrations/") or relative in {
         "/auth/login", "/auth/change-password", "/auth/change-password-unauth",
-        "/unified/me", "/unified/logout",
+        "/unified/me", "/unified/logout", "/unified/login-notice/ack",
     }:
         return
     scheme, _, token = request.headers.get("authorization", "").partition(" ")

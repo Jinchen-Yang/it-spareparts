@@ -6,6 +6,8 @@ export interface Membership {
   shop: boolean;
   shop_admin: boolean;
   manage: boolean;
+  login_notice?: boolean;
+  login_notice_username?: string;
 }
 
 export interface ShopUser {
@@ -46,6 +48,11 @@ export interface ModuleGrant {
 }
 
 export const getMembership = () => api.get<Membership>("/unified/me", { timeout: 15000 });
+// 与通知展示时的身份绑定，避免请求拦截器在切换账号后改用新令牌。
+export const acknowledgeLoginNotice = (token: string) =>
+  api.post("/unified/login-notice/ack", undefined, {
+    headers: { Authorization: `Bearer ${token}` }, timeout: 15000,
+  });
 export const logoutUnified = () => api.post("/unified/logout", null, { timeout: 15000 });
 export const getDirectory = () => api.get<Directory>("/unified/people");
 export const grantModules = (id: number, grant: ModuleGrant) =>

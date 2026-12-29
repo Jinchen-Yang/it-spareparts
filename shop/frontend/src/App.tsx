@@ -58,6 +58,11 @@ function AppContent() {
   const location = useLocation();
   const mobile = useMobileViewport();
 
+  // 已登录的深链也先回统一入口确认，沿用登录回跳保留原路径、查询及锚点。
+  if (unifiedMode && auth.status === "authenticated" && auth.mainAccess?.loginNotice) {
+    return <MainSiteRedirect />;
+  }
+
   return (
     <Layout className={`app-layout${auth.user && mobile ? " has-mobile-navigation" : ""}${unifiedMode ? " unified-shop" : ""}`}>
       <AppNavigation user={auth.user} mainAccess={auth.mainAccess} onSignOut={auth.signOut} mobile={mobile} />

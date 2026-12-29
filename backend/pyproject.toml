@@ -9,6 +9,7 @@ dependencies = [
     # Security floor for Starlette/httpx: CVE-2026-63374, CVE-2026-64847.
     "anyio>=4.14.2,<5",
     "uvicorn[standard]>=0.32",
+    "argon2-cffi>=23.1,<26",
     "sqlalchemy>=2.0",
     "alembic>=1.13",
     "psycopg[binary]>=3.2",

@@ -2,7 +2,7 @@ import { createContext, useEffect, useState, type ReactNode } from "react";
 import { Alert, Button, Result, Spin } from "antd";
 import type { AxiosError } from "axios";
 import ChangePasswordModal from "./components/ChangePasswordModal";
-import { getMembership, type Membership } from "./api/unified";
+import { acknowledgeLoginNotice, getMembership, type Membership } from "./api/unified";
 import { openShop, shopReturnPath } from "./shopNavigation";
 
 export const UnifiedContext = createContext<(Membership & { clearSession: () => void }) | null>(null);
@@ -11,6 +11,42 @@ function transientFailure(error: unknown) {
   const { response, code } = (error ?? {}) as AxiosError;
   return response ? response.status >= 500 && response.status < 600
     : code === "ERR_NETWORK" || code === "ECONNABORTED" || code === "ETIMEDOUT";
+}
+
+function LoginNotice({ username, token, onConfirmed, logout }: {
+  username: string;
+  token: string;
+  onConfirmed: () => void;
+  logout: () => void;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const confirm = async () => {
+    if (saving || localStorage.getItem("token") !== token) return;
+    setSaving(true);
+    setFailed(false);
+    try {
+      const { status } = await acknowledgeLoginNotice(token);
+      if (status !== 204) throw Error();
+      if (localStorage.getItem("token") === token) onConfirmed();
+    } catch {
+      setSaving(false);
+      setFailed(true);
+    }
+  };
+
+  return <Result status="info" title="主站和电商子公司的账号已合并"
+    subTitle={<div style={{ color: "inherit", overflowWrap: "anywhere" }}>
+      <p>已保留登录账号 <strong>{username}</strong> 和本次登录使用的密码。</p>
+      <p>另一套登录凭据已停用。以后请用保留的账号和密码登录。</p>
+      {failed && <Alert type="error" showIcon message="未能保存确认，请重试。" />}
+    </div>}
+    extra={[
+      <Button key="confirm" type="primary" loading={saving} onClick={confirm}>
+        {failed ? "重试确认" : "我知道了，继续"}
+      </Button>,
+      <Button key="logout" disabled={saving} onClick={logout}>退出登录</Button>,
+    ]} />;
 }
 
 export default function UnifiedAccess({ token, clearSession, logout, onToken, children }: {
@@ -39,8 +75,9 @@ export default function UnifiedAccess({ token, clearSession, logout, onToken, ch
         const { data } = await getMembership();
         if (!accept(!passwordPage && data?.itsp !== true)) return;
         if (data?.itsp !== true && data?.shop !== true) throw Error();
+        if (data.login_notice === true && !data.login_notice_username?.trim()) throw Error();
         decision = current;
-        if (!passwordPage && data?.shop === true && (next || data.itsp !== true)) {
+        if (!data.login_notice && !passwordPage && data.shop === true && (next || data.itsp !== true)) {
           setMembership(undefined);
           setFailed(false);
           openShop(next || "/shop/");
@@ -82,6 +119,10 @@ export default function UnifiedAccess({ token, clearSession, logout, onToken, ch
       ]} />;
   }
   if (!membership) return <Spin fullscreen tip="正在核对模块权限…" />;
+  if (membership.login_notice && membership.login_notice_username) {
+    return <LoginNotice token={token} username={membership.login_notice_username} logout={logout}
+      onConfirmed={() => { setMembership(undefined); retryCheck(); }} />;
+  }
   const back = () => {
     if (membership.shop === true) openShop(next || "/shop/");
     else window.location.replace("/");

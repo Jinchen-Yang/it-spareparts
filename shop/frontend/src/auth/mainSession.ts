@@ -6,6 +6,7 @@ const lastRedirect = "shop.loginRedirect";
 export interface MainAccess {
   itsp: boolean;
   manage: boolean;
+  loginNotice: boolean;
 }
 
 export function resetLoginRedirect() {
@@ -42,7 +43,7 @@ async function mainRequest(token: string, action: "me" | "logout", signal?: Abor
       const access = await response.json();
       if (access?.shop !== true) throw new ApiError(401, "未开通电商子公司");
       const itsp = access.itsp === true;
-      return { itsp, manage: itsp && access.manage === true };
+      return { itsp, manage: itsp && access.manage === true, loginNotice: access.login_notice === true };
     }
   } catch (error) {
     if (error instanceof ApiError) throw error;

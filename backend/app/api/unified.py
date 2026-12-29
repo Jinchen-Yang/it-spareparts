@@ -14,7 +14,7 @@ from app import auth
 from app.config import get_settings
 from app.db import get_db
 from app.models.system import SysAuditLog, SysUser
-from app.services import unified_identity as identity
+from app.services import login_transition, unified_identity as identity
 
 
 def _enabled(response: Response) -> None:
@@ -33,11 +33,47 @@ def _admin(ident: dict = Depends(auth.session_identity)) -> dict:
 
 
 @router.get("/me")
-def me(request: Request, ident: dict = Depends(auth.session_identity)) -> dict:
+def me(request: Request, ident: dict = Depends(auth.session_identity),
+       db: Session = Depends(get_db)) -> dict:
     # 已开通商城但浏览器没有对应凭证时禁止跳转，避免在两端反复登录。
     if ident["modules"]["shop"] and not request.cookies.get(identity.COOKIE):
         raise HTTPException(401, "商城登录凭证已失效，请重新登录")
-    return ident["modules"]
+    modules = ident["modules"]
+    if login_transition.notice_pending(db, modules["id"]):
+        return {**modules, "login_notice": True, "login_notice_username": ident["sub"]}
+    return modules
+
+
+async def _no_notice_parameters(request: Request) -> None:
+    # 身份来自 Bearer 和同一浏览器的商城凭证，禁止调用方指定收件人。
+    if request.query_params:
+        raise HTTPException(422, "确认通知不接受参数")
+    async for chunk in request.stream():
+        if chunk:
+            raise HTTPException(422, "确认通知不接受参数")
+
+
+def _lock_account(db: Session, user_id: int) -> None:
+    # 与登录、改密、退出串行。应用角色没有商城会话表的 UPDATE 权限。
+    if db.scalar(select(SysUser.id).where(SysUser.id == user_id).with_for_update()) is None:
+        raise HTTPException(401, "登录状态已失效，请重新登录")
+
+
+@router.post("/login-notice/ack", status_code=204, response_model=None,
+             dependencies=[Depends(_no_notice_parameters)])
+def confirm_login_notice(request: Request, ident: dict = Depends(auth.session_identity),
+                         creds: HTTPAuthorizationCredentials = Depends(auth._bearer),
+                         db: Session = Depends(get_db)) -> None:
+    cookie = request.cookies.get(identity.COOKIE)
+    if not cookie:
+        raise HTTPException(401, "登录凭证已失效，请重新登录")
+    user_id = ident["modules"]["id"]
+    _lock_account(db, user_id)
+    fresh = auth.verify_token_db(creds.credentials, db, allow_shop_only=True, cookie=cookie)
+    if fresh["modules"]["id"] != user_id:
+        raise HTTPException(401, "登录状态已失效，请重新登录")
+    login_transition.acknowledge(db, user_id)
+    db.commit()
 
 
 @router.post("/logout", status_code=204, response_model=None)
@@ -47,7 +83,8 @@ def logout(creds: HTTPAuthorizationCredentials | None = Depends(auth._bearer),
     # 可能已经换人登录，任何清 Cookie 的响应头都会误删新会话。
     if creds is None:
         raise HTTPException(401, "缺少凭证")
-    auth.verify_token_db(creds.credentials, db, allow_shop_only=True)
+    ident = auth.verify_token_db(creds.credentials, db, allow_shop_only=True)
+    _lock_account(db, ident["modules"]["id"])
     db.execute(text("DELETE FROM unified.sessions WHERE token_digest = :digest"),
                {"digest": identity.digest(creds.credentials)})
     db.commit()
