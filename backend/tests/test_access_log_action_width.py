@@ -37,6 +37,7 @@ _SCAN_DIRS = ("app", "scripts")
 _ACTION_SINKS = {
     "record_access_log": 1,      # (user_ctx, action, resource, ...)
     "record_security_event": 2,  # (username, role, action, ...)
+    "write_audit_event": None,
     "SysAccessLog": None,
     "_ev": 0,   # auth.py 闭包：转发第 1 参给 record_security_event
     "ev": 0,    # auth._guard_password_attempt 的回调参数（实参即上述 _ev）
@@ -50,13 +51,17 @@ _WRAPPER_SINK_LITERALS = {"_ev": 13, "ev": 3}
 # (期望站点数, 取值说明)。变更/新增动态 action 时：先穷举可能值确认不超
 # 过列宽，再登记并更新站点数。
 _KNOWN_DYNAMIC_SITES: dict[tuple[str, str], tuple[int, str]] = {
-    ("app/security.py", "action[:64]"): (
+    ("app/security.py", "action"): (
         2,
-        "两个 helper 的落库点（各一处）；[:64] 兜底截断，值域=全部调用方 ∪ agent_tool:* ∪ auth._ev/ev 转发的 login_*/change_password*",
+        "访问与安全事件 helper 各自显式转发 action",
     ),
-    ("app/agent/tools.py", 'f"agent_tool:{name}"'): (
+    ("app/access_audit.py", "action[:64]"): (
         1,
-        "注册表含 search_maintenance_movements；最大长度从实际注册表计算；注册表外的模型自报名无上界，由 helper 的 action[:64] 兜底",
+        "共同落库点按列宽截断 action",
+    ),
+    ("app/agent/tools.py", 'f"agent_tool:{audit_name}"'): (
+        1,
+        "只使用实际注册表中的名称或固定 unknown 占位符",
     ),
     ("app/api/maintenance_collection_reminders.py",
      'f"collection_milestone_{body.action}"'): (
@@ -119,7 +124,7 @@ def _iter_sites():
                     else next((k.value for k in node.keywords
                                if k.arg == "action"), None)
                 )
-                rel = str(path.relative_to(_BACKEND_ROOT))
+                rel = path.relative_to(_BACKEND_ROOT).as_posix()
                 segment = (ast.get_source_segment(source, arg) or ast.dump(arg)
                            ) if arg is not None else "<unresolvable>"
                 yield rel, name, node.lineno, arg, segment
@@ -155,9 +160,10 @@ def _collect():
 def _dynamic_values() -> list[str]:
     """动态写入点的可能取值：活代码计算，登记表外的动态站点直接失败。"""
     values: list[str] = []
-    # agent 工具名：注册表现值 + 注册表外名字由 helper 截断兜底（另有用例）。
+    # agent 工具名：只记录注册表内名称和固定占位符。
     from app.agent.tools import _REGISTRY
     values.extend(f"agent_tool:{key}" for key in _REGISTRY)
+    values.append("agent_tool:unknown")
     # 回款提醒里程碑动作：Literal 枚举现值。
     from app.schemas.maintenance_collection_reminders import FollowUpAction
     values.extend(
@@ -258,7 +264,7 @@ def test_helpers_truncate_unbounded_inputs_to_column_width(db):
     assert rows[0].user_agent == "ua-" + "x" * 297
 
 
-def test_best_effort_failure_warning_carries_exception_type_only(monkeypatch):
+def test_best_effort_failure_alert_carries_exception_type_only(monkeypatch):
     """落库失败只报异常类型：消息/SQL 参数可能含敏感值，不得进日志。
 
     直接在 "access" logger 上挂临时捕获：不依赖 root 传播/其他用例的日志
@@ -291,8 +297,11 @@ def test_best_effort_failure_warning_carries_exception_type_only(monkeypatch):
         logger.removeHandler(handler)
         logger.setLevel(old_level)
         logger.disabled = old_disabled
-    warnings = [r for r in records if r.levelno >= logging.WARNING]
-    assert len(warnings) == 2
-    for record in warnings:
+    assert [record.audit_kind for record in records] == ["access", "security"]
+    for record in records:
+        assert record.levelno == logging.ERROR
+        assert record.event == "audit_write_failed"
+        assert record.error_type == "RuntimeError"
+        assert record.exc_info is None
         assert "RuntimeError" in record.getMessage()
         assert "secret-ish" not in record.getMessage()

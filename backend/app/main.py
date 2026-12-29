@@ -93,6 +93,7 @@ from app.api import (
 )
 from app.config import check_security, get_settings
 from app.db import SessionLocal, engine
+from app.http_access import HttpAccessMiddleware
 from app.http_controls import MigrationHttpControlsMiddleware
 from app.maintenance_beta import require_maintenance_beta
 from app.maintenance_boss import require_maintenance_boss
@@ -185,6 +186,7 @@ app.add_middleware(
     path_prefix=f"{settings.api_prefix}/maintenance/migration-runs",
     max_body_bytes=settings.maintenance_migration_max_body_bytes,
 )
+app.add_middleware(HttpAccessMiddleware, service="itsp")
 
 app.include_router(auth.router, prefix=settings.api_prefix)
 app.include_router(unified.router, prefix=settings.api_prefix)

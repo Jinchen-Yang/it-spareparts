@@ -39,6 +39,7 @@ from app.api.xgj_orders import exclude_order_callback
 from app.api.xgj_orders import router as xgj_orders_router
 from app.config import Settings, get_settings
 from app.db import Database
+from app.http_access import HttpAccessMiddleware
 from app.services.cloud_images import CloudImages, create_cloud_images
 from app.services.cloud_service import CloudPaused
 from app.services.import_adapter import ImportAdapter
@@ -109,6 +110,7 @@ def create_app(
         redoc_url=None,
         openapi_url="/api/openapi.json" if settings.app_env != "production" else None,
     )
+    application.add_middleware(HttpAccessMiddleware, service="shop")
     application.state.listing_publisher = HeldPublisher()
     application.state.import_adapter = (
         import_adapter if import_adapter is not None else ProjectLedgerImportAdapter()

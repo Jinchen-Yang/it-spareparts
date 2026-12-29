@@ -6,6 +6,7 @@ import pytest
 from app import config, permissions, security
 from app.agent import tools
 from app.db import SessionLocal
+from app.models.dimensions import DimPart
 
 
 @pytest.fixture(scope="module")
@@ -28,12 +29,15 @@ def test_search_parts_structure(db, ctx):
         assert {"pn_std", "score", "match_reason"} <= set(it)
 
 
-def test_overview_roundtrip(db, ctx):
-    """search → overview 闭环：全景含全部板块且 JSON 可序列化（date 已转 str）。"""
-    r = tools.dispatch(db, "search_parts", {"query": "ST8000NM000A"}, ctx)
-    if not r["items"]:
-        pytest.skip("真库无该型号")
-    ov = tools.dispatch(db, "get_part_overview", {"pn_std": r["items"][0]["pn_std"]}, ctx)
+def test_overview_roundtrip(ctx):
+    """在独立会话使用合成型号，空库也要验证检索到全景的完整调用链。"""
+    pn = "ST8000NM000A"
+    with SessionLocal() as db:
+        db.add(DimPart(pn_std=pn, description="测试型号"))
+        db.flush()
+        r = tools.dispatch(db, "search_parts", {"query": pn}, ctx)
+        assert r["items"][0]["pn_std"] == pn
+        ov = tools.dispatch(db, "get_part_overview", {"pn_std": r["items"][0]["pn_std"]}, ctx)
     assert {"part", "purchases_recent", "sales_recent", "inventory",
             "profit_summary", "sales_velocity"} <= set(ov)
     assert "qty_sold_90d" in ov["sales_velocity"]

@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import select
 
 from app import config, security
+from app.http_access import current_request_id
 from app.models.system import SysAccessLog
 
 
@@ -167,7 +168,11 @@ def test_unexpected_failure_is_best_effort_private_and_closes_session(
         error_type = "ValueError"
     monkeypatch.setattr(db_mod, "SessionLocal", Mock(return_value=session))
 
-    assert write_log(detail) is None
+    token = current_request_id.set("05a8f922a09d4d5da17afe262332cd90")
+    try:
+        assert write_log(detail) is None
+    finally:
+        current_request_id.reset(token)
     session.close.assert_called_once_with()
     if failure == "commit":
         session.commit.assert_called_once_with()
@@ -176,8 +181,13 @@ def test_unexpected_failure_is_best_effort_private_and_closes_session(
         session.commit.assert_not_called()
     assert len(log_records) == 1
     record = log_records[0]
-    assert record.levelno == logging.WARNING
-    assert record.getMessage().endswith(f"write failed ({error_type})")
+    assert record.levelno == logging.ERROR
+    assert record.event == "audit_write_failed"
+    assert record.error_type == error_type
+    assert record.request_id == "05a8f922a09d4d5da17afe262332cd90"
+    assert record.request_id in record.getMessage()
+    assert record.event in record.getMessage()
+    assert record.error_type in record.getMessage()
     assert "SENSITIVE_DETAIL_SENTINEL" not in record.getMessage()
     assert record.exc_info is None
 

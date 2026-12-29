@@ -16,9 +16,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.agent import provider, runtime
+from app.agent.diagnostics import report_failure
 from app.auth import current_identity
 from app.config import get_settings
 from app.db import get_db
+from app.http_access import current_request_id
 from app.security import UserContext, get_current_user_context, record_access_log, require_page
 from app.services import chat_store
 
@@ -280,7 +282,7 @@ def chat_stream(
     _require_agent_enabled()
     s = _owned_or_404(db, ident, session_id)
     record_access_log(ctx, "chat_stream", "agent",
-                      {"session_id": s.id, "q": req.message[:200]})
+                      {"session_id": s.id, "message_length": len(req.message)})
 
     hub = acquire_session(s.id)
     if hub is None:
@@ -310,9 +312,13 @@ def chat_stream(
     # hub 的一个订阅者。切回会话经 /chat/attach 再订阅同一 hub → 回放已生成
     # 部分 + 续实时（连续逐字直播）。教训：sync generator 被客户端中断后既不被
     # close 也不再前进，落库/锁释放必须由 worker 的 finally 负责，不依赖流被消费。
+    # 一次性生成线程只继承请求号，生成结束时随线程释放。
+    request_id = current_request_id.get()
+
     def _worker() -> None:
         from app.db import SessionLocal
 
+        current_request_id.set(request_id)
         CHECKPOINT_DELTAS = 40
         buf: list[str] = []
         trace: list[dict] = []
@@ -333,8 +339,8 @@ def chat_stream(
                 msg_id = chat_store.save_assistant_progress(
                     sid, msg_id, content or "(无内容)", trace, stopped)
                 since_ckpt = 0
-            except Exception:  # noqa: BLE001 —— 落库失败不能炸生成
-                _log.exception("checkpoint assistant message failed (session=%s)", sid)
+            except Exception as exc:  # noqa: BLE001 —— 落库失败不能炸生成
+                report_failure("checkpoint", exc)
 
         wdb = SessionLocal()
         try:
@@ -359,7 +365,7 @@ def chat_stream(
                     _save(stopped=False, final=True)
                 hub.publish(ev)
         except Exception as exc:  # noqa: BLE001 —— 上游 LLM 错误：保留已生成部分
-            _log.error("agent session stream failed: %r", exc)
+            report_failure("session_stream", exc)
             _save(stopped=True, final=True)
             hub.publish({"type": "error", "message": "AI 服务调用失败，请稍后重试"})
         finally:
