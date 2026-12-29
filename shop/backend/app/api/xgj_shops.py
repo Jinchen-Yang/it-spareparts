@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select, text
 
-from app.auth import AdminDep, SessionDep
+from app.auth import AdminDep, AuthDep, SessionDep
 from app.models import AuditLog, now_utc
 from app.xgj.open_api import OpenApi, OpenApiError
 from app.xgj.shops import Shop, shop_rows
@@ -64,7 +64,7 @@ def _list(session, settings):
 
 
 @router.get("/shops")
-def shops(request: Request, response: Response, admin: AdminDep, session: SessionDep):
+def shops(request: Request, response: Response, _auth: AuthDep, session: SessionDep):
     response.headers["Cache-Control"] = "no-store"
     return _list(session, request.app.state.settings)
 

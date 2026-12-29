@@ -13,7 +13,7 @@ from sqlalchemy import and_, exists, func, or_, select
 
 from app.api import xgj_shops
 from app.api.xgj_batch import BatchInput, batch_results, submit_batch
-from app.auth import AdminDep, SessionDep
+from app.auth import AuthDep, SessionDep
 from app.cycle_sell_models import CycleSellListing
 from app.models import PN, SKU, Image, now_utc
 from app.services.alias_guard import lock_writable_pns
@@ -196,7 +196,7 @@ def _failed_create_description(job: XgjPublishJob | None, shop: str) -> str | No
 
 @router.get("/store-listings")
 def store_listings(
-    admin: AdminDep,
+    _actor: AuthDep,
     request: Request,
     response: Response,
     page: int = Query(default=1, ge=1, le=10_000),
@@ -222,7 +222,7 @@ def store_listings(
 
 @router.get("/inventory")
 def inventory(
-    admin: AdminDep,
+    _actor: AuthDep,
     session: SessionDep,
     request: Request,
     response: Response,
@@ -537,7 +537,7 @@ def _inventory_item(sku, pn, listing, job, is_legacy, mapped_category):
 
 
 @router.get("/inventory/images/{image_id}")
-def inventory_image(image_id: UUID, admin: AdminDep, session: SessionDep, storage: StorageDep):
+def inventory_image(image_id: UUID, _actor: AuthDep, session: SessionDep, storage: StorageDep):
     image = session.get(Image, image_id)
     if image is None or image.status != "gallery" or image.deleted_at is not None:
         raise HTTPException(404, "图库图片不存在")
@@ -623,7 +623,7 @@ def listing_media(key: str, request: Request, session: SessionDep, storage: Stor
 
 
 @router.get("/categories")
-def categories(admin: AdminDep, session: SessionDep, response: Response):
+def categories(_actor: AuthDep, session: SessionDep, response: Response):
     response.headers["Cache-Control"] = "no-store"
     rows = session.scalars(
         select(XianguanjiaCategory)
@@ -634,7 +634,7 @@ def categories(admin: AdminDep, session: SessionDep, response: Response):
 
 
 @router.post("/categories/sync")
-def sync_listing_categories(admin: AdminDep, request: Request, response: Response):
+def sync_listing_categories(_actor: AuthDep, request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     settings = request.app.state.settings
     if not (
@@ -699,7 +699,7 @@ def _shop(request, session, requested):
 
 @router.post("/inventory/{sku_id}/publish", status_code=202)
 def publish_inventory(
-    sku_id: UUID, payload: PublishInput, admin: AdminDep, request: Request, response: Response
+    sku_id: UUID, payload: PublishInput, actor: AuthDep, request: Request, response: Response
 ):
     response.headers["Cache-Control"] = "no-store"
     settings = request.app.state.settings
@@ -714,7 +714,7 @@ def publish_inventory(
             session,
             sku_id,
             payload,
-            admin.user.id,
+            actor.user.id,
             request,
             external_balance,
             read_balance_after_lock=not (
@@ -893,7 +893,7 @@ def _queue_publish(
 
 @router.post("/inventory/{sku_id}/description", status_code=202)
 def edit_inventory_description(
-    sku_id: UUID, payload: DescriptionInput, admin: AdminDep, request: Request, response: Response
+    sku_id: UUID, payload: DescriptionInput, actor: AuthDep, request: Request, response: Response
 ):
     response.headers["Cache-Control"] = "no-store"
     with request.app.state.database.sessions.begin() as session:
@@ -939,16 +939,16 @@ def edit_inventory_description(
                 ]
             except ValueError as error:
                 raise HTTPException(422, str(error)) from None
-        return _enqueue(session, listing, "publish", snapshot, admin.user.id)
+        return _enqueue(session, listing, "publish", snapshot, actor.user.id)
 
 
 @router.post("/inventory/{sku_id}/delist", status_code=202)
 def delist_inventory(
-    sku_id: UUID, payload: DelistInput, admin: AdminDep, request: Request, response: Response
+    sku_id: UUID, payload: DelistInput, actor: AuthDep, request: Request, response: Response
 ):
     response.headers["Cache-Control"] = "no-store"
     with request.app.state.database.sessions.begin() as session:
-        return _queue_delist(session, sku_id, payload, admin.user.id, request)
+        return _queue_delist(session, sku_id, payload, actor.user.id, request)
 
 
 def _queue_delist(session, sku_id, payload, admin_id, request):
@@ -992,19 +992,19 @@ def _queue_batch_item(session, item, admin_id, request, balance):
 
 
 @router.post("/inventory/batches", status_code=202)
-def create_batch(payload: BatchInput, admin: AdminDep, request: Request, response: Response):
+def create_batch(payload: BatchInput, actor: AuthDep, request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return submit_batch(request, admin.user.id, payload, _queue_batch_item)
+    return submit_batch(request, actor.user.id, payload, _queue_batch_item)
 
 
 @router.get("/inventory/batches")
 def recent_batches(
-    admin: AdminDep, session: SessionDep, response: Response, limit: int = Query(10, ge=1, le=20)
+    actor: AuthDep, session: SessionDep, response: Response, limit: int = Query(10, ge=1, le=20)
 ):
     response.headers["Cache-Control"] = "no-store"
     batches = session.scalars(
         select(XgjListingBatch)
-        .where(XgjListingBatch.created_by == admin.user.id)
+        .where(XgjListingBatch.created_by == actor.user.id)
         .order_by(XgjListingBatch.created_at.desc(), XgjListingBatch.request_id.desc())
         .limit(limit)
     ).all()
@@ -1012,9 +1012,9 @@ def recent_batches(
 
 
 @router.get("/inventory/batches/{request_id}")
-def batch_detail(request_id: UUID, admin: AdminDep, session: SessionDep, response: Response):
+def batch_detail(request_id: UUID, actor: AuthDep, session: SessionDep, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    batch = session.get(XgjListingBatch, {"request_id": request_id, "created_by": admin.user.id})
+    batch = session.get(XgjListingBatch, {"request_id": request_id, "created_by": actor.user.id})
     if not batch:
         raise HTTPException(404, "批次不存在")
     return batch_results(session, [batch])[0]

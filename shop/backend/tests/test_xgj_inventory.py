@@ -98,8 +98,9 @@ def test_admin_queues_listing_for_local_inventory(
     admin = login_client()
     path = INVENTORY_PATH
     staff = login_client("staff")
-    assert staff.get(path).status_code == 403
-    assert staff.get("/api/cycle-sell/store-listings").status_code == 403
+    assert staff.get(path).status_code == 200
+    assert staff.get("/api/cycle-sell/shops").status_code == 200
+    assert staff.post("/api/cycle-sell/shops/sync").status_code == 403
     inventory = admin.get(path, params={"q": "TEST-PN"})
     assert inventory.status_code == 200
     (row,) = inventory.json()["items"]
@@ -253,7 +254,12 @@ def test_admin_description_edit_uses_current_listing_version_and_unchanged_price
     assert row["listing_description"] == old
     endpoint = f"{request_path}/description"
     payload = {"description": revised, "expected_revision": revision}
-    assert login_client("staff").post(endpoint, json=payload).status_code == 403
+    assert (
+        login_client("staff")
+        .post(endpoint, json=payload, headers={"X-CSRF-Token": "invalid"})
+        .status_code
+        == 403
+    )
     assert admin.post(endpoint, json={**payload, "expected_revision": "stale"}).status_code == 409
     assert admin.post(endpoint, json={**payload, "price": 1}).status_code == 422
     update = {**CREATE, "mode": "update", "expected_revision": revision}

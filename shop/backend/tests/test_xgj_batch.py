@@ -150,7 +150,12 @@ def test_batch_idempotency_partial_acceptance_and_owner(
     assert good["listing_description"] == bad["listing_description"]
     assert len(good["images"]) == 2 and len(bad["images"]) == 1
     batch = {"request_id": str(uuid4()), "items": [publish(good), publish(bad, price=-1)]}
-    assert login_client("staff").post(BATCHES, json=batch).status_code == 403
+    assert (
+        login_client("staff")
+        .post(BATCHES, json=batch, headers={"X-CSRF-Token": "invalid"})
+        .status_code
+        == 403
+    )
     assert admin.post(BATCHES, json={**batch, "items": [publish(good)] * 2}).status_code == 422
     accepted = admin.post(BATCHES, json=batch)
     assert accepted.status_code == 202, accepted.text
@@ -160,6 +165,8 @@ def test_batch_idempotency_partial_acceptance_and_owner(
     assert admin.post(BATCHES, json=batch).json() == accepted.json()
     assert admin.post(BATCHES, json={**batch, "items": [publish(good)]}).status_code == 409
     detail = f"{BATCHES}/{batch['request_id']}"
+    assert login_client("staff").get(BATCHES).json() == {"items": []}
+    assert login_client("staff").get(detail).status_code == 404
     with postgres_database.sessions.begin() as session:
         job = session.scalars(select(XgjPublishJob)).one()
         assert job.request["image_keys"] == ["2.jpg", "1.jpg"]
