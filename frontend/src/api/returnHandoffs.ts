@@ -1,4 +1,5 @@
 import { api } from "../api";
+import { receiptWriteConfig } from "./receiptWriteConfig";
 
 export interface ReturnHandoff {
   handoff_id: string;
@@ -31,8 +32,13 @@ interface Command {
   idempotency_key: string;
 }
 
+const handoffWriteConfig = () => ({
+  timeout: 30000,
+  ...receiptWriteConfig(),
+});
+
 export const createHandoff = (receiptId: string, input: Command & { qty: number }) =>
-  api.post<ReturnHandoff>(path(receiptId), input, { timeout: 30000 });
+  api.post<ReturnHandoff>(path(receiptId), input, handoffWriteConfig());
 
 export const withdrawHandoff = (receiptId: string, handoffId: string, input: Command) =>
-  api.post<ReturnHandoff>(`${path(receiptId)}/${encodeURIComponent(handoffId)}/withdraw`, input, { timeout: 30000 });
+  api.post<ReturnHandoff>(`${path(receiptId)}/${encodeURIComponent(handoffId)}/withdraw`, input, handoffWriteConfig());
