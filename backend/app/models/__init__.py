@@ -132,6 +132,11 @@ from app.models.maintenance_acceptance_checklist import (
     MaintenanceAcceptanceChecklistItem,
 )
 from app.models.maintenance_bad_salvage import MaintenanceBadSalvage
+from app.models.maintenance_board import (
+    MaintenanceBoardEvent,
+    MaintenanceBoardPublication,
+    MaintenanceBoardSnapshot,
+)
 from app.models.maintenance_collection_evidence import (
     MaintenanceCollectionEvidence,
 )
@@ -214,6 +219,9 @@ __all__ = [
     "MaintenanceManualCostOverride",
     "MaintenanceRoundtripOperation",
     "MaintenanceProject",
+    "MaintenanceBoardEvent",
+    "MaintenanceBoardPublication",
+    "MaintenanceBoardSnapshot",
     "MaintenanceProjectAuditLog",
     "MaintenanceProjectContract",
     "MaintenanceProjectUserAssignment",

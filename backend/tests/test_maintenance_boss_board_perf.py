@@ -64,9 +64,10 @@ def _seed_projects(db, n: int, prefix: str) -> list[MaintenanceProject]:
     return projects
 
 
-def test_projects_list_query_count_is_independent_of_project_count(db, tmp_path):
-    """100 vs 1000 项目：同一页 page_size 下 SELECT 数完全相同（O(1)，禁 N+1）。"""
-    _seed_projects(db, 100, "P100")
+@pytest.mark.parametrize(("start", "end"), [(1, 20), (100, 1000)])
+def test_projects_list_query_count_is_independent_of_project_count(db, start, end):
+    """同一 page_size 下，单页内增长和跨页增长均不增加 SELECT 数。"""
+    _seed_projects(db, start, "initial")
     client = boss_client(db)
     with count_sql() as small:
         resp = client.get("/api/maintenance/boss-board/projects",
@@ -74,7 +75,7 @@ def test_projects_list_query_count_is_independent_of_project_count(db, tmp_path)
     assert resp.status_code == 200
     small_selects = small.selects
 
-    _seed_projects(db, 900, "P900")
+    _seed_projects(db, end - start, "added")
     with count_sql() as large:
         resp = client.get("/api/maintenance/boss-board/projects",
                           params={"page_size": 20})
@@ -125,3 +126,58 @@ def test_summary_and_health_query_counts_bounded(db, tmp_path):
     with count_sql() as health:
         client.get("/api/maintenance/boss-board/health")
     assert health.selects <= 20, health.selects
+
+
+def test_cost_ratio_reuses_the_costs_calculated_for_sorting(db):
+    """按成本率排序不应对本页项目重复查询同一批申请成本。"""
+    _seed_projects(db, 4, "WALL")
+    client = boss_client(db)
+    statements = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):
+        sql = statement.lower()
+        if "maintenance_manual_cost_override" in sql and "group by" in sql:
+            statements.append("cost")
+        if "from maintenance_project_contract " in " ".join(sql.split()):
+            statements.append("contract")
+
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        counts = {}
+        for sort in ("name", "cost_ratio"):
+            statements.clear()
+            response = client.get("/api/maintenance/boss-board/projects",
+                                  params={"page_size": 2, "sort": sort})
+            assert response.status_code == 200 and response.json()["total"] == 4
+            counts[sort] = {metric: statements.count(metric) for metric in ("cost", "contract")}
+        assert counts["cost_ratio"] == counts["name"]
+        assert all(counts["name"].values())
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+
+
+@pytest.mark.parametrize("cost,profit", [(False, False), (True, False), (False, True)])
+def test_wall_does_not_read_hidden_card_amounts(db, monkeypatch, cost, profit):
+    """无金额权限时跳过不参与排序和展示的成本、回款查询。"""
+    from app.services import maintenance_boss_board as board
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("无权显示的金额不应参与本页查询")
+
+    _seed_projects(db, 2, "HIDDEN")
+    if not cost:
+        monkeypatch.setattr(board, "_card_cost_ex_tax", forbidden)
+        monkeypatch.setattr(board, "_card_expense_and_requisition_costs", forbidden)
+    # 仅勾选利润而缺少成本权限时，runtime_safe 也会关闭利润权限。
+    if not (cost and profit):
+        monkeypatch.setattr(board, "_card_collections", forbidden)
+    client = boss_client(db, with_cost=cost, with_profit=profit)
+    response = client.get("/api/maintenance/boss-board/projects", params={"sort": "name"})
+    assert response.status_code == 200
+    assert response.json()["total"] == 2
+    for row in response.json()["rows"]:
+        for field in ("expense_cost_inc_tax", "requisition_cost_inc_tax"):
+            assert (row[field]["state"] == "restricted") is (not cost)
+        assert row["collection_preview_inc_tax"]["state"] == "restricted"
+        assert row["cost_ratio_pct"]["state"] == "restricted"
+        assert row["card_status"] is None

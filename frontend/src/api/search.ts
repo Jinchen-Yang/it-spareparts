@@ -50,6 +50,7 @@ export interface UnifiedSearchResp {
   items: UnifiedSearchItem[];
   /** exact 时的"相似型号"独立区域（不与精确结果混排） */
   similar_items?: UnifiedSearchItem[];
+  similar_deferred?: boolean;
 }
 
 export interface SearchFilters {
@@ -88,15 +89,17 @@ export async function suggestParts(q: string, limit = 10, signal?: AbortSignal):
 /** 统一搜索：纯文本走 resolver（精确即唯一 + 相似降级）；带规格过滤走结构化浏览 */
 export async function unifiedSearch(
   q: string | undefined,
-  opts: { pageSize?: number; browse?: boolean; filters?: SearchFilters } = {},
+  opts: { pageSize?: number; browse?: boolean; filters?: SearchFilters; deferSimilar?: boolean; signal?: AbortSignal } = {},
 ): Promise<UnifiedSearchResp> {
   const { data } = await api.get("/parts/search", {
     params: {
       q: q?.trim() || undefined,
       page_size: opts.pageSize ?? 20,
       ...(opts.browse ? { browse: true } : {}),
+      ...(opts.deferSimilar ? { defer_similar: true } : {}),
       ...(opts.filters || {}),
     },
+    ...(opts.signal ? { signal: opts.signal } : {}),
   });
   return data;
 }

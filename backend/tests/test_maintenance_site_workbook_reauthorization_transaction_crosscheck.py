@@ -76,11 +76,25 @@ def _send(case):
                            data={"site_issue_merge_token": case.merge_token})
 
 
-def _set_rights(case, allowed):
+def _set_rights(case, allowed, before):
     response = case.admin.put(f"/api/accounts/{case.username}", json={
         "overrides": {**_RIGHTS, "action_maintenance_expense_collection_upload": allowed},
     })
     assert response.status_code == 200, response.text
+    # D-0087：管理员独立提交的权限变化只允许新增一条请求失效事件。
+    # 与被改账号的写事务核对，不能把等锁的工作簿请求意外提交的事件也放过。
+    after = _business_snapshot()
+    key = "maintenance_board_event"
+    (added,) = set(after[key]) - set(before[key])
+    event = json.loads(added)
+    assert event["scope"] == "request" and event["target"] is None
+    with SessionLocal() as observer:
+        # xmin 为 32 位事务号，writer 还包含事务号回绕的代次。
+        assert event["writer"] % (1 << 32) == observer.scalar(text(
+            "SELECT xmin::text::bigint FROM sys_user WHERE username = :username"
+        ), {"username": case.username})
+    assert after == {**before, key: sorted([*before[key], added])}
+    return after
 
 
 @contextmanager
@@ -240,15 +254,15 @@ def test_complex_site_actions_revoke_atomically_then_retry_and_replay(db, monkey
                 future = pool.submit(_send, case)
                 try:
                     waiter_pid = _observe_block(observer, holder_pid, future, expected)
-                    _set_rights(case, False)
+                    revoked = _set_rights(case, False, before)
                     assert holder_pid in observer.scalar(text("SELECT pg_blocking_pids(:pid)"), {"pid": waiter_pid})
-                    assert _business_snapshot() == before
+                    assert _business_snapshot() == revoked
                 finally:
                     blocker.rollback()
                 rejected = future.result(timeout=30)
         assert rejected.status_code == 401, rejected.text
-        assert _business_snapshot() == before
-        _set_rights(case, True)
+        assert _business_snapshot() == revoked
+        _set_rights(case, True, revoked)
         _login(case.client, case.username, _PASSWORD)
         first = _send(case)
         assert first.status_code == 200, first.text
@@ -289,7 +303,7 @@ def test_http_locked_receipt_replay_checks_revocation_after_another_writer_commi
                             assert first["replayed"] is False
                             _assert_applied(case)
                             committed = _business_snapshot()
-                            _set_rights(case, False)
+                            revoked = _set_rights(case, False, committed)
                             assert holder_pid in observer.scalar(text("SELECT pg_blocking_pids(:pid)"), {"pid": waiter_pid})
                         finally:
                             first_db.rollback()
@@ -297,13 +311,13 @@ def test_http_locked_receipt_replay_checks_revocation_after_another_writer_commi
                             connection.commit()
                         denied = waiting.result(timeout=30)
                 assert denied.status_code == 401, denied.text
-                assert _business_snapshot() == committed
-                _set_rights(case, True)
+                assert _business_snapshot() == revoked
+                restored = _set_rights(case, True, revoked)
                 _login(case.client, case.username, _PASSWORD)
                 replay = _send(case)
                 assert replay.status_code == 200, replay.text
                 assert replay.json() == {**first, "replayed": True}
-                assert _business_snapshot() == committed
+                assert _business_snapshot() == restored
             finally:
                 # 会话锁不会随事务回滚释放，连接归还池前必须显式解锁。
                 connection.rollback()

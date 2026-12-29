@@ -3,7 +3,6 @@
   "__tests__/maintenanceNavigation.test.tsx": 2,
   "api/__tests__/maintenanceDemands.test.ts": 1,
   "api/__tests__/maintenanceWbddImport.test.ts": 1,
-  "api/maintenanceBossBoard.ts": 1,
   "api/maintenanceDemands.ts": 3,
   "api/maintenanceProjectProcurement.ts": 1,
   "api/maintenanceWorkbooks.ts": 2,

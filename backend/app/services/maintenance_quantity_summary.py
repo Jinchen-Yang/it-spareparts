@@ -8,7 +8,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, load_only
 
-from app.config import ACTIVE_STATUS
+from app.config import ACTIVE_STATUS, get_settings
 from app.models.dimensions import DimPart
 from app.models.maintenance import FMaintenanceLine, FMaintenanceOrder
 from app.models.maintenance_bad_return import MaintenanceReturnObligation
@@ -119,19 +119,37 @@ def _order_index(db, project_ids, selected):
         line = FMaintenanceLine
         orders = stmt.subquery()
         receipt = MaintenanceRkdReturnLine
-        # 只返回归属是否冲突，不在当前项目展示其他项目的实收数量。
-        conflict = select(1).where(
-            receipt.source_order_id == orders.c.raw_order_id,
-            receipt.project_id != orders.c.project_id, receipt.line_status == "active",
-        ).exists()
+        source = orders.outerjoin(line, and_(
+            line.order_id == orders.c.id, line.is_active.is_(True),
+        ))
+        group_by = list(orders.c)
+        if get_settings().maintenance_batch_receipt_conflicts:
+            # 每张原单只连接一行，避免实收笔数放大需求量。归属两端都等于本项目
+            # 才能排除跨项目冲突；范围外的实收只参与判定，不返回其项目或数量。
+            owners = select(
+                receipt.source_order_id,
+                func.min(receipt.project_id).label("first_project"),
+                func.max(receipt.project_id).label("last_project"),
+            ).where(
+                receipt.line_status == "active", receipt.source_order_id.is_not(None),
+            ).group_by(receipt.source_order_id).subquery()
+            source = source.outerjoin(owners, owners.c.source_order_id == orders.c.raw_order_id)
+            group_by.extend((owners.c.first_project, owners.c.last_project))
+            conflict = func.coalesce(or_(
+                owners.c.first_project != orders.c.project_id,
+                owners.c.last_project != orders.c.project_id,
+            ), False)
+        else:
+            conflict = select(1).where(
+                receipt.source_order_id == orders.c.raw_order_id,
+                receipt.project_id != orders.c.project_id, receipt.line_status == "active",
+            ).exists()
         stmt = select(
             orders, conflict.label("ownership_conflict"),
             func.sum(func.coalesce(line.qty, ZERO)).label("quantity"),
             func.min(line.qty).label("minimum"),
             func.count(line.id).label("line_count"),
-        ).outerjoin(line, and_(
-            line.order_id == orders.c.id, line.is_active.is_(True),
-        )).group_by(*orders.c)
+        ).select_from(source).group_by(*group_by)
 
     by_id = defaultdict(dict)
     by_number = defaultdict(lambda: defaultdict(list))

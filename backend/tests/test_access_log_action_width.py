@@ -39,18 +39,27 @@ _ACTION_SINKS = {
     "record_security_event": 2,  # (username, role, action, ...)
     "write_audit_event": None,
     "SysAccessLog": None,
+    "Access": 0,  # 维保与型号读取的逐请求审计，缓存和直查共用同一动作名
     "_ev": 0,   # auth.py 闭包：转发第 1 参给 record_security_event
     "ev": 0,    # auth._guard_password_attempt 的回调参数（实参即上述 _ev）
 }
 
 # 纯转发包装 sink：本身不产生新取值，其字面量调用点必须保持被扫描状态。
 # 值 = 期望的字面量调用点数（防包装改名后字面量悄悄脱离枚举）。
-_WRAPPER_SINK_LITERALS = {"_ev": 13, "ev": 3}
+_WRAPPER_SINK_LITERALS = {"_ev": 13, "ev": 3, "Access": 5}
 
 # 已确认可能取值的动态写入点：(相对路径, 实参源码原文) →
 # (期望站点数, 取值说明)。变更/新增动态 action 时：先穷举可能值确认不超
 # 过列宽，再登记并更新站点数。
 _KNOWN_DYNAMIC_SITES: dict[tuple[str, str], tuple[int, str]] = {
+    ("app/services/maintenance_read_api.py", "self.action"): (
+        1,
+        "加速路径独立提交审计，取值由 Access(...) 的五处字面量逐一校验",
+    ),
+    ("app/services/maintenance_read_api.py", "access.action"): (
+        2,
+        "直查路径分别在项目墙查询前、其余查询后记录，动作来自同一批 Access(...)",
+    ),
     ("app/security.py", "action"): (
         2,
         "访问与安全事件 helper 各自显式转发 action",
