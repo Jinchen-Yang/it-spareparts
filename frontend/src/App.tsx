@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Alert, App as AntdApp, Button, Result } from "antd";
 import type { AxiosError } from "axios";
@@ -22,7 +22,15 @@ function readPerms(): Record<string, boolean> {
 }
 
 export default function App() {
-  const [token, setToken] = useState<string | null>(localStorage.getItem("token"));
+  const [token, updateToken] = useState(() => localStorage.getItem("token"));
+  const currentToken = useRef(token);
+  // storage 与聚焦补查可能连续发现同一次换号。新页面首帧之前清掉旧账号的模块缓存。
+  const setToken = useCallback((next: string | null) => {
+    if (next === currentToken.current) return;
+    if (currentToken.current) clearSessionScopedPreferences();
+    currentToken.current = next;
+    updateToken(next);
+  }, []);
   const { message } = AntdApp.useApp();
   const [loggingOut, setLoggingOut] = useState(false);
 
@@ -34,13 +42,12 @@ export default function App() {
     };
     window.addEventListener("storage", syncCrossTabSession);
     return () => window.removeEventListener("storage", syncCrossTabSession);
-  }, []);
+  }, [setToken]);
 
   if (!token) return <LoginPage onLogin={setToken} />;
 
   const clearSession = () => {
     if (localStorage.getItem("token") !== token) return;
-    clearSessionScopedPreferences();
     for (const key of ["role", "name", "permissions", "beta_features", "token"]) {
       localStorage.removeItem(key);
     }
@@ -62,7 +69,7 @@ export default function App() {
     clearSession();
   };
 
-  const main = <MainSite token={token} setToken={setToken} logout={logout} />;
+  const main = <MainSite key={token} token={token} setToken={setToken} logout={logout} />;
   if (!isUnifiedMode()) return main;
   return (
     <UnifiedAccess key={token} token={token} clearSession={clearSession} logout={logout} onToken={setToken}>

@@ -6,6 +6,7 @@ import {
 } from "../../../api/returnHandoffs";
 import { formatBusinessDateTime } from "../../../utils/date";
 import { readError } from "./panelUtils";
+import { isPanelAccessError, usePanelOwner } from "./panelAccess";
 
 type Receipt = Pick<ReturnReceipt, "receipt_id" | "head_no" | "pn" | "condition" | "version" | "return_type" | "line_status">;
 type Action = { key: string; version: number; qty: number; handoffId?: string };
@@ -15,7 +16,12 @@ export function handoffsEnabled() {
   return import.meta.env.VITE_UNIFIED_MODE === "true" && import.meta.env.VITE_RETURN_HANDOFFS_ENABLED === "true";
 }
 
-export function ReturnHandoffs({ receipt, canManage }: { receipt: Receipt; canManage: boolean }) {
+export function ReturnHandoffs({ receipt, canManage, onAccessDenied, canContinue }: {
+  receipt: Receipt;
+  canManage: boolean;
+  onAccessDenied?: () => void;
+  canContinue?: () => boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<ReceiptHandoffs>();
   const [loadError, setLoadError] = useState("");
@@ -27,26 +33,31 @@ export function ReturnHandoffs({ receipt, canManage }: { receipt: Receipt; canMa
   const [uncertain, setUncertain] = useState(false);
   const writing = useRef(false);
   const sequence = useRef(0);
-  if (!handoffsEnabled() || receipt.line_status !== "active" || receipt.return_type !== "replaced") {
+  const { checkOwner, sessionChanged, invalidate } = usePanelOwner(onAccessDenied, open || uncertain, canContinue);
+  if (sessionChanged || !handoffsEnabled() || receipt.line_status !== "active" || receipt.return_type !== "replaced") {
     return null;
   }
 
   async function reload() {
+    if (!checkOwner()) return;
     const id = ++sequence.current;
     setLoading(true);
     setLoadError("");
     setData(undefined);
     try {
       const response = await getReceiptHandoffs(receipt.receipt_id);
-      if (id === sequence.current) setData(response.data);
+      if (id === sequence.current && checkOwner()) setData(response.data);
     } catch (error) {
-      if (id === sequence.current) setLoadError(readError(error, "交接状态读取失败，请刷新核对。"));
+      if (id !== sequence.current || !checkOwner()) return;
+      if (isPanelAccessError(error)) return invalidate();
+      setLoadError(readError(error, "交接状态读取失败，请刷新核对。"));
     } finally {
-      if (id === sequence.current) setLoading(false);
+      if (id === sequence.current && checkOwner()) setLoading(false);
     }
   }
 
   function review(row?: ReturnHandoff) {
+    if (!checkOwner()) return;
     setNotice(undefined);
     setAction({
       key: globalThis.crypto?.randomUUID?.() ?? `handoff-${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -55,7 +66,7 @@ export function ReturnHandoffs({ receipt, canManage }: { receipt: Receipt; canMa
   }
 
   async function submit() {
-    if (!action || !canManage || writing.current || loading || !data || data.receipt_version !== receipt.version) return;
+    if (!action || !canManage || writing.current || loading || !data || data.receipt_version !== receipt.version || !checkOwner()) return;
     writing.current = true;
     setSaving(true);
     setNotice(undefined);
@@ -64,11 +75,14 @@ export function ReturnHandoffs({ receipt, canManage }: { receipt: Receipt; canMa
       const result = action.handoffId
         ? await withdrawHandoff(receipt.receipt_id, action.handoffId, body)
         : await createHandoff(receipt.receipt_id, { ...body, qty: action.qty });
+      if (!checkOwner()) return;
       setNotice({ type: "success", text: `已确认${action.handoffId ? "撤回" : "交接"} · 交接单 ${result.data.handoff_id}` });
       setAction(undefined);
       setUncertain(false);
       setQty("");
     } catch (error) {
+      if (!checkOwner()) return;
+      if (isPanelAccessError(error)) return invalidate();
       const status = (error as { response?: { status?: number } })?.response?.status;
       if (status && status >= 400 && status < 500 && status !== 408) {
         setAction(undefined);
@@ -78,11 +92,11 @@ export function ReturnHandoffs({ receipt, canManage }: { receipt: Receipt; canMa
         // 结果未知时锁定原动作和请求号，先回查，禁止自动重发。
         setUncertain(true);
       }
-    } finally {
-      await reload();
-      writing.current = false;
-      setSaving(false);
     }
+    await reload();
+    if (!checkOwner()) return;
+    writing.current = false;
+    setSaving(false);
   }
 
   const stale = data && data.receipt_version !== receipt.version;
@@ -90,6 +104,7 @@ export function ReturnHandoffs({ receipt, canManage }: { receipt: Receipt; canMa
   const valid = data && /^\d+$/.test(qty) && Number.isSafeInteger(Number(qty)) && Number(qty) > 0 && Number(qty) <= data.available_qty;
   return <>
     <Button size="small" type="link" onClick={() => {
+      if (!checkOwner()) return;
       setOpen(true);
       setNotice(undefined);
       setQty("");
@@ -97,6 +112,7 @@ export function ReturnHandoffs({ receipt, canManage }: { receipt: Receipt; canMa
     }}>{uncertain ? "交接待核对" : "返件交接"}</Button>
     {open && <Modal open title="返件交接 · 电商库房" width={560} footer={null} closable={!saving}
       maskClosable={false} keyboard={!saving} onCancel={() => {
+        ++sequence.current;
         if (!uncertain) setAction(undefined);
         setOpen(false);
       }}>

@@ -11,6 +11,13 @@ const summary: DemandReturnSummary = {
 };
 afterEach(cleanup);
 describe("整单数量展示（方案 A）", () => {
+  it("无需路由上下文，原生核对链接保留需求单和原因", () => {
+    render(<ReturnStatusColumn summary={{ ...summary, source_order_id: "单/1",
+      quantity_summary: { ...quantities, needs_review: true, unclassified_qty: "2" } }} />);
+    expect(screen.getByRole("link", { name: "实收类型待核对 2" })).toHaveAttribute(
+      "href", "/maintenance/projects/p1?review=classification&order=%E5%8D%95%2F1",
+    );
+  });
   it("整单领用和旧件实收各有进度，另列下单与全部实收的差额", () => {
     render(<ReturnStatusColumn summary={{ ...summary, demand_qty: "10", received_qty: "3.5",
       pending_qty: "6.5", remaining_qty: "6.5", quantity_summary: quantities }} />);

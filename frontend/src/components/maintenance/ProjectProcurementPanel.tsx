@@ -95,6 +95,7 @@ export default function ProjectProcurementPanel({
   sourceOrderId = null,
   sourceOrderNo = null,
   registerRefresh,
+  onRequestError,
 }: {
   projectId: string;
   /** 选中需求单的 raw id：给定即只看挂在这张单上的采购单。 */
@@ -103,6 +104,7 @@ export default function ProjectProcurementPanel({
   sourceOrderNo?: string | null;
   /** 向所在 tab 登记「按当前范围重读」（resolve false＝这次读回没完成）；卸载时登记 null。 */
   registerRefresh?: (refresh: (() => Promise<boolean>) | null) => void;
+  onRequestError?: (error: unknown) => void;
 }) {
   const [orders, setOrders] = useState<ProcurementOrder[]>([]);
   const [total, setTotal] = useState(0);
@@ -128,8 +130,9 @@ export default function ProjectProcurementPanel({
       setOrders(data.purchases ?? []);
       setTotal(data.total ?? data.purchases?.length ?? 0);
       return true;
-    } catch {
+    } catch (err) {
       if (isCurrent()) {
+        onRequestError?.(err);
         // 失败段自己清旧快照（屏障约定），告警替代表格
         setOrders([]);
         setTotal(0);
@@ -139,7 +142,7 @@ export default function ProjectProcurementPanel({
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }), [projectId, sourceOrderId, page, read]);
+  }), [projectId, sourceOrderId, page, read, onRequestError]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {

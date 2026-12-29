@@ -71,7 +71,7 @@ describe("统一查询", () => {
 
   it("旧 q 链接保持可用，带全部规格的链接重放一次，后退恢复输入", async () => {
     renderAt("/parts?q=legacy&group_id=7&range=90d");
-    await waitFor(() => expect(unifiedSearch).toHaveBeenCalledWith("legacy", { pageSize: 20, filters: {} }));
+    await waitFor(() => expect(unifiedSearch).toHaveBeenCalledWith("legacy", { pageSize: 20, filters: {}, deferSimilar: true }));
     act(() => navigate("/parts?q=disk&part_type=HDD&interface=SAS&capacity_min=0&capacity_max=8000&category_major=存储设备&category_minor=硬盘&group_id=7&range=90d"));
     await waitFor(() => expect(unifiedSearch).toHaveBeenLastCalledWith("disk", {
       pageSize: 20, filters: { part_type: "HDD", interface: "SAS", capacity_min: 0,

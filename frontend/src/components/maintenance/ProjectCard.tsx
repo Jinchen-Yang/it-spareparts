@@ -1,4 +1,5 @@
 import { COLORS, TAG_STYLES } from "../../theme";
+import type { MouseEventHandler } from "react";
 import { Link } from "react-router-dom";
 import { Button, Card, Progress, Space, Tag, Typography } from "antd";
 import type {
@@ -158,9 +159,14 @@ function CollectionBar({
 
 export interface ProjectCardProps {
   row: BoardProjectRow;
+  onEnter?: () => void;
 }
 
-export function ProjectCard({ row }: ProjectCardProps) {
+export function ProjectCard({ row, onEnter }: ProjectCardProps) {
+  const handleProjectLink: MouseEventHandler<HTMLAnchorElement> = (event) => {
+    if (!event.defaultPrevented && event.button === 0 && !event.ctrlKey && !event.metaKey
+      && !event.shiftKey && !event.altKey) onEnter?.();
+  };
   const isBucket = row.project_id === UNASSIGNED_BUCKET;
   const status = row.card_status ? STATUS_META[row.card_status] : null;
   const displayNames = Array.from(new Set([row.display_name, ...(row.peer_names ?? [])]));
@@ -266,6 +272,7 @@ export function ProjectCard({ row }: ProjectCardProps) {
           {!isBucket && (
             <div style={{ marginBlock: 8, borderBlock: "1px solid var(--mb-border)" }}>
               <MaintenanceQuantityProgress summary={row.quantity_summary}
+                onProjectLinkClick={handleProjectLink}
                 projectId={row.can_review_quantities === false ? undefined : row.project_id} />
             </div>
           )}
@@ -308,7 +315,7 @@ export function ProjectCard({ row }: ProjectCardProps) {
           未归属单据：需在项目面板确认挂靠
         </Text>
       ) : (
-        <Link to={`/maintenance/projects/${encodeURIComponent(row.project_id)}`}>
+        <Link to={`/maintenance/projects/${encodeURIComponent(row.project_id)}`} onClick={handleProjectLink}>
           <Button type="primary" size="small" block>
             进入面板
           </Button>

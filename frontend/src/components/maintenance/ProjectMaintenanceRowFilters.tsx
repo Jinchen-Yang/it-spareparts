@@ -8,13 +8,14 @@ import { saveBlob } from "../../api/maintenanceWorkbooks";
 import MaintenanceRowFilterBuilder from "./MaintenanceRowFilterBuilder";
 
 export default function ProjectMaintenanceRowFilters({
-  projectId, query, total, loading, onApply,
+  projectId, query, total, loading, onApply, onRequestError,
 }: {
   projectId: string;
   query: ProjectRowFilterQuery;
   total: number | null;
   loading: boolean;
   onApply: (filters: MaintenanceRowFilter[]) => void;
+  onRequestError?: (error: unknown) => void;
 }) {
   const [catalog, setCatalog] = useState<MaintenanceRowFields | null>(null);
   const [fieldsError, setFieldsError] = useState<string | null>(null);
@@ -30,10 +31,11 @@ export default function ProjectMaintenanceRowFilters({
       const response = await getMaintenanceRowFields(projectId, true);
       if (current === fieldSequence.current) setCatalog(response);
     } catch (err) {
+      if (current === fieldSequence.current) onRequestError?.(err);
       const text = await readRowFilterError(err, "筛选字段加载失败");
       if (current === fieldSequence.current) setFieldsError(text);
     }
-  }, [projectId]);
+  }, [projectId, onRequestError]);
   useEffect(() => {
     void loadFields();
     return () => { fieldSequence.current += 1; };
@@ -46,12 +48,16 @@ export default function ProjectMaintenanceRowFilters({
   }, [projectId, query.filters, query.source_order_id, query.order_no, query.contract_no]);
   const download = async (format: RowExportFormat) => {
     const current = ++exportSequence.current;
+    const token = localStorage.getItem("token");
     setExporting(format);
     setExportError(null);
     try {
       const blob = await exportProjectRows(projectId, query, format);
-      if (current === exportSequence.current) saveBlob(blob, `项目备件-核对.${format}`);
+      if (current === exportSequence.current && token === localStorage.getItem("token")) {
+        saveBlob(blob, `项目备件-核对.${format}`);
+      }
     } catch (err) {
+      if (current === exportSequence.current) onRequestError?.(err);
       const text = await readRowFilterError(err, "导出失败，请重试");
       if (current === exportSequence.current) setExportError(text);
     } finally {
