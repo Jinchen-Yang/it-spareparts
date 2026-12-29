@@ -1,6 +1,5 @@
 """AI 助手 Chat API（二期）。任意有效 token 可用（销售/采购是 readonly 角色）。"""
 import json
-import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
@@ -9,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.agent import provider, runtime
+from app.agent.diagnostics import report_failure
 from app.auth import current_role
 from app.config import get_settings
 from app.db import get_db
@@ -21,7 +21,6 @@ from app.security import (
 )
 from app.services import agent_files
 
-_log = logging.getLogger("agent")
 # 后端页面准入：page_chat=False 的角色连接口都进不来（前端藏菜单≠后端拦接口，PR-审计 HUB-1）。
 # admin 恒放行；RBAC 关或旧 token 走角色模板回退（各角色模板默认 page_chat=True）。
 router = APIRouter(prefix="/agent", tags=["agent"],
@@ -52,7 +51,7 @@ def chat(
     settings = get_settings()
     if not settings.enable_agent:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "AI 助手未启用")
-    record_access_log(ctx, "chat", "agent", {"q": req.messages[-1].content[:200]})
+    record_access_log(ctx, "chat", "agent", {"message_length": len(req.messages[-1].content)})
     if not provider.is_configured():
         return {"configured": False, "answer": _NOT_CONFIGURED_MSG, "tool_calls": []}
     try:
@@ -60,7 +59,7 @@ def chat(
     except provider.LLMNotConfigured:
         return {"configured": False, "answer": _NOT_CONFIGURED_MSG, "tool_calls": []}
     except Exception as exc:  # noqa: BLE001 —— 上游 LLM 网络/配额错误：不泄露细节
-        _log.error("agent chat failed: %r", exc)
+        report_failure("chat", exc)
         raise HTTPException(status.HTTP_502_BAD_GATEWAY,
                             "AI 服务调用失败，请稍后重试（详情见服务端日志）") from exc
     return {"configured": True, **out}
@@ -77,7 +76,7 @@ def chat_stream(
     settings = get_settings()
     if not settings.enable_agent:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "AI 助手未启用")
-    record_access_log(ctx, "chat_stream", "agent", {"q": req.messages[-1].content[:200]})
+    record_access_log(ctx, "chat_stream", "agent", {"message_length": len(req.messages[-1].content)})
 
     def _sse(ev: dict) -> str:
         return f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
@@ -91,7 +90,7 @@ def chat_stream(
             for ev in runtime.run_stream(db, [m.model_dump() for m in req.messages], ctx):
                 yield _sse(ev)
         except Exception as exc:  # noqa: BLE001 —— 流中途出错：发 error 事件而非半截断流
-            _log.error("agent stream failed: %r", exc)
+            report_failure("stream", exc)
             yield _sse({"type": "error", "message": "AI 服务调用失败，请稍后重试"})
 
     return StreamingResponse(gen(), media_type="text/event-stream",
@@ -106,7 +105,7 @@ async def upload(
     ctx: UserContext = Depends(get_current_user_context),
 ) -> dict:
     """上传 xlsx（询价单/型号清单等），返回 file_id 供对话引用。"""
-    record_access_log(ctx, "upload", "agent_file", {"filename": file.filename})
+    record_access_log(ctx, "upload", "agent_file", {"size_bytes": file.size})
     content = await file.read()
     try:
         # 归属记真实身份(user_id)而非角色 → 下载/读取按人做越权校验
@@ -122,7 +121,7 @@ def download(
     ctx: UserContext = Depends(get_current_user_context),
 ) -> FileResponse:
     """下载智能体生成/上传的文件（仅本人创建的；admin 例外）。"""
-    record_access_log(ctx, "download", "agent_file", {"file_id": file_id})
+    record_access_log(ctx, "download", "agent_file", {"file_id": agent_files.normalized_file_id(file_id)})
     try:
         owner = agent_files.owner_of(file_id)        # 文件不存在 → FileError → 404
     except agent_files.FileError as exc:
@@ -149,7 +148,7 @@ def preview_file(
     ctx: UserContext = Depends(get_current_user_context),
 ) -> dict:
     """在线预览文件内容（仅本人创建的；admin 例外）——与 download 同一归属校验，防 IDOR。"""
-    record_access_log(ctx, "preview", "agent_file", {"file_id": file_id})
+    record_access_log(ctx, "preview", "agent_file", {"file_id": agent_files.normalized_file_id(file_id)})
     try:
         owner = agent_files.owner_of(file_id)
     except agent_files.FileError as exc:

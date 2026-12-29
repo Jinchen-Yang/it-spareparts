@@ -8,6 +8,8 @@ from starlette.datastructures import MutableHeaders
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.http_access import current_request_id
+
 _log = logging.getLogger("app.request_diagnostics")
 
 
@@ -72,7 +74,7 @@ class RequestDiagnosticsMiddleware:
             await self.app(scope, receive, send)
             return
 
-        request_id = uuid4().hex
+        request_id = current_request_id.get() or uuid4().hex
         scope.setdefault("state", {})["request_id"] = request_id
         status_code: int | None = None
 

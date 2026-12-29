@@ -2,7 +2,7 @@
 
 设计原则：
 - 工具结果只来自库内真实数据；异常包成 {"error": ...} 让模型自恢复（换词重搜/向用户澄清）。
-- 所有调用过 record_access_log（开关开启后即审计"谁问了什么、查了哪个型号"）。
+- 所有调用审计已登记的工具名与参数个数。查询词、文件内容留在用户对话中。
 - 输出过 apply_field_visibility（RBAC 关闭时原样；将来收紧销售/采购可见字段零改动）。
 """
 import json
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app import security
 from app.agent import skills
+from app.agent.diagnostics import report_failure
 from app.services.maintenance_movement_search import MovementSearchQuery, search_movements
 from app.services import (agent_files, inventory, maintenance_cost, part_overview,
                           part_resolver, profit, purchase_analysis, purchase_query)
@@ -762,15 +763,17 @@ def dispatch(db: Session, name: str, args: dict, ctx: security.UserContext) -> d
 
     业务错由各工具显式 return {"error": 文案}（如"型号不存在""query 不能为空"）——这些是给
     模型自恢复的安全文案，原样回灌。这里的 except 只兜底**未预期的内部异常**（如 SQLAlchemyError
-    会把 SQL 语句 + 表/列名带出）：原始 type+消息只 _log 到服务端，回灌给模型/用户的只有固定脱敏
-    文案。否则裸异常经工具结果 → tool 消息 → SSE delta 直达终端用户（信息泄漏，PR-审计 TOOLS-1）。
+    会把 SQL 语句 + 表/列名带出）。服务端仅记异常类型，回灌给模型/用户固定脱敏文案。
     """
-    security.record_access_log(ctx, f"agent_tool:{name}", "agent", args)
     fn = _REGISTRY.get(name)
+    # 模型可自报任意工具名、参数键和值。审计使用注册名白名单及固定大小的摘要。
+    audit_name = name if fn is not None else "unknown"
+    security.record_access_log(ctx, f"agent_tool:{audit_name}", "agent", {"arg_count": len(args)})
+    _log.info("agent tool=%s arg_count=%d", audit_name, len(args))
     if fn is None:
         return {"error": f"未知工具: {name}"}
     try:
         return _jsonable(fn(db, args, ctx))
-    except Exception:  # noqa: BLE001 —— 内部异常绝不外泄：原始信息只落服务端日志
-        _log.exception("agent tool failed name=%s args=%s", name, args)
+    except Exception as exc:  # noqa: BLE001
+        report_failure("tool", exc, tool=audit_name)
         return {"error": "工具执行失败，请换个方式或稍后重试", "retriable": True, "kind": "internal"}

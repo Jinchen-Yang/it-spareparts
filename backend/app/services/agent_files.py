@@ -63,9 +63,15 @@ def _data_path(file_id: str, ext: str) -> Path:
     return _dir() / f"{file_id}.{ext}"
 
 
-def _check_id(file_id: str) -> str:
+def normalized_file_id(file_id: str) -> str | None:
+    """请求路径可能含任意文本，仅允许文件编号进入审计。"""
     fid = str(file_id or "").strip().lower()
-    if not _FILE_ID.match(fid):
+    return fid if _FILE_ID.fullmatch(fid) else None
+
+
+def _check_id(file_id: str) -> str:
+    fid = normalized_file_id(file_id)
+    if fid is None:
         raise FileError(f"非法 file_id: {file_id!r}")
     return fid
 

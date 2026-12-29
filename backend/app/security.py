@@ -4,11 +4,8 @@
 ENABLE_RBAC=False 时 data_scope/field_visibility 原样返回；ENABLE_ACCESS_LOG=False 时审计 no-op。
 field_visibility 的真实递归实现已写好（供将来 + 验收用 ENABLE_RBAC=True 通路验证）。
 """
-import json
-import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, time
 from typing import Any
 
 from fastapi import Depends, HTTPException, status
@@ -18,9 +15,9 @@ from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session
 
 from app import config
+from app.access_audit import write_audit_event
 from app.db import get_db
 
-_log = logging.getLogger("access")
 _bearer_optional = HTTPBearer(auto_error=False)
 
 # 字段名 → 所属字段组（反向索引），用于脱敏
@@ -341,74 +338,20 @@ def apply_profit_recompute_visibility(
     return visible
 
 
-def _json_log_detail(detail: dict | None) -> dict | None:
-    """生成独立的 JSONB 可写快照；调用方无需转换日期、Decimal、UUID 等值。"""
-    def encode(value: Any) -> Any:
-        if isinstance(value, (date, time)):  # datetime 是 date 的子类
-            return value.isoformat()
-        if isinstance(value, (set, frozenset)):
-            return sorted(value, key=lambda item: (type(item).__name__, str(item)))
-        return str(value)  # Decimal 保留精度，其他非 JSON 标量保留文本表示
-
-    return json.loads(json.dumps(detail, default=encode))
-
-
 def record_access_log(user_ctx: UserContext, action: str, resource: str,
                       filters: dict | None = None) -> None:
-    """访问审计：记到 sys_access_log（账号管理页看子账号活动）。
-
-    best-effort：用独立短连接写，任何失败都不打断业务请求。
-    列宽兜底与 resource/ip/user_agent 同款截断：username 挡共享口令回退 token 里
-    无上界的请求体登录名，action 挡 agent_tool:{模型自报工具名}（注册表外名字也会落审计）。
-    """
-    if not config.ENABLE_ACCESS_LOG:
-        return
-    _log.info("access user=%s role=%s action=%s resource=%s",
-              user_ctx.user_id, user_ctx.role, action, resource)
-    try:
-        from app.db import SessionLocal
-        from app.models.system import SysAccessLog
-        db = SessionLocal()
-        try:
-            db.add(SysAccessLog(username=(user_ctx.user_id[:64] if user_ctx.user_id else None),
-                                role=user_ctx.role,
-                                action=action[:64],
-                                resource=(str(resource)[:500] if resource else None),
-                                detail=_json_log_detail(filters)))
-            db.commit()
-        finally:
-            db.close()
-    except Exception as exc:  # noqa: BLE001 —— 只报异常类型：消息/SQL 参数可能含敏感值
-        _log.warning("access log write failed (%s)", type(exc).__name__)
+    """访问审计，供账号管理页查看子账号活动。"""
+    write_audit_event(
+        "access", username=user_ctx.user_id, role=user_ctx.role,
+        action=action, resource=resource, detail=filters,
+    )
 
 
 def record_security_event(username: str | None, role: str | None, action: str,
                           resource: str | None = None, detail: dict | None = None,
                           ip: str | None = None, user_agent: str | None = None) -> None:
-    """安全/账号事件审计（登录成功/失败/锁定/停用拦截等）→ sys_access_log。
-
-    与 record_access_log 不同：不依赖 UserContext（失败登录时无身份），可带 ip/user_agent。
-    best-effort：独立短连接，任何失败都不打断业务。
-    username 截断到列宽：登录失败记的是请求体里的尝试名（无上限外部输入），
-    截断保留事件本身——比 422 拒绝或丢审计行更利于暴力破解排查。
-    """
-    if not config.ENABLE_ACCESS_LOG:
-        return
-    _log.info("security event user=%s action=%s ip=%s", username, action, ip)
-    try:
-        from app.db import SessionLocal
-        from app.models.system import SysAccessLog
-        db = SessionLocal()
-        try:
-            db.add(SysAccessLog(
-                username=(username[:64] if username else None), role=role,
-                action=action[:64],
-                resource=(str(resource)[:500] if resource else None),
-                detail=_json_log_detail(detail),
-                ip_address=(ip[:64] if ip else None),
-                user_agent=(user_agent[:300] if user_agent else None)))
-            db.commit()
-        finally:
-            db.close()
-    except Exception as exc:  # noqa: BLE001 —— 只报异常类型：消息/SQL 参数可能含敏感值
-        _log.warning("security event log write failed (%s)", type(exc).__name__)
+    """登录等安全事件在身份校验前也可记录。"""
+    write_audit_event(
+        "security", username=username, role=role, action=action, resource=resource,
+        detail=detail, ip=ip, user_agent=user_agent,
+    )

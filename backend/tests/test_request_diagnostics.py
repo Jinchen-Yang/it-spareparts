@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
+from app.http_access import HttpAccessMiddleware
 from app.request_diagnostics import RequestDiagnosticsMiddleware
 
 PREFIXES = ("/api/presales", "/api/parts/master", "/api/parts/suggest", "/api/work-items")
@@ -222,6 +223,7 @@ def test_main_hooks_diagnostics_inside_cors():
     from app.main import app
 
     classes = [middleware.cls for middleware in app.user_middleware]
+    assert classes[0] is HttpAccessMiddleware
     assert classes.index(CORSMiddleware) < classes.index(RequestDiagnosticsMiddleware)
     cors = next(
         middleware

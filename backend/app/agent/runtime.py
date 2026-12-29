@@ -12,7 +12,6 @@
 （RUNTIME-2），此处只跟中性的 ChatResult/ToolCall 打交道。
 """
 import json
-import logging
 import threading
 
 from sqlalchemy.orm import Session
@@ -20,8 +19,6 @@ from sqlalchemy.orm import Session
 from app import security
 from app.agent import prompts, provider, tools
 from app.config import get_settings
-
-_log = logging.getLogger("agent")
 
 _ITER_LIMIT_PROMPT = "工具调用轮数已达上限，请基于以上已获取的数据直接给出最终回答。"
 
@@ -76,7 +73,6 @@ def _agent_loop(db: Session, messages: list[dict], ctx: security.UserContext,
             yield {"type": "tool", "name": c.name, "args": args}
             result = tools.dispatch(db, c.name, args, ctx)
             trace.append({"name": c.name, "args": args})
-            _log.info("agent tool=%s args=%s", c.name, args)
             yield {"type": "tool_done", "name": c.name,
                    "ok": not (isinstance(result, dict) and result.get("error"))}
             provider.append_tool_result(msgs, c.id, json.dumps(result, ensure_ascii=False))
