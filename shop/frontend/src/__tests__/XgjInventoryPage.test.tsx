@@ -1202,3 +1202,22 @@ it("多店矩阵下已在一店在售且二店未上架缺价时，仍会为二�
   expect(await rowB.findByText(/建议 ¥60/)).toBeTruthy();
   expect(lookup).toHaveBeenCalledTimes(1);
 }, 30_000);
+
+it("普通商城员工可访问商城库存与店铺在售，隐藏店铺账号与已售订单管理页签", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.startsWith("/api/cycle-sell/inventory?")) {
+      return Response.json({ items: [], total: 0, enabled: true, warehouse_enabled: false, shops: [{ login: "shopA", name: "一店", is_pro: true }] });
+    }
+    if (url === "/api/cycle-sell/categories") return Response.json({ items: [] });
+    if (url === "/api/cycle-sell/inventory/batches?limit=10") return Response.json({ items: [] });
+    throw new Error(`Unexpected request: ${url}`);
+  }));
+  render(<MemoryRouter initialEntries={["/xgj-inventory?tab=shops"]}><ConfigProvider theme={{ token: { motion: false } }}>
+    <Routes><Route path="/xgj-inventory" element={<XgjInventoryPage isAdmin={false} />} /></Routes>
+  </ConfigProvider></MemoryRouter>);
+  expect(await screen.findByRole("tab", { name: "商城库存" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "店铺在售" })).toBeTruthy();
+  expect(screen.queryByRole("tab", { name: "店铺账号" })).toBeNull();
+  expect(screen.queryByRole("tab", { name: "已售订单" })).toBeNull();
+}, 30_000);

@@ -1730,11 +1730,12 @@ function InventoryListings({ active, mutation }: { active: boolean; mutation: Mu
   );
 }
 
-export default function XgjInventoryPage() {
+export default function XgjInventoryPage({ isAdmin = true }: { isAdmin?: boolean }) {
   const [params, setParams] = useSearchParams();
   const mutation = useRef<AbortController | null>(null);
   const tabName = params.get("tab");
-  const active = tabName && ["store", "shops", "orders"].includes(tabName) ? tabName : "inventory";
+  const allowedTabs = isAdmin ? ["store", "shops", "orders"] : ["store"];
+  const active = tabName && allowedTabs.includes(tabName) ? tabName : "inventory";
   return (
     <Card title="库存上架" className="xgj-inventory">
       <Tabs tabBarGutter={14} activeKey={active} onChange={(tab) => {
@@ -1746,8 +1747,10 @@ export default function XgjInventoryPage() {
       }} items={[
         { key: "inventory", label: "商城库存", children: <InventoryListings active={active === "inventory"} mutation={mutation} /> },
         { key: "store", label: "店铺在售", children: <StoreListings active={active === "store"} /> },
-        { key: "orders", label: "已售订单", children: active === "orders" ? <OrderRecords sales /> : null },
-        { key: "shops", label: "店铺账号", children: <ShopAccounts active={active === "shops"} /> },
+        ...(isAdmin ? [
+          { key: "orders", label: "已售订单", children: active === "orders" ? <OrderRecords sales /> : null },
+          { key: "shops", label: "店铺账号", children: <ShopAccounts active={active === "shops"} /> },
+        ] : []),
       ]} />
     </Card>
   );

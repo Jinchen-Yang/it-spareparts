@@ -86,7 +86,7 @@ function AppContent() {
               : auth.user.role === "admin" ? <AccountsPage currentUser={auth.user} onCurrentUserChanged={auth.updateCurrentUser} onCurrentUserPasswordReset={() => auth.expireSession("密码已更新，请重新登录。")} /> : <Navigate to="/pn" replace />} />
             <Route path="/cycle-sell" element={auth.user.role === "admin" ? <CycleSellPage /> : <Navigate to="/pn" replace />} />
             <Route path="/warehouse" element={auth.user.role === "admin" ? <WarehousePage /> : <Navigate to="/pn" replace />} />
-            <Route path="/xgj-inventory" element={auth.user.role === "admin" ? <XgjInventoryPage /> : <Navigate to="/pn" replace />} />
+            <Route path="/xgj-inventory" element={<XgjInventoryPage isAdmin={auth.user.role === "admin"} />} />
             <Route path="/xgj-browser" element={<Navigate to="/xgj-inventory" replace />} />
             <Route path="*" element={<Navigate to="/pn" replace />} />
           </Routes></Suspense></PageLoadBoundary>

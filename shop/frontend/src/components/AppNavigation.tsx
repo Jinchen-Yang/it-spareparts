@@ -85,7 +85,8 @@ export default function AppNavigation({ user, mainAccess, onSignOut, mobile }: {
   const grade = new URLSearchParams(location.search).get("grade") === "bad" ? "bad" : "good";
   const productHome = mobile || location.pathname.startsWith("/m/") ? `/m/pn?grade=${grade}` : "/pn";
   const allowedAdminEntries = adminEntries.filter(item =>
-    unifiedMode && item.to === "/accounts" ? mainAccess?.manage : user?.role === "admin");
+    item.to === "/xgj-inventory" ? Boolean(user)
+    : unifiedMode && item.to === "/accounts" ? mainAccess?.manage : user?.role === "admin");
   const entries = [...secondaryEntries, ...allowedAdminEntries].map((item) => {
     if (user?.inventree_enabled && item.to === "/cycle-sell") return { ...item, label: "维修投递记录" };
     if (user?.inventree_enabled && user.inventree_backend !== "shop" && item.to === "/imports") return { ...item, label: "导入记录与导出" };

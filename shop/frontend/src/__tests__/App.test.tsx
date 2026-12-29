@@ -49,7 +49,7 @@ describe("登录与 PN 商品", () => {
     expect(within(navigation).getAllByRole("link").map((entry) => entry.textContent)).toEqual(["商品", "拍照建档", "共享收件箱"]);
     fireEvent.click(within(navigation).getByRole("button", { name: "更多" }));
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("link").map((entry) => entry.textContent)).toEqual(["机型备件池", "资料待办", "批量上传", "库存", "PN 合并"]);
+    expect(within(menu).getAllByRole("link").map((entry) => entry.textContent)).toEqual(["机型备件池", "资料待办", "批量上传", "库存", "PN 合并", "库存上架"]);
     expect(within(menu).getByRole("link", { name: "机型备件池" }).getAttribute("href")).toBe("/model-parts");
     expect(within(menu).queryByRole("link", { name: "账号管理" })).toBeNull();
     expect(within(menu).queryByRole("link", { name: "Excel 协作表" })).toBeNull();

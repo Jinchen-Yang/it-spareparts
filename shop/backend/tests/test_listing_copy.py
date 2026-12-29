@@ -160,12 +160,18 @@ def test_existing_listing_needs_explicit_title_and_live_revision(
     assert admin.post(endpoint, json=body).status_code == 409
     assert admin.post(endpoint, json={**body, "title": "好件 TEST-PN"}).status_code == 422
     payload = {**body, "title": row["suggested_title"]}
-    assert login_client("staff").post(endpoint, json=payload).status_code == 403
-    queued = admin.post(endpoint, json=payload)
+    assert (
+        login_client("staff")
+        .post(endpoint, json=payload, headers={"X-CSRF-Token": "invalid"})
+        .status_code
+        == 403
+    )
+    queued = login_client("staff").post(endpoint, json=payload)
     assert queued.status_code == 202, queued.text
     assert admin.post(endpoint, json=payload).status_code == 409
     with postgres_database.sessions() as db:
         job = db.get(XgjPublishJob, UUID(queued.json()["job_id"]))
+        assert job.confirmed_by == users["staff"].id
         assert job.request["title"] == row["suggested_title"]
         assert job.request["previous_title"] == "坏件 · TEST-PN"
         assert job.request["previous_content"] == OLD
