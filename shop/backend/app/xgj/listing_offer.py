@@ -20,6 +20,7 @@ from app.xgj.listing_description import (
     standard_listing_copy,
 )
 from app.xgj.order_inbox import shortage_ids
+from app.xgj.publish_receipts import requires_review
 from app.xianguanjia_models import XgjPublishJob
 
 
@@ -125,7 +126,8 @@ def resolve_custom_images(session, sku: SKU, image_ids: list[UUID]) -> list[Imag
     if len(set(image_ids)) != len(image_ids):
         raise ValueError("同一店铺的选图不能重复")
     found = {
-        image.id: image for image in session.scalars(gallery_images().where(Image.id.in_(image_ids)))
+        image.id: image
+        for image in session.scalars(gallery_images().where(Image.id.in_(image_ids)))
     }
     ordered = []
     for image_id in image_ids:
@@ -346,7 +348,7 @@ def queue_sold_out(session, sku_id: UUID, shop: str, available: int = 0) -> UUID
     )
     if latest and (
         latest.status in {"queued", "running"}
-        or latest.result.get("needs_review")
+        or requires_review(latest)
         or (
             latest.status == "failed"
             and latest.request.get("warehouse_limit") == available
