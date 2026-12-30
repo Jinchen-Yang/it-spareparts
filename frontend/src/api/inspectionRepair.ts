@@ -1,6 +1,8 @@
 import { api } from "../api";
 
-export type RepairRole = "sales" | "supervisor" | "technician" | "admin";
+export type RepairRole = "sales" | "supervisor" | "manager" | "technician" | "tracker" | "admin";
+export type RepairStage = "pool" | "needs_dispatch" | "awaiting_engineer" | "in_progress"
+  | "returned" | "pending_disposition" | "completed";
 export type RepairMode = "internal" | "external";
 export type RepairResult = "fixed" | "unfixed";
 export type RepairDestination = "company" | "retry" | "shop";
@@ -13,6 +15,8 @@ export interface RepairAccount {
 export interface RepairSession extends RepairAccount {
   roles: RepairRole[];
   technicians: RepairAccount[];
+  managers?: RepairAccount[];
+  trackers?: RepairAccount[];
 }
 
 export interface RepairReturnCandidate {
@@ -57,7 +61,10 @@ export interface RepairOrder {
   creatorName?: string | null;
   assignee?: string | null;
   assigneeName?: string | null;
-  route: "pool" | "direct" | "assigned" | "claimed";
+  manager?: string | null;
+  managerName?: string | null;
+  route: "pool" | "direct" | "assigned" | "claimed" | "managed" | "external";
+  stage?: RepairStage;
   createdAt: string;
   lines: RepairLine[];
   note?: string | null;
@@ -70,8 +77,9 @@ export interface RepairOrder {
 export type RepairWriteResponse = RepairOrder | { id: string; version: number; lines: [] };
 
 export type RepairAction =
-  | { type: "create"; mode: RepairMode; assignee?: string; note: string; lines: NewRepairLine[] }
+  | { type: "create"; mode: RepairMode; assignee?: string; manager?: string; note: string; lines: NewRepairLine[] }
   | { type: "assign"; id: string; assignee: string }
+  | { type: "dispatch"; id: string; manager: string }
   | { type: "claim"; id: string }
   | { type: "return"; id: string }
   | { type: "result"; id: string; line: number; fixed: number; unfixed: number }

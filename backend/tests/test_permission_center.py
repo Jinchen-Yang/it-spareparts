@@ -676,6 +676,26 @@ def test_dual_write_legacy_column(db, admin_client):
 
 
 # ---------- 12. 元信息完整性（前端矩阵的地基） ----------
+@pytest.mark.parametrize("role", ["admin", "readonly"])
+@pytest.mark.parametrize("key,label", [
+    ("page_repair_order_manager", "检测与维修·委内总管"),
+    ("page_repair_order_tracker", "检测与维修·委外跟进人"),
+])
+def test_repair_dispatch_grants_are_independent_for_old_accounts(role, key, label):
+    assert key in permissions.REPAIR_ORDER_PAGE_KEYS
+    assert permissions.PERMISSION_META[key]["label"] == permissions.LABELS[key] == label
+    assert not permissions.page_permission_allowed(role=role, permission_map={}, page_key=key)
+    assert not permissions.effective_for_user(SysUser(role=role, permissions={}))[key]
+    # 老账号没有新增岗位键。单独授权、撤销后均须保留原快照里的维修岗位。
+    original = "page_repair_order_supervisor"
+    account = SysUser(role=role, template_perms={original: True}, perm_overrides={})
+    for grant in (None, True, False):
+        account.perm_overrides = {} if grant is None else {key: grant}
+        graph = permissions.effective_for_user(account)
+        enabled = {k for k in permissions.REPAIR_ORDER_PAGE_KEYS if graph[k]}
+        assert enabled == ({original, key} if grant else {original})
+
+
 def test_meta_has_business_language(db, admin_client):
     m = admin_client.get("/api/accounts/_meta").json()
     assert {g["key"] for g in m["groups"]} == {"page", "data", "action", "row", "admin"}

@@ -42,11 +42,27 @@ const order: RepairOrder = {
   history: [],
 };
 
+const staff = {
+  technicians: [{ username: "repair-one", displayName: "维修员甲" }],
+  managers: [{ username: "lead-one", displayName: "总管甲" }],
+  trackers: [{ username: "track-one", displayName: "跟进甲" }],
+};
+
+const awaiting: RepairOrder = {
+  ...order, route: "managed", manager: "lead-one", managerName: "总管甲",
+  stage: "awaiting_engineer", assignee: null, assigneeName: null,
+};
+
+async function choosePerson(dialog: ReturnType<typeof within>, name: string, option: string) {
+  fireEvent.mouseDown(dialog.getByRole("combobox", { name }));
+  fireEvent.click(await screen.findByText(option, { selector: ".ant-select-item-option-content" }));
+}
+
 describe("检测与维修正式页面", () => {
   beforeEach(() => {
     api.getRepairSession.mockResolvedValue({
       username: "manager-one", displayName: "维修主管甲", roles: ["supervisor"],
-      technicians: [{ username: "repair-one", displayName: "维修员甲" }],
+      ...staff,
     });
     api.listRepairOrders.mockResolvedValue([]);
     api.listRepairReturnCandidates.mockResolvedValue({ items: [candidate], total: 1 });
@@ -57,33 +73,99 @@ describe("检测与维修正式页面", () => {
     vi.resetAllMocks();
   });
 
-  it("主管选维保返还明细，并按首次选择的来源版本提交；409 保留草稿", async () => {
-    api.applyRepairAction.mockRejectedValueOnce({ response: { status: 409, data: { detail: "返还可用数量已变化" } } })
-      .mockResolvedValueOnce(order);
+  it.each([0, 2])("主管引用余额 %i 件的返还行送修 5 件，来源冲突保留草稿，重试后能看到待派单", async availableQty => {
+    const created = { ...awaiting, lines: [{ ...awaiting.lines[0], qty: 5 }] };
+    api.listRepairReturnCandidates.mockResolvedValue({ items: [{ ...candidate, availableQty }], total: 1 });
+    api.applyRepairAction.mockRejectedValueOnce({ response: { status: 409, data: { detail: "返还来源已变化" } } })
+      .mockImplementationOnce(async () => {
+        api.listRepairOrders.mockResolvedValue([created]);
+        return created;
+      });
     render(<RepairOrdersPage />);
     fireEvent.click(await screen.findByRole("button", { name: "创建维修单" }));
     const dialog = within(screen.getByRole("dialog"));
     expect(await dialog.findByText("维保备件返还")).toBeTruthy();
     fireEvent.click(await dialog.findByRole("button", { name: "添加返还 RETURN-001 POWER-001" }));
     expect(dialog.getByDisplayValue("POWER-001")).toHaveAttribute("readonly");
-    expect(dialog.getByText("维保返还 RETURN-001 · 可选 4 件")).toBeTruthy();
-    fireEvent.change(dialog.getByRole("spinbutton", { name: "数量" }), { target: { value: "2" } });
+    const qty = dialog.getByRole("spinbutton", { name: "数量" });
+    fireEvent.change(qty, { target: { value: "5" } });
+    fireEvent.blur(qty);
+    expect(qty).toHaveValue("5");
+    expect(dialog.getByText(new RegExp(`维保返还 RETURN-001.*参考.*${availableQty} 件`))).toBeTruthy();
     fireEvent.click(dialog.getByRole("radio", { name: "委内维修" }));
-    fireEvent.mouseDown(dialog.getByRole("combobox", { name: "维修人员" }));
-    fireEvent.click(await screen.findByText("维修员甲（repair-one）", { selector: ".ant-select-item-option-content" }));
+    await choosePerson(dialog, "委内总管", "总管甲（lead-one）");
     fireEvent.click(dialog.getByRole("button", { name: "创建维修单" }));
     await waitFor(() => expect(api.applyRepairAction).toHaveBeenCalledWith(
       "supervisor",
-      { type: "create", mode: "internal", assignee: "repair-one", note: "", lines: [{
-        pn: candidate.pn, description: "电源模块", qty: 2, sourceReceiptId: candidate.receiptId, sourceVersion: 3,
+      { type: "create", mode: "internal", manager: "lead-one", note: "", lines: [{
+        pn: candidate.pn, description: "电源模块", qty: 5, sourceReceiptId: candidate.receiptId, sourceVersion: 3,
       }] },
       undefined, expect.any(String),
     ));
-    expect(await screen.findByText("返还可用数量已变化")).toBeTruthy();
-    expect(dialog.getByRole("spinbutton", { name: "数量" })).toHaveValue("2");
+    expect(await screen.findByText("返还来源已变化")).toBeTruthy();
+    expect(dialog.getByRole("spinbutton", { name: "数量" })).toHaveValue("5");
     fireEvent.click(dialog.getByRole("button", { name: "创建维修单" }));
     await waitFor(() => expect(api.applyRepairAction).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("已创建维修单")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: created.id })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^委内库/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("button", { name: "领取任务" })).toBeNull();
+  });
+
+  it("同一返还明细引用两次，更新来源只换版本，保留两条实际送修量", async () => {
+    const fresh = { ...candidate, availableQty: 0, version: 4 };
+    api.applyRepairAction.mockImplementationOnce(async () => {
+      api.listRepairReturnCandidates.mockResolvedValue({ items: [fresh], total: 1 });
+      throw { response: { status: 409, data: { detail: "返还来源已变化" } } };
+    }).mockResolvedValueOnce(awaiting);
+    render(<RepairOrdersPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "创建维修单" }));
+    const dialog = within(screen.getByRole("dialog"));
+    const add = await dialog.findByRole("button", { name: "添加返还 RETURN-001 POWER-001" });
+    fireEvent.click(add);
+    fireEvent.click(add);
+    const quantities = dialog.getAllByRole("spinbutton", { name: "数量" });
+    expect(quantities).toHaveLength(2);
+    fireEvent.change(quantities[0], { target: { value: "5" } });
+    fireEvent.change(quantities[1], { target: { value: "8" } });
+    fireEvent.click(dialog.getByRole("radio", { name: "委内维修" }));
+    await choosePerson(dialog, "委内总管", "总管甲（lead-one）");
+    const create = dialog.getByRole("button", { name: "创建维修单" });
+    fireEvent.click(create);
+    const update = await dialog.findByRole("button", { name: "更新返还 RETURN-001 POWER-001" });
+    await waitFor(() => expect(update).toBeEnabled());
+    fireEvent.click(update);
+    expect(dialog.getAllByText(/维保返还 RETURN-001.*参考.*0 件/)).toHaveLength(2);
+    fireEvent.click(create);
+    await waitFor(() => expect(api.applyRepairAction).toHaveBeenCalledTimes(2));
+    for (const [i, sourceVersion] of [3, 4].entries()) {
+      expect(api.applyRepairAction.mock.calls[i][1].lines).toEqual([5, 8].map(qty => expect.objectContaining({
+        qty, sourceVersion, sourceReceiptId: candidate.receiptId, pn: candidate.pn,
+      })));
+    }
+  });
+
+  it("来源 PN 已更换时不覆盖旧草稿，可移除唯一来源行后重新选择", async () => {
+    const changed = { ...candidate, pn: "POWER-002", version: 4 };
+    api.applyRepairAction.mockImplementationOnce(async () => {
+      api.listRepairReturnCandidates.mockResolvedValue({ items: [changed], total: 1 });
+      throw { response: { status: 409, data: { detail: "返还来源已变化" } } };
+    });
+    render(<RepairOrdersPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "创建维修单" }));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(await dialog.findByRole("button", { name: "添加返还 RETURN-001 POWER-001" }));
+    fireEvent.click(dialog.getByRole("radio", { name: "委外维修" }));
+    await choosePerson(dialog, "委外跟进人", "跟进甲（track-one）");
+    fireEvent.click(dialog.getByRole("button", { name: "创建维修单" }));
+    expect(await dialog.findByText(/来源 PN 已变更/)).toBeTruthy();
+    expect(dialog.getByRole("button", { name: "更新返还 RETURN-001 POWER-002" })).toBeDisabled();
+    expect(dialog.getByDisplayValue(candidate.pn)).toHaveAttribute("readonly");
+    fireEvent.click(dialog.getByRole("button", { name: "移除第 1 条明细" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "添加返还 RETURN-001 POWER-002" }));
+    expect(dialog.getByDisplayValue(changed.pn)).toHaveAttribute("readonly");
+    expect(dialog.queryByDisplayValue(candidate.pn)).toBeNull();
+    expect(api.applyRepairAction).toHaveBeenCalledTimes(1);
   });
 
   it("按任务条标记实际去向数量，主管筛选并导出全范围", async () => {
@@ -198,11 +280,11 @@ describe("检测与维修正式页面", () => {
     expect(reopened.getByRole("button", { name: "保存修改" })).toBeEnabled();
   });
 
-  it("主管增加返还占用传入来源版本，容量冲突保持输入并使用新回读版本", async () => {
+  it("主管调整历史返还任务数量，来源冲突保持输入并使用新回读版本", async () => {
     const sourced: RepairOrder = { ...order, lines: [{ ...order.lines[0], sourceVersion: 3 }] };
     const refreshed: RepairOrder = { ...sourced, lines: [{ ...sourced.lines[0], sourceVersion: 4 }] };
     api.listRepairOrders.mockResolvedValueOnce([sourced]).mockResolvedValue([refreshed]);
-    api.applyRepairAction.mockRejectedValueOnce({ response: { status: 409, data: { detail: "返还可用数量已变化" } } })
+    api.applyRepairAction.mockRejectedValueOnce({ response: { status: 409, data: { detail: "返还来源已变化" } } })
       .mockResolvedValueOnce(refreshed);
     render(<RepairOrdersPage />);
     fireEvent.click(await screen.findByRole("button", { name: /^编\s*辑$/ }));
@@ -211,7 +293,7 @@ describe("检测与维修正式页面", () => {
     fireEvent.change(qty, { target: { value: "3" } });
     const save = editor.getByRole("button", { name: "保存修改" });
     fireEvent.click(save);
-    expect(await screen.findByText("返还可用数量已变化")).toBeTruthy();
+    expect(await screen.findByText("返还来源已变化")).toBeTruthy();
     const [first] = api.applyRepairAction.mock.calls;
     expect(first[1].lines[0]).toMatchObject({ qty: 3, sourceReceiptId: candidate.receiptId, sourceVersion: 3 });
     expect(qty).toHaveValue("3");
@@ -227,16 +309,21 @@ describe("检测与维修正式页面", () => {
     });
     render(<RepairOrdersPage />);
     expect(await screen.findByRole("button", { name: "我发起的 0" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "我的待领取 0" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "创建维修单" }));
     expect(screen.queryByText("维保备件返还")).toBeNull();
     expect(api.listRepairReturnCandidates).not.toHaveBeenCalled();
-    expect(screen.getByRole("radio", { name: "放入公共池" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: "放入公共池" })).toBeNull();
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(dialog.getByRole("radio", { name: "委内维修" }));
+    expect(await dialog.findByText(/暂无可选的委内总管.*账号与权限.*检测与维修·委内总管/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole("radio", { name: "委外维修" }));
+    expect(await dialog.findByText(/暂无可选的委外跟进人.*检测与维修·委外跟进人.*检测与维修·维修人员/)).toBeTruthy();
+    expect(api.applyRepairAction).not.toHaveBeenCalled();
   });
 
   it("销售建单可用键盘选择标准 PN，也能提交未建档的手填 PN", async () => {
     api.getRepairSession.mockResolvedValue({
-      username: "sales-live-pn", displayName: "销售甲", roles: ["sales"], technicians: [],
+      username: "sales-live-pn", displayName: "销售甲", roles: ["sales"], ...staff,
     });
     api.applyRepairAction.mockResolvedValue(order);
     const matching = [{
@@ -267,9 +354,10 @@ describe("检测与维修正式页面", () => {
     fireEvent.click(dialog.getByRole("button", { name: /添加手工任务条/ }));
     fireEvent.change(dialog.getAllByLabelText("备件 PN")[1], { target: { value: "未建档-PN" } });
     fireEvent.click(dialog.getByRole("radio", { name: "委内维修" }));
+    await choosePerson(dialog, "委内总管", "总管甲（lead-one）");
     fireEvent.click(dialog.getByRole("button", { name: "创建维修单" }));
     await waitFor(() => expect(api.applyRepairAction).toHaveBeenCalledWith(
-      "sales", { type: "create", mode: "internal", assignee: undefined, note: "", lines: [
+      "sales", { type: "create", mode: "internal", manager: "lead-one", note: "", lines: [
         { pn: "CANON-PN", description: "现场填写的描述", qty: 1 },
         { pn: "未建档-PN", description: "", qty: 1 },
       ] }, undefined, expect.any(String),

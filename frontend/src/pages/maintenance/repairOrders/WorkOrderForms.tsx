@@ -1,12 +1,16 @@
-import { useState } from "react";
-import { Alert, App, Button, Drawer, Form, Input, InputNumber, Modal, Radio, Select, Tag } from "antd";
+import { useEffect, useState } from "react";
+import { Alert, App, Button, Drawer, Form, Input, InputNumber, Modal, Select, Tag } from "antd";
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import type {
   NewRepairLine, RepairAccount, RepairAction, RepairDestination, RepairLine, RepairMode,
   RepairOrder, RepairResult, RepairRole, RepairReturnCandidate,
 } from "../../../api/inspectionRepair";
 import { formatBusinessDateTime } from "../../../utils/date";
-import { destinationLabels, fixedDispositionLabel, fixedDispositionQty, orderOwner, orderStage, pendingQty } from "./workOrders";
+import {
+  destinationLabels, fixedDispositionLabel, fixedDispositionQty, legacyDispatch, maxOrderLines, orderLimitHint,
+  orderOwner, orderPhase, pendingQty,
+} from "./workOrders";
+import { CreateDispatch, DispatchPanel } from "./RepairDispatchFields";
 import { RepairPnInput } from "./RepairPnInput";
 import { SupervisorOrderEditor } from "./SupervisorOrderEditor";
 import ReturnSourcePicker from "./ReturnSourcePicker";
@@ -16,8 +20,11 @@ type DialogProps = {
   role: RepairRole;
   user: RepairAccount;
   technicians: RepairAccount[];
+  managers?: RepairAccount[];
+  trackers?: RepairAccount[];
   busy: boolean;
   saveBlocked?: boolean;
+  onRefresh: () => void;
   onClose: () => void;
   onAction: (action: RepairAction, version?: number) => Promise<boolean>;
 };
@@ -27,23 +34,28 @@ type CreateValues = {
   lines: CreateLine[];
   note?: string;
   mode: RepairMode;
-  route: "pool" | "direct";
+  manager?: string;
   assignee?: string;
 };
 
 const results = { fixed: "修好", unfixed: "没修好" } as const;
 const methods = { internal: "委内维修", external: "委外维修" } as const;
-const technicianOptions = (accounts: RepairAccount[]) => accounts.map(({ username, displayName }) => ({
-  value: username,
-  label: displayName && displayName !== username ? `${displayName}（${username}）` : username,
-}));
 
-export function CreateOrderModal({ role, user, technicians, busy, saveBlocked, onClose, onAction }: DialogProps) {
+export function CreateOrderModal({ role, user, managers, trackers, busy, saveBlocked, onClose, onAction, onRefresh }: DialogProps) {
   const [form] = Form.useForm<CreateValues>();
   const { modal } = App.useApp();
-  const route = Form.useWatch("route", form);
+  const mode = Form.useWatch("mode", form);
   const lines = Form.useWatch("lines", form);
   const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    if (!mode) return;
+    const field = mode === "internal" ? "manager" : "assignee";
+    const selected = form.getFieldValue(field);
+    const people = mode === "internal" ? managers : trackers;
+    if (selected && !people?.some(person => person.username === selected)) {
+      form.setFields([{ name: field, value: undefined, errors: ["原人选已无法接单，请重新选择。"] }]);
+    }
+  }, [mode, form, managers, trackers]);
   const supervisor = role === "supervisor";
   const selected = new Map<string, CreateLine>();
   for (const line of lines ?? []) if (line?.sourceReceiptId) selected.set(line.sourceReceiptId, line);
@@ -57,7 +69,7 @@ export function CreateOrderModal({ role, user, technicians, busy, saveBlocked, o
         ...(sourceReceiptId ? { sourceReceiptId, sourceVersion } : {}),
       })),
       note: values.note?.trim() ?? "",
-      assignee: supervisor || values.route === "direct" ? values.assignee : undefined,
+      ...(values.mode === "internal" ? { manager: values.manager } : { assignee: values.assignee }),
     });
     if (created) onClose();
     else setRefresh(value => value + 1);
@@ -74,9 +86,11 @@ export function CreateOrderModal({ role, user, technicians, busy, saveBlocked, o
       sourceHeadNo: candidate.headNo ?? "未登记来源单号",
       sourceAvailableQty: candidate.availableQty,
     };
-    const existing = draft?.findIndex(line => line?.sourceReceiptId === candidate.receiptId) ?? -1;
-    if (existing >= 0) {
-      form.setFieldValue(["lines", existing], { ...source, qty: draft?.[existing]?.qty ?? source.qty });
+    const prior = selected.get(candidate.receiptId);
+    if (prior && (prior.sourceVersion !== candidate.version || prior.sourceAvailableQty !== candidate.availableQty)) {
+      // 同一来源可能被引用多次。更新时保留各条实际送修量。
+      form.setFieldValue("lines", draft?.map(line => line.sourceReceiptId === candidate.receiptId
+        ? { ...source, qty: line.qty } : line));
       return;
     }
     const first = draft?.[0];
@@ -84,6 +98,7 @@ export function CreateOrderModal({ role, user, technicians, busy, saveBlocked, o
       form.setFieldValue(["lines", 0], source);
       return;
     }
+    if (draft && draft.length >= maxOrderLines) return;
     form.setFieldValue("lines", [...(draft ?? []), source]);
   }
 
@@ -98,12 +113,13 @@ export function CreateOrderModal({ role, user, technicians, busy, saveBlocked, o
   return (
     <Modal title="创建维修单" open width={supervisor ? 1100 : 700} maskClosable={false} onCancel={cancel}
       footer={<><Button disabled={busy} onClick={cancel}>取消</Button><Button type="primary" loading={busy} disabled={saveBlocked} onClick={() => form.submit()}>创建维修单</Button></>}>
-      {saveBlocked && <Alert type="error" showIcon message="未能刷新维修单。请关闭当前表单后刷新列表。" />}
+      {saveBlocked && <Alert type="error" showIcon message="刷新失败，请重试后再提交。"
+        action={<Button disabled={busy} onClick={onRefresh}>重新加载人员和维修单</Button>} />}
       <Form form={form} name="repair-order-create" layout="vertical" disabled={busy} onFinish={save}
-        className="wo-form" initialValues={{ lines: [{ qty: 1 }], route: supervisor ? "direct" : "pool" }}>
+        className="wo-form" initialValues={{ lines: [{ qty: 1 }] }}>
         <div className={supervisor ? "wo-create-layout" : undefined}>
           {supervisor && <ReturnSourcePicker onPick={pickSource}
-            selected={selected} refresh={refresh} busy={busy} />}
+            selected={selected} refresh={refresh} busy={busy} atLimit={(lines?.length ?? 0) >= maxOrderLines} />}
           <div className="wo-create-details">
             <div className="wo-form-section-heading"><h3>维修明细</h3><span>建单人 {user.displayName || user.username}</span></div>
             <Form.List name="lines">
@@ -111,11 +127,12 @@ export function CreateOrderModal({ role, user, technicians, busy, saveBlocked, o
                 {fields.map(({ key, name }) => {
                 const line = lines?.[name];
                 const source = line?.sourceReceiptId
-                  ? <p className="wo-source-label">维保返还 {line.sourceHeadNo} · 可选 {line.sourceAvailableQty} 件</p> : null;
+                  ? <p className="wo-source-label">维保返还 {line.sourceHeadNo} · 参考 {line.sourceAvailableQty} 件</p> : null;
                 return <div className="wo-entry" key={key}>
                   <div className="wo-entry-head"><strong>任务条 {name + 1}</strong>
-                    {fields.length > 1 && <Button type="text" size="small" icon={<DeleteOutlined />}
-                      aria-label={`移除第 ${name + 1} 条明细`} onClick={() => remove(name)}>移除</Button>}
+                    {(fields.length > 1 || source) && <Button type="text" size="small" icon={<DeleteOutlined />}
+                      aria-label={`移除第 ${name + 1} 条明细`} onClick={() => fields.length > 1
+                        ? remove(name) : form.setFieldValue(["lines", name], { qty: 1, pn: "", description: "" })}>移除</Button>}
                   </div>
                   {source}
                   <div className="wo-entry-grid">
@@ -128,29 +145,21 @@ export function CreateOrderModal({ role, user, technicians, busy, saveBlocked, o
                     </Form.Item>
                     <Form.Item name={[name, "qty"]} label="数量" rules={[
                       { required: true, message: "请填写数量" },
-                      { type: "integer", min: 1, max: line?.sourceAvailableQty, message: line?.sourceAvailableQty
-                        ? `请输入不超过 ${line.sourceAvailableQty} 的正整数` : "请输入正整数" },
+                      { type: "integer", min: 1, max: 2147483647, message: "请输入 1 至 2147483647 之间的整数" },
                     ]}>
-                      <InputNumber min={1} max={line?.sourceAvailableQty} precision={0} />
+                      <InputNumber step={1} inputMode="numeric" />
                     </Form.Item>
                   </div>
                 </div>;
               })}
-                <Button icon={<PlusOutlined />} onClick={() => add({ qty: 1 })}>添加手工任务条</Button>
+                <Button icon={<PlusOutlined />} disabled={busy || fields.length >= maxOrderLines}
+                  onClick={() => add({ qty: 1 })}>添加手工任务条</Button>
+                {fields.length >= maxOrderLines && <p className="wo-note">{orderLimitHint}</p>}
               </>}
             </Form.List>
             <div className="wo-form-section-heading"><h3>任务派发</h3></div>
-              <Form.Item name="mode" label="整单维修方式" rules={[{ required: true, message: "请选择委内或委外维修" }]}>
-                <Radio.Group><Radio value="internal">委内维修</Radio><Radio value="external">委外维修</Radio></Radio.Group>
-              </Form.Item>
-              {!supervisor && <Form.Item name="route" label="派发方式"><Radio.Group>
-                <Radio value="pool">放入公共池</Radio><Radio value="direct">直接派给维修人员</Radio>
-              </Radio.Group></Form.Item>}
-              {(supervisor || route === "direct") && <Form.Item name="assignee" label="维修人员"
-                rules={[{ required: true, message: "请选择维修人员" }]} preserve={false}>
-                <Select placeholder="选择维修人员" optionFilterProp="label" showSearch options={technicianOptions(technicians)} />
-              </Form.Item>}
-              <Form.Item name="note" label="备注"><Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} maxLength={1000} placeholder="可填写故障现象或维修要求" /></Form.Item>
+            <CreateDispatch mode={mode} managers={managers} trackers={trackers} />
+            <Form.Item name="note" label="备注"><Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} maxLength={1000} placeholder="可填写故障现象或维修要求" /></Form.Item>
           </div>
         </div>
       </Form>
@@ -215,28 +224,33 @@ function DispositionEditor({ order, index, result, available, busy, onAction }: 
 
 const routeLabels: Record<RepairOrder["route"], string> = {
   pool: "公共池待领", direct: "销售直接派发", assigned: "主管分配", claimed: "公共池自领",
+  managed: "委内总管派工", external: "委外直接跟进",
 };
 
-export function OrderDrawer({ order, role, user, technicians, busy, saveBlocked, conflictedVersion, onClose, onAction }: DialogProps & {
+export function OrderDrawer({ order, role, user, technicians, managers, trackers, busy, saveBlocked, conflictedVersion, onClose, onAction, onRefresh }: DialogProps & {
   order: RepairOrder;
   conflictedVersion?: number;
 }) {
-  const [assignee, setAssignee] = useState<string>();
   const { modal } = App.useApp();
   const [editing, setEditing] = useState<RepairOrder | null>(null);
-  const stage = orderStage(order);
-  const unassigned = stage === "待领取";
-  const returned = stage === "已退回主管";
-  const mine = stage === "维修中" && role === "technician" && order.assignee === user.username;
+  const phase = orderPhase(order);
+  const mine = phase === "in_progress" && order.assignee === user.username
+    && (role === "technician" || (role === "tracker" && order.mode === "external"));
   const admin = role === "admin";
   const owner = orderOwner(order);
   const visibleLines = order.lines.map((line, index) => ({ line, index: line.lineIndex ?? index }));
+  const returnTo = order.route === "managed" ? "委内总管" : order.route === "external" ? "建单人" : "主管";
+  const versionKey = `${order.id}-${order.version}`;
+  const lostManager = phase === "needs_dispatch" && order.route === "managed" && order.manager;
+  const lostAssignee = order.assignee && (phase === "awaiting_engineer"
+    || (phase === "needs_dispatch" && order.route === "external"));
 
   function confirmReturn() {
     modal.confirm({
-      title: "将整张维修单退回主管？",
-      content: "已登记的修好和没修好数量会保留，剩余数量交由维修主管处理。",
-      okText: "确认退回主管",
+      title: `将整张维修单退回${returnTo}？`,
+      content: `已登记的修好和没修好数量会保留，剩余数量交由${returnTo}处理。`
+        + (order.route === "managed" ? "若委内总管已无法接单，由建单人或维修主管补派。" : ""),
+      okText: `确认退回${returnTo}`,
       cancelText: "继续办理",
       onOk: async () => { if (await onAction({ type: "return", id: order.id }, order.version)) onClose(); },
     });
@@ -245,34 +259,40 @@ export function OrderDrawer({ order, role, user, technicians, busy, saveBlocked,
   return (
     <Drawer open onClose={() => { if (!busy) onClose(); }} width="min(100%, 660px)" title={`维修单 · ${order.id}`}>
       <div className="wo-detail">
-        {saveBlocked && <Alert type="error" showIcon message="未能刷新维修单。请关闭当前表单后刷新列表。" />}
+        {saveBlocked && <Alert type="error" showIcon message="刷新失败，请重试后再提交。"
+          action={<Button disabled={busy} onClick={onRefresh}>重新加载人员和维修单</Button>} />}
         <dl className="wo-detail-meta">
           <div><dt>建单人</dt><dd>{order.creatorName || order.creator}</dd></div>
-          <div><dt>当前负责人</dt><dd>{owner}</dd></div>
+          <div><dt>{phase === "completed" ? "办理记录" : "当前负责人"}</dt><dd>{owner}</dd></div>
+          {order.route === "managed" && <div><dt>委内总管</dt><dd>{lostManager ? "待补派" : order.managerName || order.manager || "待补派"}</dd></div>}
           <div><dt>整单维修方式</dt><dd>{order.mode ? methods[order.mode] : "待主管补录"}</dd></div>
           <div><dt>原派发方式</dt><dd>{routeLabels[order.route]}</dd></div>
           <div><dt>创建时间</dt><dd>{formatBusinessDateTime(order.createdAt)}</dd></div>
         </dl>
         {!admin && order.repairSource && <p className="wo-note"><strong>二次维修来源</strong> {order.repairSource.orderId} · 第 {order.repairSource.line + 1} 条</p>}
         {!admin && order.note && <p className="wo-note"><strong>建单备注</strong> {order.note}</p>}
-        {returned && <p className="wo-note">已退回主管，由维修主管处理剩余任务。</p>}
+        {phase === "returned" && <p className="wo-note">已退回{returnTo}，剩余任务待重新分配。</p>}
+        {!admin && phase === "needs_dispatch" && legacyDispatch(order) &&
+          <p className="wo-note">原承办人 {order.assigneeName || order.assignee} 已无法接单，请由维修主管编辑维修单改派承接人。</p>}
+        {!admin && lostManager && <p className="wo-note">原委内总管 {order.managerName || order.manager} 已无法接单，请由建单人或维修主管更换总管。</p>}
+        {!admin && lostAssignee && <p className="wo-note">原承办人 {order.assigneeName || order.assignee} 已无法接单，请由{order.mode === "internal" ? "委内总管" : "建单人或维修主管"}重新分配。</p>}
         <div className="wo-order-actions">
-          {mine && <Button loading={busy} disabled={saveBlocked} onClick={confirmReturn}>我修不好，退回主管</Button>}
+          {mine && <Button loading={busy} disabled={saveBlocked} onClick={confirmReturn}>
+            {returnTo === "主管" ? "我修不好，退回主管" : `退回${returnTo}`}
+          </Button>}
           {role === "supervisor" && <Button disabled={busy || saveBlocked} onClick={() => setEditing(order)}>编辑维修单</Button>}
         </div>
-        {unassigned && role === "technician" &&
+        {order.route === "pool" && phase === "pool" && role === "technician" &&
           <Button type="primary" loading={busy} disabled={saveBlocked} onClick={() => void onAction({ type: "claim", id: order.id }, order.version)}>领取任务</Button>}
-        {(unassigned || returned) && role === "supervisor" && <div className="wo-assignment">
-          <Select aria-label="选择维修人员" placeholder="选择维修人员" value={assignee} options={technicianOptions(technicians)} disabled={busy} onChange={setAssignee} />
-          <Button type="primary" loading={busy} disabled={!assignee || saveBlocked} onClick={() => { if (assignee) void onAction({ type: "assign", id: order.id, assignee }, order.version); }}>{returned ? "重新分配任务" : "分配任务"}</Button>
-        </div>}
+        <DispatchPanel key={versionKey} order={order} user={user} role={role} technicians={technicians}
+          managers={managers} trackers={trackers} busy={busy} saveBlocked={saveBlocked} onAction={onAction} />
         <div className="wo-form-section-heading"><h3>{admin ? "待分配去向" : "维修明细"}</h3><span>共 {visibleLines.length} 条</span></div>
         {visibleLines.map(({ line, index }) => {
           const remaining = line.qty - line.fixed - line.unfixed;
           const dispositions = line.dispositions ?? [];
           const taggedQty = fixedDispositionQty(line);
           return (
-            <section className="wo-detail-line" key={`${order.id}-${index}`} aria-label={`任务条 ${index + 1} ${line.pn}`}>
+            <section className="wo-detail-line" key={`${versionKey}-${index}`} aria-label={`任务条 ${index + 1} ${line.pn}`}>
               <div className="wo-line-heading">
                 <h4>{line.pn}</h4>
                 {!admin && <Tag>{line.qty} 件</Tag>}
@@ -287,7 +307,9 @@ export function OrderDrawer({ order, role, user, technicians, busy, saveBlocked,
                 return available > 0 && <DispositionEditor key={result} order={order} index={index} result={result} available={available} busy={busy || !!saveBlocked} onAction={onAction} />;
               })}
               {!admin && dispositions.length > 0 && <div className="wo-dispositions"><strong>已登记去向</strong>
-                <ul>{dispositions.map((entry, n) => <li key={n}>{results[entry.result]} · {entry.qty} 件 → {destinationLabels[entry.kind]}</li>)}</ul>
+                <ul>{dispositions.map((entry, n) => <li key={n}>{results[entry.result]} · {entry.qty} 件 → {destinationLabels[entry.kind]}
+                  {entry.kind === "retry" && entry.retryOrderId && ` · ${entry.retryOrderId}`}
+                </li>)}</ul>
               </div>}
             </section>
           );
@@ -305,8 +327,9 @@ export function OrderDrawer({ order, role, user, technicians, busy, saveBlocked,
           })}
         </ol> : <p className="wo-line-description">暂无负责人记录</p>}
         {editing && role === "supervisor" &&
-          <SupervisorOrderEditor order={editing} latestOrder={order} technicians={technicians} busy={busy}
-            saveBlocked={saveBlocked} versionConflict={conflictedVersion === editing.version} onAction={onAction} onClose={() => setEditing(null)} />}
+          <SupervisorOrderEditor order={editing} latestOrder={order} technicians={technicians} trackers={trackers} busy={busy}
+            saveBlocked={saveBlocked} versionConflict={conflictedVersion === editing.version}
+            onAction={onAction} onClose={() => setEditing(null)} onRefresh={onRefresh} />}
       </div>
     </Drawer>
   );

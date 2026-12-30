@@ -23,6 +23,15 @@ DATA_GROUPS: dict[str, list[str]] = {
     # 角色模板仅 boss 开；admin 恒全开（_full 含全部数据组）。
     "data_reconciliation": ["sales_reconciliation"],
 }
+# 检测与维修按实名岗位独立授权，权限矩阵展示顺序与菜单准入共用同一清单。
+_REPAIR_ORDER_PAGES = (
+    "page_repair_order_sales",
+    "page_repair_order_supervisor",
+    "page_repair_order_manager",
+    "page_repair_order_technician",
+    "page_repair_order_tracker",
+    "page_repair_order_disposition",
+)
 # 页面开关（与前端菜单 key 对齐）
 PAGE_KEYS: list[str] = [
     "page_parts", "page_purchases", "page_profit",
@@ -56,10 +65,7 @@ PAGE_KEYS: list[str] = [
     "page_cycle_repair",
     "page_cycle_manage",
     "page_cycle_wip",
-    "page_repair_order_sales",
-    "page_repair_order_supervisor",
-    "page_repair_order_technician",
-    "page_repair_order_disposition",
+    *_REPAIR_ORDER_PAGES,
 ]
 # 坏件循环五个页键：生产默认全关（含 admin），不进入 _full() 全开图；运行时必须
 # 由实名账号 template_perms ⊕ perm_overrides 显式授权（见 ACCOUNT_SCOPED_BETA_PAGE_KEYS）。
@@ -70,12 +76,7 @@ CYCLE_PAGE_KEYS: frozenset[str] = frozenset({
     "page_cycle_manage",
     "page_cycle_wip",
 })
-REPAIR_ORDER_PAGE_KEYS: frozenset[str] = frozenset({
-    "page_repair_order_sales",
-    "page_repair_order_supervisor",
-    "page_repair_order_technician",
-    "page_repair_order_disposition",
-})
+REPAIR_ORDER_PAGE_KEYS: frozenset[str] = frozenset(_REPAIR_ORDER_PAGES)
 # 这些页面不是角色能力，而是生产灰度/运营岗位名单。即使 role=admin，也必须从实名账号
 # template_perms ⊕ perm_overrides 得到 True；旧 token/共享口令/缺失账号快照一律失败关闭。
 ACCOUNT_SCOPED_BETA_PAGE_KEYS: frozenset[str] = frozenset({
@@ -217,7 +218,9 @@ LABELS: dict[str, str] = {
     "page_cycle_wip": "坏件循环·采购三数",
     "page_repair_order_sales": "检测与维修·销售",
     "page_repair_order_supervisor": "检测与维修·维修主管",
+    "page_repair_order_manager": "检测与维修·委内总管",
     "page_repair_order_technician": "检测与维修·维修人员",
+    "page_repair_order_tracker": "检测与维修·委外跟进人",
     "page_repair_order_disposition": "检测与维修·去向管理员",
     "action_presales_inquire": "销售询价管理",
     "action_presales_quote": "询价回复报价",
@@ -1298,34 +1301,52 @@ PERMISSION_META: dict[str, dict] = {
     "page_repair_order_sales": {
         "label": "检测与维修·销售",
         "summary": "建立本人维修单并查看办理进度。",
-        "can": "新建、直接派给有权限的维修人员或投入公共池。",
-        "cannot": "不能查看别人的维修单、维保返还来源或登记维修结果。",
+        "can": "为本人维修单指定或更换委内总管、委外跟进人。",
+        "cannot": "不能查看别人的维修单、维保返还来源，不能直接派给委内工程师或登记维修结果。",
         "typical": ["销售"],
         "sensitivity": "medium",
-        "risk": "建单后可由维修人员领取或办理。",
+        "risk": "更换委内总管后，未完成的任务需要由新总管重新派工。",
     },
     "page_repair_order_supervisor": {
         "label": "检测与维修·维修主管",
         "summary": "管理维修单并处理退回单，可按维保项目权限选用返还明细。",
-        "can": "新建、派发、更正任务条数量与结果、查看维修分析。",
-        "cannot": "不能绕过维保项目权限选件，不能改写返还台账。",
+        "can": "建单、指定或更换委内总管和委外跟进人、更正任务数量与已有结果、查看维修分析。",
+        "cannot": "不能跳过总管给新委内单派工程师，不能跨项目权限选件或改写返还台账。",
         "typical": ["维修主管"],
         "sensitivity": "high",
-        "risk": "更正数量会调整维保返还明细可送修的剩余件数。",
+        "risk": "返还余量仅供参考。下调历史单数量可能释放原有占用，调大不追加占用。",
+    },
+    "page_repair_order_manager": {
+        "label": "检测与维修·委内总管",
+        "summary": "负责本人收到的委内单，安排工程师维修。",
+        "can": "查看本人管理的委内任务，分配工程师、改派未完成任务、处理工程师退回。",
+        "cannot": "不能处理其他总管的任务、跟进委外单或代工程师登记结果。",
+        "typical": ["委内总管"],
+        "sensitivity": "medium",
+        "risk": "改派后由新工程师接续未完成的件数，已登记结果保留。",
     },
     "page_repair_order_technician": {
         "label": "检测与维修·维修人员",
-        "summary": "承接公共池或被派发的维修单。",
-        "can": "领取任务、登记本人负责的任务条结果、将未办完的任务退回主管。",
+        "summary": "承接委内维修或委外跟进任务。",
+        "can": "登记本人承办的结果，委内退回总管，委外退回建单人。仍可领取历史公共池任务。",
         "cannot": "不能查看其他人员的专属订单或维保返还来源。",
         "typical": ["维修人员"],
         "sensitivity": "medium",
         "risk": "办理结果影响可登记去向的数量。",
     },
+    "page_repair_order_tracker": {
+        "label": "检测与维修·委外跟进人",
+        "summary": "跟进直接派给本人的委外维修单。",
+        "can": "查看本人承办的委外任务，分批登记结果或退回未完成任务。",
+        "cannot": "不能承办委内维修、分派任务或领取历史公共池任务。",
+        "typical": ["委外跟进人"],
+        "sensitivity": "medium",
+        "risk": "登记结果影响可办理去向的件数，退回后由建单人或维修主管重新派发。",
+    },
     "page_repair_order_disposition": {
         "label": "检测与维修·去向管理员",
         "summary": "处理维修单上已登记结果的待去向件数。",
-        "can": "登记主公司去向，或从没修好数量中生成关联二次维修单。",
+        "can": "登记主公司或电商去向，或从没修好数量中生成同库关联二次维修单。",
         "cannot": "不能分配超出已登记结果的数量，不能修改维修结果。",
         "typical": ["去向管理员"],
         "sensitivity": "medium",

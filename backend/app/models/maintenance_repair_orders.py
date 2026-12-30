@@ -31,6 +31,7 @@ class MaintenanceRepairOrder(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     creator_id: Mapped[int] = mapped_column(ForeignKey("sys_user.id"), nullable=False)
     assignee_id: Mapped[int | None] = mapped_column(ForeignKey("sys_user.id"))
+    manager_id: Mapped[int | None] = mapped_column(ForeignKey("sys_user.id"))
     mode: Mapped[str] = mapped_column(String(8), nullable=False)
     route: Mapped[str] = mapped_column(String(8), nullable=False)
     returned: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
@@ -54,11 +55,17 @@ class MaintenanceRepairOrder(Base):
 
     __table_args__ = (
         CheckConstraint("mode IN ('internal', 'external')", name="ck_repair_order_mode"),
-        CheckConstraint("route IN ('pool', 'direct', 'assigned', 'claimed')", name="ck_repair_order_route"),
+        CheckConstraint(
+            "(route IN ('pool', 'direct', 'assigned', 'claimed') AND manager_id IS NULL) OR "
+            "(route = 'managed' AND mode = 'internal' AND (manager_id IS NOT NULL OR assignee_id IS NULL)) OR "
+            "(route = 'external' AND mode = 'external' AND manager_id IS NULL)",
+            name="ck_repair_order_route",
+        ),
         CheckConstraint("NOT returned OR assignee_id IS NULL", name="ck_repair_order_returned"),
         CheckConstraint("version >= 1", name="ck_repair_order_version"),
         Index("ix_repair_order_creator", "creator_id", "created_at"),
         Index("ix_repair_order_assignee", "assignee_id", "created_at"),
+        Index("ix_repair_order_manager", "manager_id", "created_at"),
         Index("ix_repair_order_created_at", "created_at", "id"),
         Index("ix_repair_order_previous_line", "repair_source_line_id"),
     )
@@ -80,6 +87,7 @@ class MaintenanceRepairOrderLine(Base):
     source_receipt_id: Mapped[str | None] = mapped_column(ForeignKey("maintenance_rkd_return_line.rkd_line_id"))
     source_head_no: Mapped[str | None] = mapped_column(String(64))
     source_version: Mapped[int | None] = mapped_column(Integer)
+    source_reserved_qty: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     order: Mapped[MaintenanceRepairOrder] = relationship(
         foreign_keys=[order_id], back_populates="lines"
     )
@@ -87,6 +95,10 @@ class MaintenanceRepairOrderLine(Base):
     __table_args__ = (
         CheckConstraint("qty > 0 AND fixed >= 0 AND unfixed >= 0 AND qty - fixed >= unfixed", name="ck_repair_order_line_qty"),
         CheckConstraint("position >= 0", name="ck_repair_order_line_position"),
+        CheckConstraint(
+            "source_reserved_qty BETWEEN 0 AND qty AND (source_reserved_qty = 0 OR source_receipt_id IS NOT NULL)",
+            name="ck_repair_order_line_reservation",
+        ),
         CheckConstraint("char_length(btrim(pn)) > 0", name="ck_repair_order_line_pn"),
         CheckConstraint(
             "(source_receipt_id IS NULL AND source_head_no IS NULL AND source_version IS NULL) OR "

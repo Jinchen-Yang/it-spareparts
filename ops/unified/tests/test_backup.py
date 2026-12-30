@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import backup as b  # noqa: E402
 
 
-PUBLIC_HEADS = ("c54a04bb4419", "b871eb9298d3", "8a7ee280df36")
+PUBLIC_HEADS = ("c54a04bb4419", "b871eb9298d3", "8a7ee280df36", "7ea3da9b041c")
 SHOP_HEAD = "0042_xgj_multi_shop_listings"
 
 
@@ -107,8 +107,9 @@ class BackupTests(unittest.TestCase):
                         b.validate_inventory({k: v for k, v in records.items() if k != missing})
 
     def test_approved_heads_must_still_match_the_manifest(self):
-        with self.assertRaises(b.Refused):
-            b.compare(evidence(PUBLIC_HEADS[0]), evidence(PUBLIC_HEADS[-1]))
+        for previous in PUBLIC_HEADS[:-1]:
+            with self.subTest(previous=previous), self.assertRaises(b.Refused):
+                b.compare(evidence(previous), evidence(PUBLIC_HEADS[-1]))
 
     def test_restore_v1_reports_the_verified_heads_without_upgrading(self):
         for public in PUBLIC_HEADS:

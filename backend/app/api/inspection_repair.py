@@ -109,6 +109,7 @@ def _write(
         db.execute(
             select(func.pg_advisory_xact_lock(func.hashtextextended(f"repair-order:{account.id}:{key}", 0)))
         )
+        orders.recheck_actor(db, account, role)
         prior = db.get(MaintenanceRepairOrderCommand, (account.id, key))
         if prior is not None:
             if prior.request_fingerprint != fingerprint:

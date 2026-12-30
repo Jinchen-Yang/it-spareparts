@@ -76,7 +76,15 @@
   border-radius: 6px;
 }
 .wo-note strong { margin-right: 6px; }
-.wo-assignment .ant-select { min-width: 150px; }
+.wo-dispatch {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--mb-inset);
+}
+.wo-dispatch p { margin: 0 0 8px; color: var(--mb-text-2); }
+.wo-dispatch .wo-assignment + p { margin: 8px 0 0; }
+.wo-assignment .ant-select { flex: 1 1 180px; min-width: 0; }
+.wo-order-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .wo-line-heading h4 { font-size: 16px; }
 .wo-line-description { margin: 4px 0; }
 .wo-line-heading .ant-tag { margin: 0; }
@@ -103,6 +111,7 @@
 .wo-invalid { color: var(--mb-danger); }
 .wo-dispositions ul { margin: 4px 0 0; padding-inline-start: 16px; }
 @media (max-width: 560px) {
+  .wo-assignment .ant-select, .wo-assignment .ant-btn { flex-basis: 100%; }
   .wo-entry-grid { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .wo-form .ant-form-item { margin-bottom: 8px; }
   .wo-entry, .wo-detail-line { padding: 12px; }
@@ -155,4 +164,8 @@
 
 @media (max-width: 720px) {
   .wo-create-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .wo-return-list { max-height: 35vh; overflow-y: auto; }
+  .wo-return-row { flex-wrap: wrap; }
+  .wo-return-row > .ant-btn { margin-inline-start: auto; }
+  .wo-return-picker .ant-pagination { flex-wrap: wrap; }
 }

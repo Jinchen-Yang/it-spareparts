@@ -1,9 +1,10 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Alert, Button, ConfigProvider, Input, InputNumber, Modal, Radio, Select } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import type { RepairAccount, RepairAction, RepairLine, RepairOrder } from "../../../api/inspectionRepair";
 import { RepairPnInput } from "./RepairPnInput";
-import { destinationLabels } from "./workOrders";
+import { destinationLabels, legacyDispatch, maxOrderLines, orderLimitHint, orderOwner } from "./workOrders";
+import { peopleOptions } from "./RepairDispatchFields";
 import "./supervisorOrderEditor.css";
 
 type Quantity = "qty" | "fixed" | "unfixed";
@@ -17,16 +18,18 @@ const quantityLabels: Record<Quantity, string> = { qty: "任务数量", fixed: "
 const quantityFields: Quantity[] = ["qty", "fixed", "unfixed"];
 
 export function SupervisorOrderEditor({
-  order, latestOrder, technicians, busy, saveBlocked, versionConflict, onAction, onClose,
+  order, latestOrder, technicians, trackers = technicians, busy, saveBlocked, versionConflict, onAction, onClose, onRefresh,
 }: {
   order: RepairOrder;
   latestOrder?: RepairOrder;
   technicians: RepairAccount[];
+  trackers?: RepairAccount[];
   busy: boolean;
   saveBlocked?: boolean;
   versionConflict?: boolean;
   onAction: (action: RepairAction, version?: number) => Promise<boolean>;
   onClose: () => void;
+  onRefresh: () => void;
 }) {
   const [mode, setMode] = useState(order.mode);
   const [assignee, setAssignee] = useState(order.assignee ?? undefined);
@@ -37,6 +40,16 @@ export function SupervisorOrderEditor({
   })));
   const pnInputPrefix = useId();
   const nextKey = useRef(lines.length);
+  const routed = !legacyDispatch(order);
+  const people = mode === "external" ? trackers : technicians;
+  const unavailable = !routed && !!assignee && !people.some(user => user.username === assignee);
+  const invalidTransfer = unavailable && (mode !== order.mode || assignee !== order.assignee);
+  useEffect(() => {
+    if (invalidTransfer && mode === order.mode && order.assignee !== assignee) {
+      setAssignee(order.assignee ?? undefined);
+      setError("所选承接人已无法接单，请重新选择。");
+    }
+  }, [invalidTransfer, mode, order.mode, order.assignee, assignee]);
   const stillInPool = order.route === "pool" && !order.returned && !order.assignee
     && lines.every(line => !line.fixed && !line.unfixed);
 
@@ -47,7 +60,7 @@ export function SupervisorOrderEditor({
   const stale = !!versionConflict || (latestOrder !== undefined && latestOrder.version !== order.version);
 
   async function save() {
-    if (stale || saveBlocked) return;
+    if (stale || saveBlocked || invalidTransfer) return;
     if (!mode) return setError("请选择维修方式。");
     if (!lines.length) return setError("维修单至少需要一条任务条。");
     const edited: RepairLine[] = [];
@@ -55,7 +68,9 @@ export function SupervisorOrderEditor({
       const task = `第 ${index + 1} 条`;
       if (!line.pn.trim()) return setError(`${task}请填写备件 PN。`);
       const { qty, fixed, unfixed } = line;
-      if (qty === null || !Number.isSafeInteger(qty) || qty < 1) return setError(`${task}的任务数量须为正整数。`);
+      if (qty === null || !Number.isSafeInteger(qty) || qty < 1 || qty > 2147483647) {
+        return setError(`${task}的任务数量须为 1 至 2147483647 之间的整数。`);
+      }
       if (fixed === null || unfixed === null || !Number.isSafeInteger(fixed) || !Number.isSafeInteger(unfixed) || fixed < 0 || unfixed < 0) {
         return setError(`${task}的修好和没修好数量须为非负整数。`);
       }
@@ -87,34 +102,44 @@ export function SupervisorOrderEditor({
       });
     }
     if (await onAction({
-      type: "edit", id: order.id, mode, assignee, note: note.trim(),
+      type: "edit", id: order.id, mode, ...(routed ? {} : { assignee }), note: note.trim(),
       lines: edited, sourceIndices: lines.map(line => line.original ? line.key : null),
     }, order.version)) onClose();
   }
 
   return (
     <Modal open title={`编辑维修单 · ${order.id}`} width={720} maskClosable={false} onCancel={() => { if (!busy) onClose(); }}
-      onOk={save} confirmLoading={busy} okButtonProps={{ disabled: stale || saveBlocked }} okText="保存修改" cancelText="取消">
+      onOk={save} confirmLoading={busy} okButtonProps={{ disabled: stale || saveBlocked || invalidTransfer }} okText="保存修改" cancelText="取消">
       <ConfigProvider componentDisabled={busy}>
       <div className="wo-edit">
         {stale && <Alert type="warning" showIcon
           message="维修单版本已更新。请关闭当前表单，再打开维修单按最新版本修改。"
           action={<Button size="small" onClick={onClose}>关闭当前表单</Button>} />}
-        {saveBlocked && !stale && <Alert type="error" showIcon message="未能刷新维修单。请关闭当前表单后刷新列表。" />}
+        {saveBlocked && !stale && <Alert type="error" showIcon message="刷新失败，请重试后再提交。"
+          action={<Button disabled={busy} onClick={onRefresh}>重新加载人员和维修单</Button>} />}
         <div className="wo-edit-head">
           <label>建单人<Input value={order.creatorName || order.creator} readOnly /></label>
-          <label>承接人<Select aria-label="编辑承接人" allowClear value={assignee} onChange={setAssignee}
-            placeholder={stillInPool ? "在公共池待领取" : "由维修主管接手"}
-            options={technicians.map(({ username, displayName }) => ({ value: username, label: displayName || username }))} /></label>
+          {routed ? <label>当前负责人<Input readOnly value={orderOwner(order)} /></label>
+            : <label>承接人<Select aria-label="编辑承接人" allowClear showSearch optionFilterProp="label" value={assignee}
+              onChange={value => { setAssignee(value); setError(""); }}
+              placeholder={stillInPool ? "在公共池待领取" : "由维修主管接手"}
+              options={peopleOptions(people)} /></label>}
         </div>
-        <fieldset><legend>维修方式</legend><Radio.Group value={mode} onChange={event => setMode(event.target.value)}>
-          <Radio value="internal">委内</Radio><Radio value="external">委外</Radio>
-        </Radio.Group></fieldset>
+        {unavailable && <Alert type="warning" showIcon message={invalidTransfer
+          ? "该承接人不能办理所选维修方式，请重新选择承接人或清空后由维修主管接手。"
+          : "原承接人当前无法接单，请改派其他人员。仅更正原单资料时可保留原承接人。"} />}
+        {routed ? <p className="wo-note">
+          {mode === "internal" ? "委内库 · 请在维修单详情更换总管，由总管派工。" : "委外库 · 请在维修单详情改派跟进人。"}
+          首笔结果由承办人登记。
+        </p> : <fieldset><legend>维修方式</legend><Radio.Group value={mode} onChange={event => setMode(event.target.value)}>
+            <Radio value="internal">委内</Radio><Radio value="external">委外</Radio>
+          </Radio.Group></fieldset>}
         <label>备注<Input.TextArea value={note} maxLength={1000} autoSize={{ minRows: 2, maxRows: 4 }} onChange={event => setNote(event.target.value)} /></label>
         {lines.map((line, index) => {
           const dispositions = line.original?.dispositions ?? [];
           const pnReadOnly = !!(line.original && (line.original.sourceReceiptId || order.repairSource || dispositions.some(entry => entry.kind === "retry")));
           const pnInputId = `${pnInputPrefix}-${line.key}`;
+          const firstResult = routed && !line.original?.previouslyHandled && !line.original?.fixed && !line.original?.unfixed;
           const deletable = !line.original || (!line.original.previouslyHandled && !line.original.fixed && !line.original.unfixed && !dispositions.length);
           return <section key={line.key} className="wo-edit-line" aria-label={`编辑第 ${index + 1} 条任务条`}>
             <div className="wo-edit-line-head"><strong>任务条 {index + 1}</strong>
@@ -132,6 +157,7 @@ export function SupervisorOrderEditor({
             <div className="wo-edit-qty">{quantityFields.map(field =>
               <label key={field}>{quantityLabels[field]}
                 <InputNumber aria-label={`第 ${index + 1} 条${quantityLabels[field]}`} min={field === "qty" ? 1 : 0} step={1}
+                  disabled={busy || (field === "qty" ? !!order.repairSource : firstResult)}
                   value={line[field]} onChange={value => updateLine(line.key, { [field]: value })} />
               </label>)}</div>
             {line.destinations.length > 0 && <fieldset className="wo-edit-destinations"><legend>已登记去向</legend>
@@ -146,10 +172,13 @@ export function SupervisorOrderEditor({
               })}</fieldset>}
           </section>;
         })}
-        <Button className="wo-edit-add" icon={<PlusOutlined />} onClick={() => {
+        {!order.repairSource && <Button className="wo-edit-add" icon={<PlusOutlined />}
+          disabled={busy || lines.length >= maxOrderLines} onClick={() => {
           const key = nextKey.current++;
-          setLines(current => [...current, { key, pn: "", description: "", qty: 1, fixed: 0, unfixed: 0, destinations: [] }]);
-        }}>添加任务条</Button>
+          setLines(current => current.length >= maxOrderLines ? current :
+            [...current, { key, pn: "", description: "", qty: 1, fixed: 0, unfixed: 0, destinations: [] }]);
+        }}>添加任务条</Button>}
+        {lines.length >= maxOrderLines && <p className="wo-note">{orderLimitHint}</p>}
         {error && <Alert type="error" role="alert" showIcon message={error} />}
       </div>
       </ConfigProvider>

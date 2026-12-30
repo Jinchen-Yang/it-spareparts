@@ -1,4 +1,4 @@
-"""The candidate UI and both repair write paths share return-receipt capacity."""
+"""D-0089 维修单引用来源，历史占用和原循环仍共同受实物容量约束。"""
 
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +10,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.models.maintenance_project import MaintenanceProjectUserAssignment
+from app.models.maintenance_repair_orders import MaintenanceRepairOrder, MaintenanceRepairOrderLine
 from app.models.system import SysUser
 from app.services import repair_order_sources
 from tests.boss_board_helpers import client_for
@@ -63,12 +64,39 @@ def _old_result(client, part_id, qty):
     )
 
 
+def _legacy_order(db, creator, pn, qty, *, technician=None, receipt=None, manual=False):
+    """Seed an in-flight D-0067 order without opening a legacy HTTP creation path."""
+    def user_id(name):
+        return db.scalar(select(SysUser.id).where(SysUser.username == name))
+
+    line = MaintenanceRepairOrderLine(position=0, pn=pn, description="", qty=qty)
+    if receipt is not None:
+        line.source_receipt_id = receipt.rkd_line_id
+        line.source_head_no = receipt.head_no
+        line.source_version = receipt.version
+        line.source_reserved_qty = qty
+    order = MaintenanceRepairOrder(
+        id="WX-20261230-001", creator_id=user_id(creator),
+        assignee_id=user_id(technician) if technician else None,
+        mode="external", route="assigned" if technician else "pool", note="",
+        history=[{"username": creator, "name": creator, "event": "创建维修单",
+                  "at": "2026-12-30T08:00:00+08:00", "kind": "handoff"}],
+        lines=[line],
+    )
+    if manual:
+        order.lines.append(MaintenanceRepairOrderLine(position=1, pn="MANUAL-PN", description="", qty=1))
+    db.add(order)
+    db.commit()
+    return {"id": order.id, "version": order.version}
+
+
 def test_sales_can_only_read_their_own_repair_orders(db):
     with (
         _user(db, "ownership-sales-a", "page_repair_order_sales", role="sales") as first,
         _user(db, "ownership-sales-b", "page_repair_order_sales", role="sales") as second,
+        _user(db, "ownership-manager", "page_repair_order_manager"),
     ):
-        data = {"mode": "internal", "lines": [{"pn": "TEST-REPAIR-PN", "qty": 1}]}
+        data = {"mode": "internal", "manager": "ownership-manager", "lines": [{"pn": "TEST-REPAIR-PN", "qty": 1}]}
         key = uuid4().hex
         a = _command(first, "/orders", "sales", data, key)
         b = _command(second, "/orders", "sales", data, key)
@@ -82,7 +110,7 @@ def test_sales_can_only_read_their_own_repair_orders(db):
             listing = client.get(f"{BASE}/orders", params={"role": "sales"})
             assert listing.status_code == 200
             assert [order["id"] for order in listing.json()] == [own]
-            for role in ("supervisor", "technician", "admin"):
+            for role in ("supervisor", "technician", "admin", "manager", "tracker"):
                 assert client.get(f"{BASE}/orders", params={"role": role}).status_code == 403
             action = _command(client, f"/orders/{other}/actions", "sales", {
                 "type": "claim", "version": 1,
@@ -99,16 +127,21 @@ def test_sales_repair_relationships_hide_other_creators_order_numbers(db):
         _user(db, "relationship-tech", "page_repair_order_technician") as technician,
         _user(db, "relationship-dispose", "page_repair_order_disposition") as disposer,
         _user(db, "relationship-manager", "page_repair_order_supervisor") as supervisor,
+        _user(db, "relationship-lead", "page_repair_order_manager") as manager,
     ):
         created = _command(first, "/orders", "sales", {
-            "mode": "internal", "assignee": "relationship-tech",
+            "mode": "internal", "manager": "relationship-lead",
             "lines": [{"pn": "RETRY-EXAMPLE", "qty": 1}],
         })
         assert created.status_code == 201, created.text
         parent = created.json()
         parent_route = f"/orders/{parent['id']}/actions"
+        dispatch = _command(manager, parent_route, "manager", {
+            "type": "assign", "version": parent["version"], "assignee": "relationship-tech",
+        })
+        assert dispatch.status_code == 200, dispatch.text
         result = _command(technician, parent_route, "technician", {
-            "type": "result", "version": parent["version"], "line": 0, "unfixed": 1, "fixed": 0,
+            "type": "result", "version": dispatch.json()["version"], "line": 0, "unfixed": 1, "fixed": 0,
         })
         assert result.status_code == 200, result.text
         assigned = _command(disposer, parent_route, "admin", {
@@ -151,7 +184,7 @@ def test_sales_repair_relationships_hide_other_creators_order_numbers(db):
         assert both[retry_id]["note"] == edited_note
 
 
-def test_real_return_candidates_and_two_ledgers_share_remaining_capacity(db):
+def test_return_candidates_include_fully_used_sources_and_new_orders_do_not_reduce_them(db):
     project = _project(db, "REPAIR-CANDIDATE")
     part = _part(db, "REPAIR-PN", "主数据描述")
     bad = _receipt(db, project, part, "5", condition="坏件")
@@ -194,7 +227,9 @@ def test_real_return_candidates_and_two_ledgers_share_remaining_capacity(db):
         assert order["lines"][0]["sourceHeadNo"] == bad.head_no
         replay = _command(supervisor, "/orders", "supervisor", data, key)
         assert replay.status_code == 201 and replay.json()["id"] == order["id"]
-        assert _candidate_response(supervisor, "REPAIR-PN")["total"] == 0
+        assert _candidate_response(supervisor, "REPAIR-PN")["items"][0]["availableQty"] == 3
+        assert _old_result(old_repairer, part.id, 3).status_code == 201
+        assert _candidate_response(supervisor, "REPAIR-PN")["items"][0]["availableQty"] == 0
         assert _old_result(old_repairer, part.id, 1).status_code == 400
 
         db.expire_all()
@@ -212,7 +247,7 @@ def test_real_return_candidates_and_two_ledgers_share_remaining_capacity(db):
         assert db.get(type(bad), bad.rkd_line_id).qty == 5
 
 
-def test_competing_legacy_and_order_paths_cannot_take_same_return(db):
+def test_competing_legacy_consumption_and_new_reference_can_both_succeed(db):
     project = _project(db, "REPAIR-RACE")
     part = _part(db, "REPAIR-RACE-PN")
     bad = _receipt(db, project, part, "2")
@@ -228,24 +263,20 @@ def test_competing_legacy_and_order_paths_cannot_take_same_return(db):
             order_call = pool.submit(_command, supervisor, "/orders", "supervisor", body)
             old_call = pool.submit(_old_result, old_repairer, part_id, 2)
             responses = [order_call.result(), old_call.result()]
-        assert [r.status_code for r in responses].count(201) == 1
-        assert all(r.status_code in {201, 400, 409} for r in responses)
-        assert _candidate_response(supervisor, "REPAIR-RACE-PN")["total"] == 0
+        assert [r.status_code for r in responses] == [201, 201], [r.text for r in responses]
+        assert _candidate_response(supervisor, "REPAIR-RACE-PN")["items"][0]["availableQty"] == 0
+        assert _old_result(old_repairer, part_id, 1).status_code == 400
 
 
-def test_real_assignee_can_return_and_supervisor_can_correct_and_redispatch(db):
+def test_legacy_pool_order_can_still_be_claimed_returned_corrected_and_redispatched(db):
     with (
-        _user(db, "actual-sales", "page_repair_order_sales") as sales,
+        _user(db, "actual-sales", "page_repair_order_sales"),
         _user(db, "actual-supervisor", "page_repair_order_supervisor", role="admin") as supervisor,
         _user(db, "actual-tech", "page_repair_order_technician") as tech,
         _user(db, "second-tech", "page_repair_order_technician") as second_tech,
         _user(db, "actual-admin", "page_repair_order_disposition") as admin,
     ):
-        created = _command(sales, "/orders", "sales", {
-            "mode": "external", "lines": [{"pn": "REAL-PN", "qty": 4}],
-        })
-        assert created.status_code == 201, created.text
-        order = created.json()
+        order = _legacy_order(db, "actual-sales", "REAL-PN", 4)
         route = f"/orders/{order['id']}/actions"
         claimed = _command(tech, route, "technician", {"type": "claim", "version": order["version"]})
         assert claimed.status_code == 200, claimed.text
@@ -292,17 +323,22 @@ def test_export_only_fixed_quantities_with_recorded_destinations(db):
         _user(db, "export-supervisor", "page_repair_order_supervisor") as supervisor,
         _user(db, "export-tech", "page_repair_order_technician") as tech,
         _user(db, "export-admin", "page_repair_order_disposition") as admin,
+        _user(db, "export-manager", "page_repair_order_manager") as manager,
     ):
         created = _command(supervisor, "/orders", "supervisor", {
-            "mode": "internal", "assignee": "export-tech",
+            "mode": "internal", "manager": "export-manager",
             "lines": [{"pn": "00123", "description": "{=1+1}", "qty": 7}],
         })
         assert created.status_code == 201, created.text
         order = created.json()
         order_id = order["id"]
         route = f"/orders/{order_id}/actions"
+        dispatch = _command(manager, route, "manager", {
+            "type": "assign", "version": order["version"], "assignee": "export-tech",
+        })
+        assert dispatch.status_code == 200, dispatch.text
         result = _command(tech, route, "technician", {
-            "type": "result", "version": order["version"], "line": 0, "fixed": 5, "unfixed": 2,
+            "type": "result", "version": dispatch.json()["version"], "line": 0, "fixed": 5, "unfixed": 2,
         })
         assert result.status_code == 200, result.text
         version = result.json()["version"]
@@ -357,7 +393,7 @@ def test_export_only_fixed_quantities_with_recorded_destinations(db):
         assert workbook_rows()[1:] == [(order_id, 1, "00123", "{=1+1}", "主公司", 1, "修好 · 已登记去向")]
 
 
-def test_increasing_a_source_reservation_requires_the_current_version(db):
+def test_increasing_a_referenced_quantity_requires_the_current_version(db):
     project = _project(db, "REPAIR-SOURCE-VERSION")
     part = _part(db, "REPAIR-SOURCE-VERSION-PN")
     receipt = _receipt(db, project, part, "5")
@@ -396,14 +432,14 @@ def test_increasing_a_source_reservation_requires_the_current_version(db):
             **payload, "lines": [{**line, "sourceVersion": old_version}],
         })
         assert stale.status_code == 409, stale.text
-        assert _candidate_response(supervisor, part.pn_std)["items"][0]["availableQty"] == 3
+        assert _candidate_response(supervisor, part.pn_std)["items"][0]["availableQty"] == 5
 
         saved = _command(supervisor, endpoint, "supervisor", {
             **payload, "lines": [{**line, "sourceVersion": receipt.version}],
         })
         assert saved.status_code == 200, saved.text
         assert saved.json()["lines"][0]["qty"] == 3
-        assert _candidate_response(supervisor, part.pn_std)["items"][0]["availableQty"] == 2
+        assert _candidate_response(supervisor, part.pn_std)["items"][0]["availableQty"] == 5
 
 
 @pytest.mark.parametrize("source_access", ["no-page", "out-of-scope", "merged-pn"])
@@ -416,18 +452,16 @@ def test_supervisor_can_release_an_existing_reservation_without_new_source_acces
     read_source = source_access == "merged-pn"
 
     with (
-        _user(db, "release-creator", "page_repair_order_supervisor", role="admin") as creator,
+        _user(db, "release-creator", "page_repair_order_supervisor", role="admin"),
         _user(db, "release-tech", "page_repair_order_technician") as technician,
         client_for(db, username="release-editor", role="admin" if read_source else "readonly", overrides={
             "page_repair_order_supervisor": True,
             "page_maintenance": source_access != "no-page",
         }) as editor,
     ):
-        create = _create_payload(receipt, 3, "release-tech")
-        create["lines"].append({"pn": "MANUAL-PN", "qty": 1})
-        created = _command(creator, "/orders", "supervisor", create)
-        assert created.status_code == 201, created.text
-        order = created.json()
+        order = _legacy_order(
+            db, "release-creator", part.pn_std, 3, technician="release-tech", receipt=receipt, manual=True,
+        )
         endpoint = f"/orders/{order['id']}/actions"
         if read_source:
             canonical_part = _part(db, "REPAIR-SOURCE-RELEASE-CANONICAL-PN")
@@ -437,8 +471,8 @@ def test_supervisor_can_release_an_existing_reservation_without_new_source_acces
 
         def order_reservation():
             return db.scalar(text(
-                "SELECT COALESCE(SUM(qty), 0) FROM maintenance_repair_order_line "
-                "WHERE source_receipt_id = :receipt_id"
+                "SELECT COALESCE(SUM(order_qty), 0) FROM v_repair_receipt_deductions "
+                "WHERE receipt_id = :receipt_id"
             ), {"receipt_id": receipt_id})
 
         def assert_source_hidden(line):

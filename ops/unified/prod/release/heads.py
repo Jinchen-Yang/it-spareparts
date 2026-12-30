@@ -3,7 +3,7 @@
 from .revision import ReleaseError
 
 # Pinned in the tagged deployment package. CI checks both Alembic graphs independently.
-PUBLIC_HEAD = "8a7ee280df36"
+PUBLIC_HEAD = "7ea3da9b041c"
 SHOP_HEAD = "0042_xgj_multi_shop_listings"
 
 # Each scalar subquery rejects multiple rows. With no row psql returns an empty field.
