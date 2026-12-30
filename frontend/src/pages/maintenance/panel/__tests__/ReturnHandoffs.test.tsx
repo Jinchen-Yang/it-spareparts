@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { act } from "@testing-library/react";
 import { cleanup, fireEvent, render, screen } from "../../../../test/antdRender";
 import { api } from "../../../../api";
 import { ReturnHandoffs } from "../ReturnHandoffs";
@@ -16,11 +17,97 @@ const snapshot = { receipt_version: 3, available_qty: 2, handoffs: [] };
 const url = "/maintenance/return-receipts/line%2F1/handoffs";
 const click = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
 beforeEach(() => {
+  localStorage.setItem("token", "original");
   vi.stubEnv("VITE_UNIFIED_MODE", "true");
   vi.stubEnv("VITE_RETURN_HANDOFFS_ENABLED", "true");
   vi.mocked(api.get).mockResolvedValue({ data: snapshot });
 });
-afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllEnvs(); vi.resetAllMocks(); });
+
+async function review(denied: () => void, withdraw = false, canContinue?: () => boolean) {
+  if (withdraw) vi.mocked(api.get).mockResolvedValue({ data: { ...snapshot, handoffs: [handoff] } });
+  render(<ReturnHandoffs receipt={receipt} canManage onAccessDenied={denied} canContinue={canContinue} />);
+  await click("返件交接");
+  if (withdraw) await click("撤回交接");
+  else {
+    fireEvent.change(await screen.findByLabelText("交接数量"), { target: { value: "1" } });
+    await click("发起交接");
+  }
+  return screen.findByRole("button", { name: withdraw ? "确认撤回" : "确认交接" });
+}
+
+it.each([["交接", "token"], ["撤回", "permissions"]])("确认%s前 %s 已变，禁止写入", async (action, key) => {
+  const denied = vi.fn();
+  const confirm = await review(denied, action === "撤回");
+  localStorage.setItem(key, "changed");
+  fireEvent.click(confirm);
+  expect(api.post).not.toHaveBeenCalled();
+  expect(denied).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("PN-A")).toBeNull();
+});
+
+it("父级已拒绝、弹窗尚未卸载时不确认交接", async () => {
+  let allowed = true;
+  const confirm = await review(vi.fn(), false, () => allowed);
+  allowed = false;
+  fireEvent.click(confirm);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("交接版本冲突保留业务说明并正常回查", async () => {
+  const denied = vi.fn();
+  vi.mocked(api.post).mockRejectedValueOnce({ response: { status: 409, data: { detail: "交接版本已变" } } });
+  fireEvent.click(await review(denied));
+  await screen.findByText("交接版本已变");
+  await screen.findByLabelText("交接数量");
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(denied).not.toHaveBeenCalled();
+});
+
+it("交接结果未知，切账号后禁止重试旧键", async () => {
+  const denied = vi.fn();
+  vi.mocked(api.post).mockRejectedValueOnce(new Error("timeout"));
+  fireEvent.click(await review(denied));
+  const retry = await screen.findByRole("button", { name: "按原请求重试" });
+  localStorage.setItem("token", "changed");
+  fireEvent.click(retry);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(denied).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("PN-A")).toBeNull();
+});
+
+it.each([401, 403, 404])("交接被拒 %d 不再自动回查", async (status) => {
+  const denied = vi.fn();
+  vi.mocked(api.post).mockRejectedValueOnce({ response: { status } });
+  const button = await review(denied);
+  await act(async () => { fireEvent.click(button); });
+  expect(api.get).toHaveBeenCalledTimes(1);
+  expect(denied).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("PN-A")).toBeNull();
+});
+
+it("交接读取被拒，隐藏来源记录并通知父级", async () => {
+  const denied = vi.fn();
+  vi.mocked(api.get).mockRejectedValueOnce({ response: { status: 404 } });
+  render(<ReturnHandoffs receipt={receipt} canManage onAccessDenied={denied} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "返件交接" })); });
+  expect(denied).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("PN-A")).toBeNull();
+});
+
+it("撤回在途时权限变化，丢弃成功回执且不续发", async () => {
+  const denied = vi.fn();
+  let finish!: () => void;
+  vi.mocked(api.post).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ data: handoff });
+  }));
+  fireEvent.click(await review(denied, true));
+  localStorage.setItem("permissions", "{}");
+  await act(async () => finish());
+  expect(api.get).toHaveBeenCalledTimes(1);
+  expect(denied).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/已确认撤回/)).toBeNull();
+});
 
 it("独立模式、未分类、未使用和作废行没有交接入口", () => {
   vi.stubEnv("VITE_UNIFIED_MODE", "false");

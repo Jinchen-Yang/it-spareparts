@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.models import PN, SKU
 from app.xgj.listing_offer import balances_for_publication
+from app.xgj.publish_receipts import WAIT_PHASES, requires_review
 from app.xgj_batch_models import XgjListingBatch
 from app.xianguanjia_models import XgjPublishJob
 
@@ -73,8 +74,9 @@ def batch_results(session, batches):
                 XgjPublishJob.id,
                 XgjPublishJob.status,
                 XgjPublishJob.error,
-                XgjPublishJob.result["needs_review"].astext.label("needs_review"),
-                XgjPublishJob.result["phase"].astext.label("phase"),
+                XgjPublishJob.action,
+                XgjPublishJob.request,
+                XgjPublishJob.result,
             ).where(XgjPublishJob.id.in_(job_ids))
         )
     }
@@ -88,11 +90,12 @@ def batch_results(session, batches):
                 if job is None:
                     item.update(status="needs_review", error="未找到原任务，请核对挂牌")
                 else:
+                    review = requires_review(job)
                     item.update(
-                        status="needs_review" if job.needs_review == "true" else job.status,
+                        status="needs_review" if review else job.status,
                         error=job.error,
-                        awaiting_readback=job.status == "running"
-                        and (job.phase or "").startswith("wait_"),
+                        awaiting_readback=not review and job.status == "running"
+                        and job.result.get("phase") in WAIT_PHASES,
                     )
             rows.append(item)
         output.append(

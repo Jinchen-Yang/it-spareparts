@@ -91,7 +91,7 @@ export default function MaintenanceMovementSearch() {
 
   return <Card title="领用与返还跨项目搜索" size="small">
     <Space direction="vertical" style={{ width: "100%" }}>
-      <Space wrap>
+      <Space wrap style={{ width: "100%" }} styles={{ item: { maxWidth: "100%" } }}>
         <Input aria-label="流转搜索词" placeholder="输入 PN、SN、快递单号或备注片段" maxLength={256}
           value={query.q} onChange={(event) => change({ q: event.target.value })}
           onPressEnter={() => void search()} style={{ width: 320, maxWidth: "100%" }} />

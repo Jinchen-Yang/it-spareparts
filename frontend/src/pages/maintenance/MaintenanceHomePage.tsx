@@ -1,7 +1,6 @@
 import PageHeader from "../../components/PageHeader";
-import { useVisibleMaintenanceRefresh } from "../../utils/maintenanceRefresh";
 import { COLORS, TAG_STYLES } from "../../theme";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   Alert,
@@ -22,8 +21,7 @@ import {
 } from "antd";
 import { DownOutlined, FilterOutlined, UpOutlined } from "@ant-design/icons";
 import type { Dayjs } from "dayjs";
-import type { BoardProjectRow, CardStatus } from "../../api/maintenanceBossBoard";
-import { getBoardProjects, searchBoardProjects } from "../../api/maintenanceBossBoard";
+import type { CardStatus } from "../../api/maintenanceBossBoard";
 import type { RangePreset } from "../../api/maintenanceWorkbooks";
 import {
   RANGE_LABELS,
@@ -44,23 +42,16 @@ import {
 } from "../../api/maintenanceBossBoard";
 import WorkbookRoundTrip from "../../components/maintenance/WorkbookRoundTrip";
 import { readPermissionMap } from "../../nav";
+import { readMaintenanceCapabilities } from "../../components/maintenance/maintenancePermissions";
+import { forgetWallPosition, useProjectWall, type LifecycleFilter, type ProjectSort } from "./useProjectWall";
 
 const GlobalMaintenanceRowWorkbench = lazy(() => import("../../components/maintenance/GlobalMaintenanceRowWorkbench"));
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
 
-const PAGE_SIZE = 20;   // 一行 5 张 → 一屏 4 行；下滑续拉（#37）
 const FILTERS_EXPANDED_KEY = "maintenance.home.filters-expanded";
 const STATUS_LABELS: Record<CardStatus, string> = { normal: "正常", warning: "提醒", alert: "报警" };
-
-// missing＝台账未提供项目周期（plan v1.3 R5：期限缺失要以明确状态可见，而非空白）。
-// 台账导入生产之前 415 个项目全部 missing——若筛选器没有这一档，整面卡墙会
-// 无声全空，用户无从区分「没项目」和「周期未维护」。默认仍是进行中（#37）。
-// payment_complete＝回款已完成（2026-09-04 客户反馈：收满回款的项目不用再盯），
-// 由合同额+回款推得且优先于三个期限桶；只对持有合同财务权限的账号展示与放行。
-type LifecycleFilter = "ongoing" | "ended" | "missing" | "payment_complete" | "all";
-type ProjectSort = "name" | "attention" | "orders" | "known_cost" | "cost_ratio";
 
 // ===== 筛选 URL 化（v1.35 #N3）：期限/业务类型/状态/排序/关键词全入 query，
 // 浏览器后退与项目面板「返回项目墙」都能回到筛选后的墙。分页/滚动位置不入 URL。 =====
@@ -86,14 +77,6 @@ function readStatus(spec: string | null): CardStatus | undefined {
   return spec === "normal" || spec === "warning" || spec === "alert" ? spec : undefined;
 }
 
-/** URL sort → 排序；非法/越权（成本类排序）回退权限默认。 */
-function readSortParam(spec: string | null, canViewCost: boolean): ProjectSort {
-  if (spec === "name" || spec === "orders") return spec;
-  if ((spec === "cost_ratio" || spec === "known_cost" || spec === "attention")
-    && canViewCost) return spec;
-  return canViewCost ? "cost_ratio" : "name";
-}
-
 /**
  * 维保主页（项目卡墙）——页面定稿两页之一（REQUIREMENTS #33/#34/#35/#37/#38）。
  *
@@ -107,14 +90,31 @@ function readSortParam(spec: string | null, canViewCost: boolean): ProjectSort {
  * 「需关注」不再是独立栏目：超预算即黄/红，直接体现在卡片状态上（#43）。
  */
 export function MaintenanceHomePage() {
+  const [denied, setDenied] = useState(false);
+  const revoke = useCallback(() => {
+    forgetWallPosition();
+    setDenied(true);
+  }, []);
+  // 整体卸载，连同可能已打开的导出、批量移交及上传确认框一起清除。
+  if (denied) return <Alert type="warning" showIcon message="项目访问权限已变化，请重新登录后查看。" />;
+  return <ProjectWall revoke={revoke} />;
+}
+
+function ProjectWall({ revoke }: { revoke: () => void }) {
   const permissions = readPermissionMap();
   const canUpload = !!permissions.action_maintenance_expense_collection_upload;
-  const canViewCost = localStorage.getItem("role") === "admin"
-    || permissions.data_purchase_cost === true;
-  // 回款已完成桶由合同额+回款推得，属于合同财务数据：无 data_profit 的账号
-  // 不展示该页签（后端同样 422 拒绝），也不做期限桶排除。
-  const canViewContract = localStorage.getItem("role") === "admin"
-    || permissions.data_profit === true;
+  const { canViewCost, canViewContract } = readMaintenanceCapabilities();
+  // 成本率和状态都由成本、合同额共同推算。仅有成本权限时仍能按备件成本或需关注排序。
+  const canViewRatio = canViewCost && canViewContract;
+  // 首项为当前权限的默认值，URL、下拉框和请求共用同一组选项。
+  const sortOptions: { label: string; value: ProjectSort }[] = [
+    ...(canViewRatio ? [{ label: "成本率降序", value: "cost_ratio" as const }] : []),
+    { label: "项目名称", value: "name" },
+    ...(canViewCost ? [{ label: "备件成本", value: "known_cost" as const }] : []),
+    { label: "订单数", value: "orders" },
+    ...(canViewCost ? [{ label: "需关注", value: "attention" as const }] : []),
+  ];
+  const defaultSort = sortOptions[0].value;
   const [searchParams, setSearchParams] = useSearchParams();
   const lifecycle = readLifecycle(searchParams.get("lifecycle"), canViewContract);
   // 业务类型（2026-09-08 客户需求；2026-09-16 新增拆改配服务）：与期限状态**叠加**的独立一维。
@@ -125,9 +125,9 @@ export function MaintenanceHomePage() {
     () => readBusinessTypes(businessTypeSpec),
     [businessTypeSpec],
   );
-  const [hiddenByBusinessType, setHiddenByBusinessType] = useState(0);
-  const status = readStatus(searchParams.get("status"));
-  const sort = readSortParam(searchParams.get("sort"), canViewCost);
+  const status = canViewRatio ? readStatus(searchParams.get("status")) : undefined;
+  const requestedSort = searchParams.get("sort");
+  const sort = sortOptions.find((option) => option.value === requestedSort)?.value ?? defaultSort;
   // 关键词是已提交的 URL 参数：输入框只存本地草稿，回车/搜索按钮才提交（与分析页同范式）。
   const keyword = searchParams.get("q") ?? "";
   const [searchInput, setSearchInput] = useState(keyword);
@@ -162,94 +162,11 @@ export function MaintenanceHomePage() {
       // 浏览器禁用存储时仍允许折叠，只是不跨访问记忆。
     }
   };
-  const [rows, setRows] = useState<BoardProjectRow[]>([]);
-  const [page, setPage] = useState(1);
-  const [done, setDone] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<{
-    message: string;
-    page: number;
-    replace: boolean;
-  } | null>(null);
+  const { rows, loading, done, error, hiddenByBusinessType, sentinel, rememberPosition, retry, refresh } =
+    useProjectWall({ lifecycle, status, keyword, sort, businessTypes, revoke });
   const [rangePreset, setRangePreset] = useState<RangePreset>("this_month");
   const [customRange, setCustomRange] = useState<[Dayjs, Dayjs] | null>(null);
   const [rowWorkbenchOpen, setRowWorkbenchOpen] = useState(false);
-  const sentinel = useRef<HTMLDivElement | null>(null);
-  // 并发保护：筛选一变就作废在途请求的结果，避免旧响应盖掉新筛选
-  const requestSeq = useRef(0);
-
-  const load = useCallback(
-    async (nextPage: number, replace: boolean) => {
-      const seq = ++requestSeq.current;
-      setLoading(true);
-      setError(null);
-      try {
-        const filters = {
-          page_size: PAGE_SIZE,
-          lifecycle,
-          card_status: status,
-          sort,
-          business_type: boardBusinessTypeParam(businessTypes),
-        };
-        // 排序可能因登记而变化，刷新时重读已加载的各页，再一次性替换，避免跳回第一页。
-        const loaded: BoardProjectRow[] = [];
-        for (let current = replace ? 1 : nextPage; current <= nextPage; current++) {
-          const params = { ...filters, page: current };
-          const { data } = keyword.trim()
-            ? await searchBoardProjects({ q: keyword.trim(), ...params })
-            : await getBoardProjects(params);
-          if (seq !== requestSeq.current) return false;
-          loaded.push(...data.rows);
-          // card_status 按候选页过滤，某页 0 命中也可能还有下一页。
-          const finished = current * data.page_size >= data.total;
-          if (finished || current === nextPage) {
-            setRows((prev) => replace ? loaded : [...prev, ...loaded]);
-            setHiddenByBusinessType(data.business_type_hidden ?? 0);
-            setPage(current);
-            setDone(finished);
-            break;
-          }
-        }
-        return true;
-      } catch (err) {
-        if (seq !== requestSeq.current) return false;
-        if (replace) setRows([]);
-        // 续页失败保留已有卡片；重试仍请求失败页，不跳页或重加第一页。
-        setError({ message: readError(err), page: nextPage, replace });
-        setDone(true);
-        return false;
-      } finally {
-        if (seq === requestSeq.current) setLoading(false);
-      }
-    },
-    [lifecycle, status, keyword, sort, businessTypes],
-  );
-  // 上传流程跨越“预检 → 人工确认”，期间筛选可能已变化。旧 onApply 闭包只
-  // 通过这个 ref 调用当前 render 的 load，避免旧筛选主动成为最新请求。
-  const latestLoad = useRef(() => load(page, true));
-  latestLoad.current = () => load(page, true);
-
-  useVisibleMaintenanceRefresh(async () => {
-    if (loading) return false;
-    await load(page, true);
-    return true; // 加载失败由列表提示手动重试。
-  }, "changes");
-
-  useEffect(() => {
-    setPage(1);
-    void load(1, true);
-    return () => { requestSeq.current += 1; };
-  }, [load]);
-
-  useEffect(() => {
-    const node = sentinel.current;
-    if (!node || done) return undefined;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries[0]?.isIntersecting && !loading) void load(page + 1, false);
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [done, loading, page, load]);
 
   const rangeParams = () => {
     if (rangePreset !== "custom") return { range: rangePreset };
@@ -278,7 +195,7 @@ export function MaintenanceHomePage() {
                 ...(status ? { card_status: status } : {}),
                 ...(keyword.trim() ? { q: keyword.trim() } : {}),
               }}
-              onApplied={() => latestLoad.current()}
+              onApplied={refresh}
             />
             <MaintenanceProjectExportButton
               filters={{
@@ -313,7 +230,7 @@ export function MaintenanceHomePage() {
               onDownload={async () => downloadSparePartLines(rangeParams())}
               onValidate={validateSparePartLines}
               onApply={applySparePartLines}
-              onAfterApply={() => latestLoad.current()}
+              onAfterApply={refresh}
             />
             <Button aria-expanded={rowWorkbenchOpen} aria-controls="maintenance-global-row-workbench"
               onClick={() => setRowWorkbenchOpen((opened) => !opened)}>
@@ -386,7 +303,7 @@ export function MaintenanceHomePage() {
             }))}
           />
           </Col>
-          <Col xs={24} sm={12} lg={5}>
+          {canViewRatio ? <Col xs={24} sm={12} lg={5}>
           <Text type="secondary">项目状态</Text>
           <Select
             allowClear
@@ -401,7 +318,7 @@ export function MaintenanceHomePage() {
               { label: "报警", value: "alert" },
             ]}
           />
-          </Col>
+          </Col> : null}
           <Col xs={24} sm={12} lg={5}>
           <Text type="secondary">排序方式</Text>
           <Select
@@ -409,18 +326,12 @@ export function MaintenanceHomePage() {
             style={{ width: "100%", marginTop: 4 }}
             value={sort}
             onChange={(value) => patchParams({
-              sort: value === (canViewCost ? "cost_ratio" : "name") ? null : String(value),
+              sort: value === defaultSort ? null : String(value),
             })}
-            options={[
-              ...(canViewCost ? [{ label: "成本率降序", value: "cost_ratio" as const }] : []),
-              { label: "项目名称", value: "name" as const },
-              ...(canViewCost ? [{ label: "备件成本", value: "known_cost" as const }] : []),
-              { label: "订单数", value: "orders" as const },
-              ...(canViewCost ? [{ label: "需关注", value: "attention" as const }] : []),
-            ]}
+            options={sortOptions}
           />
           </Col>
-          <Col xs={24} sm={12} lg={8}>
+          <Col xs={24} sm={canViewRatio ? 12 : 24} lg={canViewRatio ? 8 : 13}>
           <Text type="secondary">关键词</Text>
           <Input.Search
             allowClear
@@ -484,14 +395,15 @@ export function MaintenanceHomePage() {
           showIcon
           message={error.message}
           action={
-            <Button size="small" onClick={() => void load(error.page, error.replace)}>重试</Button>
+            <Button size="small" onClick={retry}>重试</Button>
           }
         />
       ) : null}
 
       {/* 宽屏一行最多五张，窄屏按内容宽度逐步减列。 */}
       <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, max(220px, 19%)), 1fr))" }}>
-        {rows.map((row) => <ProjectCard key={row.project_id} row={row} />)}
+        {rows.map((row) => <ProjectCard key={row.project_id} row={row}
+          onEnter={rememberPosition} />)}
       </div>
 
       {!rows.length && !loading && !error ? (
@@ -517,16 +429,6 @@ export function MaintenanceHomePage() {
       </div>
     </Space>
   );
-}
-
-function readError(error: unknown): string {
-  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response
-    ?.data?.detail;
-  if (typeof detail === "string") return detail;
-  if (detail && typeof detail === "object" && "message" in detail) {
-    return String((detail as { message: unknown }).message);
-  }
-  return "项目列表加载失败";
 }
 
 export default MaintenanceHomePage;

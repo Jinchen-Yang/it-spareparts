@@ -1,3 +1,5 @@
+import type { MouseEventHandler } from "react";
+import { Link } from "react-router-dom";
 import type { MaintenanceQuantities } from "../../api/maintenanceReturnRequestSummary";
 import { COLORS } from "../../theme";
 import "./maintenanceQuantityProgress.css";
@@ -59,17 +61,24 @@ export function reviewUrl(projectId: string, reason = "all", orderId?: string) {
   return `/maintenance/projects/${encodeURIComponent(projectId)}?${query}`;
 }
 
-export default function MaintenanceQuantityProgress({ summary: q, projectId, orderId, onReview }: {
+export default function MaintenanceQuantityProgress({ summary: q, projectId, orderId, onReview, onProjectLinkClick }: {
   summary?: MaintenanceQuantities | null;
   projectId?: string | null;
   orderId?: string;
   onReview?: (reason: string) => void;
+  onProjectLinkClick?: MouseEventHandler<HTMLAnchorElement>;
 }) {
   if (!q) return <span style={{ color: COLORS.text3 }}>数量汇总暂不可用</span>;
-  const action = (reason: string, title: string) => onReview
-    ? <button type="button" className="quantity-review-action" onClick={() => onReview(reason)}>{title}</button>
-    : projectId ? <a className="quantity-review-action" href={reviewUrl(projectId, reason, orderId)}>{title}</a>
-      : <span>{title}</span>;
+  const action = (reason: string, title: string) => {
+    const className = "quantity-review-action";
+    if (onReview) return <button type="button" className={className} onClick={() => onReview(reason)}>{title}</button>;
+    if (!projectId) return <span>{title}</span>;
+    const href = reviewUrl(projectId, reason, orderId);
+    // 只有项目墙需要保留路由历史与浏览位置，独立需求单列表也可在路由外使用。
+    return onProjectLinkClick
+      ? <Link className={className} to={href} onClick={onProjectLinkClick}>{title}</Link>
+      : <a className={className} href={href}>{title}</a>;
+  };
   const unlinked = Number(q.unlinked_issue_qty) > 0 || Number(q.unlinked_receipt_qty) > 0;
   return (
     <div className="maintenance-quantities">

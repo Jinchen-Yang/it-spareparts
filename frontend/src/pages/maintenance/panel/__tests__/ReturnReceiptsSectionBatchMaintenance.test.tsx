@@ -51,6 +51,24 @@ const rowCheckboxes = (container: HTMLElement) =>
   Array.from(container.querySelectorAll(".ant-table-tbody .ant-table-selection-column input[type=checkbox]")) as HTMLInputElement[];
 
 describe("ReturnReceiptsSection 批量修改/作废接线（v1.36）", () => {
+  it("批量写入被拒后撤下父台账及选中行，重新读回也不保留勾选", async () => {
+    mocks.update.mockRejectedValueOnce({ response: { status: 403 } });
+    const { container } = render(<ReturnReceiptsSection projectId="p1" />);
+    await screen.findByText("PN-ACTIVE");
+    fireEvent.click(rowCheckboxes(container)[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "批量修改" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(dialog.getAllByPlaceholderText("备注")[0], { target: { value: "核对" } });
+    fireEvent.change(dialog.getByPlaceholderText("如：实物清点批量修正"), { target: { value: "清点" } });
+    fireEvent.click(dialog.getByRole("button", { name: "修改 1 条" }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledOnce());
+    expect(screen.queryByText("PN-VOIDED")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByText("重新加载"));
+    await screen.findByText("PN-ACTIVE");
+    expect(rowCheckboxes(container)[0]).not.toBeChecked();
+  });
+
   it("无勾选不出现批量入口；勾选有效行后同位置出现批量修改/批量作废", async () => {
     const { container } = render(<ReturnReceiptsSection projectId="p1" />);
     await screen.findByText("PN-ACTIVE");

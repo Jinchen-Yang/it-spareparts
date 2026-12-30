@@ -3,23 +3,12 @@ import ReactDOM from "react-dom/client";
 import { App as AntdApp, ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import App from "./App";
-import ErrorBoundary from "./components/ErrorBoundary";
+import ErrorBoundary, { recordPreloadFailure } from "./components/ErrorBoundary";
 import { themeConfig } from "./theme";
 import "antd/dist/reset.css";
 import "./index.css";
 
-// 发版后旧标签页动态加载已被删除的旧 chunk 会触发 vite:preloadError：
-// 自动整页刷新一次拿新 index.html；30 秒窗口内不重复刷新，防止真离线时无限循环
-// （二次失败会正常抛错，由 ErrorBoundary 显示"刷新页面"）。
-window.addEventListener("vite:preloadError", (e) => {
-  const KEY = "chunk_reload_at";
-  const last = Number(sessionStorage.getItem(KEY) || 0);
-  if (Date.now() - last > 30_000) {
-    e.preventDefault();
-    sessionStorage.setItem(KEY, String(Date.now()));
-    window.location.reload();
-  }
-});
+window.addEventListener("vite:preloadError", recordPreloadFailure);
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

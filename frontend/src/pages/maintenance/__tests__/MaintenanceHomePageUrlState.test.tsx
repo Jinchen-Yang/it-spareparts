@@ -155,6 +155,27 @@ describe("维保主页 · 筛选 URL 化（v1.35）", () => {
     });
   });
 
+  it("仅成本账号从允许的排序切回名称后恢复默认 URL，旧状态不进入请求", async () => {
+    localStorage.setItem("permissions", JSON.stringify({ data_purchase_cost: true }));
+    renderWall("/maintenance?sort=attention&status=warning&lifecycle=ended");
+    await waitFor(() => expect(lastArg(getBoardProjects)).toMatchObject({
+      sort: "attention", lifecycle: "ended", card_status: undefined,
+    }));
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "项目排序" }));
+    fireEvent.click(await screen.findByTitle("项目名称"));
+    await waitFor(() => expect(query().has("sort")).toBe(false));
+    expect(lastArg(getBoardProjects)).toMatchObject({ sort: "name", lifecycle: "ended", card_status: undefined });
+  });
+
+  it("历史权限中只有利润键时不恢复合同回款或成本条件", async () => {
+    localStorage.setItem("permissions", JSON.stringify({ data_profit: true, data_purchase_cost: false }));
+    renderWall("/maintenance?sort=known_cost&status=warning&lifecycle=payment_complete");
+    await waitFor(() => expect(lastArg(getBoardProjects)).toMatchObject({
+      sort: "name", lifecycle: "ongoing", card_status: undefined,
+    }));
+    expect(screen.queryByText("回款已完成")).toBeNull();
+  });
+
   it("非法/未知参数回退默认值，不报错也不写回 URL", async () => {
     renderWall("/maintenance?lifecycle=bogus&sort=bogus&status=bogus&business_type=bogus");
     await waitFor(() => expect(getBoardProjects).toHaveBeenCalledTimes(1));

@@ -168,7 +168,23 @@ describe("维保主页 · 业务类型筛选", () => {
     expect(screen.queryByRole("group", { name: "已应用筛选条件" })).toBeNull();
   });
 
+  it("降权后打开旧链接只忽略越权条件，搜索、导出和批量移交共用同一组有效筛选", async () => {
+    localStorage.setItem("permissions", JSON.stringify({ data_purchase_cost: true, data_profit: false }));
+    render(<MemoryRouter initialEntries={[
+      "/maintenance?sort=cost_ratio&status=alert&lifecycle=payment_complete&business_type=computing&q=合成",
+    ]}><MaintenanceHomePage /></MemoryRouter>);
+    await waitFor(() => expect(searchBoardProjects).toHaveBeenCalledTimes(1));
+    const allowed = { sort: "name", lifecycle: "ongoing", business_type: "computing", q: "合成" };
+    expect(lastArg(searchBoardProjects)).toMatchObject({ ...allowed, card_status: undefined });
+    for (const action of [exportFilters, transferFilters]) {
+      expect(lastArg(action)).toEqual(allowed);
+    }
+    expect(screen.queryByRole("button", { name: "移除状态筛选" })).toBeNull();
+    expect(screen.getByTestId("active-filter-count").querySelector("[title='2']")).not.toBeNull();
+  });
+
   it("只显示已提交关键词；删除状态或关键词保持其他条件、期限与导出一致", async () => {
+    localStorage.setItem("permissions", JSON.stringify({ data_purchase_cost: true, data_profit: true }));
     renderPage();
     await waitFor(() => expect(getBoardProjects).toHaveBeenCalled());
     fireEvent.click(screen.getByText("已结束"));

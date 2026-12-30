@@ -41,7 +41,7 @@ it("输入联想后选定候选，按候选 PN 精确查询并打开稳定身份
   expect(suggestParts).toHaveBeenCalledWith("0231", 10, expect.any(AbortSignal));
   expect(unifiedSearch).toHaveBeenCalledTimes(1);
   fireEvent.click(option);
-  await waitFor(() => expect(unifiedSearch).toHaveBeenLastCalledWith("0231-AC4L", { pageSize: 20, filters: {} }));
+  await waitFor(() => expect(unifiedSearch).toHaveBeenLastCalledWith("0231-AC4L", { pageSize: 20, filters: {}, deferSimilar: true }));
   await waitFor(() => expect(fetchOverview).toHaveBeenCalledWith({ part_id: 42 }));
   expect(await screen.findByText("型号全景：")).toBeVisible();
   expect(new URLSearchParams(search).get("q")).toBe("0231-AC4L");

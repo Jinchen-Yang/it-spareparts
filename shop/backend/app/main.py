@@ -68,6 +68,12 @@ from app.services.xianguanjia import HeldPublisher
 from app.xgj.store import StoreListings
 
 
+@asynccontextmanager
+async def _store_warmup(listings: StoreListings) -> AsyncIterator[None]:
+    listings.start_background_warmup()
+    yield
+
+
 def create_app(
     settings: Settings | None = None,
     database: Database | None = None,
@@ -84,7 +90,12 @@ def create_app(
         logging.basicConfig(level=settings.log_level)
         application.state.settings = settings
         application.state.xgj_store_listings = StoreListings(settings)
-        application.state.xgj_store_listings.start_background_warmup()
+        warmup = _store_warmup(application.state.xgj_store_listings)
+        if settings.unified_mode and settings.app_env == "production":
+            # 与独立任务进程共用统一生产模板只读挂载的放行模块。
+            from worker_gate import gated_tasks
+
+            warmup = gated_tasks(warmup)
         application.state.database = database or Database(settings)
         application.state.database.configure_inventory(settings)
         application.state.storage = storage if storage is not None else create_storage(settings)
@@ -97,7 +108,8 @@ def create_app(
         )
         application.state.vision = vision if vision is not None else create_vision(settings)
         try:
-            yield
+            async with warmup:
+                yield
         finally:
             if database is None:
                 application.state.database.dispose()

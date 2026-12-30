@@ -1,189 +1,15 @@
-import { useEffect, useRef, useState } from "react";
-import { App, Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import {
-  type ReturnReceipt, type ReturnReceiptUpdateInput, type ReturnReceiptDemandCandidate,
-  getReturnReceiptDemands,
-  updateReturnReceipt, voidReturnReceipt,
-} from "../../../api/maintenanceOperations";
-import { readError } from "./panelUtils";
-import { capacityQty, receiptCapacityError, receiptDemandName } from "./returnReceiptCapacity";
+import { capacityQty, receiptDemandName } from "./returnReceiptCapacity";
 import { returnTypeLabel, returnTypeOptions } from "./returnReceiptType";
+import {
+  CONDITIONS, QTY_MAX, type EditRow, type RowStatus, type ResultRow, editRowError, buildEditDiff,
+} from "./receipts/batchMaintenance";
+import { useBatchMaintenance, type BatchMaintenanceProps } from "./receipts/useBatchMaintenance";
+
+export { editRowError, buildEditDiff } from "./receipts/batchMaintenance";
 
 const { Text } = Typography;
-
-const CONDITIONS = ["成品", "坏品", "废品"] as const;
-/** 凭据字段上限（v1.36）：与后端 ReceiptUpdate.evidence_ref 对齐；不设原生 maxLength 静默截断。 */
-const EVIDENCE_MAX = 16384;
-const SN_COUNT_MAX = 1000;
-const QTY_MAX = 99999999999;
-
-/** 行内编辑快照：touched 区分「未改（不发该字段）」与「清空（显式发 null）」。 */
-interface EditRow {
-  sourceOrderId?: string | null;
-  orderNo?: string | null;
-  associationInvalid?: boolean;
-  capacity?: ReturnReceiptDemandCandidate;
-  capacityLoading?: boolean;
-  capacityLoadError?: string;
-  receiptId: string;
-  pn: string;
-  version: number;
-  kind: string | undefined;
-  hasSerials: boolean;
-  qtyText: string;
-  qtyOriginal: number;
-  qty: number | null;
-  qtyTouched: boolean;
-  returnType?: ReturnReceipt["return_type"];
-  returnTypeOriginal?: ReturnReceipt["return_type"];
-  condition: string | null;
-  conditionOriginal: string | null;
-  conditionTouched: boolean;
-  note: string;
-  noteOriginal: string;
-  noteTouched: boolean;
-  evidence: string;
-  evidenceOriginal: string;
-  evidenceTouched: boolean;
-  serialsText: string;
-  serialsOriginal: string[];
-  serialsTouched: boolean;
-}
-
-type RowStatus = "pending" | "ok" | "conflict" | "unknown" | "failed" | "data_busy";
-
-interface ResultRow {
-  receiptId: string;
-  pn: string;
-  qtyText: string;
-  status: RowStatus;
-  detail: string;
-}
-
-/** 提交时冻结的行计划：{id, version, payload}。结果阶段的重试只允许原样重放。 */
-interface FrozenRow {
-  receiptId: string;
-  pn: string;
-  qtyText: string;
-  version: number;
-  reason: string;
-  diff: Partial<ReturnReceiptUpdateInput>;
-}
-
-const parseSerials = (text: string): string[] =>
-  text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-
-const toEditRow = (receipt: ReturnReceipt): EditRow => ({
-  sourceOrderId: receipt.source_order_id,
-  orderNo: receipt.order_no,
-  associationInvalid: receipt.association_invalid,
-  capacityLoading: !!receipt.source_order_id,
-  receiptId: receipt.receipt_id,
-  pn: receipt.pn,
-  version: receipt.version,
-  kind: receipt.receipt_kind,
-  hasSerials: !!receipt.serial_numbers?.length,
-  qtyText: Number.isFinite(Number(receipt.qty)) ? receipt.qty : "待核对",
-  qtyOriginal: Number(receipt.qty),
-  qty: Number.isFinite(Number(receipt.qty)) ? Number(receipt.qty) : null,
-  qtyTouched: false,
-  returnType: receipt.return_type,
-  returnTypeOriginal: receipt.return_type,
-  condition: receipt.condition ?? null,
-  conditionOriginal: receipt.condition ?? null,
-  conditionTouched: false,
-  note: receipt.note ?? "",
-  noteOriginal: (receipt.note ?? "").trim(),
-  noteTouched: false,
-  evidence: receipt.evidence_ref ?? "",
-  evidenceOriginal: (receipt.evidence_ref ?? "").trim(),
-  evidenceTouched: false,
-  serialsText: receipt.serial_numbers?.length ? receipt.serial_numbers.join("\n") : "",
-  serialsOriginal: receipt.serial_numbers ?? [],
-  serialsTouched: false,
-});
-
-/** 行级校验：不合法行阻止该行提交，不影响其他行。 */
-export function editRowError(row: EditRow): string | null {
-  if (row.qtyTouched) {
-    const value = row.qty;
-    if (value == null || !Number.isInteger(value) || value <= 0 || value > QTY_MAX) {
-      return "数量须为正整数，且不超过 99999999999";
-    }
-  }
-  if (row.qtyTouched && row.qty != null && row.qty > row.qtyOriginal && row.sourceOrderId) {
-    if (row.capacityLoading) return "需求单容量加载中，请稍候再增加数量";
-    if (row.capacityLoadError) return row.capacityLoadError;
-    const capacityError = receiptCapacityError(row.capacity, row.qty);
-    if (capacityError) return capacityError;
-  }
-  if (row.evidenceTouched && row.evidence.length > EVIDENCE_MAX) {
-    return `凭据超过 ${EVIDENCE_MAX} 字符上限（当前 ${row.evidence.length}），请删减后再保存`;
-  }
-  // SN 与「最终数量」一致性：改 qty 或改 SN 任一触碰都要按合并后的终态校验
-  // （与后端 update_receipt 相同口径：qty 单独改也不能留下与 SN 不一致的行）
-  if (row.serialsTouched || (row.qtyTouched && (row.hasSerials || row.serialsTouched))) {
-    const serials = row.serialsTouched ? parseSerials(row.serialsText) : row.serialsOriginal;
-    if (row.serialsTouched) {
-      const seen = new Set<string>();
-      for (const sn of serials) {
-        if (!sn) return "SN 不能为空白";
-        if (sn.length > 128) return `SN 长度不能超过 128（当前 ${sn.length}）：${sn.slice(0, 16)}…`;
-        if (seen.has(sn)) return `SN 重复：${sn}`;
-        seen.add(sn);
-      }
-      if (serials.length > SN_COUNT_MAX) {
-        return `SN 超过单条 ${SN_COUNT_MAX} 个上限（当前 ${serials.length} 个）`;
-      }
-    }
-    if (serials.length) {
-      const finalQty = row.qtyTouched ? row.qty : row.qtyOriginal;
-      if (finalQty == null || serials.length !== finalQty) {
-        return `带 SN 时数量必须等于 SN 个数（当前数量 ${finalQty ?? "—"}，SN ${serials.length} 个）`;
-      }
-    }
-  }
-  return null;
-}
-
-/** 只发有实际变更的字段；后端 PATCH exclude_unset，未列字段不会被覆盖。 */
-export function buildEditDiff(row: EditRow): Partial<ReturnReceiptUpdateInput> {
-  const diff: Partial<ReturnReceiptUpdateInput> = {};
-  if (row.qtyTouched && row.qty != null && row.qty !== row.qtyOriginal) diff.qty = row.qty;
-  if (row.returnType && row.returnType !== row.returnTypeOriginal) diff.return_type = row.returnType;
-  if (row.conditionTouched && row.condition !== row.conditionOriginal) {
-    diff.condition = row.condition as ReturnReceiptUpdateInput["condition"];
-  }
-  if (row.noteTouched && row.note.trim() !== row.noteOriginal) diff.note = row.note.trim() || null;
-  if (row.evidenceTouched && row.evidence.trim() !== row.evidenceOriginal) {
-    diff.evidence_ref = row.evidence.trim() || null;
-  }
-  if (row.serialsTouched
-    && parseSerials(row.serialsText).join("\n") !== row.serialsOriginal.join("\n")) {
-    diff.serial_numbers = parseSerials(row.serialsText);
-  }
-  return diff;
-}
-
-/** 网络层无响应或 5xx 归为「结果未知」：首次可能已落库，绝不能伪称失败或成功。 */
-const errorStatus = (error: unknown): RowStatus => {
-  const status = (error as { response?: { status?: number } })?.response?.status;
-  const detail = (error as { response?: { data?: { detail?: { code?: string } } } })?.response?.data?.detail;
-  if (status === 409) {
-    if (detail?.code === "return_receipt_data_busy") return "data_busy";
-    if (detail?.code === "return_capacity_exceeded" || detail?.code === "return_capacity_unknown") return "failed";
-    return "conflict";
-  }
-  // 401/403/422 等 4xx 是确定拒绝，说明那次请求未落库；无响应/5xx 仍未知
-  if (status != null && status >= 400 && status < 500) return "failed";
-  return "unknown";
-};
-
-const UNKNOWN_RETRY_HINT = "网络异常或服务错误，结果未知。可原样重试（沿用原版本号，若首次已成功将返回版本冲突），或刷新核对";
-const CONFLICT_HINT = "版本冲突：可能此前一次提交已成功，或他人已修改。请刷新核对，系统不会自动用新版本覆盖";
-/** 非版本冲突的 4xx 只说明本次重试被拒。 */
-const RETRY_4XX_HINT = "本次重试被拒绝：不改变原提交「结果未知」判定，请刷新核对实际状态";
 
 const STATUS_TAG: Record<RowStatus, { color: string; label: string }> = {
   pending: { color: "default", label: "等待提交" },
@@ -201,221 +27,14 @@ const STATUS_TAG: Record<RowStatus, { color: string; label: string }> = {
  * 网络失败/5xx 视为结果未知，只允许沿用原 version 原样重试（首次已成功时会得到 409）。
  * 数据忙时本次写入确认未提交，也可以原样重试。
  */
-export default function ReturnReceiptBatchMaintenance({ mode, receipts, onDone }: {
-  mode: "update" | "void";
-  /** 当前勾选且有效的返还记录（父级已过滤已作废行；打开弹窗时冻结快照）。 */
-  receipts: ReturnReceipt[];
-  onDone: () => Promise<void>;
-}) {
-  const { message } = App.useApp();
-  const isVoid = mode === "void";
-  const [open, setOpen] = useState(false);
-  const [phase, setPhase] = useState<"edit" | "results">("edit");
-  const [rows, setRows] = useState<EditRow[]>([]);
-  const [reason, setReason] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [retryingId, setRetryingId] = useState<string | null>(null);
-  const [results, setResults] = useState<ResultRow[]>([]);
-  const lockRef = useRef(false);
-  const frozenRef = useRef<FrozenRow[]>([]);
-  // 只认最新一发：卸载/项目切换（组件随选择清空被卸载）后，在途循环不得续发后续行
-  const seqRef = useRef(0);
-  useEffect(() => () => { seqRef.current += 1; }, []);
+export default function ReturnReceiptBatchMaintenance(props: BatchMaintenanceProps) {
+  const {
+    isVoid, open, openModal, close, phase, rows, reason, setReason,
+    submitting, retryingId, results, busy, patchRow, sendableCount,
+    submitAll, retryRow, retryCapacity, refresh, counts, sessionChanged,
+  } = useBatchMaintenance(props);
 
-  const busy = submitting || retryingId !== null;
-
-  const patchRow = (receiptId: string, patch: Partial<EditRow>) => {
-    setRows((prev) => prev.map((row) => (row.receiptId === receiptId ? { ...row, ...patch } : row)));
-  };
-
-  const planOf = (reasonTrim: string) => {
-    if (isVoid) {
-      return rows.map((row) => ({ row, diff: {} as Partial<ReturnReceiptUpdateInput>, skip: null as string | null }));
-    }
-    return rows.map((row) => {
-      const error = editRowError(row);
-      if (error) return { row, diff: null, skip: error };
-      const diff = buildEditDiff(row);
-      if (!Object.keys(diff).length) return { row, diff: null, skip: "未作任何修改，未提交" };
-      return { row, diff, skip: null };
-    }).map((item) => ({ ...item, diff: item.diff ?? {} as Partial<ReturnReceiptUpdateInput> }));
-  };
-
-  const sendableCount = (() => {
-    if (!open || phase !== "edit") return 0;
-    const reasonTrim = reason.trim();
-    if (!reasonTrim) return 0;
-    return planOf(reasonTrim).filter((item) => !item.skip).length;
-  })();
-
-  const markResult = (receiptId: string, patch: Partial<ResultRow>) => {
-    setResults((prev) => prev.map((row) => (row.receiptId === receiptId ? { ...row, ...patch } : row)));
-  };
-
-  const sendRow = async (item: FrozenRow) => {
-    if (isVoid) {
-      await voidReturnReceipt(item.receiptId, { version: item.version, reason: item.reason });
-    } else {
-      await updateReturnReceipt(item.receiptId, { version: item.version, reason: item.reason, ...item.diff });
-    }
-  };
-
-  const describeError = (error: unknown, status: RowStatus): string => {
-    if (status === "conflict") return `${CONFLICT_HINT}（${readError(error, "版本冲突")}）`;
-    if (status === "unknown") return `${UNKNOWN_RETRY_HINT}（${readError(error, "网络异常")}）`;
-    return readError(error, "提交被拒绝");
-  };
-
-  /** 用本次提交的最终局部结果算汇总提示——不读 state（闭包里还是初始空数组）。 */
-  const summarize = (finalRows: ResultRow[]) => {
-    const counts = finalRows.reduce<Record<RowStatus, number>>(
-      (acc, row) => ({ ...acc, [row.status]: acc[row.status] + 1 }),
-      { pending: 0, ok: 0, conflict: 0, unknown: 0, failed: 0, data_busy: 0 },
-    );
-    const label = isVoid ? "批量作废" : "批量修改";
-    if (counts.ok === finalRows.length && finalRows.length > 0) {
-      message.success(`${label}完成：${counts.ok} 条`);
-    } else {
-      const unsubmittedCount = counts.failed + counts.data_busy;
-      const parts = [
-        counts.ok ? `成功 ${counts.ok}` : null,
-        counts.conflict ? `冲突 ${counts.conflict}` : null,
-        counts.unknown ? `结果未知 ${counts.unknown}` : null,
-        unsubmittedCount ? `未提交 ${unsubmittedCount}` : null,
-      ].filter(Boolean);
-      message.warning(`${label}结束：${parts.join("，")}；请按行核对结果`);
-    }
-  };
-
-  const submitAll = async () => {
-    // 同步锁：双击的第二次点击在 state 刷新前就应被挡下
-    if (lockRef.current) return;
-    const reasonTrim = reason.trim();
-    if (!reasonTrim) {
-      message.error(isVoid ? "批量作废必须填写共同原因" : "批量修改必须填写共同原因");
-      return;
-    }
-    const plan = planOf(reasonTrim);
-    const sendable = plan.filter((item) => !item.skip);
-    if (!sendable.length) {
-      message.warning("没有可提交的行：请先修改字段（或核对行内校验）");
-      return;
-    }
-    lockRef.current = true;
-    const mySeq = ++seqRef.current;
-    setSubmitting(true);
-    frozenRef.current = sendable.map(({ row, diff }) => ({
-      receiptId: row.receiptId,
-      pn: row.pn,
-      qtyText: row.qtyText,
-      version: row.version,
-      reason: reasonTrim,
-      diff,
-    }));
-    const finalRows: ResultRow[] = plan.map(({ row, skip }) => ({
-      receiptId: row.receiptId,
-      pn: row.pn,
-      qtyText: row.qtyText,
-      status: skip ? "failed" : "pending",
-      detail: skip ?? "等待提交",
-    }));
-    setResults(finalRows);
-    setPhase("results");
-    for (const item of frozenRef.current) {
-      if (seqRef.current !== mySeq) return;
-      try {
-        await sendRow(item);
-        if (seqRef.current !== mySeq) return;
-        const target = finalRows.find((row) => row.receiptId === item.receiptId);
-        if (target) { target.status = "ok"; target.detail = "已提交"; }
-        setResults([...finalRows]);
-      } catch (error) {
-        if (seqRef.current !== mySeq) return;
-        const status = errorStatus(error);
-        const target = finalRows.find((row) => row.receiptId === item.receiptId);
-        if (target) { target.status = status; target.detail = describeError(error, status); }
-        setResults([...finalRows]);
-      }
-    }
-    if (seqRef.current !== mySeq) return;
-    setSubmitting(false);
-    lockRef.current = false;
-    summarize(finalRows);
-  };
-
-  const retryRow = async ({ receiptId, status: previousStatus }: ResultRow) => {
-    // 同步锁（与 submitAll 同一 lockRef）：双击重试在 state 刷新前就被挡下
-    if (lockRef.current) return;
-    const item = frozenRef.current.find((row) => row.receiptId === receiptId);
-    if (!item) return;
-    lockRef.current = true;
-    const mySeq = seqRef.current;
-    setRetryingId(receiptId);
-    markResult(receiptId, { detail: previousStatus === "unknown"
-      ? "正在原样重试（沿用原版本号，若首次已成功将返回版本冲突）…"
-      : "正在原样重试（沿用原版本号）…" });
-    try {
-      await sendRow(item);
-      if (seqRef.current !== mySeq) return;
-      markResult(receiptId, { status: "ok", detail: "已提交" });
-    } catch (error) {
-      if (seqRef.current !== mySeq) return;
-      const status = errorStatus(error);
-      if (previousStatus === "unknown" && (status === "data_busy" || status === "failed")) {
-        markResult(receiptId, {
-          status: "unknown",
-          detail: `${RETRY_4XX_HINT}（${readError(error, "重试被拒绝")}）`,
-        });
-      } else {
-        markResult(receiptId, { status, detail: describeError(error, status) });
-      }
-    } finally {
-      lockRef.current = false;
-      if (seqRef.current === mySeq) setRetryingId(null);
-    }
-  };
-
-  const loadCapacity = async (receipt: ReturnReceipt, seq: number) => {
-    try {
-      const response = await getReturnReceiptDemands(receipt.project_id, {
-        receipt_id: receipt.receipt_id, page: 1, page_size: 100,
-      });
-      if (seq !== seqRef.current) return;
-      const capacity = response.data.rows.find((candidate) => candidate.source_order_id === receipt.source_order_id);
-      patchRow(receipt.receipt_id, { capacity, capacityLoading: false, capacityLoadError: undefined });
-    } catch (error) {
-      if (seq !== seqRef.current) return;
-      patchRow(receipt.receipt_id, { capacityLoading: false, capacityLoadError: readError(error, "需求单容量加载失败，请重试后再增加数量") });
-    }
-  };
-
-  const openModal = () => {
-    const seq = ++seqRef.current;
-    setRows(receipts.map(toEditRow));
-    setReason("");
-    setResults([]);
-    setPhase("edit");
-    frozenRef.current = [];
-    setOpen(true);
-    if (!isVoid) receipts.filter((receipt) => receipt.source_order_id).forEach((receipt) => { void loadCapacity(receipt, seq); });
-  };
-
-  const close = () => {
-    if (busy) return;
-    setOpen(false);
-    // ok/conflict/unknown 都意味着服务端状态可能已变（conflict 可能是首次重试已成功）→ 刷新父列表
-    if (results.some((row) => row.status === "ok" || row.status === "conflict" || row.status === "unknown")) void onDone();
-  };
-
-  const counts = results.reduce<{ ok: number; conflict: number; unknown: number }>(
-    (acc, row) => ({
-      ok: acc.ok + (row.status === "ok" ? 1 : 0),
-      conflict: acc.conflict + (row.status === "conflict" ? 1 : 0),
-      unknown: acc.unknown + (row.status === "unknown" ? 1 : 0),
-    }),
-    { ok: 0, conflict: 0, unknown: 0 },
-  );
-
+  const { receipts } = props;
   const editColumns: ColumnsType<EditRow> = [
     {
       title: "返件 PN", dataIndex: "pn", width: 150,
@@ -437,10 +56,9 @@ export default function ReturnReceiptBatchMaintenance({ mode, receipts, onDone }
           <Text>已收 {capacityQty(row.capacity.received_qty)} / 下单 {capacityQty(row.capacity.demand_qty)}</Text>
           <Text>剩余可录 {capacityQty(row.capacity.remaining_qty)}；本行最多可填 {capacityQty(row.capacity.max_qty)}</Text>
         </> : <Text type="warning">{row.capacityLoadError ?? "需求单容量暂不可核对"}</Text>}
-        {!row.capacityLoading && !row.capacity ? <Button size="small" onClick={() => {
-          const receipt = receipts.find((item) => item.receipt_id === row.receiptId);
-          if (receipt) { patchRow(row.receiptId, { capacityLoading: true }); void loadCapacity(receipt, seqRef.current); }
-        }}>重试容量</Button> : null}
+        {!row.capacityLoading && !row.capacity ? (
+          <Button size="small" onClick={() => retryCapacity(row)}>重试容量</Button>
+        ) : null}
       </Space> : <Text type="secondary">未关联需求单</Text>,
     },
     { title: "原数量", dataIndex: "qtyText", width: 70 },
@@ -562,7 +180,7 @@ export default function ReturnReceiptBatchMaintenance({ mode, receipts, onDone }
     },
   ];
 
-  if (!receipts.length) return null;
+  if (!receipts.length || sessionChanged) return null;
   const actionLabel = isVoid ? "批量作废" : "批量修改";
 
   return (
@@ -580,7 +198,7 @@ export default function ReturnReceiptBatchMaintenance({ mode, receipts, onDone }
         cancelText={phase === "results" ? undefined : "取消"}
         cancelButtonProps={{ disabled: busy }}
         maskClosable={!busy}
-        onCancel={() => { if (phase === "edit" && !busy) { setOpen(false); return; } close(); }}
+        onCancel={close}
         onOk={() => { if (phase === "edit") { void submitAll(); return; } close(); }}
       >
         <Space direction="vertical" size={8} style={{ width: "100%" }}>
@@ -643,7 +261,7 @@ export default function ReturnReceiptBatchMaintenance({ mode, receipts, onDone }
                   type="warning"
                   showIcon
                   message={counts.conflict ? "存在版本冲突：请刷新核对后再操作，系统不会自动用新版本覆盖" : "存在结果未知的行：请刷新核对，或原样重试"}
-                  action={<Button size="small" onClick={() => { void onDone(); }}>刷新列表</Button>}
+                  action={<Button size="small" onClick={refresh}>刷新列表</Button>}
                 />
               ) : counts.ok === results.length ? (
                 <Alert type="success" showIcon message={`全部 ${counts.ok} 条已提交`} />
