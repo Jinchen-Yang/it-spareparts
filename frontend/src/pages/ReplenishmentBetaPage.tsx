@@ -14,6 +14,7 @@ import {
 } from "@ant-design/icons";
 import { useNavigate } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
+import PageSkeleton from "../components/PageSkeleton";
 import {
   applyReplenishmentRevision,
   deleteReplenishmentCartDraft,
@@ -776,7 +777,8 @@ export default function ReplenishmentBetaPage() {
     setSelectedProjectId("");
   };
 
-  if (loading) return <Spin fullscreen tip="正在打开补库申请…" />;
+  // 首屏用与路由级一致的骨架替代整页遮罩转圈：侧栏/顶栏可操作，等待形态也不再跳变。
+  if (loading) return <PageSkeleton label="正在打开补库申请…" />;
   if (!capabilities) return <Result status="error" title="无法读取补库申请状态" />;
   if (!capabilities.enabled) {
     return (

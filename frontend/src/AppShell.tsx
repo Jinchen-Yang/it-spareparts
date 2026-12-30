@@ -1,4 +1,5 @@
 import PageSkeleton from "./components/PageSkeleton";
+import PageErrorBoundary from "./components/PageErrorBoundary";
 import { Suspense, useContext, useState, type CSSProperties, type ReactNode } from "react";
 import { Outlet } from "react-router-dom";
 import { Alert, Button, Drawer, Grid, Layout, Menu, Modal } from "antd";
@@ -188,12 +189,11 @@ export default function AppShell({
           )}
           {notice}
           <TaxPolicyBoundary>
-            <Suspense
-              key={pathname}
-              fallback={<PageSkeleton />}
-            >
-              <Outlet />
-            </Suspense>
+            <PageErrorBoundary key={pathname}>
+              <Suspense fallback={<PageSkeleton />}>
+                <Outlet />
+              </Suspense>
+            </PageErrorBoundary>
           </TaxPolicyBoundary>
         </Content>
       </Layout>

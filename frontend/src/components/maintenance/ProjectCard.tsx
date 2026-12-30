@@ -1,5 +1,5 @@
 import { COLORS, TAG_STYLES } from "../../theme";
-import type { MouseEventHandler } from "react";
+import { memo, type MouseEventHandler } from "react";
 import { Link } from "react-router-dom";
 import { Button, Card, Progress, Space, Tag, Typography } from "antd";
 import type {
@@ -325,4 +325,4 @@ export function ProjectCard({ row, onEnter }: ProjectCardProps) {
   );
 }
 
-export default ProjectCard;
+export default memo(ProjectCard);
