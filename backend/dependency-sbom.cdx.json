@@ -70,6 +70,164 @@
       "version": "4.14.2"
     },
     {
+      "bom-ref": "pkg:pypi/argon2-cffi-bindings@26.1.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "061a6919145bbf282ebf1f9c59d3135d4833c25313c8595c0d68cf7712ddfce2"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "151dfaad9de753f4af2a7854e707e4784f2acc434340ade64239c5b104b2d605"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "19423e5d7ac1cc354baab59eaabf18db2ec04ef6593b5abe5a34f323c4a8f87a"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "1a0a29ed86960e44eaace7e081bdfab4f08b012fd96ec8edba71e2ad020939e4"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "1d98e33bd8bd67d7206c124e200bf2229c4cfa8c9c19f7b44a897f0fc71837eb"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "21ca0396fe5ec995dd54431c32698189666f9224810acfa752e50d2bd94d9df2"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "224865cbbcb7a2bd1356741dff12b0134df726b6d44bb7b500df8e303cbd9e81"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "27f1821903e2ceadcb88ec2b45ef190897b7682449c772f4d9b53e42c520cf29"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "28524438cd3e723f25412f63d4fd516ff5bae9ae5aa56acbe2a1404398a0cf31"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "2b741888c93147444fdfc851abd81cc207f37f7f7da42062a00deb3888e57da8"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "2c36ff87b5dfaa477d0bd51e9d7f6abdae7c8955d2983c97419085d842154b3e"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "34b7d9c24a4165a2c61cc8ae11d44d48c9ce2830fb536cb7914e11fdd9962728"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "4f84cdd868978d7b7350a566c254042d44216d9e37f241f3a6d3b1dfebeede35"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "62ff20cd130c956c7c9144d5fe35228f98b51c579b2439e988b27ef93e16c02a"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "63505c71542a44b68b1e38060450fb006404170da375feb31af153e7f9c6205d"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "6376d4b3aca039375ca8bf92f770da0ec424a1ce3a37077a8d3c557411aa56ca"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "6a4e68eed961a8de6928d1c17ff3dc2a547e0e923c17f8f1cd79fb7bc9502f98"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "6ab674f668d5962a3a4136ae0812519b0f1586874263723a32181d60d64137e1"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "76ae29acace5d33355344612844d588e19deaaba4639d8bb01601e4b1418ef36"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "78de2d65e0b9ea7ce9d1b1c3e87297b2d7305a02c266ee2a2d6910daddd7ee69"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "9bacedc04b0402837586a17f0919e3dfdd95291f441f1f56bd80ec274c2840a1"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "a86c069c91a747a2c4e5c51473590aeb48172fff9b2130d23729a42d98665ecb"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "ac82fc756a446b6ccd7139ce70efa9d8bbe541e7ad579a12dcb52764b7175c5f"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "af11ac37a7c53dc16cb7950a6190851b0870fe218b6c60c0bb7ac355234e3083"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "c49e853a3bef9dd10329f31f702e7fa9b5c58229ff9c2ff6d069efaf09177c08"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "ccaf0a46cbb380f1fd102a874e32aa629fd3cb0c0e94f4943fa1f6d5edc5dac6"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "d157ddfab1e8b21f2f1dedda9c09645d98b5ed0b667b0626be600a345d426440"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "d88e5f7e60f28ae0b0cc6b2f16c43e87cd642a196a86f85e0d8bb6fe016fc16d"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "db0fcd827ca61622a01b220aadfbece01939acf53888f2cb98cd93e9b1e2c97e"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "df612391feca41c44d20118f3b88d1b86419465cd1f5496859f715ca60ec2210"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "f0c3103fcff20183e593459cfea6e012281c0e76ae3ed8b5565ad1b92eac3990"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "f9c4420a7a864fe1b86ce35befc95b8e39fb852493b81cf798671ddc265de638"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "ffff613aaa9ce6236766e2fc6dc560bb5abde7a2e2416e3db1f9ae395a2b4dd4"
+        }
+      ],
+      "name": "argon2-cffi-bindings",
+      "purl": "pkg:pypi/argon2-cffi-bindings@26.1.0",
+      "type": "library",
+      "version": "26.1.0"
+    },
+    {
+      "bom-ref": "pkg:pypi/argon2-cffi@25.1.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "694ae5cc8a42f4c4e2bf2ca0e64e51e23a040c6a517a85074683d3959e1346c1"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "fdc8b074db390fccb6eb4a3604ae7231f219aa669a2652e0f20e16ba513d5741"
+        }
+      ],
+      "name": "argon2-cffi",
+      "purl": "pkg:pypi/argon2-cffi@25.1.0",
+      "type": "library",
+      "version": "25.1.0"
+    },
+    {
       "bom-ref": "pkg:pypi/certifi@2026.10.19",
       "hashes": [
         {

@@ -53,6 +53,17 @@ it("无主站会话时直接回到登录页，不展示商城密码框", async (
   expect(document.querySelector('input[type="password"]')).toBeNull();
 });
 
+it("已登录的商城深链有未读合并通知时先回统一入口，不挂载商城业务", async () => {
+  fetchApi.mockResolvedValueOnce(json(session)).mockResolvedValueOnce(json({
+    shop: true, itsp: true, manage: true, login_notice: true, login_notice_username: "employee-12",
+  }));
+  mount();
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/?next=" + next));
+  expect(screen.queryByText("商品列表")).toBeNull();
+  expect(fetchApi.mock.calls.map(([url]) => url)).toEqual(["/shop/api/auth/me", "/api/unified/me"]);
+  expect(localStorage.getItem("token")).toBe("itsp-1");
+});
+
 it("原账号管理书签转到统一人员中心", async () => {
   window.history.replaceState({}, "", "/shop/accounts");
   fetchApi.mockResolvedValueOnce(json({ ...session, user: { ...session.user, role: "user" } }));

@@ -1,0 +1,36 @@
+# 仅导入业务域片段。PUBLIC_HOST 和 SHOP_HOST 在 Caddy 进程环境中指定。
+# Caddy 必须在 ingress 使用固定地址，与 Web 模板 CADDY_PROXY_IP 一致。
+(unified_origin) {
+    reverse_proxy itsp-unified-prod-web-1:8080 {
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto https
+        flush_interval -1
+    }
+}
+{$PUBLIC_HOST}, www.{$PUBLIC_HOST} {
+    encode gzip
+    import unified_origin
+    header {
+        Strict-Transport-Security "max-age=300"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        -Server
+    }
+}
+
+{$SHOP_HOST} {
+    encode gzip
+    @direct path /healthz /api/ready* /api/health* /api/cycle-sell/listing-media* /api/cycle-sell/inventory/images* /api/nocodb/images* /api/integrations/*
+    handle @direct {
+        import unified_origin
+    }
+    @already_shop path /shop /shop/*
+    handle @already_shop {
+        redir https://{$PUBLIC_HOST}{uri} 302
+    }
+    handle {
+        redir https://{$PUBLIC_HOST}/shop{uri} 302
+    }
+}

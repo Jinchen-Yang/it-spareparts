@@ -1,0 +1,337 @@
+# 安装于发布根，repo/ 是 RELEASE_SHA 对应的干净检出。只升级已接管的数据库。
+name: itsp-unified-prod
+
+x-runtime: &runtime
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "50m"
+      max-file: "5"
+
+x-revision: &revision
+  org.opencontainers.image.revision: ${RELEASE_SHA:?required}
+
+x-database: &database
+  db:
+    condition: service_healthy
+
+x-ready: &ready
+  <<: *database
+  shared-api:
+    condition: service_healthy
+
+x-shop-ready: &shop-ready
+  <<: *ready
+  shop-api:
+    condition: service_healthy
+
+# 仅共享本次发布的任务许可，不向容器开放其他状态、回执或备份。
+x-task-state: &task-state
+  type: bind
+  source: ./state/tasks
+  target: /run/itsp-tasks
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-task-gate: &task-gate
+  type: bind
+  source: ./release/worker_gate.py
+  target: /app/worker_gate.py
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-trust: &trust
+  entrypoint: ["python", "-B", "/etc/itsp-shared.py", "entry"]
+  volumes:
+    - &entry ./repo/ops/unified/shared.py:/etc/itsp-shared.py:ro
+    - &ca ./shared/data/ca.pem:/etc/itsp-dev-ca.pem:ro
+    - *task-state
+    - *task-gate
+  depends_on: *ready
+  networks: [private, egress]
+
+x-http-command: &http-command
+  - uvicorn
+  - app.main:app
+  - --host
+  - 0.0.0.0
+  - --port
+  - "8000"
+  # 应用中间件记录脱敏请求。原生 uvicorn.access 会记录查询串。
+  - --no-access-log
+  - --proxy-headers
+  - --forwarded-allow-ips=${GATEWAY_IP:?required}
+
+x-switches: &switches
+  UNIFIED_MODE: "true"
+  ITSP_TASK_RELEASE: ${RELEASE_SHA:?required}
+  UNIFIED_RETURN_HANDOFFS_ENABLED: "false"
+  SHARED_CYCLE: ${SHARED_CYCLE:?required}
+  SHARED_NOTIFY: ${SHARED_NOTIFY:?required}
+
+x-shop: &shop
+  <<: [*runtime, *trust]
+  image: &shop-image itsp-unified-shop-backend:${RELEASE_SHA:?required}
+  env_file: [./env/shop.env, ./shared/data/shop.env]
+  environment:
+    <<: *switches
+    APP_ENV: production
+    XGJ_AUTO_STOCK_CAP_ENABLED: "false"
+    SHOP_PUBLIC_ORIGIN: https://${PUBLIC_HOST:?required}
+    XGJ_OPEN_API_IMAGE_BASE: https://${SHOP_HOST:?required}/api/cycle-sell/listing-media
+    MODEL_PARTS_ITSP_WEB_ORIGIN: https://${PUBLIC_HOST:?required}
+    DATABASE_URL: &shop-db postgresql+psycopg://shop_app:${PROD_SHOP_PASSWORD:?required}@db:5432/itsp_unified
+
+x-shop-worker: &shop-worker
+  <<: *shop
+  depends_on: *shop-ready
+
+x-migration: &migration
+  profiles: [migrate]
+  environment:
+    UNIFIED_MODE: "true"
+    PGOPTIONS: "-c lock_timeout=5s"
+    DATABASE_URL: postgresql+psycopg://installer:${PROD_PG_PASSWORD:?required}@db:5432/itsp_unified
+  volumes:
+    - ./repo/ops/unified/prod/migrate.py:/app/migrate_prod.py:ro
+  entrypoint: [python, -B, /app/migrate_prod.py]
+  networks: [private]
+  depends_on: *database
+
+services:
+  db:
+    <<: *runtime
+    image: postgres:15
+    # 路径配置错误必须失败，禁止官方入口自动初始化空库。
+    entrypoint: ["/bin/sh", "-ec", "test -s \"$$PGDATA/PG_VERSION\" && exec docker-entrypoint.sh postgres"]
+    environment:
+      POSTGRES_USER: installer
+      POSTGRES_DB: itsp_unified
+    volumes:
+      - type: bind
+        source: ${PROD_DATA_ROOT:?required}/pgdata
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "installer", "-d", "itsp_unified"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [private]
+
+  shared-api:
+    <<: *runtime
+    image: nginx:1.27-alpine@sha256:62223d644fa234c3a1cc785ee14242ec47a77364226f1c811d2f669f96dc2ac8
+    networks: [private]
+    volumes:
+      - ./repo/ops/unified/shared.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./shared/data/server.key:/etc/itsp-dev/server.key:ro
+      - ./shared/data/server.pem:/etc/itsp-dev/server.pem:ro
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  itsp-api:
+    <<: [*runtime, *trust]
+    build:
+      context: ./repo/backend
+      labels: *revision
+    image: &itsp-image itsp-unified-itsp-backend:${RELEASE_SHA:?required}
+    env_file: [./env/itsp.env, ./shared/data/itsp.env]
+    environment:
+      <<: *switches
+      ENVIRONMENT: prod
+      DATABASE_URL: postgresql+psycopg://itsp_app:${PROD_ITSP_PASSWORD:?required}@db:5432/itsp_unified
+      RAW_FILE_DIR: /app/data/raw
+      ADMIN_PASSWORD: ${PROD_DISABLED_PASSWORD:?required}
+      SECRET_KEY: ${SECRET_KEY:?required}
+      MAINTENANCE_MANIFEST_ACTIVE_HMAC_KEY: ${MAINTENANCE_MANIFEST_ACTIVE_HMAC_KEY:?required}
+      MAINTENANCE_BATCH_RECEIPT_CONFLICTS: ${MAINTENANCE_BATCH_RECEIPT_CONFLICTS:-true}
+      MAINTENANCE_WORKBOOK_ROW_COUNTER: ${MAINTENANCE_WORKBOOK_ROW_COUNTER:-true}
+      MAINTENANCE_BOARD_PRECOMPUTE: ${MAINTENANCE_BOARD_PRECOMPUTE:-true}
+      MAINTENANCE_BOARD_REFRESH_SECONDS: ${MAINTENANCE_BOARD_REFRESH_SECONDS:-5}
+      MAINTENANCE_READ_ACCELERATION: ${MAINTENANCE_READ_ACCELERATION:-true}
+      MAINTENANCE_READ_CONCURRENCY: ${MAINTENANCE_READ_CONCURRENCY:-2}
+    volumes:
+      - *entry
+      - *ca
+      - *task-state
+      - *task-gate
+      - type: bind
+        source: ${PROD_DATA_ROOT:?required}/raw
+        target: /app/data/raw
+        bind:
+          create_host_path: false
+    command: *http-command
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health/db', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  shop-api:
+    <<: *shop
+    build:
+      context: ./repo/shop/backend
+      labels: *revision
+    command: *http-command
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/ready', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  shop-collab:
+    <<: *runtime
+    image: nginx:1.27-alpine@sha256:62223d644fa234c3a1cc785ee14242ec47a77364226f1c811d2f669f96dc2ac8
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    volumes:
+      - ./repo/ops/unified/collab.conf:/etc/nginx/conf.d/default.conf:ro
+    read_only: true
+    tmpfs: [/var/cache/nginx, /var/run]
+    networks: [private, nocodb-frontend]
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  web:
+    <<: *runtime
+    build:
+      context: ./repo
+      dockerfile: ops/unified/prod/Dockerfile.web
+      labels: *revision
+      args:
+        VITE_MAINTENANCE_PAGED_ORDERS: ${VITE_MAINTENANCE_PAGED_ORDERS:-true}
+        VITE_MAINTENANCE_LAZY_RECEIPTS: ${VITE_MAINTENANCE_LAZY_RECEIPTS:-true}
+        VITE_MAINTENANCE_MERGE_REFRESH: ${VITE_MAINTENANCE_MERGE_REFRESH:-true}
+        VITE_MAINTENANCE_WALL_POSITION: ${VITE_MAINTENANCE_WALL_POSITION:-true}
+        VITE_PART_DEFER_SIMILAR: ${VITE_PART_DEFER_SIMILAR:-true}
+    image: itsp-unified-web:${RELEASE_SHA:?required}
+    environment:
+      CADDY_PROXY_IP: ${CADDY_PROXY_IP:?required}
+      NGINX_ENVSUBST_FILTER: "^CADDY_PROXY_IP$$"
+    volumes:
+      - ./nginx.prod.conf:/etc/nginx/templates/default.conf.template:ro
+    depends_on:
+      itsp-api:
+        condition: service_healthy
+      shop-api:
+        condition: service_healthy
+    ports: ["127.0.0.1:18120:8080"]
+    networks:
+      entry: {}
+      private:
+        ipv4_address: ${GATEWAY_IP:?required}
+      ingress: {}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8080/ && wget -qO /dev/null http://127.0.0.1:8080/shop/"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  shop-worker:
+    <<: *shop-worker
+    command: ["python", "-B", "/app/worker_gate.py", "python", "-m", "app.worker"]
+
+  shop-agent:
+    <<: *shop-worker
+    command: ["python", "-B", "/app/worker_gate.py", "python", "-m", "app.agents.worker"]
+
+  stock-listings:
+    <<: *shop-worker
+    stop_grace_period: 2m
+    command: ["python", "-B", "/app/worker_gate.py", "python", "-m", "app.xgj.open_worker"]
+
+  nocodb-bridge:
+    <<: *runtime
+    image: *shop-image
+    env_file: [./env/nocodb-bridge.env]
+    environment:
+      DATABASE_URL: *shop-db
+      UNIFIED_MODE: "true"
+      ITSP_TASK_RELEASE: ${RELEASE_SHA:?required}
+      APP_ENV: production
+    volumes:
+      - *task-state
+      - *task-gate
+    depends_on:
+      shop-api:
+        condition: service_healthy
+    command: ["python", "-B", "/app/worker_gate.py", "python", "-m", "app.nocodb_worker"]
+    networks: [private, nocodb-data]
+
+  migrate-itsp:
+    <<: *migration
+    image: *itsp-image
+    command: [public]
+
+  migrate-shop:
+    <<: *migration
+    image: *shop-image
+    command: [shop]
+    depends_on:
+      migrate-itsp:
+        condition: service_completed_successfully
+
+  db-check:
+    image: postgres:15
+    profiles: [migrate]
+    depends_on:
+      migrate-shop:
+        condition: service_completed_successfully
+    environment:
+      PGHOST: db
+      PGUSER: installer
+      PGDATABASE: itsp_unified
+      PGOPTIONS: "-c lock_timeout=5s"
+      PGPASSWORD: ${PROD_PG_PASSWORD:?required}
+      ITSP_PASSWORD: ${PROD_ITSP_PASSWORD:?required}
+      SHOP_PASSWORD: ${PROD_SHOP_PASSWORD:?required}
+    volumes:
+      - ./repo/ops/unified/sql:/setup/sql:ro
+      - ./repo/ops/unified/tests/database.sql:/setup/database.sql:ro
+    working_dir: /setup
+    networks: [private]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        test "$$(psql -XwAt -c 'SELECT count(*) FROM unified.cycle_cutover')" = 1
+        psql -Xw -v ON_ERROR_STOP=1 -f sql/10_identity.sql
+        psql -Xw -v ON_ERROR_STOP=1 -f sql/12_login_transition.sql
+        psql -Xw -v ON_ERROR_STOP=1 -f sql/90_grants.sql
+        psql -Xw -v ON_ERROR_STOP=1 -f sql/14_login_transition_acl.sql
+        psql -Xw -v ON_ERROR_STOP=1 -f database.sql
+        test "$$(PGPASSWORD="$$ITSP_PASSWORD" psql -XwAt -U itsp_app -c 'SELECT current_schema()')" = public
+        test "$$(PGPASSWORD="$$SHOP_PASSWORD" psql -XwAt -U shop_app -c 'SELECT current_schema()')" = shop
+
+networks:
+  entry:
+    ipam:
+      config:
+        - subnet: ${ENTRY_SUBNET:?required}
+  egress:
+    ipam:
+      config:
+        - subnet: ${EGRESS_SUBNET:?required}
+  private:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${PRIVATE_SUBNET:?required}
+  ingress:
+    external: true
+    name: ${INGRESS_NETWORK:?required}
+  nocodb-frontend:
+    external: true
+    name: ${NOCODB_FRONT_NETWORK:?required}
+  nocodb-data:
+    external: true
+    name: ${NOCODB_DATA_NETWORK:?required}

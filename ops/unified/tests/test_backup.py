@@ -1,14 +1,30 @@
 """统一备份的离线保护测试。禁止真实 Docker 调用。"""
+from contextlib import nullcontext
 import io
+import json
 from pathlib import Path
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import backup as b  # noqa: E402
+
+
+PUBLIC_HEADS = ("c54a04bb4419", "b871eb9298d3", "8a7ee280df36")
+SHOP_HEAD = "0042_xgj_multi_shop_listings"
+
+
+def evidence(public):
+    return {
+        "head:public": public, "head:shop": SHOP_HEAD,
+        "table:public.sys_user": 1, "table:shop.users": 1,
+        "table:unified.memberships": 1, "sequence:public.foo": [3, False],
+        "trigger:public.sys_user:a": "O",
+    }
 
 
 def archive(path, name="agent_files/中 文.bin", kind=tarfile.REGTYPE):
@@ -74,17 +90,53 @@ class BackupTests(unittest.TestCase):
                     b.raw_index(path)
 
     def test_database_evidence_checks_heads_and_triggers(self):
-        evidence = {
-            "head:public": b.HEADS["public"], "head:shop": b.HEADS["shop"],
-            "table:public.sys_user": 1, "table:shop.users": 1,
-            "table:unified.memberships": 1, "sequence:public.foo": [3, False],
-            "trigger:public.sys_user:a": "O",
-        }
-        b.validate_inventory(evidence)
-        for bad in ({"head:shop": "old"}, {"head:public": "old"},
-                    {"trigger:public.sys_user:a": "D"}):
-            with self.assertRaises(b.Refused):
-                b.validate_inventory(evidence | bad)
+        for public in PUBLIC_HEADS:
+            with self.subTest(public=public):
+                records = evidence(public)
+                b.validate_inventory(records)
+                for bad in ({"head:shop": "0041_xgj_shops_sales"}, {"head:public": "old"},
+                            {"head:shop": None}, {"head:public": ""},
+                            {"head:other": public},
+                            {"head:public": ",".join(PUBLIC_HEADS)},
+                            {"head:shop": SHOP_HEAD + "," + SHOP_HEAD},
+                            {"trigger:public.sys_user:a": "D"}):
+                    with self.assertRaises(b.Refused):
+                        b.validate_inventory(records | bad)
+                for missing in ("head:public", "head:shop"):
+                    with self.assertRaises(b.Refused):
+                        b.validate_inventory({k: v for k, v in records.items() if k != missing})
+
+    def test_approved_heads_must_still_match_the_manifest(self):
+        with self.assertRaises(b.Refused):
+            b.compare(evidence(PUBLIC_HEADS[0]), evidence(PUBLIC_HEADS[-1]))
+
+    def test_restore_v1_reports_the_verified_heads_without_upgrading(self):
+        for public in PUBLIC_HEADS:
+            with self.subTest(public=public), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                records = evidence(public)
+                archive(root / "raw.tar")
+                (root / "database.dump").write_bytes(b"synthetic")
+                b.write_json(root / "manifest.json", {
+                    "version": 1, "project": "itsp-unified-dev", "image": "test-image",
+                    "database": records, "raw": b.raw_index(root / "raw.tar"),
+                    "sha256": {name: b.sha(root / name) for name in ("database.dump", "raw.tar")},
+                })
+                # 模拟 Linux 私有目录和隔离容器。摘要、解包、清单比对和报告仍走正式入口。
+                path = MagicMock(wraps=root)
+                path.__truediv__.side_effect = root.__truediv__
+                path.__fspath__.return_value = str(root)
+                path.stat.return_value = SimpleNamespace(st_uid=1, st_mode=0o700)
+                rows = "\n".join(json.dumps(item) for item in records.items()).encode()
+                with patch.object(b.os, "geteuid", return_value=1, create=True), \
+                        patch.object(b, "inspect", return_value={"Id": "test-image"}), \
+                        patch.object(b, "owned", return_value=nullcontext("offline")), \
+                        patch.object(b, "docker", return_value=b"postgres"), \
+                        patch.object(b, "sql", return_value=rows), patch("builtins.print"):
+                    b.restore(path)
+                report, = root.glob("verified-*.json")
+                self.assertEqual(json.loads(report.read_bytes())["heads"],
+                                 {"public": public, "shop": SHOP_HEAD})
 
     def test_dump_has_ownership_and_grants(self):
         self.assertNotIn("--no-owner", b.RESTORE)

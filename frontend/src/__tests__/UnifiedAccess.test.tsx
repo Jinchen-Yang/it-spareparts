@@ -22,6 +22,7 @@ vi.mock("../pages/LoginPage", () => ({ default: () => <div>登录页</div> }));
 
 const employee = { id: 12, itsp: true, shop: false, shop_admin: false, manage: false };
 const dual = { ...employee, shop: true };
+const unread = { ...dual, login_notice: true, login_notice_username: "employee-12" };
 
 beforeEach(() => {
   vi.stubEnv("VITE_UNIFIED_MODE", "true");
@@ -68,6 +69,71 @@ it("双模块用户按原路径返回子公司，保留查询和锚点", async (
   render(<App />);
   await waitFor(() => expect(navigation.openShop).toHaveBeenCalledWith(path));
   expect(permissions).not.toHaveBeenCalled();
+});
+
+it("本人确认前不加载业务，失败保留通知，成功后复核并恢复商城深链", async () => {
+  const path = "/shop/items/4?tab=photo#info";
+  window.history.replaceState({}, "", "/?next=" + encodeURIComponent(path));
+  localStorage.setItem("name", "显示名");
+  get.mockResolvedValue({ data: unread });
+  post.mockRejectedValueOnce(new Error("offline"));
+  render(<App />);
+  expect(await screen.findByText("employee-12")).toBeInTheDocument();
+  expect(screen.getByText(/本次登录使用的密码/)).toBeInTheDocument();
+  expect(screen.getByText(/另一套登录凭据已停用/)).toBeInTheDocument();
+  expect(post).not.toHaveBeenCalled();
+  expect(navigation.openShop).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "我知道了，继续" }));
+  expect(await screen.findByText("未能保存确认，请重试。")).toBeInTheDocument();
+  expect(post).toHaveBeenCalledWith("/unified/login-notice/ack", undefined, {
+    headers: { Authorization: "Bearer user1" }, timeout: 15000,
+  });
+  expect(navigation.openShop).not.toHaveBeenCalled();
+  get.mockResolvedValue({ data: dual });
+  fireEvent.click(screen.getByRole("button", { name: "重试确认" }));
+  await waitFor(() => expect(navigation.openShop).toHaveBeenCalledWith(path));
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(permissions).not.toHaveBeenCalled();
+});
+
+it("未读时刷新补显，其他标签页已确认后不重复提示或提交", async () => {
+  get.mockResolvedValue({ data: unread });
+  const { unmount } = render(<App />);
+  await screen.findByText("employee-12");
+  unmount();
+  render(<App />);
+  await screen.findByText("employee-12");
+  expect(permissions).not.toHaveBeenCalled();
+  get.mockResolvedValue({ data: dual });
+  fireEvent.focus(window);
+  expect(await screen.findByText("型号内容")).toBeInTheDocument();
+  expect(screen.queryByText("employee-12")).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("改密前先展示通知，已换号时不能代替新账号确认", async () => {
+  window.history.replaceState({}, "", "/change-password?next=/shop/orders");
+  get.mockResolvedValue({ data: unread });
+  render(<App />);
+  const confirm = await screen.findByRole("button", { name: "我知道了，继续" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  localStorage.setItem("token", "user2");
+  fireEvent.click(confirm);
+  expect(post).not.toHaveBeenCalled();
+  expect(navigation.openShop).not.toHaveBeenCalled();
+});
+
+it("换号后迟到的确认不能触发旧用户的商城回跳或核验新用户", async () => {
+  window.history.replaceState({}, "", "/?next=/shop/");
+  get.mockResolvedValueOnce({ data: unread }).mockResolvedValue({ data: dual });
+  let finish!: (response: unknown) => void;
+  post.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "我知道了，继续" }));
+  localStorage.setItem("token", "user2");
+  await act(async () => finish({ status: 204 }));
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(navigation.openShop).not.toHaveBeenCalled();
 });
 
 it.each(["//bad.test/shop/", "https://bad.test/shop/", "/shop/../accounts", "/shop/%2e%2E/accounts",

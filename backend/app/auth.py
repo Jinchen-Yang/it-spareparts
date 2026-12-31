@@ -1,18 +1,12 @@
 """登录与身份（§0/§15 → 三期 RBAC）。
 
 token 用 HMAC-SHA256 对 {role, sub, name, exp} 签名（无额外依赖）。
-登录优先查 sys_user（每用户独立口令，pbkdf2 散列）；为兼容既有部署，
+统一模式仅认证 sys_user，D-0088 的存量双账号在原行锁内完成一次性选择。独立模式下
 sys_user 里没有的 username 回退老逻辑（admin/admin_password → admin，其余 → readonly）。
 
 **身份只来自服务端校验的 token，绝不信对话内容自报身份**（注入防御的根基）。
 """
-import base64
-import hashlib
 import hmac
-import json
-import os
-import secrets
-import time
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -26,38 +20,28 @@ from app.beta_access import beta_feature_availability
 from app.config import get_settings
 from app.db import auth_db_session, get_db
 from app.models.system import SysAuditLog, SysUser
-from app.services import unified_identity as unified
+from app.services import login_transition, unified_identity as unified
+from app.services.auth_passwords import (
+    _DUMMY_PW_HASH,
+    _PBKDF2_ITERS as _PBKDF2_ITERS,
+    hash_password,
+    verify_password,
+)
+from app.services.auth_tokens import (
+    _make_token,
+    _sign as _sign,
+    _verify_token as _verify_token,
+    verify_token as verify_token,
+    verify_token_db,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 _bearer = HTTPBearer(auto_error=False)
 
-_PBKDF2_ITERS = 200_000
 # 登录暴力破解防护：连续失败 _LOGIN_MAX_FAILS 次锁定 _LOGIN_LOCK_MINUTES 分钟
 _LOGIN_MAX_FAILS = 5
 _LOGIN_LOCK_MINUTES = 15
 _MIN_PASSWORD_LEN = 6   # 与账号管理建号/重置口径一致（accounts.py）
-
-
-# ---------- 口令散列（pbkdf2，stdlib，无额外依赖） ----------
-def hash_password(pw: str) -> str:
-    salt = os.urandom(16)
-    dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, _PBKDF2_ITERS)
-    return f"pbkdf2${_PBKDF2_ITERS}${salt.hex()}${dk.hex()}"
-
-
-def verify_password(pw: str, stored: str) -> bool:
-    try:
-        algo, iters, salt_hex, hash_hex = stored.split("$")
-        if algo != "pbkdf2":
-            return False
-        dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt_hex), int(iters))
-        return hmac.compare_digest(dk.hex(), hash_hex)
-    except Exception:  # noqa: BLE001
-        return False
-
-
-# 时序抹平：未知用户也跑一次等量 pbkdf2，避免"命中用户名慢/未命中快"暴露有效账号（用户名枚举旁路）
-_DUMMY_PW_HASH = hash_password("__login_timing_equalizer__")
 
 
 # ---------- token ----------
@@ -73,102 +57,6 @@ class LoginResponse(BaseModel):
     expires_at: int
     permissions: dict | None = None   # 该用户最终权限，前端据此控菜单
     beta_features: dict[str, bool]    # 服务端总闸 + 实名白名单导航快照
-
-
-def _sign(payload: bytes) -> str:
-    sig = hmac.new(get_settings().secret_key.encode(), payload, hashlib.sha256).digest()
-    return base64.urlsafe_b64encode(sig).decode().rstrip("=")
-
-
-def _make_token(role: str, sub: str, name: str | None,
-                fallback: bool = False, perms: dict | None = None,
-                token_version: int = 0, authn: str | None = None) -> tuple[str, int]:
-    exp = int(time.time()) + get_settings().token_ttl_hours * 3600
-    payload: dict = {"role": role, "sub": sub, "name": name, "exp": exp, "tv": token_version}
-    if get_settings().unified_mode:
-        # 同一用户同秒登录也必须产生彼此独立、可单独撤销的会话。
-        payload["jti"] = secrets.token_urlsafe(24)
-    if perms is not None:
-        payload["perms"] = perms
-    if authn is not None:
-        payload["authn"] = authn
-    if fallback:
-        # 共享口令回退登录：sub 是用户自报的任意字符串，不是实名身份。
-        # 依赖 sub 做归属的功能（如对话会话）必须拒绝此类 token。
-        payload["fb"] = True
-    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
-    b64 = base64.urlsafe_b64encode(body).decode().rstrip("=")
-    return f"{b64}.{_sign(body)}", exp
-
-
-def verify_token(token: str) -> dict:
-    """返回 payload {role, sub, name, exp}；非法/过期抛 401。"""
-    try:
-        b64, sig = token.split(".", 1)
-        body = base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4))
-        if not hmac.compare_digest(sig, _sign(body)):
-            raise ValueError("bad signature")
-        data = json.loads(body)
-        if data["exp"] < time.time():
-            raise ValueError("expired")
-        return data
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "无效或过期的凭证") from exc
-
-
-# 兼容旧调用：返回 role 字符串
-def _verify_token(token: str) -> str:
-    return verify_token(token)["role"]
-
-
-def verify_token_db(token: str, db: Session, *, allow_shop_only: bool = False,
-                    cookie: str | None = None) -> dict:
-    """verify_token + 数据库侧吊销校验：实名 token 的 tv 必须等于用户当前 token_version，
-    且账号仍 active。改密/停用/改权限会递增 token_version → 旧 token 立即失效（即时踢线）。
-
-    共享口令回退 token(fb=True，无对应实名用户)只验签名/过期，不做吊销校验。
-    部署前签发的旧 token 无 tv 字段 → 视作 tv=0，与初值 0 匹配，不会被误踢（平滑升级）。
-    """
-    data = verify_token(token)
-    unified_mode = get_settings().unified_mode
-    if unified_mode and (data.get("authn") != "sys_user" or data.get("fb") or not data.get("sub")):
-        raise HTTPException(401, "需要实名账号重新登录")
-    # 已签发 token 也可能携带历史非法数据权限组合。签名验证后立即失败关闭，
-    # 防止它在下次登录前继续通过直接读取 ctx.permissions 的调用方。
-    token_has_perms = isinstance(data.get("perms"), dict)
-    if token_has_perms:
-        data["perms"] = permissions.runtime_safe(data["perms"])
-        # Earlier signed admin tokens could contain an unconditional inventory
-        # grant. Only a verified named account below can supply its current bit.
-        data["perms"][permissions.INVENTORY_ANALYTICS_PAGE] = False
-    if data.get("fb"):
-        return data
-    sub = data.get("sub")
-    if sub:
-        user = db.scalar(select(SysUser).where(SysUser.username == sub))
-        if unified_mode:
-            if user is None or user.role != data["role"] or user.deleted_at is not None:
-                raise HTTPException(401, "登录状态已失效，请重新登录")
-            data["modules"] = unified.session_access(db, token, user, cookie)
-            if not allow_shop_only and not data["modules"]["itsp"]:
-                raise HTTPException(403, "未开通主站权限")
-        if user is not None:
-            if not user.is_active:
-                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "账号已停用，请重新登录")
-            if int(data.get("tv", 0)) != int(user.token_version or 0):
-                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "登录状态已失效，请重新登录")
-            if not token_has_perms:
-                # 部署前旧 JWT 没有 perms。不能按 token 里的 role 模板回退：账号可能
-                # 已套自定义职位模板/个别调整。每次验签从 DB 的当前有效图生成，并再做
-                # 运行时收紧，既保持旧 token 平滑可用，也不绕过账号真实权限。
-                data["perms"] = permissions.runtime_safe(
-                    permissions.effective_for_user(user)
-                )
-            data["perms"][permissions.INVENTORY_ANALYTICS_PAGE] = (
-                data.get("authn") == "sys_user" and user.deleted_at is None
-                and permissions.inventory_analytics_for_user(user)
-            )
-    return data
 
 
 def verify_request_token(token: str) -> dict:
@@ -213,7 +101,10 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db),
             _ev("login_locked", user.role, {"locked_until": user.locked_until.isoformat()})
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
                                 f"登录失败次数过多，账号已锁定，请 {mins} 分钟后再试")
-        if not verify_password(req.password, user.password_hash):
+        accepted = verify_password(req.password, user.password_hash)
+        if get_settings().unified_mode:
+            accepted = login_transition.authenticate(db, user, req.password, main_valid=accepted)
+        if not accepted:
             user.failed_attempts = (user.failed_attempts or 0) + 1
             just_locked = user.failed_attempts >= _LOGIN_MAX_FAILS
             if just_locked:

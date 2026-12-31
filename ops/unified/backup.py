@@ -18,7 +18,13 @@ import time
 
 HERE = Path(__file__).resolve().parent
 INVENTORY = (HERE / "backup_inventory.sql").read_text(encoding="utf-8")
-HEADS = {"public": "c54a04bb4419", "shop": "0042_xgj_multi_shop_listings"}
+HEADS = {"public": "8a7ee280df36", "shop": "0042_xgj_multi_shop_listings"}
+# 旧备份在原版本上复验。按完整组合审核，后续商城升级不能自动配对旧主站。
+APPROVED_HEADS = (
+    HEADS,
+    {"public": "b871eb9298d3", "shop": "0042_xgj_multi_shop_listings"},
+    {"public": "c54a04bb4419", "shop": "0042_xgj_multi_shop_listings"},
+)
 SRC = "itsp_unified"
 DST = "itsp_restore_test"
 OWNER = "com.itsp.unified.restore"
@@ -183,9 +189,12 @@ def run_file(cid, db, filename):
         raise Refused(f"{db}/{filename} {exc}") from exc
 
 
+def inventory_heads(values):
+    return {key.removeprefix("head:"): value for key, value in values.items() if key.startswith("head:")}
+
+
 def validate_inventory(values):
-    for name, head in HEADS.items():
-        require(values.get("head:" + name) == head, f"{name} 迁移头未审核")
+    require(inventory_heads(values) in APPROVED_HEADS, "主站与商城迁移头组合未审核")
     require({"table:public.sys_user", "table:shop.users", "table:unified.memberships"} <= values.keys()
             and any(k.startswith("sequence:") for k in values)
             and any(k.startswith("trigger:") for k in values), "缺少关键数据对象")
@@ -239,10 +248,14 @@ def capture(project, path):
     })
 
 
-def restore(path):
+def require_private_directory(path):
     require(path.is_absolute() and path.is_dir() and not path.is_symlink()
             and path.stat().st_uid == os.geteuid() and not path.stat().st_mode & 0o077,
             "请指定自己拥有的私有备份目录")
+
+
+def restore(path):
+    require_private_directory(path)
     manifest = path / "manifest.json"
     require(manifest.is_file() and not manifest.is_symlink(), "不完整的备份")
     marker = sha(manifest)
@@ -257,6 +270,21 @@ def restore(path):
     print("核验原件还原后摘要", flush=True)
     with TemporaryDirectory(dir=path) as folder:
         compare(info["raw"], raw_index(path / "raw.tar", Path(folder) / "raw"))
+    restored = rehearse_database(image, path / "database.dump", expected=info["database"])
+    check_hash(manifest, marker)
+    summary = {
+        "restored_and_verified": True, "manifest_sha256": marker, "heads": inventory_heads(restored),
+        "raw_files": sum(d is not None for d in info["raw"].values()),
+        **{kind: sum(k.startswith(kind + ":") for k in info["database"])
+           for kind in ("table", "sequence", "trigger")},
+        "verified_at_unix": int(time.time()),
+    }
+    write_json(path / ("verified-" + secrets.token_hex(8) + ".json"), summary)
+    print(json.dumps(summary, sort_keys=True))
+
+
+def rehearse_database(image, path, *, expected):
+    """Always restore inside an owned, disconnected PG15. Daily dumps lack source inventories."""
     print("启动无网络临时 PG15，重建角色并事务恢复", flush=True)
     with owned(image, "-e", "POSTGRES_USER=installer", "-e", "POSTGRES_DB=" + DST,
                "-e", "POSTGRES_HOST_AUTH_METHOD=trust", image,
@@ -275,24 +303,18 @@ def restore(path):
             raise Refused("临时 PG15 启动超时")
         sql(cid, DST, "CREATE DATABASE roles_test;")
         run_file(cid, "roles_test", "sql/00_bootstrap.sql")
-        with (path / "database.dump").open("rb") as dump:
+        with path.open("rb") as dump:
             docker("exec", "-i", cid, *RESTORE, input_file=dump)
         print("核对对象属主、触发器、迁移头、行数、序列与授权", flush=True)
         run_file(cid, DST, "sql/00_bootstrap.sql")
-        compare(info["database"], inventory(cid, DST))
+        before_grants = inventory(cid, DST)
+        if expected is not None:
+            compare(expected, before_grants)
         run_file(cid, DST, "sql/90_grants.sql")
         run_file(cid, DST, "tests/database.sql")
-        compare(info["database"], inventory(cid, DST))
-    check_hash(manifest, marker)
-    summary = {
-        "restored_and_verified": True, "manifest_sha256": marker, "heads": HEADS,
-        "raw_files": sum(d is not None for d in info["raw"].values()),
-        **{kind: sum(k.startswith(kind + ":") for k in info["database"])
-           for kind in ("table", "sequence", "trigger")},
-        "verified_at_unix": int(time.time()),
-    }
-    write_json(path / ("verified-" + secrets.token_hex(8) + ".json"), summary)
-    print(json.dumps(summary, sort_keys=True))
+        restored = inventory(cid, DST)
+        compare(before_grants, restored)
+    return restored
 
 
 def main():

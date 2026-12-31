@@ -1,0 +1,31 @@
+FROM node:22-alpine AS itsp
+WORKDIR /src
+COPY frontend/package.json frontend/package-lock.json ./
+COPY frontend/vendor/ ./vendor/
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+ENV VITE_UNIFIED_MODE=true VITE_BASE=/
+ARG VITE_MAINTENANCE_PAGED_ORDERS=true
+ARG VITE_MAINTENANCE_LAZY_RECEIPTS=true
+ARG VITE_MAINTENANCE_MERGE_REFRESH=true
+ARG VITE_MAINTENANCE_WALL_POSITION=true
+ARG VITE_PART_DEFER_SIMILAR=true
+ARG VITE_RETURN_HANDOFFS_ENABLED=false
+ENV VITE_RETURN_HANDOFFS_ENABLED=${VITE_RETURN_HANDOFFS_ENABLED}
+RUN npm run build
+
+FROM node:22-alpine AS shop
+WORKDIR /src
+COPY shop/frontend/package.json shop/frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY shop/frontend/ ./
+ENV VITE_UNIFIED_MODE=true VITE_BASE=/shop/
+ARG VITE_RETURN_HANDOFFS_ENABLED=false
+ENV VITE_RETURN_HANDOFFS_ENABLED=${VITE_RETURN_HANDOFFS_ENABLED}
+RUN npm run build
+
+FROM nginx:1.27-alpine@sha256:62223d644fa234c3a1cc785ee14242ec47a77364226f1c811d2f669f96dc2ac8
+COPY ops/unified/prod/nginx.prod.conf /etc/nginx/templates/default.conf.template
+COPY --from=itsp /src/dist/ /srv/itsp/
+COPY --from=shop /src/dist/ /srv/itsp/shop/
+EXPOSE 8080

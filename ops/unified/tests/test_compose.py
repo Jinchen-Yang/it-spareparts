@@ -17,6 +17,30 @@ SECTIONS = dict(re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)+)", CONFIG.split(
 
 
 class ComposeContract(unittest.TestCase):
+    def test_maintenance_speed_switches_reach_only_the_main_application(self):
+        web = (HERE / "Dockerfile.web").read_text(encoding="utf-8")
+        main, shop = web.split(" AS shop\n", 1)
+        for option in (
+            "VITE_MAINTENANCE_PAGED_ORDERS", "VITE_MAINTENANCE_LAZY_RECEIPTS",
+            "VITE_MAINTENANCE_MERGE_REFRESH", "VITE_MAINTENANCE_WALL_POSITION",
+            "VITE_PART_DEFER_SIMILAR",
+        ):
+            self.assertIn(f"{option}: ${{{option}:-true}}", SECTIONS["web"])
+            self.assertIn(f"ARG {option}=true", main.split("RUN npm run build")[0])
+            self.assertNotIn(option, shop)
+        defaults = {
+            "MAINTENANCE_BATCH_RECEIPT_CONFLICTS": "true",
+            "MAINTENANCE_WORKBOOK_ROW_COUNTER": "true",
+            "MAINTENANCE_BOARD_PRECOMPUTE": "true",
+            "MAINTENANCE_BOARD_REFRESH_SECONDS": "5",
+            "MAINTENANCE_READ_ACCELERATION": "true",
+            "MAINTENANCE_READ_CONCURRENCY": "2",
+        }
+        for option, default in defaults.items():
+            key = f"{option}: ${{{option}:-{default}}}"
+            self.assertIn(key, SECTIONS["itsp-api"])
+            self.assertEqual(CONFIG.count(key), 1)
+
     def test_migrations_and_grants_before_traffic(self):
         chain = ("db", "db-prepare", "migrate-itsp", "migrate-shop", "db-check")
         for dependency, service in zip(chain, chain[1:]):
@@ -42,6 +66,7 @@ class ComposeContract(unittest.TestCase):
             self.assertIn(f"{api}:\n        condition: service_healthy", SECTIONS["web"])
 
     def test_runtime_roles_and_opt_in_workers(self):
+        self.assertIn("stop_grace_period: 2m", SECTIONS["stock-listings"])
         shop = CONFIG.split("x-shop: &shop", 1)[1].split("x-ready:", 1)[0]
         for name, runtime in (("itsp", SECTIONS["itsp-api"]), ("shop", shop)):
             self.assertIn(f"postgresql+psycopg://{name}_app:", runtime)
