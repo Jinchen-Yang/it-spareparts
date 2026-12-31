@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listXgjInventory, type XgjInventoryItem } from "../../api/xgj-listings";
+import { shopAvailable } from "./listingActions";
 import { MAX_BATCH, type ListingConfirmation } from "./model";
 import type { InventoryQuery } from "./useInventoryQuery";
 
@@ -15,6 +16,7 @@ export function useInventorySelection(query: Pick<InventoryQuery,
   } = query;
   const [bulkShops, setBulkShops] = useState<string[]>([]);
   const [selected, setSelected] = useState<Map<string, XgjInventoryItem>>(() => new Map());
+  const selectionRequest = useRef<AbortController>();
   const [loadingSelection, setLoadingSelection] = useState(false);
   const [batchError, setBatchError] = useState<string>();
   const [confirmation, setConfirmation] = useState<ListingConfirmation>();
@@ -26,19 +28,21 @@ export function useInventorySelection(query: Pick<InventoryQuery,
     }
   }, [active]);
 
-  useEffect(() => {
-    if (!listing.data?.shops) return;
-    const validSet = new Set(shopLogins);
-    setBulkShops((prev) => {
-      const next = prev.filter((login) => validSet.has(login));
-      return next.length === prev.length ? prev : next;
-    });
-  }, [listing.data?.shops, shopLogins]);
+  useLayoutEffect(() => {
+    if (!listing.isSuccess || !listing.data.shops || !bulkShops.some(shop => !shopLogins.includes(shop))) return;
+    // 迟到的全选结果不得恢复勾选，避免目标自动落回当前店铺。
+    selectionRequest.current?.abort();
+    setBulkShops([]);
+    setSelected(new Map());
+    setConfirmation(undefined);
+    setBatchError("批量目标店铺已变化，请重新选择商品和店铺");
+  }, [listing.isSuccess, listing.data?.shops, shopLogins, bulkShops]);
 
   function switchActiveShop(nextShop: string | undefined) {
     if (mutation.current) return;
     setSelected(new Map());
     setConfirmation(undefined);
+    setBulkShops([]);
     updateShop(nextShop);
   }
 
@@ -73,6 +77,8 @@ export function useInventorySelection(query: Pick<InventoryQuery,
     if (loadingSelection || mutation.current || total > MAX_BATCH) return;
     const controller = new AbortController();
     mutation.current = controller;
+    selectionRequest.current = controller;
+    const targets = bulkShops.length ? bulkShops : activeShop ? [activeShop] : [];
     setLoadingSelection(true);
     setBatchError(undefined);
     try {
@@ -82,6 +88,10 @@ export function useInventorySelection(query: Pick<InventoryQuery,
           shop: activeShop,
           includeZeroStock: search.includeZeroStock,
         });
+        if (controller.signal.aborted) return;
+        if (data.shops?.length === 0 || targets.some(shop => !shopAvailable(shop, data.shops))) {
+          throw new Error("批量目标店铺已变化，请刷新后重选");
+        }
         if (
           data.total !== total ||
           data.warehouse_enabled !== listing.data?.warehouse_enabled ||
@@ -100,7 +110,8 @@ export function useInventorySelection(query: Pick<InventoryQuery,
     } catch (error) {
       if (!controller.signal.aborted) setBatchError(error instanceof Error ? error.message : "无法读取全部结果");
     } finally {
-      if (!controller.signal.aborted) setLoadingSelection(false);
+      selectionRequest.current = undefined;
+      setLoadingSelection(false);
       mutation.current = null;
     }
   }

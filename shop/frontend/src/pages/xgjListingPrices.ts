@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getPriceReference, type PriceReference } from "../api/inventory";
 import type { XgjInventoryItem } from "../api/xgj-listings";
+import { warehousePrice } from "./xgjInventory/drafts";
 
 export type ListingQuote = { status: "ready"; yuan: number } | { status: "missing" | "unavailable" | "loading" | "skipped" };
 const MAX_CONCURRENT = 3;
@@ -43,7 +44,7 @@ function needsPriceAnyShop(item: XgjInventoryItem, shopLogins?: string[]) {
   }
   if (shopLogins && shopLogins.some((login) => !item.listings?.some((l) => l.shop === login))) {
     // 尚有未挂牌店铺。若未挂牌时需按建议价预填（无手填价且无库房价，或需对比同档成交价）则预先查询。
-    return item.last_sale_price_cents != null || item.listing_id != null || item.price == null;
+    return warehousePrice(item) == null;
   }
   return false;
 }

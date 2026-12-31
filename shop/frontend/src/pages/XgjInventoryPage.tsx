@@ -23,8 +23,8 @@ export default function XgjInventoryPage({ isAdmin = true }: { isAdmin?: boolean
         else next.delete("tab");
         setParams(next);
       }} items={[
-        { key: "inventory", label: "商城库存", children: <InventoryListings active={active === "inventory"} mutation={mutation} /> },
-        { key: "store", label: "店铺在售", children: <StoreListings active={active === "store"} /> },
+        { key: "inventory", label: "商城库存", children: <InventoryListings isAdmin={isAdmin} active={active === "inventory"} mutation={mutation} /> },
+        { key: "store", label: "店铺在售", children: <StoreListings isAdmin={isAdmin} active={active === "store"} /> },
         ...(isAdmin ? [
           { key: "orders", label: "已售订单", children: active === "orders" ? <OrderRecords sales /> : null },
           { key: "shops", label: "店铺账号", children: <ShopAccounts active={active === "shops"} /> },

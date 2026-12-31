@@ -14,6 +14,10 @@ function resolveSelectedImages(item: XgjInventoryItem, imageIds?: string[]): Xgj
   return imageIds.map((id) => byId.get(id)).filter((img): img is XgjImageRef => Boolean(img));
 }
 
+export function shopAvailable(shop: string | undefined, shops: ShopOption[] | undefined) {
+  return shops === undefined || shops.some(option => option.login === shop);
+}
+
 function validateDraft(
   item: XgjInventoryItem,
   form: ListingDraft,
@@ -58,9 +62,7 @@ function validateDraft(
   const length = pnFallback ? descriptionLength(pnFallback) : enteredLength;
   const validDescription = length >= descriptionMin && length <= descriptionMax && !invalidControl;
   const canEditDescription = !item.legacy_conflict && (mode === "create" || item.category_locked);
-  const shopUnavailable = shops !== undefined && (
-    shops.length === 0 ? !!form.shop : !shops.some((option) => option.login === form.shop)
-  );
+  const shopUnavailable = !shopAvailable(form.shop, shops);
   const shopWarning = shopUnavailable && (shops?.length && !item.shop_locked
     ? "所选店铺已不可用，请重新选择上架店铺"
     : "所属店铺不可用，请同步授权和 ERP 权益");
@@ -95,7 +97,7 @@ function validateDraft(
       invalidTitle, length, invalidControl, imagesChanged, selectedImages, canEditDescription, pnFallback,
       invalidDescription: (textChanged || needsDescription) && !validDescription,
     },
-    offer: { listingConflict, cents, priceOnly },
+    offer: { listingConflict, cents, priceOnly, shopUnavailable },
     copy: { titleTrimmed, titleChanged, textChanged, validDescription, description, contentChanged },
   };
 }
@@ -110,13 +112,13 @@ export function listingActions(
   const { baseMode: mode, quantity, categoryId } = form;
   const { fields, offer, copy } = validateDraft(item, form, categoryIds, shops, autoStockCapEnabled);
   const { locked, conflict, imagesChanged, selectedImages, invalidTitle } = fields;
-  const { cents, priceOnly, listingConflict } = offer;
+  const { cents, priceOnly, listingConflict, shopUnavailable } = offer;
   const { titleTrimmed, titleChanged, description } = copy;
   const shop = form.shop ? { shop: form.shop } : {};
   const product = `${item.pn} ${item.quality === "good" ? "好件" : "坏件"}`;
   const key = entryKey(item.sku_id, form.shop);
   const operationBase = { skuId: item.sku_id, shop: form.shop, key, product };
-  const writable = !locked && !conflict;
+  const writable = !locked && !conflict && !shopUnavailable;
   const actions: { publish?: ListingOperation; delist?: ListingOperation; description?: ListingOperation } = {};
   if (!fields.reason && quantity != null && categoryId) {
     const publishedTitle = mode === "create" && titleChanged && !invalidTitle ? titleTrimmed : undefined;
@@ -151,7 +153,7 @@ export function listingActions(
       },
     };
   }
-  if (!locked && !listingConflict && item.state === "published" && item.listing_revision) {
+  if (!locked && !shopUnavailable && !listingConflict && item.state === "published" && item.listing_revision) {
     actions.delist = { ...operationBase, action: "delist", input: { ...shop, expected_revision: item.listing_revision } };
   }
   if (

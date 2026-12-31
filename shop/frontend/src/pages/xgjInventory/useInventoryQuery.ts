@@ -35,6 +35,8 @@ export function useInventoryQuery(active: boolean, mutation: MutableRefObject<Ab
       includeZeroStock: search.includeZeroStock,
     }),
     enabled: active,
+    // 切回缓存中的店铺也要拿到新回执，才能恢复本次视图的操作。
+    staleTime: 0,
     refetchOnMount: "always",
     refetchInterval: (query) => query.state.data?.items.some((item) =>
       item.state === "queued" || item.state === "running" ||
@@ -56,11 +58,21 @@ export function useInventoryQuery(active: boolean, mutation: MutableRefObject<Ab
   }, [categories.data]);
   const categoryIds = useMemo(() => new Set(options.map(({ value }) => value)), [options]);
   const shops = useMemo(() => listing.data?.shops ?? [], [listing.data?.shops]);
+  // 无 shop 参数时，兼容接口可按 SKU 返回各自的旧挂牌店。首次读到可用店铺后
+  // 固定服务端首选店并按店回查，后续翻页、轮询和重试都沿用它，失效也不自动换店。
+  const firstShop = shops[0]?.login;
+  const choosingShop = !activeShop && !!firstShop;
+  useLayoutEffect(() => {
+    if (active && choosingShop && listing.isFetchedAfterMount && listing.isSuccess) setActiveShop(firstShop);
+  }, [active, choosingShop, firstShop, listing.isFetchedAfterMount, listing.isSuccess]);
+
   const autoStockCapEnabled = listing.data?.auto_stock_cap_enabled === true;
   const serverBatches = listing.data?.warehouse_enabled !== undefined;
-  const enabled = active && listing.isFetchedAfterMount && listing.data?.enabled === true && !listing.isError;
+  // 旧接口省略 shops，只有显式空列表代表所有店铺均不可用。
+  const noShop = listing.data?.shops?.length === 0;
+  const enabled = active && !noShop && !choosingShop && listing.isFetchedAfterMount && listing.data?.enabled === true && !listing.isError;
   const shopLogins = useMemo(() => shops.map((s) => s.login), [shops]);
-  const rawItems = listing.data?.items ?? [];
+  const rawItems = choosingShop ? [] : listing.data?.items ?? [];
   const total = listing.data?.total ?? 0;
 
   async function refresh() {
@@ -102,7 +114,7 @@ export function useInventoryQuery(active: boolean, mutation: MutableRefObject<Ab
 
   return {
     active, cache, queryKey, mutation, view, listing, shops, shopLogins, rawItems, total,
-    activeShop, updateShop, search, updateSearch, serverBatches, autoStockCapEnabled, enabled,
+    activeShop, updateShop, search, updateSearch, serverBatches, autoStockCapEnabled, enabled, noShop,
     categories, options, categoryIds, syncing, categoryNotice, setCategoryNotice, syncCategories, refresh,
   };
 }

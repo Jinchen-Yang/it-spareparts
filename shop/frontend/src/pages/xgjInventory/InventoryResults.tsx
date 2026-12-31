@@ -50,9 +50,10 @@ function ShopStatusSummaryTags({
 }
 
 export function InventoryResults({
-  rows, viewMode, query, selection, state, busy, pending,
+  rows, viewMode, query, selection, state, busy, pending, isAdmin,
 }: {
-  rows: ListingEntry[];
+  rows: (ListingEntry & { canSelect: boolean })[];
+  isAdmin: boolean;
   viewMode: ViewMode;
   query: Pick<InventoryQuery, "mutation" | "options" | "shops" | "serverBatches" | "enabled">;
   selection: Pick<InventorySelection, "selectItems" | "selected" | "switchActiveShop" | "setConfirmation">;
@@ -90,9 +91,7 @@ export function InventoryResults({
         shops={shops}
         enabled={enabled}
         busy={busy || !!pending?.operations.some((op) => op.key === entry.key)}
-        selected={(compact || serverBatches || !entry.row.locked) && selected.has(entry.base.sku_id)}
         feedback={feedback[entry.key]}
-        onSelected={(checked) => selectItems([entry.base], checked)}
         onEdit={(values) => editDraft(entry, values)}
         onReset={() => saveDraft(entry.key)}
         onRebase={() => saveDraft(entry.key, rebaseDraft(entry.item, entry.form, "all", meta))}
@@ -114,8 +113,8 @@ export function InventoryResults({
               <div className="xgj-listing-identity">
                 <Checkbox
                   aria-label={`选择 ${row.product}`}
-                  checked={(serverBatches || !row.locked) && selected.has(base.sku_id)}
-                  disabled={busy || row.locked}
+                  checked={(serverBatches || primary.canSelect) && selected.has(base.sku_id)}
+                  disabled={busy || !primary.canSelect}
                   onChange={(event) => selectItems([base], event.target.checked)}
                 />
                 <Link
@@ -168,7 +167,7 @@ export function InventoryResults({
                   {base.on_hand != null && <span>在手 {base.on_hand} 件</span>}
                 </div>
               )}
-              {base.stock_known !== undefined && <Link className="xgj-warehouse-link" to={`/warehouse?q=${encodeURIComponent(base.pn)}`}
+              {isAdmin && base.stock_known !== undefined && <Link className="xgj-warehouse-link" to={`/warehouse?q=${encodeURIComponent(base.pn)}`}
                 aria-disabled={busy || undefined} onClick={(event) => { if (mutation.current) event.preventDefault(); }}>维护库存、图文和默认价</Link>}
             </div>
 

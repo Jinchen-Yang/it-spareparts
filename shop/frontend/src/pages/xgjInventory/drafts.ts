@@ -40,6 +40,12 @@ export function sameIds(a?: string[], b?: string[]) {
   return a.every((id, index) => id === b[index]);
 }
 
+export function warehousePrice(base: XgjInventoryItem) {
+  if (base.default_price_cents !== undefined) return base.default_price_cents;
+  // 兼容旧快照，只有未挂牌且未使用成交价的投影才提供 SKU 默认价。
+  return !base.listing_id && base.price_source !== "last_sale" ? base.price : null;
+}
+
 export function projectForShop(base: XgjInventoryItem, shop: string, shopName?: string): XgjInventoryItem {
   const existing = base.listings?.find((row) => row.shop === shop);
   if (existing) {
@@ -71,7 +77,9 @@ export function projectForShop(base: XgjInventoryItem, shop: string, shopName?: 
       content_revision: existing.content_revision ?? base.content_revision,
     };
   }
-  if (!base.listings && base.shop === shop) return base;
+  if (base.shop === shop) return base;
+  const defaultPrice = warehousePrice(base);
+  const lastSale = base.last_sale_price_cents ?? (base.price_source === "last_sale" ? base.price : null);
   const hasServerDefault = base.default_images !== undefined || !base.listing_id;
   const fallbackImages =
     base.default_images ??
@@ -88,9 +96,9 @@ export function projectForShop(base: XgjInventoryItem, shop: string, shopName?: 
     listing_revision: null,
     publish_mode: "create",
     state: "unlisted",
-    price: base.last_sale_price_cents ?? (base.listing_id ? null : base.price),
+    price: defaultPrice ?? lastSale,
     previous_price_cents: null,
-    price_source: base.last_sale_price_cents != null ? "last_sale" : undefined,
+    price_source: defaultPrice == null && lastSale != null ? "last_sale" : undefined,
     quantity: null,
     title: base.suggested_title ?? base.title ?? base.pn,
     listing_description: base.suggested_description ?? base.description ?? pnDescription(base.pn),

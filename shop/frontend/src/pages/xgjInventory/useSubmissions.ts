@@ -4,7 +4,7 @@ import {
   delistXgjInventory, getXgjBatch, listXgjInventory, publishXgjInventory, submitXgjBatch, updateXgjDescription,
   type XgjBatch, type XgjBatchOperation,
 } from "../../api/xgj-listings";
-import { sameOperation } from "./listingActions";
+import { sameOperation, shopAvailable } from "./listingActions";
 import { entryKey } from "./drafts";
 import type { ListingConfirmation, ListingOperation, PendingBatch, Submission } from "./model";
 import type { InventoryQuery } from "./useInventoryQuery";
@@ -29,18 +29,24 @@ function batchInputs(operations: ListingOperation[]): XgjBatchOperation[] {
   });
 }
 
+function outcomeUnknown(code: number) {
+  return !code || code === 408 || code >= 500;
+}
+
 // 后台接收整批，未收到完整、匹配的回执之前只允许按原编号查回。
 function batchSubmissions(pending: PendingBatch, receipt: XgjBatch): Submission[] {
-  const rows = new Map(receipt?.items?.map((item) => [entryKey(item.sku_id, item.shop), item]));
-  const legacyRows = receipt?.items?.every((item) => !item.shop)
-    ? new Map(receipt.items.map((item) => [item.sku_id, item]))
-    : null;
-  if (receipt?.request_id !== pending.id || receipt.items.length !== pending.operations.length) {
+  if (receipt?.request_id !== pending.id || !Array.isArray(receipt.items) || receipt.items.length !== pending.operations.length) {
     throw new ApiError(0, "批次回执不完整");
   }
+  // 旧回执没有店铺，只能按 SKU 配对一次，不能把一个任务算作多家店铺都已受理。
+  const legacy = receipt.items.every(item => !item.shop);
+  const rows = new Map(receipt.items.map(item => [entryKey(item.sku_id, item.shop), item]));
+  if (rows.size !== receipt.items.length) throw new ApiError(0, "批次回执存在重复项");
   return pending.operations.map((operation) => {
-    const row = rows.get(operation.key) ?? legacyRows?.get(operation.skuId);
+    const key = legacy ? operation.skuId : operation.key;
+    const row = rows.get(key);
     if (!row || operation.action !== row.action) throw new ApiError(0, "批次回执不匹配");
+    rows.delete(key);
     if (row.status === "rejected" || row.status === "failed" || row.status === "needs_review") {
       return { operation, status: "rejected", text: row.error ?? "该项未完成，请查看批次明细" };
     }
@@ -50,7 +56,7 @@ function batchSubmissions(pending: PendingBatch, receipt: XgjBatch): Submission[
 }
 
 export function useSubmissions(
-  query: Pick<InventoryQuery, "mutation" | "cache" | "enabled" | "queryKey" | "refresh" | "view">,
+  query: Pick<InventoryQuery, "mutation" | "cache" | "enabled" | "queryKey" | "refresh" | "view" | "listing">,
   selection: Pick<InventorySelection, "setSelected" | "setConfirmation" | "setBatchError">,
   state: Pick<ListingSession, "session" | "writing" | "setFeedback" | "rowForShop">,
 ) {
@@ -63,8 +69,11 @@ export function useSubmissions(
   const [batchResult, setBatchResult] = useState<Submission[]>();
   const [progress, setProgress] = useState<{ completed: number; total: number }>();
 
+  const canSubmitBatch = (batch: PendingBatch) =>
+    enabled && batch.operations.every(op => shopAvailable(op.shop, query.listing.data?.shops));
+
   async function runBatch(batch: PendingBatch, lookup = false) {
-    if (mutation.current || (!lookup && !enabled)) return;
+    if (mutation.current || (!lookup && !canSubmitBatch(batch))) return;
     const controller = new AbortController();
     mutation.current = controller;
     session.pending = batch;
@@ -97,7 +106,7 @@ export function useSubmissions(
     } catch (error) {
       if (controller.signal.aborted) return;
       const code = error instanceof ApiError ? error.status : 0;
-      if (lookup || !code || code === 408 || code >= 500) {
+      if (lookup || outcomeUnknown(code)) {
         setPending(batch);
         setCanReplay(lookup && code === 404);
         if (lookup) setBatchError(code === 404 ? "暂时未查到回执，可稍后再核对或用原批次号重试" : "回查失败，请稍后再核对");
@@ -157,7 +166,7 @@ export function useSubmissions(
         } catch (error) {
           if (controller.signal.aborted) return;
           const code = error instanceof ApiError ? error.status : 0;
-          const unknown = code === 0 || code >= 500;
+          const unknown = outcomeUnknown(code);
           record({
             operation,
             status: unknown ? "unknown" : "rejected",
@@ -182,5 +191,6 @@ export function useSubmissions(
     }
   }
 
-  return { receipt, pending, canReplay, batchResult, setBatchResult, progress, runBatch, submit };
+  return { receipt, pending, canReplay: canReplay && !!pending && canSubmitBatch(pending),
+    batchResult, setBatchResult, progress, runBatch, submit };
 }

@@ -7,7 +7,7 @@ import { shopUrl } from "../../deployment";
 import { useShops } from "../XgjShopAccounts";
 import { PAGE_SIZE } from "./model";
 
-export function StoreListings({ active }: { active: boolean }) {
+export function StoreListings({ active, isAdmin }: { active: boolean; isAdmin: boolean }) {
   const cache = usePageCache();
   const [page, setPage] = useState(1);
   const [shop, setShop] = useState<string>();
@@ -41,7 +41,7 @@ export function StoreListings({ active }: { active: boolean }) {
         {visible && <Typography.Text strong>{visible.shop} · 在售 {visible.total} 件商品</Typography.Text>}
         <Button disabled={noShop} loading={listings.isFetching} onClick={() => { void listings.refetch(); }}>刷新在售</Button>
       </div>
-      {noShop && <Alert type="warning" message="暂无可用店铺，请到店铺账号同步授权" />}
+      {noShop && <Alert type="warning" message={isAdmin ? "暂无可用店铺，请到店铺账号同步授权" : "暂无可用店铺，请联系商城管理员同步授权"} />}
       {!noShop && listings.isError && <Alert type="error" showIcon message={listings.error.message} />}
       {!noShop && listings.isPending && <div className="xgj-listing-empty"><Spin aria-label="正在读取店铺在售商品" /></div>}
       {visible && !visible.items.length && <Empty description="店铺暂无在售商品" />}

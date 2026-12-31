@@ -581,3 +581,15 @@ def test_batch_allows_same_sku_across_two_shops_and_oversell_by_default(
     assert (first["shop"], first["status"]) == (SHOP, "queued")
     assert (second["shop"], second["status"]) == ("shop-b", "queued")
     assert first["job_id"] != second["job_id"]
+
+
+def test_staff_sees_warehouse_price_separate_from_current_listing(stock, login_client):
+    employee = login_client("staff")
+    good, bad = employee.get(INVENTORY).json()["items"]
+    batch = {"request_id": str(uuid4()), "items": [publish(good, price=4500)]}
+    result = employee.post(BATCHES, json=batch)
+    assert result.status_code == 202 and result.json()["items"][0]["status"] == "queued"
+    good, bad = employee.get(INVENTORY).json()["items"]
+    assert good["price"] == 4500
+    assert good["default_price_cents"] == 1200
+    assert bad["default_price_cents"] == 300

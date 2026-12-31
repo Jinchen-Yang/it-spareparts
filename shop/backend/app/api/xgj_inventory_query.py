@@ -253,6 +253,10 @@ def inventory_page(session, settings, q, page, page_size, shop, include_zero_sto
             else images_by_sku.get(sku.id, [])
         )
         item["default_images"] = [preview_image(image.id) for image in sku_defaults]
+        if settings.inventree_enabled:
+            # 当前店的 price 可能是挂牌价或历史成交价，其他店新建只能继承 SKU 库房价。
+            default_offer = sources[sku.id].offer
+            item["default_price_cents"] = default_offer.price_cents if default_offer else None
         item["listings"] = [
             build_view(
                 sku,

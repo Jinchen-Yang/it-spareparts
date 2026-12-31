@@ -68,19 +68,19 @@ function InventoryToolbar({
         />
       )}
       <Button disabled={busy} onClick={() => { void reload(); }}>刷新</Button>
-      {listing.data?.shops && <Button loading={syncing} disabled={busy} onClick={() => void syncCategories()}>同步闲鱼类目</Button>}
+      {!!shops.length && <Button loading={syncing} disabled={busy} onClick={() => void syncCategories()}>同步闲鱼类目</Button>}
     </div>
   );
 }
 
-export function InventoryListings({ active, mutation }: { active: boolean; mutation: MutableRefObject<AbortController | null> }) {
+export function InventoryListings({ active, mutation, isAdmin }: { active: boolean; isAdmin: boolean; mutation: MutableRefObject<AbortController | null> }) {
   const [viewMode, setViewMode] = useState<ViewMode>("single");
   const query = useInventoryQuery(active, mutation);
   const selection = useInventorySelection(query);
   const state = useListingSession(query, selection.selected);
   const {
     cache, search, shops, listing, categories, options, total, enabled,
-    serverBatches, categoryNotice, setCategoryNotice,
+    serverBatches, noShop, categoryNotice, setCategoryNotice,
   } = query;
   const {
     changeSearch, setSelected, loadingSelection, selectItems, selectMatches, bulkShops, setBulkShops,
@@ -103,6 +103,7 @@ export function InventoryListings({ active, mutation }: { active: boolean; mutat
     <>
       <InventoryToolbar query={query} selection={selection} viewMode={viewMode} setViewMode={setViewMode}
         busy={busy} pending={!!pending} reload={reload} />
+      {noShop && <Alert type="warning" showIcon message="暂无可用店铺，请核对店铺授权后刷新。当前仅可查看库存和核对已有批次。" />}
       {listing.data?.enabled === false && <Alert type="warning" showIcon message="闲管家上架服务尚未启用" />}
       {pending && <Alert type="warning" showIcon message={`批次 ${pending.id} 的受理结果未知`}
         description={<div className="xgj-batch-head">
@@ -126,13 +127,13 @@ export function InventoryListings({ active, mutation }: { active: boolean; mutat
         <Checkbox
           checked={selectable.length > 0 && thisPageSelected.length === selectable.length}
           indeterminate={thisPageSelected.length > 0 && thisPageSelected.length < selectable.length}
-          disabled={busy || !selectable.length}
+          disabled={busy || noShop || !selectable.length}
           onChange={(event) => selectItems((event.target.checked ? selectable : rows).map(({ item }) => item), event.target.checked)}
         >
           全选本页
         </Checkbox>
         {serverBatches && total > PAGE_SIZE && (total <= MAX_BATCH
-          ? <Button type="link" size="small" loading={loadingSelection} disabled={busy} onClick={() => { void selectMatches(); }}>
+          ? <Button type="link" size="small" loading={loadingSelection} disabled={busy || noShop} onClick={() => { void selectMatches(); }}>
             选择全部 {total} 项
           </Button>
           : <Typography.Text type="secondary">可跨页选择，最多 {MAX_BATCH} 项</Typography.Text>)}
@@ -142,7 +143,7 @@ export function InventoryListings({ active, mutation }: { active: boolean; mutat
             mode="multiple"
             className="xgj-shop-picker"
             aria-label="批量目标店铺"
-            placeholder="默认当前店铺（可多选）"
+            placeholder={query.activeShop ? `默认店铺 · ${query.activeShop}（可多选）` : "选择批量目标店铺"}
             value={bulkShops}
             disabled={busy || !!pending}
             onChange={(values) => setBulkShops(values)}
@@ -169,8 +170,8 @@ export function InventoryListings({ active, mutation }: { active: boolean; mutat
         description={<ul className="xgj-listing-operation-list">
           {batchResult.map(({ operation, text }) => <li key={operation.key}>{`${operation.product}${operation.shop ? `（${operation.shop}）` : ""} · ${text}`}</li>)}
         </ul>} />}
-      <InventoryResults rows={rows} viewMode={viewMode} query={query} selection={selection} state={state}
-        busy={busy} pending={pending} />
+      <InventoryResults isAdmin={isAdmin} rows={rows} viewMode={viewMode} query={query} selection={selection} state={state}
+        busy={busy || noShop} pending={pending} />
       {total > PAGE_SIZE && <Pagination current={search.page} pageSize={PAGE_SIZE} total={total} disabled={busy}
         showSizeChanger={false} onChange={(page) => changeSearch({ ...search, page })} />}
       {confirmation && active && <ConfirmationDialog confirmation={confirmation} enabled={enabled && !busy} changed={batchChanged}

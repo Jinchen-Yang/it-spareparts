@@ -30,8 +30,14 @@ export function planBatch(
   const { rawItems, shops, activeShop, serverBatches } = query;
   const { selected, bulkShops, confirmation } = selection;
   const { rowForShop, feedback } = state;
-  const rows = rawItems.map((item) => rowForShop(item, activeShop ?? item.shop));
-  const selectable = rows.filter(({ row }) => !row.locked);
+  const rows = rawItems.map((item) => {
+    const entry = rowForShop(item, activeShop ?? item.shop);
+    // 勾选面向 SKU，当前店有排队任务时仍可显式选择其他店铺。
+    const canSelect = !entry.row.locked || shops.some(({ login }) =>
+      login !== entry.item.shop && !rowForShop(item, login).row.locked);
+    return { ...entry, canSelect };
+  });
+  const selectable = rows.filter(entry => entry.canSelect);
   const thisPageSelected = selectable.filter(({ item }) => selected.has(item.sku_id));
   const checkedRows = serverBatches
     ? Array.from(selected.values(), (base) => {
@@ -66,13 +72,13 @@ export function planBatch(
   function hasChanged(approved: ListingConfirmation) {
     if (approved.skipped === undefined) {
       const op = approved.operations[0];
-      if (op.action !== "publish" || op.input.content_revision === undefined) return false;
+      if (!shops.length && (op.action !== "publish" || op.input.content_revision === undefined)) return false;
       const base = rawItems.find((item) => item.sku_id === op.skuId);
       if (!base) return true;
       const visible = op.shop ? shopLoginsForItem(base, shops).includes(op.shop) : !base.shop && !shops.length;
       if (!visible) return true;
       const entry = rowForShop(base, op.shop);
-      return entry.key !== op.key || !sameOperation(op, entry.row.actions.publish);
+      return entry.key !== op.key || !sameOperation(op, entry.row.actions[op.action]);
     }
     if (!!approved.requestId !== serverBatches) return true;
     const latest = (approved.operations[0].action === "publish" ? bulkPublish : bulkDelist).slice(0, MAX_BATCH);

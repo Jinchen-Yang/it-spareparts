@@ -1,4 +1,4 @@
-import { Button, Checkbox, Input, InputNumber, Select, Tag, Typography } from "antd";
+import { Button, Input, InputNumber, Select, Tag, Typography } from "antd";
 import type { ShopOption } from "../../api/xgj-listings";
 import { canChooseCategory, entryKey } from "./drafts";
 import { awaitingQueue } from "./listingActions";
@@ -147,8 +147,8 @@ function CopyFields({ entry, fieldsLocked, onEdit }: FieldEditor) {
 }
 
 export function ListingFields({
-  entry, categories, shops, enabled, busy, selected, feedback, compact,
-  onSelected, onEdit, onReset, onRebase, onConfirm,
+  entry, categories, shops, enabled, busy, feedback, compact,
+  onEdit, onReset, onRebase, onConfirm,
 }: {
   entry: ListingEntry;
   compact: boolean;
@@ -156,8 +156,6 @@ export function ListingFields({
   shops: ShopOption[];
   enabled: boolean;
   busy: boolean;
-  selected: boolean;
-  onSelected: (checked: boolean) => void;
   onEdit: FieldEditor["onEdit"];
   onReset: () => void;
   onRebase: () => void;
@@ -178,12 +176,6 @@ export function ListingFields({
     <div className={compact ? "xgj-matrix-shop-row" : "xgj-listing-shop-body"} aria-label={compact && form.shop ? `${product} ${shopDisplay}` : undefined}>
       {compact && (
         <div className="xgj-matrix-shop-head">
-          <Checkbox
-            aria-label={`选择 ${product} ${shopDisplay}`}
-            checked={selected}
-            disabled={busy || locked}
-            onChange={(event) => onSelected(event.target.checked)}
-          />
           <Typography.Text strong>{shopDisplay}</Typography.Text>
           {isNonPro && <Tag>普通号限1件</Tag>}
           {!isNonPro && shops.find((s) => s.login === form.shop)?.is_pro === true && <Tag color="blue">鱼小铺</Tag>}

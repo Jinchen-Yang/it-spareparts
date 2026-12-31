@@ -46,6 +46,8 @@ export interface XgjInventoryItem {
   shop_locked?: boolean;
   price_source?: "last_sale";
   last_sale_price_cents?: number;
+  /** 同一 SKU 跨店共享的库房默认售价。旧版服务端可不提供。 */
+  default_price_cents?: number | null;
   previous_price_cents?: number | null;
   suggested_title?: string;
   suggested_description?: string;
@@ -88,7 +90,7 @@ export interface XgjStoreListing {
 }
 
 export const listXgjStoreListings = endpoint(
-  { method: "GET", path: "/api/cycle-sell/store-listings", summary: "管理员查看配置店铺的真实在售商品", pages: ["库存上架"], request: "query: page, page_size, shop?", response: "{ items: XgjStoreListing[], total, shop }" },
+  { method: "GET", path: "/api/cycle-sell/store-listings", summary: "商城员工查看配置店铺的真实在售商品", pages: ["库存上架"], request: "query: page, page_size, shop?", response: "{ items: XgjStoreListing[], total, shop }" },
   (page: number, pageSize: number, signal?: AbortSignal, shop?: string) => {
     const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
     if (shop) params.set("shop", shop);
@@ -142,7 +144,7 @@ export interface XgjBatch {
 }
 
 export const listXgjInventory = endpoint(
-  { method: "GET", path: "/api/cycle-sell/inventory", summary: "管理员查看闲鱼上架库存与多店任务状态", pages: ["库存上架"], request: "query: q, page, page_size, shop?, include_zero_stock?", response: "{ items: XgjInventoryItem[]（含 listings[] 多店挂牌摘要与 gallery_images[] 可选图库）, total, enabled, warehouse_enabled, auto_stock_cap_enabled?, shops }" },
+  { method: "GET", path: "/api/cycle-sell/inventory", summary: "商城员工查看闲鱼上架库存与多店任务状态", pages: ["库存上架"], request: "query: q, page, page_size, shop?, include_zero_stock?", response: "{ items: XgjInventoryItem[]（含 listings[] 多店挂牌摘要、gallery_images[] 可选图库及可选 default_price_cents 库房默认售价）, total, enabled, warehouse_enabled, auto_stock_cap_enabled?, shops }" },
   (q: string, page: number, pageSize: number, signal?: AbortSignal, options?: { shop?: string; includeZeroStock?: boolean }) => {
     const params = new URLSearchParams({ q, page: String(page), page_size: String(pageSize) });
     if (options?.shop) params.set("shop", options.shop);
@@ -152,7 +154,7 @@ export const listXgjInventory = endpoint(
 );
 
 export const listXgjCategories = endpoint(
-  { method: "GET", path: "/api/cycle-sell/categories", summary: "管理员查看闲鱼可选类目", pages: ["库存上架"], response: "{ items: { id, name }[] }" },
+  { method: "GET", path: "/api/cycle-sell/categories", summary: "商城员工查看闲鱼可选类目", pages: ["库存上架"], response: "{ items: { id, name }[] }" },
   (signal?: AbortSignal) => request<{ items: { id: string; name: string }[] }>("/api/cycle-sell/categories", { signal }),
 );
 
@@ -164,7 +166,7 @@ export const publishXgjInventory = endpoint(
 const batchPath = "/api/cycle-sell/inventory/batches";
 
 export const submitXgjBatch = endpoint(
-  { method: "POST", path: batchPath, summary: "管理员按请求号提交批量上架或下架", pages: ["库存上架"], request: "{ request_id, items: [{ sku_id, action, payload }]（1–200 条，批内按 (sku_id, shop) 去重） }", response: "202 XgjBatch（逐项任务、店铺及拒绝原因）" },
+  { method: "POST", path: batchPath, summary: "商城员工按请求号提交批量上架或下架", pages: ["库存上架"], request: "{ request_id, items: [{ sku_id, action, payload }]（1–200 条，批内按 (sku_id, shop) 去重） }", response: "202 XgjBatch（逐项任务、店铺及拒绝原因）" },
   (requestId: string, items: XgjBatchOperation[], signal?: AbortSignal) =>
     request<XgjBatch>(batchPath, { method: "POST", body: { request_id: requestId, items }, signal, timeoutMs: 60_000 }),
 );
@@ -193,7 +195,7 @@ export const updateXgjDescription = endpoint(
 CONTRACT.push({
   method: "GET",
   path: "/api/cycle-sell/inventory/images/{image_id}",
-  summary: "管理员通过短时签名查看库存图库图片",
+  summary: "商城员工通过短时签名查看库存图库图片",
   pages: ["库存上架", "库房管理"],
   response: "302 跳转至 OSS",
 });
