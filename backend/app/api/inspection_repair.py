@@ -104,6 +104,7 @@ def _write(
     if any(not 33 <= ord(char) <= 126 for char in key):
         raise HTTPException(400, "Idempotency-Key 须为无空白 ASCII")
     response.headers["Cache-Control"] = "no-store"
+    new_command = False
     try:
         db.execute(text("SET LOCAL lock_timeout = '5s'"))
         db.execute(
@@ -116,6 +117,7 @@ def _write(
                 raise HTTPException(409, "该提交标识已用于不同的维修操作")
             response.headers["Idempotency-Replayed"] = "true"
             return orders.replay_payload(db, prior.response_json, account, role)
+        new_command = True
         order = operation()
         db.flush()
         result = orders.order_payloads(db, [order], account, role)[0]
@@ -135,6 +137,9 @@ def _write(
         db.rollback()
         sqlstate = getattr(exc.orig, "sqlstate", None)
         if sqlstate in {"55P03", "40001", "40P01"}:
+            # 持有同一幂等键的事务可能已成功。回执未查明时，客户端必须保留原键。
+            if not new_command:
+                raise HTTPException(503, "本次维修操作结果尚未确认，请使用原提交重试") from exc
             raise HTTPException(409, "相关维修任务或返还正在处理中，请刷新后重试") from exc
         if sqlstate == "23514":
             raise HTTPException(409, "维修任务或返还数量已变化，请刷新后重试") from exc

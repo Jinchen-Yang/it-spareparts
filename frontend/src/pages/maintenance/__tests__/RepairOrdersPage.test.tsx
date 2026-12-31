@@ -228,12 +228,13 @@ describe("检测与维修正式页面", () => {
     expect(screen.queryByRole("button", { name: "导出全部已登记去向的修好件" })).toBeNull();
   });
 
-  it("结果未知时锁定角色，返回页面仍复用原请求，并等待写入后的回读", async () => {
+  it("结果未知时锁定角色，返回页面重试遇到 503 仍复用原请求，并等待成功后的回读", async () => {
     api.getRepairSession.mockResolvedValue({
       username: "manager-unconfirmed", displayName: "维修主管甲", roles: ["supervisor", "sales"], technicians: [],
     });
     api.listRepairOrders.mockResolvedValue([order]);
-    api.applyRepairAction.mockRejectedValueOnce({ request: {} }).mockResolvedValueOnce(order);
+    api.applyRepairAction.mockRejectedValueOnce({ request: {} })
+      .mockRejectedValueOnce({ response: { status: 503 } }).mockResolvedValueOnce(order);
     const { unmount } = render(<RepairOrdersPage />);
     fireEvent.click(await screen.findByRole("button", { name: /^编\s*辑$/ }));
     const editor = within(await screen.findByRole("dialog"));
@@ -247,11 +248,16 @@ describe("检测与维修正式页面", () => {
     unmount();
     render(<RepairOrdersPage />);
     const retry = await screen.findByRole("button", { name: "重试确认" });
-    let finishRead: (orders: RepairOrder[]) => void = () => {};
-    api.listRepairOrders.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
     fireEvent.click(retry);
     await waitFor(() => expect(api.applyRepairAction).toHaveBeenCalledTimes(2));
     expect(api.applyRepairAction.mock.calls[1]).toEqual(api.applyRepairAction.mock.calls[0]);
+    await waitFor(() => expect(screen.getByRole("button", { name: "重试确认" })).not.toHaveClass("ant-btn-loading"));
+    expect(screen.getByRole("combobox", { name: "办理角色", hidden: true })).toBeDisabled();
+    let finishRead: (orders: RepairOrder[]) => void = () => {};
+    api.listRepairOrders.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "重试确认" }));
+    await waitFor(() => expect(api.applyRepairAction).toHaveBeenCalledTimes(3));
+    expect(api.applyRepairAction.mock.calls[2]).toEqual(api.applyRepairAction.mock.calls[0]);
     expect(await screen.findByRole("button", { name: /^编\s*辑$/ })).toBeDisabled();
     await act(async () => finishRead([order]));
     await waitFor(() => expect(screen.getByRole("button", { name: /^编\s*辑$/ })).toBeEnabled());

@@ -39,6 +39,7 @@ from app.services.repair_order_dispatch import (
     _event,
     _in_pool,
     _pending,
+    _unfinished,
     account_context,
     active_user_query as active_user_query,
     authorized_person as _authorized_person,
@@ -252,15 +253,20 @@ def _edit_order(db: Session, order: Order, account: SysUser, body: EditAction, a
             raise HTTPException(409, "原返还明细的 PN 已变化，请另建维修单")
     was_pool = _in_pool(order)
     former_assignee = db.get(SysUser, order.assignee_id) if order.assignee_id else None
-    assignee = None
-    if routed:
-        if "assignee" in body.model_fields_set and body.assignee != (former_assignee.username if former_assignee else None):
+    former_name = former_assignee.username if former_assignee else None
+    requested_name = body.assignee
+    # 历史单通过更正接续时，交接前后都必须有待处理的余量。
+    if routed or not _unfinished(order) or all(line.fixed + line.unfixed == line.qty for line in body.lines):
+        if "assignee" in body.model_fields_set and requested_name != former_name:
+            if not routed:
+                raise HTTPException(409, "已登记全部结果，不能再派工")
             raise HTTPException(422, "更正不能改变承办人，请通过派工或改派办理")
-        assignee = former_assignee
-    elif body.assignee:
+        requested_name = former_name
+    assignee = None
+    if requested_name:
         assignee = (
-            former_assignee if former_assignee and former_assignee.username == body.assignee and body.mode == order.mode
-            else _authorized_person(db, body.assignee, handler_roles(body.mode))
+            former_assignee if requested_name == former_name and body.mode == order.mode
+            else _authorized_person(db, requested_name, handler_roles(body.mode))
         )
     old_assignee_id = order.assignee_id
     if body.creator is not None:

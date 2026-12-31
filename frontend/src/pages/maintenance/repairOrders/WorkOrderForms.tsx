@@ -227,8 +227,10 @@ const routeLabels: Record<RepairOrder["route"], string> = {
   managed: "委内总管派工", external: "委外直接跟进",
 };
 
-export function OrderDrawer({ order, role, user, technicians, managers, trackers, busy, saveBlocked, conflictedVersion, onClose, onAction, onRefresh }: DialogProps & {
+export function OrderDrawer({ order, draftRevision, readError, role, user, technicians, managers, trackers, busy, saveBlocked, conflictedVersion, onClose, onAction, onRefresh }: DialogProps & {
   order: RepairOrder;
+  draftRevision: number;
+  readError?: string;
   conflictedVersion?: number;
 }) {
   const { modal } = App.useApp();
@@ -259,7 +261,7 @@ export function OrderDrawer({ order, role, user, technicians, managers, trackers
   return (
     <Drawer open onClose={() => { if (!busy) onClose(); }} width="min(100%, 660px)" title={`维修单 · ${order.id}`}>
       <div className="wo-detail">
-        {saveBlocked && <Alert type="error" showIcon message="刷新失败，请重试后再提交。"
+        {saveBlocked && <Alert type="error" showIcon message={readError || "刷新失败，请重试后再提交。"}
           action={<Button disabled={busy} onClick={onRefresh}>重新加载人员和维修单</Button>} />}
         <dl className="wo-detail-meta">
           <div><dt>建单人</dt><dd>{order.creatorName || order.creator}</dd></div>
@@ -292,7 +294,7 @@ export function OrderDrawer({ order, role, user, technicians, managers, trackers
           const dispositions = line.dispositions ?? [];
           const taggedQty = fixedDispositionQty(line);
           return (
-            <section className="wo-detail-line" key={`${versionKey}-${index}`} aria-label={`任务条 ${index + 1} ${line.pn}`}>
+            <section className="wo-detail-line" key={`${draftRevision}-${index}`} aria-label={`任务条 ${index + 1} ${line.pn}`}>
               <div className="wo-line-heading">
                 <h4>{line.pn}</h4>
                 {!admin && <Tag>{line.qty} 件</Tag>}
@@ -301,10 +303,10 @@ export function OrderDrawer({ order, role, user, technicians, managers, trackers
               {line.description && <p className="wo-line-description">{line.description}</p>}
               {line.sourceHeadNo && <p className="wo-source-label">维保返还 {line.sourceHeadNo}</p>}
               {!admin && <div className="wo-counts"><span>修好 <b>{line.fixed}</b></span><span>没修好 <b>{line.unfixed}</b></span><span>待出结果 <b>{remaining}</b></span></div>}
-              {mine && remaining > 0 && <ResultEditor order={order} index={index} line={line} busy={busy || !!saveBlocked} onAction={onAction} />}
+              {mine && remaining > 0 && <ResultEditor key={remaining} order={order} index={index} line={line} busy={busy || !!saveBlocked} onAction={onAction} />}
               {admin && (["fixed", "unfixed"] as const).map((result) => {
                 const available = pendingQty(line, result);
-                return available > 0 && <DispositionEditor key={result} order={order} index={index} result={result} available={available} busy={busy || !!saveBlocked} onAction={onAction} />;
+                return available > 0 && <DispositionEditor key={`${result}-${available}`} order={order} index={index} result={result} available={available} busy={busy || !!saveBlocked} onAction={onAction} />;
               })}
               {!admin && dispositions.length > 0 && <div className="wo-dispositions"><strong>已登记去向</strong>
                 <ul>{dispositions.map((entry, n) => <li key={n}>{results[entry.result]} · {entry.qty} 件 → {destinationLabels[entry.kind]}

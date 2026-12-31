@@ -167,9 +167,11 @@ describe("错误文案", () => {
     expect(detailOf(new Error("boom"))).toBe("操作没有完成");
   });
 
-  it("4xx 可以换内容，5xx 和断网保持原请求", () => {
+  it("明确的业务拒绝可以换内容，超时、5xx 和断网保持原请求", () => {
     expect(commandOutcome({ response: { status: 409 } })).toBe("rejected");
     expect(commandOutcome({ response: { status: 422 } })).toBe("rejected");
+    expect(commandOutcome({ response: { status: 408 } })).toBe("unknown");
+    expect(commandOutcome({ response: { status: 503 } })).toBe("unknown");
     expect(commandOutcome({ response: { status: 500 } })).toBe("unknown");
     expect(commandOutcome(new Error("network"))).toBe("unknown");
   });

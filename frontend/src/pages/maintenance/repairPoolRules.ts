@@ -75,10 +75,10 @@ export function detailOf(error: unknown, fallback = "操作没有完成"): strin
   return typeof detail === "string" && detail.trim() ? detail : fallback;
 }
 
-/** 4xx 不写幂等行，可以换内容重试。没收到响应或 5xx 时同一内容必须复用原键。 */
+/** 请求超时、断网或 5xx 时无法确认写入结果，必须复用原键。 */
 export function commandOutcome(error: unknown): "rejected" | "unknown" {
   const status = (error as { response?: { status?: number } })?.response?.status;
-  if (typeof status !== "number" || status >= 500) return "unknown";
+  if (typeof status !== "number" || status === 408 || status >= 500) return "unknown";
   return "rejected";
 }
 

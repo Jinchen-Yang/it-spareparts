@@ -41,6 +41,10 @@ export function SupervisorOrderEditor({
   const pnInputPrefix = useId();
   const nextKey = useRef(lines.length);
   const routed = !legacyDispatch(order);
+  const finishedLegacy = !routed && order.lines.every(line => line.fixed + line.unfixed === line.qty);
+  const closingLegacy = !routed && lines.every(({ fixed, unfixed, qty }) =>
+    qty !== null && qty > 0 && fixed !== null && unfixed !== null && fixed + unfixed === qty);
+  const transferConflict = closingLegacy && assignee !== (order.assignee ?? undefined);
   const people = mode === "external" ? trackers : technicians;
   const unavailable = !routed && !!assignee && !people.some(user => user.username === assignee);
   const invalidTransfer = unavailable && (mode !== order.mode || assignee !== order.assignee);
@@ -60,7 +64,7 @@ export function SupervisorOrderEditor({
   const stale = !!versionConflict || (latestOrder !== undefined && latestOrder.version !== order.version);
 
   async function save() {
-    if (stale || saveBlocked || invalidTransfer) return;
+    if (stale || saveBlocked || invalidTransfer || transferConflict) return;
     if (!mode) return setError("请选择维修方式。");
     if (!lines.length) return setError("维修单至少需要一条任务条。");
     const edited: RepairLine[] = [];
@@ -109,7 +113,7 @@ export function SupervisorOrderEditor({
 
   return (
     <Modal open title={`编辑维修单 · ${order.id}`} width={720} maskClosable={false} onCancel={() => { if (!busy) onClose(); }}
-      onOk={save} confirmLoading={busy} okButtonProps={{ disabled: stale || saveBlocked || invalidTransfer }} okText="保存修改" cancelText="取消">
+      onOk={save} confirmLoading={busy} okButtonProps={{ disabled: stale || saveBlocked || invalidTransfer || transferConflict }} okText="保存修改" cancelText="取消">
       <ConfigProvider componentDisabled={busy}>
       <div className="wo-edit">
         {stale && <Alert type="warning" showIcon
@@ -120,12 +124,17 @@ export function SupervisorOrderEditor({
         <div className="wo-edit-head">
           <label>建单人<Input value={order.creatorName || order.creator} readOnly /></label>
           {routed ? <label>当前负责人<Input readOnly value={orderOwner(order)} /></label>
+            : finishedLegacy || closingLegacy ? <label>原承接人<Input readOnly value={order.assigneeName || order.assignee || "未指派"} /></label>
             : <label>承接人<Select aria-label="编辑承接人" allowClear showSearch optionFilterProp="label" value={assignee}
               onChange={value => { setAssignee(value); setError(""); }}
               placeholder={stillInPool ? "在公共池待领取" : "由维修主管接手"}
               options={peopleOptions(people)} /></label>}
         </div>
-        {unavailable && <Alert type="warning" showIcon message={invalidTransfer
+        {transferConflict && <Alert type="warning" showIcon message="已登记全部结果，不能再派工。请保留原承接人后保存。"
+          action={<Button size="small" onClick={() => setAssignee(order.assignee ?? undefined)}>保留原承接人</Button>} />}
+        {(finishedLegacy || closingLegacy) && invalidTransfer && !transferConflict &&
+          <Alert type="warning" showIcon message="原承接人无法办理所选维修方式，请保留原维修方式。" />}
+        {!finishedLegacy && !closingLegacy && unavailable && <Alert type="warning" showIcon message={invalidTransfer
           ? "该承接人不能办理所选维修方式，请重新选择承接人或清空后由维修主管接手。"
           : "原承接人当前无法接单，请改派其他人员。仅更正原单资料时可保留原承接人。"} />}
         {routed ? <p className="wo-note">

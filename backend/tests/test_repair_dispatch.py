@@ -377,3 +377,38 @@ def test_external_retry_uses_current_tracker_after_partial_result_and_transfer(d
         assert retry["assignee"] == "transfer-b" and retry["lines"][0]["qty"] == 2
         finished = _ok(_act(second, "tracker", parent, "result", line=0, fixed=3, unfixed=0))
         assert finished["stage"] == "pending_disposition"
+
+
+def test_completed_legacy_order_keeps_handler_through_corrections_and_retry(db):
+    with (
+        _user(db, "finished-supervisor", "page_repair_order_supervisor") as supervisor,
+        _user(db, "finished-first", "page_repair_order_technician") as first,
+        _user(db, "finished-next", "page_repair_order_tracker"),
+        _user(db, "finished-admin", "page_repair_order_disposition") as admin,
+    ):
+        order = _legacy_order(db, "finished-supervisor", "OLD", 2, technician="finished-first")
+        partial = _ok(_act(first, "technician", order, "result", line=0, fixed=0, unfixed=1))
+        complete = {"mode": "external", "lines": [{"pn": "OLD", "qty": 2, "fixed": 0, "unfixed": 2}]}
+        # 本次更正后已无可交接件数。
+        assert _act(supervisor, "supervisor", partial, "edit", assignee="finished-next", **complete).status_code == 409
+        pending = _ok(_act(first, "technician", partial, "result", line=0, fixed=0, unfixed=1))
+        assert pending["stage"] == "pending_disposition"
+        for assignee in ("finished-next", None):
+            changed = _act(supervisor, "supervisor", pending, "edit", assignee=assignee, **complete)
+            assert changed.status_code == 409, changed.text
+        corrected = _ok(_act(supervisor, "supervisor", pending, "edit", note="补充说明", **complete))
+        assert corrected["assignee"] == "finished-first" and corrected["note"] == "补充说明"
+        _ok(_act(admin, "admin", corrected, "dispose", line=0, result="unfixed", kind="retry", qty=2))
+        orders = _orders(supervisor, "supervisor")
+        closed = orders[order["id"]]
+        assert closed["stage"] == "completed"
+        retry = orders[closed["lines"][0]["dispositions"][0]["retryOrderId"]]
+        assert retry["assignee"] == "finished-first"
+        # 已办完的历史单即使本次更正后重新出现余量，仍须先更正再按余量改派。
+        reopened = {"mode": "external", "lines": [{"pn": "OLD", "qty": 3, "fixed": 0, "unfixed": 2}]}
+        changed = _act(supervisor, "supervisor", closed, "edit", assignee="finished-next", **reopened)
+        assert changed.status_code == 409, changed.text
+        resumed = _ok(_act(supervisor, "supervisor", closed, "edit", **reopened))
+        assert resumed["assignee"] == "finished-first" and resumed["stage"] == "in_progress"
+        assigned = _ok(_act(supervisor, "supervisor", resumed, "edit", assignee="finished-next", **reopened))
+        assert assigned["assignee"] == "finished-next" and assigned["lines"][0]["unfixed"] == 2

@@ -3,14 +3,19 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from threading import Event
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.models.maintenance_project import MaintenanceProjectUserAssignment
-from app.models.maintenance_repair_orders import MaintenanceRepairOrder, MaintenanceRepairOrderLine
+from app.models.maintenance_repair_orders import (
+    MaintenanceRepairOrder,
+    MaintenanceRepairOrderCommand,
+    MaintenanceRepairOrderLine,
+)
 from app.models.system import SysUser
 from app.services import repair_order_sources
 from tests.boss_board_helpers import client_for
@@ -609,3 +614,42 @@ def test_source_reservation_restores_the_write_lock_timeout(db, monkeypatch):
         db.rollback()
         retried = _command(supervisor, "/orders", "supervisor", payload, "blocked-source")
         assert retried.status_code == 201, retried.text
+
+
+def test_retry_while_first_order_is_committing_keeps_the_original_key(db):
+    """第一次已插入回执但还未提交，第二次超时不能让客户端改用新键。"""
+    with (
+        _user(db, "commit-sales", "page_repair_order_sales") as sales,
+        _user(db, "commit-tracker", "page_repair_order_tracker"),
+    ):
+        body = {"mode": "external", "assignee": "commit-tracker", "lines": [{"pn": "COMMIT", "qty": 1}]}
+        key = uuid4().hex
+        inserted, release = Event(), Event()
+
+        def hold_receipt(mapper, connection, receipt):
+            if receipt.idempotency_key == key and not inserted.is_set():
+                inserted.set()
+                assert release.wait(20)
+
+        def create():
+            return _command(sales, "/orders", "sales", body, key)
+
+        event.listen(MaintenanceRepairOrderCommand, "after_insert", hold_receipt)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                first = pool.submit(create)
+                try:
+                    assert inserted.wait(10)
+                    blocked = create()
+                finally:
+                    release.set()
+                original = first.result(timeout=10)
+        finally:
+            event.remove(MaintenanceRepairOrderCommand, "after_insert", hold_receipt)
+        assert original.status_code == 201, original.text
+        assert blocked.status_code == 503, blocked.text
+        retry = create()
+        assert retry.status_code == 201 and retry.headers["Idempotency-Replayed"] == "true"
+        assert retry.json()["id"] == original.json()["id"]
+        orders = sales.get(f"{BASE}/orders", params={"role": "sales"})
+        assert [row["id"] for row in orders.json()] == [original.json()["id"]]

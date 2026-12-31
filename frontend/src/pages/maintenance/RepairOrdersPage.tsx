@@ -4,7 +4,7 @@ import { PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons"
 import PageHeader from "../../components/PageHeader";
 import {
   applyRepairAction, downloadFixedDispositionWorkbook, getRepairSession, listRepairOrders,
-  type RepairAction, type RepairOrder, type RepairRole, type RepairSession,
+  type RepairAction, type RepairOrder, type RepairRole, type RepairSession, type RepairWriteResponse,
 } from "../../api/inspectionRepair";
 import { saveBlob } from "../../api/maintenanceWorkbooks";
 import { parseApiError } from "../../utils/apiError";
@@ -47,6 +47,19 @@ interface RepairCommand {
   key: string;
 }
 
+// 回读必须与本人刚登记的回执一致。去向管理员只看尚未分完的行，行号可能不连续。
+function matchesReceipt(orders: RepairOrder[], receipt: RepairWriteResponse) {
+  const current = orders.find(order => order.id === receipt.id);
+  return current?.version === receipt.version && current.lines.length === receipt.lines.length
+    && current.lines.every((line, index) => {
+      const saved = receipt.lines[index];
+      return line.lineIndex === saved.lineIndex && line.pn === saved.pn && line.qty === saved.qty
+        && line.fixed === saved.fixed && line.unfixed === saved.unfixed;
+    });
+}
+
+const draftsCleared = "未提交的数量和去向已清空，请核对最新维修单后重新填写。";
+
 // 离开维修路由再返回时，仍可用原请求确认结果。只在当前页面进程内保存。
 const pendingRepairs = new Map<string, RepairCommand>();
 
@@ -79,7 +92,9 @@ function RepairWorkbench({ session, role, onBusyChange, onSession, onAccessLost 
   const [unconfirmed, setUnconfirmed] = useState(() => pendingRepairs.get(session.username));
   const [editConflict, setEditConflict] = useState<{ id: string; version?: number }>();
 
-  const reload = useCallback(async (checkSession = false) => {
+  const [draftRevision, setDraftRevision] = useState(0);
+
+  const reload = useCallback(async (checkSession = false, receipt?: RepairWriteResponse) => {
     readController.current?.abort();
     const controller = new AbortController();
     readController.current = controller;
@@ -99,6 +114,10 @@ function RepairWorkbench({ session, role, onBusyChange, onSession, onAccessLost 
       }
       const data = await listRepairOrders(role, controller.signal);
       if (!controller.signal.aborted) {
+        if (!receipt || !matchesReceipt(data, receipt)) {
+          setDraftRevision(value => value + 1);
+          if (receipt) message.warning("维修单已变化，" + draftsCleared);
+        }
         setOrders(data);
         return data;
       }
@@ -106,11 +125,14 @@ function RepairWorkbench({ session, role, onBusyChange, onSession, onAccessLost 
       if (controller.signal.aborted) return;
       const info = parseApiError(error);
       if (info.status === 401 || info.status === 403) onAccessLost(info.message);
-      else setReadError(info.message);
+      else {
+        setDraftRevision(value => value + 1);
+        setReadError(receipt ? "登记已保存，但刷新失败。" + draftsCleared : info.message);
+      }
     } finally {
       if (!controller.signal.aborted) setReading(false);
     }
-  }, [role, session.username, onSession, onAccessLost]);
+  }, [role, session.username, onSession, onAccessLost, message]);
 
   useEffect(() => {
     void reload();
@@ -156,6 +178,7 @@ function RepairWorkbench({ session, role, onBusyChange, onSession, onAccessLost 
   async function sendCommand(command: RepairCommand, retrying = false): Promise<boolean> {
     if (actionLock.current) return false;
     const { action, version, key } = command;
+    const entry = action.type === "result" || action.type === "dispose" ? action : undefined;
     pendingRepairs.set(session.username, command);
     actionLock.current = true;
     setBusy(true);
@@ -183,7 +206,7 @@ function RepairWorkbench({ session, role, onBusyChange, onSession, onAccessLost 
           }
           await reload(info.status === 403 || checkPeople);
         }
-        message.error(info.message);
+        message.error(entry && info.status === 409 ? info.message + "。" + draftsCleared : info.message);
         return false;
       }
       clearPending();
@@ -199,12 +222,16 @@ function RepairWorkbench({ session, role, onBusyChange, onSession, onAccessLost 
         changeTab("pool");
         setWarehouse(action.mode);
       }
-      if (retrying) {
+      if (retrying && !entry) {
         setCreateOpen(false);
         setEditOrder(undefined);
         setDetailId("");
       }
-      const refreshed = await reload();
+      // 每次登记只递增一个版本。其他写入、重读或冲突均不得沿用旧行草稿。
+      const receipt = entry && saved.lines.length && saved.id === entry.id
+        && version !== undefined && saved.version === version + 1 ? saved : undefined;
+      if (entry && saved.lines.length && !receipt) message.warning("维修单版本异常，" + draftsCleared);
+      const refreshed = await reload(false, receipt);
       if (action.type === "create" && refreshed) {
         const index = refreshed.filter(order => order.mode === action.mode).findIndex(order => order.id === saved.id);
         if (index >= 0) setPage(1 + Math.floor(index / pageSize));
@@ -319,7 +346,7 @@ function RepairWorkbench({ session, role, onBusyChange, onSession, onAccessLost 
       busy={busy || reading || !!unconfirmed} saveBlocked={!!readError}
       latestOrder={latestEditOrder} versionConflict={editConflict?.id === editOrder.id && editConflict.version === editOrder.version}
       onAction={onAction} onClose={closeEditor} onRefresh={drawerProps.onRefresh} />}
-    {detail && <OrderDrawer key={detail.id} order={detail} {...drawerProps}
+    {detail && <OrderDrawer key={detail.id} order={detail} draftRevision={draftRevision} readError={readError} {...drawerProps}
       conflictedVersion={editConflict?.id === detail.id ? editConflict.version : undefined}
       onClose={() => { setDetailId(""); setEditConflict(undefined); }} />}
     {unconfirmed && <Modal open title="上次操作结果待确认" zIndex={1300} closable={false} keyboard={false} maskClosable={false}
