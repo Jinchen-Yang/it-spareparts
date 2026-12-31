@@ -1,13 +1,13 @@
 import { urlPageField, useUrlState } from "../hooks/useUrlState";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { App, Card, Input, Space, Button, Modal, InputNumber, Form, Tag, Alert, Table, Tooltip } from "antd";
+import { App, Card, Grid, Input, Space, Button, Modal, InputNumber, Form, Tag, Alert, Table, Tooltip } from "antd";
 import { InfoCircleOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import ResizableTable from "../components/ResizableTable";
 import PageHeader from "../components/PageHeader";
 import api from "../api";
 import { parseApiError } from "../utils/apiError";
-import { money, splitFixed } from "../utils/format";
+import { money, qty, splitFixed } from "../utils/format";
 import { useTaxBasis } from "../context/TaxBasis";
 
 // 分仓参考行（来自最近库存快照，仅参考；人工修正仍在此层做——修正即改期初）
@@ -42,8 +42,19 @@ interface DynRow {
   match_terms?: number | null;  // 搜索时：查询总词数
 }
 
+// 流水展示其对动态库存的净影响，退货反向、零不带符号。
+function stockChange(value: number | null) {
+  if (value == null) return qty(null);
+  if (value === 0) return "0";
+  return <span style={{ color: value > 0 ? "#3f7a45" : "#c0524a" }}>
+    {value > 0 ? "+" : ""}{qty(value)}
+  </span>;
+}
+
 export default function InventoryPage() {
   const { message } = App.useApp();
+  const isMobile = Grid.useBreakpoint().md === false;
+  const [expandedKeys, setExpandedKeys] = useState<readonly React.Key[]>([]);
   const isAdmin = localStorage.getItem("role") === "admin";
   const [{ q, page: pageParam }, patchUrl] = useUrlState({ q: { defaultValue: "" }, page: urlPageField });
   const page = Number(pageParam);
@@ -121,14 +132,14 @@ export default function InventoryPage() {
   const cols: ColumnsType<DynRow> = [
     // 搜索时展示匹配度（命中词数/总词数）：结果已按匹配率降序，与型号查询/采购同一分词口径
     ...(matchTerms && matchTerms > 1 ? [{
-      title: "匹配度", key: "match", width: 96, fixed: "left" as const,
+      title: "匹配度", key: "match", width: 96, fixed: isMobile ? undefined : "left",
       render: (_: unknown, r: DynRow) => {
         const h = r.match_hits ?? 0, n = r.match_terms ?? matchTerms;
         return <Tag color={h >= n ? "green" : h > 0 ? "blue" : "default"}>命中 {h}/{n} 词</Tag>;
       },
     }] as ColumnsType<DynRow> : []),
-    { title: "型号 (PN)", dataIndex: "pn_std", width: 190, fixed: "left",
-      render: (v) => <span style={{ fontFamily: "monospace", fontSize: 12.5 }}>{v}</span> },
+    { title: "型号 (PN)", dataIndex: "pn_std", width: 190, fixed: isMobile ? undefined : "left",
+      render: (v) => <span style={{ fontFamily: "monospace", fontSize: 12.5, whiteSpace: "normal", overflowWrap: "anywhere" }}>{v}</span> },
     { title: "描述", dataIndex: "description", ellipsis: true },
     { title: "品牌", dataIndex: "brand", width: 100, ellipsis: true },
     { title: (
@@ -145,18 +156,25 @@ export default function InventoryPage() {
           <span style={{ color: "var(--mb-text-3)" }}>{v ?? 0}</span>
         </Tooltip>
       ) },
-    { title: "期初后入库", dataIndex: "in_qty", width: 100, align: "right",
-      render: (v) => <span style={{ color: "#3f7a45" }}>+{v ?? 0}</span> },
+    { title: "期初后入库", dataIndex: "in_qty", width: 100, align: "right", render: stockChange },
     { title: "期初后出库", key: "out", width: 120, align: "right",
       render: (_, r) => (
-        <Tooltip title={`销售 ${r.out_sales ?? 0} · 维保 ${r.out_maint ?? 0}`}>
-          <span style={{ color: "#c0524a" }}>-{(r.out_sales ?? 0) + (r.out_maint ?? 0)}</span>
+        <Tooltip title={`销售 ${qty(r.out_sales)} · 维保 ${qty(r.out_maint)}`}>
+          <span>{stockChange(r.out_sales == null || r.out_maint == null ? null : -(r.out_sales + r.out_maint))}</span>
         </Tooltip>
       ) },
     { title: "分仓(参考)", key: "wh", width: 110,
-      render: (_, r) => r.warehouses.length
-        ? <span style={{ color: "var(--mb-text-3)" }}>{r.warehouses.length} 仓 · 点击展开</span>
-        : <span style={{ color: "var(--mb-text-3)" }}>无快照</span> },
+      render: (_, r) => {
+        if (!r.warehouses.length) return <span style={{ color: "var(--mb-text-3)" }}>无快照</span>;
+        const expanded = expandedKeys.includes(r.part_id);
+        const action = expanded ? "收起" : "展开";
+        return <Button type="link" size="small" style={{ paddingInline: 0 }}
+          aria-label={`${action} ${r.pn_std} 分仓`} aria-expanded={expanded}
+          onClick={() => setExpandedKeys(keys => keys.includes(r.part_id)
+            ? keys.filter(key => key !== r.part_id) : [...keys, r.part_id])}>
+          {r.warehouses.length} 仓 · {action}
+        </Button>;
+      } },
   ];
 
   return (
@@ -179,11 +197,15 @@ export default function InventoryPage() {
         />
       )}
       <ResizableTable<DynRow>
-        storageKey="inventory-dyn"
+        storageKey={isMobile ? "inventory-dyn-mobile" : "inventory-dyn"}
         rowKey="part_id" size="small" loading={loading} columns={cols} dataSource={rows}
         locale={{ emptyText: error ? "加载失败，请点上方重试" : "暂无数据" }}
         scroll={{ x: 1100 }}
         expandable={{
+          // 保留展开列，分仓表才能按主表可见宽度固定，横滚后仍能操作。
+          fixed: "left", columnWidth: 44,
+          expandedRowKeys: expandedKeys,
+          onExpandedRowsChange: setExpandedKeys,
           rowExpandable: (r) => r.warehouses.length > 0,
           expandedRowRender: (r) => (
             <Table<WhRow>

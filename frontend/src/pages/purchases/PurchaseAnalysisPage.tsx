@@ -28,7 +28,7 @@ function drillColumns(basis: TaxBasis): ColumnsType<PurchaseDrillItem> {
   { title: "采购员", dataIndex: "purchaser", width: 90, render: (v) => v || "—" },
   { title: "供应商", dataIndex: "supplier", ellipsis: true, render: (v) => v || <span style={{ color: "var(--mb-text-3)" }}>（不可见）</span> },
   { title: "渠道", dataIndex: "source_channel", width: 100, render: (v) => v ? <Tag>{v}</Tag> : "—" },
-  { title: "口径", dataIndex: "is_tax_inclusive", width: 70,
+  { title: "口径", dataIndex: "is_tax_inclusive", width: 130,
     render: (v) => <Tag color={v == null ? "orange" : v ? "default" : "blue"}>
       {v == null ? "未标注·按未税" : v ? "含税" : "未税"}
     </Tag> },
@@ -63,6 +63,7 @@ function DrillTable({ partId, days, excludeDesignated, basis }: {
       dataSource={data.items}
       locale={{ emptyText: "窗口内无逐笔记录" }}
       pagination={false}
+      scroll={{ x: 840 }}
       columns={drillColumns(basis)}
     />
   );
@@ -73,7 +74,7 @@ function ExpandedAnalysis({ partId, days, excludeDesignated, dateFrom, dateTo, b
   basis: TaxBasis;
 }) {
   return (
-    <div style={{ display: "grid", gap: 12 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12 }}>
       <PoolReferencePanel partId={partId} side="purchase" range="custom"
         dateFrom={dateFrom} dateTo={dateTo} compact />
       <DrillTable partId={partId} days={days} excludeDesignated={excludeDesignated} basis={basis} />
@@ -90,7 +91,7 @@ function MobileDrill({ partId, days, excludeDesignated, basis }: {
 }) {
   const { data, feedback } = useDrill(partId, days, excludeDesignated);
   return (
-    <div style={{ marginTop: 8 }}>
+    <div style={{ marginTop: 8, overflowWrap: "anywhere" }}>
       <div style={{ fontSize: 13, fontWeight: 500, margin: "8px 0" }}>逐笔比价</div>
       {!data ? feedback : data.items.length === 0 ? (
         <div style={{ color: "var(--mb-text-3)", padding: "8px 0" }}>窗口内无逐笔记录</div>
@@ -188,7 +189,7 @@ export default function PurchaseAnalysisPage() {
     { title: "型号 / 描述", dataIndex: "pn_std", width: 200, fixed: "left",
       render: (v, r) => (
         <div>
-          <span style={{ fontFamily: "monospace", fontSize: 12.5 }}>{v}</span>
+          <span style={{ fontFamily: "monospace", fontSize: 12.5, overflowWrap: "anywhere" }}>{v}</span>
           {r.needs_review && <Tag color="orange" style={{ marginLeft: 6 }}>待复核</Tag>}
           <PoolIdentityLink groupId={r.pool_group_id} name={r.pool_name} pn={r.pn_std}
             range="custom" dateFrom={data?.window.since} dateTo={data?.window.until} side="purchase" />
@@ -258,9 +259,10 @@ export default function PurchaseAnalysisPage() {
                 {...activatableProps(() => setDetailId(r.part_id), `查看型号 ${r.pn_std} 的采购分析与逐笔比价`)}
                 style={{ cursor: "pointer" }}
               >
-                <div style={{ width: "100%" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                    <span style={{ fontFamily: "monospace", fontWeight: r.is_frequent ? 500 : 400 }}>{r.pn_std}</span>
+                <div style={{ width: "100%", minWidth: 0 }}>
+                  <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+                    <span style={{ fontFamily: "monospace", fontWeight: r.is_frequent ? 500 : 400,
+                      minWidth: 0, overflowWrap: "anywhere" }}>{r.pn_std}</span>
                     {r.advice && r.advice !== "普通" && <Tag color={ADVICE_COLOR[r.advice]}>{r.advice}</Tag>}
                   </div>
                   <div style={{ marginTop: 4 }}>
@@ -303,7 +305,7 @@ export default function PurchaseAnalysisPage() {
 
       <MobileDetailDrawer
         open={detail != null}
-        title={detail ? detail.pn_std : ""}
+        title={<span style={{ overflowWrap: "anywhere" }}>{detail?.pn_std}</span>}
         fields={detail ? [
           { label: "描述", value: detail.description || detail.brand },
           { label: "采购次数", value: String(detail.buy_times) },
@@ -316,7 +318,7 @@ export default function PurchaseAnalysisPage() {
         onClose={() => setDetailId(null)}
       >
         {detail && (
-          <div style={{ display: "grid", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12 }}>
             <PoolReferencePanel partId={detail.part_id} side="purchase" range="custom"
               dateFrom={data?.window.since} dateTo={data?.window.until} compact />
             <MobileDrill partId={detail.part_id} days={days}

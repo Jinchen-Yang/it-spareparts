@@ -1,4 +1,5 @@
 import { MemoryRouter } from "react-router-dom";
+import { Grid } from "antd";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanupAntd, renderWithoutMotion } from "../../test/antdRender";
@@ -20,6 +21,46 @@ beforeEach(() => {
   localStorage.clear();
 });
 afterEach(cleanupAntd);
+
+it("按对动态库存的实际影响显示净出入库，退货反向、零无符号、数量保留千分位精度", async () => {
+  get.mockResolvedValue({ data: {
+    items: [
+      { ...row(1, "PN-RETURN"), in_qty: -2, out_sales: -4, out_maint: 1 },
+      { ...row(2, "PN-FLOW"), in_qty: 5, out_sales: 0.1, out_maint: 0.201 },
+      row(3, "PN-ZERO"),
+    ], total: 3,
+  } });
+  renderWithoutMotion(<MemoryRouter><InventoryPage /></MemoryRouter>);
+  await screen.findByText("PN-ZERO");
+  for (const amount of ["-2", "+3", "+5", "-0.301"]) expect(screen.getByText(amount)).toBeVisible();
+  expect(screen.queryByText(/^[+-]0$/)).toBeNull();
+});
+
+it.each([false, true])("多词查询时按屏宽固定列，两端都能展开同一分仓 (md=%s)", async md => {
+  const screens = vi.spyOn(Grid, "useBreakpoint").mockReturnValue({ md });
+  try {
+    localStorage.setItem("role", "admin");
+    get.mockResolvedValue({ data: {
+      items: [{ ...row(1, "PN-TEST"), match_hits: 2, match_terms: 2,
+        warehouses: [{ id: 1, warehouse: "测试仓", qty: 2 }] }],
+      total: 1, match_terms: 2,
+    } });
+    renderWithoutMotion(<MemoryRouter><InventoryPage /></MemoryRouter>);
+    const pn = await screen.findByText("PN-TEST");
+    const isFixed = (cell: Element | null) => cell?.classList.contains("ant-table-cell-fix-left");
+    expect(isFixed(pn.closest("td"))).toBe(md);
+    expect(isFixed(screen.getByText("命中 2/2 词").closest("td"))).toBe(md);
+    const icon = document.querySelector(".ant-table-row-expand-icon")!;
+    expect(isFixed(icon.closest("td"))).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /展开.*PN-TEST.*分仓/ }));
+    expect(await screen.findByText("测试仓")).toBeVisible();
+    expect(screen.getByText("修正").closest("td")).toHaveClass("ant-table-cell-fix-right");
+    fireEvent.click(icon);
+    expect(screen.getByRole("button", { name: /展开.*PN-TEST.*分仓/ })).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    screens.mockRestore();
+  }
+});
 
 it("库存加载失败可直接重试并恢复列表", async () => {
   get.mockRejectedValueOnce({ response: { status: 503, data: { detail: "库存查询暂不可用" } } });

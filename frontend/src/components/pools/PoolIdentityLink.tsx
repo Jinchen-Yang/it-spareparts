@@ -39,7 +39,9 @@ export default function PoolIdentityLink({
       }}
       onKeyDown={(event) => event.stopPropagation()}
     >
-      <Tag color="geekblue" style={{ marginInlineStart: 6 }}>互通池：{name}</Tag>
+      <Tag color="geekblue" style={{ marginInlineStart: 6, whiteSpace: "normal", overflowWrap: "anywhere" }}>
+        互通池：{name}
+      </Tag>
     </Link>
   );
 }
