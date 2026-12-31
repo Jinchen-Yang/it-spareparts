@@ -1,8 +1,9 @@
 """维保数据分析看板：PN 成本排名与损坏频率聚合（2026-08-21）。"""
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
+import pytest
 from sqlalchemy import select
 
 from app.models.dimensions import DimPart
@@ -134,18 +135,26 @@ def test_ranking_aggregates_cost_and_qty(db):
     assert row["cost_share_pct"] == 100.0
 
 
-def test_ranking_window_filters(db):
+@pytest.mark.parametrize("today", [date(2026, 6, 1), date(2027, 1, 1)])
+def test_ranking_window_filters(db, monkeypatch, today):
+    # 本年至今按上海业务日取闭区间，元旦只计当天，不依赖执行测试的年份。
+    monkeypatch.setattr(ana, "business_today", lambda: today)
     proj = _project(db, "B")
     part = _part(db, "ANA-PN-2")
-    _line(db, proj, part, order_no="WBDD-ANA-101", order_date=date(2025, 6, 1),
+    _line(db, proj, part, order_no="WBDD-ANA-101", order_date=date(today.year - 1, 12, 31),
           qty=Decimal("9"), cost_inc=Decimal("999.00"))
-    _line(db, proj, part, order_no="WBDD-ANA-102", order_date=date(2026, 6, 1),
+    _line(db, proj, part, order_no="WBDD-ANA-102", order_date=today,
           qty=Decimal("1"), cost_inc=Decimal("113.00"))
+    _line(db, proj, part, order_no="WBDD-ANA-103", order_date=today + timedelta(days=1),
+          qty=Decimal("2"), cost_inc=Decimal("226.00"))
     db.commit()
 
     out = ana.pn_ranking(db, range_="ytd", sort="cost_inc", can_cost=True)
+    assert out["window"]["date_from"] == f"{today.year}-01-01"
+    assert out["window"]["date_to"] == today.isoformat()
     assert out["total"] == 1
-    assert out["rows"][0]["cost_inc"]["value"] == "113.00"  # 只算 2026 年
+    assert out["rows"][0]["occurrences"] == 1
+    assert out["rows"][0]["cost_inc"]["value"] == "113.00"
 
 
 def test_ranking_excludes_voided_line_and_tombstoned_order(db):
