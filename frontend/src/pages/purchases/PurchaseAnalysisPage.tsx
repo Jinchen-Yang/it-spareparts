@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { usePurchaseRead } from "./usePurchaseRead";
 import { useSearchParams } from "react-router-dom";
-import { App, Card, Checkbox, Grid, List, Segmented, Spin, Table, Tag, Tooltip, theme } from "antd";
+import { Card, Checkbox, ConfigProvider, Grid, List, Segmented, Table, Tag, Tooltip, theme } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import PageHeader from "../../components/PageHeader";
 import MobileDetailDrawer from "../../components/MobileDetailDrawer";
@@ -39,18 +40,11 @@ function drillColumns(basis: TaxBasis): ColumnsType<PurchaseDrillItem> {
   ];
 }
 
-function useDrill(partId: number | null, days: number, excludeDesignated: boolean) {
-  const [items, setItems] = useState<PurchaseDrillItem[] | null>(null);
-  useEffect(() => {
-    if (partId == null) { setItems(null); return; }
-    let alive = true;
-    setItems(null);
-    fetchPurchaseDrill({ part_id: partId, days, exclude_designated: excludeDesignated })
-      .then(({ data }) => { if (alive) setItems(data.items); })
-      .catch(() => { if (alive) setItems([]); });
-    return () => { alive = false; };
-  }, [partId, days, excludeDesignated]);
-  return items;
+function useDrill(partId: number, days: number, excludeDesignated: boolean) {
+  const query = useCallback(() => fetchPurchaseDrill({
+    part_id: partId, days, exclude_designated: excludeDesignated,
+  }), [partId, days, excludeDesignated]);
+  return usePurchaseRead(query, "逐笔比价");
 }
 
 // 桌面展开行下钻表
@@ -60,13 +54,14 @@ function DrillTable({ partId, days, excludeDesignated, basis }: {
   excludeDesignated: boolean;
   basis: TaxBasis;
 }) {
-  const items = useDrill(partId, days, excludeDesignated);
+  const { data, feedback } = useDrill(partId, days, excludeDesignated);
+  if (!data) return feedback;
   return (
     <Table<PurchaseDrillItem>
       size="small"
       rowKey="line_id"
-      loading={items === null}
-      dataSource={items || []}
+      dataSource={data.items}
+      locale={{ emptyText: "窗口内无逐笔记录" }}
       pagination={false}
       columns={drillColumns(basis)}
     />
@@ -93,16 +88,14 @@ function MobileDrill({ partId, days, excludeDesignated, basis }: {
   excludeDesignated: boolean;
   basis: TaxBasis;
 }) {
-  const items = useDrill(partId, days, excludeDesignated);
+  const { data, feedback } = useDrill(partId, days, excludeDesignated);
   return (
     <div style={{ marginTop: 8 }}>
       <div style={{ fontSize: 13, fontWeight: 500, margin: "8px 0" }}>逐笔比价</div>
-      {items === null ? (
-        <div style={{ textAlign: "center", padding: 20 }}><Spin /></div>
-      ) : items.length === 0 ? (
+      {!data ? feedback : data.items.length === 0 ? (
         <div style={{ color: "var(--mb-text-3)", padding: "8px 0" }}>窗口内无逐笔记录</div>
       ) : (
-        items.map((it, i) => (
+        data.items.map((it, i) => (
           <div key={it.line_id} style={{ padding: "10px 0", borderTop: i ? "1px solid var(--mb-border)" : "none" }}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
               <span style={{ fontWeight: 500 }}>{it.order_date || "—"}</span>
@@ -164,7 +157,6 @@ function SourceComposition({ comp, accent }: {
 }
 
 export default function PurchaseAnalysisPage() {
-  const { message } = App.useApp();
   const { token } = theme.useToken();
   const accent = token.colorPrimary;
   const screens = Grid.useBreakpoint();
@@ -176,21 +168,18 @@ export default function PurchaseAnalysisPage() {
   const days = readNum(sp, "days", 7);
   const excludeDesignated = sp.get("exclude_designated") !== "0"; // 默认 true
 
-  const [data, setData] = useState<PurchaseAnalysis | null>(null);
-  const [loading, setLoading] = useState(false);
+  const query = useCallback(() => fetchPurchaseAnalysis({
+    days, exclude_designated: excludeDesignated,
+  }), [days, excludeDesignated]);
+  const { data, feedback } = usePurchaseRead(query, "型号分析");
   const [expandedKeys, setExpandedKeys] = useState<number[]>([]);
-  const [detail, setDetail] = useState<PurchaseAnalysisRow | null>(null);
-  const seqRef = useRef(0);
+  const [detailId, setDetailId] = useState<number | null>(null);
+  const detail = data?.rows.find(row => row.part_id === detailId);
 
   useEffect(() => {
-    const seq = ++seqRef.current;
-    setLoading(true);
-    setExpandedKeys([]);   // 切窗口/口径时收起所有展开行，避免一批下钻并发重拉
-    fetchPurchaseAnalysis({ days, exclude_designated: excludeDesignated })
-      .then(({ data }) => { if (seq === seqRef.current) setData(data); })
-      .catch(() => { if (seq === seqRef.current) message.error("采购分析加载失败"); })
-      .finally(() => { if (seq === seqRef.current) setLoading(false); });
-  }, [days, excludeDesignated]);
+    setExpandedKeys([]);
+    setDetailId(null);
+  }, [query]);
 
   const kpi = data?.kpi;
   const bySrc = kpi ? Object.entries(kpi.order_count_by_source).map(([k, v]) => `${k} ${v}`).join(" · ") : "";
@@ -229,7 +218,10 @@ export default function PurchaseAnalysisPage() {
 
   const filters = (
     <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-      <Segmented options={ANALYSIS_DAYS} value={days} onChange={(v) => patch({ days: v as number })} />
+      <ConfigProvider theme={isMobile ? { components: { Segmented: { controlPaddingHorizontal: 4 } } } : undefined}>
+        <Segmented block={isMobile} style={isMobile ? { width: "100%" } : undefined}
+          options={ANALYSIS_DAYS} value={days} onChange={(v) => patch({ days: v as number })} />
+      </ConfigProvider>
       <Checkbox checked={excludeDesignated} onChange={(e) => patch({ exclude_designated: e.target.checked ? undefined : "0" })}>
         排除指定采购
       </Checkbox>
@@ -246,25 +238,24 @@ export default function PurchaseAnalysisPage() {
       <Card>
         {isMobile && <div style={{ marginBottom: 14 }}>{filters}</div>}
 
-        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
+        {data && <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
           <KpiCard label={`近 ${days} 天采购额`} value={<TaxMoney scope="purchase" inc={kpi?.total_amount_inc ?? null} ex={kpi?.total_amount_ex ?? null} stack />} sub="订单总额（含税 / 未税）" />
           <KpiCard label="采购单数" value={kpi ? String(kpi.order_count) : "—"} sub={bySrc} />
           <KpiCard label="涉及型号" value={kpi ? String(kpi.part_count) : "—"} sub={kpi?.truncated ? `仅显示前 ${kpi.shown}` : undefined} />
           <KpiCard label="频发待计划" value={kpi ? String(kpi.frequent_count) : "—"} sub={`≥ ${data?.window.freq_threshold ?? 3} 次 / 窗口`} highlight />
-        </div>
+        </div>}
 
         {data && data.source_composition.length > 0 && <SourceComposition comp={data.source_composition} accent={accent} />}
 
-        {isMobile ? (
+        {!data ? feedback : isMobile ? (
           <List
-            loading={loading}
-            dataSource={data?.rows || []}
+            dataSource={data.rows}
             locale={{ emptyText: "窗口内没有采购数据" }}
             pagination={{ pageSize: 20, showTotal: (t) => `共 ${t} 个型号` }}
             renderItem={(r) => (
               <List.Item
                 key={r.part_id}
-                {...activatableProps(() => setDetail(r), `查看型号 ${r.pn_std} 的采购分析与逐笔比价`)}
+                {...activatableProps(() => setDetailId(r.part_id), `查看型号 ${r.pn_std} 的采购分析与逐笔比价`)}
                 style={{ cursor: "pointer" }}
               >
                 <div style={{ width: "100%" }}>
@@ -287,8 +278,7 @@ export default function PurchaseAnalysisPage() {
           <Table<PurchaseAnalysisRow>
             size="small"
             rowKey={(r) => r.part_id}
-            loading={loading}
-            dataSource={data?.rows || []}
+            dataSource={data.rows}
             scroll={{ x: 1000 }}
             pagination={{ pageSize: 20, showSizeChanger: true, showTotal: (t) => `共 ${t} 个型号` }}
             columns={columns}
@@ -323,7 +313,7 @@ export default function PurchaseAnalysisPage() {
           { label: "库存", value: "未启用" },
           { label: "建议", value: detail.advice && detail.advice !== "普通" ? <Tag color={ADVICE_COLOR[detail.advice]}>{detail.advice}</Tag> : "—" },
         ] : []}
-        onClose={() => setDetail(null)}
+        onClose={() => setDetailId(null)}
       >
         {detail && (
           <div style={{ display: "grid", gap: 12 }}>

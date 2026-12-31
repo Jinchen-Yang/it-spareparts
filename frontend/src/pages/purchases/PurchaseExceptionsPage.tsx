@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { usePurchaseRead } from "./usePurchaseRead";
 import { useSearchParams } from "react-router-dom";
-import { App, Alert, Card, Grid, List, Segmented, Table } from "antd";
+import { Alert, Card, Grid, List, Segmented, Table } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import PageHeader from "../../components/PageHeader";
 import MobileDetailDrawer from "../../components/MobileDetailDrawer";
 import { fetchCancellationStats } from "../../api";
-import type { CancellationStats, CancellationPeriodRow } from "../../api";
+import type { CancellationPeriodRow } from "../../api";
 import {
   TaxMoneyByBasis,
   taxBasisCaption,
@@ -18,7 +19,6 @@ import { GRAN_OPTIONS, activatableProps } from "./shared";
 // 采购异常页：集中展示取消/作废/未成功。当前唯一有可靠数据的口径 = 取消单统计。
 // 其它异常（长期未完成等）后端暂无对应字段，不在前端伪造/推算——见页内说明。
 export default function PurchaseExceptionsPage() {
-  const { message } = App.useApp();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
   const basis = useTaxBasis("purchase");
@@ -26,10 +26,11 @@ export default function PurchaseExceptionsPage() {
   const [sp, setSp] = useSearchParams();
   const gran = sp.get("granularity") || "month";
 
-  const [data, setData] = useState<CancellationStats | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [detail, setDetail] = useState<CancellationPeriodRow | null>(null);
-  const seqRef = useRef(0);
+  const query = useCallback(() => fetchCancellationStats({ granularity: gran }), [gran]);
+  const { data, feedback } = usePurchaseRead(query, "取消单统计");
+  const [detailPeriod, setDetailPeriod] = useState<string | null>(null);
+  const detail = data?.rows.find(row => row.period === detailPeriod);
+  useEffect(() => { setDetailPeriod(null); }, [gran]);
 
   const setGran = (v: string) => {
     const merged = new URLSearchParams(sp);
@@ -37,15 +38,6 @@ export default function PurchaseExceptionsPage() {
     else merged.set("granularity", v);
     setSp(merged, { replace: true });
   };
-
-  useEffect(() => {
-    const seq = ++seqRef.current;
-    setLoading(true);
-    fetchCancellationStats({ granularity: gran })
-      .then(({ data }) => { if (seq === seqRef.current) setData(data); })
-      .catch(() => { if (seq === seqRef.current) message.error("取消单统计加载失败"); })
-      .finally(() => { if (seq === seqRef.current) setLoading(false); });
-  }, [gran]);
 
   const amountPair = (row: Pick<CancellationPeriodRow,
     "cancelled_amount" | "cancelled_amount_ex" | "cancelled_amount_inc">) =>
@@ -107,15 +99,14 @@ export default function PurchaseExceptionsPage() {
           />
         )}
 
-        {isMobile ? (
+        {!data ? feedback : isMobile ? (
           <List
-            loading={loading}
-            dataSource={data?.rows || []}
+            dataSource={data.rows}
             locale={{ emptyText: "暂无取消/作废记录" }}
             renderItem={(r) => (
               <List.Item
                 key={r.period}
-                {...activatableProps(() => setDetail(r), `查看 ${r.period} 采购异常详情`)}
+                {...activatableProps(() => setDetailPeriod(r.period), `查看 ${r.period} 采购异常详情`)}
                 style={{ cursor: "pointer" }}
               >
                 <div style={{ width: "100%" }}>
@@ -138,8 +129,8 @@ export default function PurchaseExceptionsPage() {
           />
         ) : (
           <Table<CancellationPeriodRow>
-            size="small" rowKey={(r) => r.period} loading={loading}
-            dataSource={data?.rows || []} pagination={false} columns={columns}
+            size="small" rowKey={(r) => r.period}
+            dataSource={data.rows} pagination={false} columns={columns}
             locale={{ emptyText: "暂无取消/作废记录" }}
           />
         )}
@@ -163,7 +154,7 @@ export default function PurchaseExceptionsPage() {
             value: moneyExact(amountPair(detail)[taxSide]),
           })),
         ] : []}
-        onClose={() => setDetail(null)}
+        onClose={() => setDetailPeriod(null)}
       />
     </>
   );
