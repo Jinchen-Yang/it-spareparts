@@ -1,4 +1,4 @@
-"""Query and reserve maintenance return quantities for a repair order."""
+"""维修单引用合格返还来源。新单送修数量与历史实扣分开。"""
 
 from sqlalchemy import BigInteger, String, cast, column, func, or_, select, table
 from sqlalchemy.orm import Session
@@ -17,7 +17,7 @@ from app.services.maintenance_repair import (
 )
 from app.services.maintenance_return_receipts import lock_receipt_context, lock_receipt_projects
 
-# Both the old result ledger and repair-order reservations contribute to this view.
+# 包含旧循环实扣、历史任务占用，以及统一库启用时的交接量。
 deductions = table(
     "v_repair_receipt_deductions",
     column("receipt_id", String),
@@ -72,7 +72,6 @@ def return_candidates(db: Session, ctx: UserContext, *, q: str | None, page: int
             Receipt.qty >= 1,
             Receipt.qty <= 2147483647,
             Receipt.qty == func.trunc(Receipt.qty),
-            balance > 0,
         )
     )
     if scope is not None:
@@ -100,19 +99,21 @@ def reserve_return_sources(
     expected_versions: dict[str, int | None],
     quantities: dict[str, int],
     existing_quantities: dict[str, int],
+    *,
+    check_ids: set[str] | None = None,
 ) -> dict[str, dict]:
-    """Validate the proposed final order against current balances while holding source locks.
+    """按原锁序核实来源。新增或上调的任务只引用返还行，不再占用其余额。
 
-    Existing quantities belong to the already-locked order. They can be reused by
-    that order and still count against other repair orders and the old ledger.
+    同一来源的多条任务可能同时上调和下调，check_ids 记录逐条上调的来源。
+    删除或纯下调只需安全释放既有占用，不要求重获项目权限。
     """
-    ids = set(quantities) | set(existing_quantities)
+    ids = set(quantities) | set(existing_quantities) | (check_ids or set())
     if not ids:
         return {}
     increasing_ids = {
         receipt_id for receipt_id, requested in quantities.items()
         if requested > existing_quantities.get(receipt_id, 0)
-    }
+    } | (check_ids or set())
     if increasing_ids:
         _require_receipt_page(ctx)
     lock_receipt_context(db)
@@ -140,7 +141,6 @@ def reserve_return_sources(
     ):
         raise RepairConflict("选中的返还明细已变化，请刷新后重试")
 
-    # 释放原单占用沿用同一套锁，只有增加占用需要重新选件鉴权。
     if not increasing_ids:
         return {}
     scope = resolve_visible_project_ids(db, ctx)
@@ -167,9 +167,8 @@ def reserve_return_sources(
         if row.version != version:
             raise RepairConflict("返还明细已更新，请刷新左侧候选后重试")
         part = parts.get(row.part_id)
-        existing = existing_quantities.get(receipt_id, 0)
-        available = _available_source(row, part) - used.get(receipt_id, 0) + existing
-        if part is None or quantities[receipt_id] > available:
-            raise RepairConflict("返还明细的可用数量不足或已不可送修，请刷新后重试")
-        sources[receipt_id] = _candidate(row, part, available)
+        eligible = _available_source(row, part)
+        if part is None or not eligible:
+            raise RepairConflict("返还明细已不可送修，请刷新后重试")
+        sources[receipt_id] = _candidate(row, part, eligible - used.get(receipt_id, 0))
     return sources

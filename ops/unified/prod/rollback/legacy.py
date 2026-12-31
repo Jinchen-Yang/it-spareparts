@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from .host import Host, SwitchError
+from .retained import ISOLATED, verify_sites
 
 
 # Projects in the former deployment definitions. A renamed replica still carries
@@ -44,6 +45,7 @@ def inventory(host: Host) -> dict[str, Instance]:
 
 def verify_instances(
     host: Host, legacy: dict[str, str], retained: dict[str, str], *, active: bool,
+    exited_only: frozenset[str] = frozenset(),
 ) -> None:
     """Never start, stop or adopt an instance discovered outside the approved list."""
     instances = inventory(host)
@@ -53,6 +55,10 @@ def verify_instances(
         item = instances.get(identifier)
         if item is None or item.name != name:
             raise SwitchError(f"Legacy identity changed during inventory: {name}")
+        if identifier in exited_only and (
+            item.state != "exited" or item.service != "backend" or name != item.project + "-backend"
+        ):
+            raise SwitchError(f"Retired application changed during inventory: {name}")
         if name in COLLAB and (identifier not in retained or not item.infrastructure):
             raise SwitchError(f"Unexpected collaboration service identity: {name}")
         should_run = active or identifier in retained
@@ -60,9 +66,12 @@ def verify_instances(
             raise SwitchError(f"Legacy state changed during inventory: {name}")
         if item.project:
             projects.add(item.project)
+    additional = {}
     for identifier, item in instances.items():
         if identifier in expected or item.state in STOPPED or item.infrastructure:
             continue
         if (item.project in projects or item.name.startswith(LEGACY_PREFIXES)
+                or ISOLATED.fullmatch(item.name)
                 or (not item.project and item.name.startswith("it-shop-"))):
-            raise SwitchError(f"Unlisted legacy instance: {item.name}")
+            additional[identifier] = item
+    verify_sites(host, additional, instances, projects, set(expected))

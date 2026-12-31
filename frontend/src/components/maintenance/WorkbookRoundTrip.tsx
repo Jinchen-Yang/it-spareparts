@@ -441,8 +441,8 @@ export function WorkbookRoundTrip({
   };
 
   return (
-    <Space direction="vertical" size={2}>
-      <Space size={8}>
+    <Space direction="vertical" size={2} style={{ maxWidth: "100%" }}>
+      <Space size={8} wrap>
         <Button
           size={size}
           icon={<DownloadOutlined />}

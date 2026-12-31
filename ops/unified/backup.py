@@ -18,10 +18,11 @@ import time
 
 HERE = Path(__file__).resolve().parent
 INVENTORY = (HERE / "backup_inventory.sql").read_text(encoding="utf-8")
-HEADS = {"public": "8a7ee280df36", "shop": "0042_xgj_multi_shop_listings"}
+HEADS = {"public": "7ea3da9b041c", "shop": "0042_xgj_multi_shop_listings"}
 # 旧备份在原版本上复验。按完整组合审核，后续商城升级不能自动配对旧主站。
 APPROVED_HEADS = (
     HEADS,
+    {"public": "8a7ee280df36", "shop": "0042_xgj_multi_shop_listings"},
     {"public": "b871eb9298d3", "shop": "0042_xgj_multi_shop_listings"},
     {"public": "c54a04bb4419", "shop": "0042_xgj_multi_shop_listings"},
 )

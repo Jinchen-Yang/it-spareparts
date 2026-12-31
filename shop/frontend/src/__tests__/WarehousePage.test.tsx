@@ -218,7 +218,9 @@ it("移库超时仅以相同单号和内容重试，并显示已核对凭证", a
   click("核对操作"); click("确认入账");
   await screen.findByText(/结果未知/);
   expect(dialog().queryByText("返回修改")).toBeNull();
-  click("重试原请求");
+  const retry = await dialog().findByRole("button", { name: "重试原请求" });
+  expect(writes).toHaveLength(1);
+  fireEvent.click(retry);
   await screen.findByText(/已核对原凭证/);
   expect(writes).toHaveLength(2);
   expect(writes[0]).toEqual(writes[1]);

@@ -14,8 +14,9 @@ WITH legacy AS (
     JOIN public.maintenance_repair_record r ON r.record_id=s.record_id AND r.status='active'
     GROUP BY s.receipt_id
 ), reserved AS (
-    SELECT source_receipt_id AS receipt_id, sum(qty)::bigint AS order_qty
-    FROM public.maintenance_repair_order_line WHERE source_receipt_id IS NOT NULL
+    -- D-0089. Only existing reservations consume capacity. Referenced order quantities can exceed it.
+    SELECT source_receipt_id AS receipt_id, sum(source_reserved_qty)::bigint AS order_qty
+    FROM public.maintenance_repair_order_line WHERE source_receipt_id IS NOT NULL AND source_reserved_qty>0
     GROUP BY source_receipt_id
 )
 SELECT receipt_id, coalesce(legacy_qty,0)::bigint AS legacy_qty,

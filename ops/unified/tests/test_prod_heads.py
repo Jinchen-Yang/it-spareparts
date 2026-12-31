@@ -3,6 +3,7 @@
 import ast
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
+from itertools import product
 from pathlib import Path
 import subprocess
 import sys
@@ -41,9 +42,9 @@ def revision_links(folder):
 
 
 CURRENT = f"{PUBLIC_HEAD}|{SHOP_HEAD}|1"
+PREVIOUS = ("c54a04bb4419", "b871eb9298d3", "8a7ee280df36")
 INVALID = (
-    f"c54a04bb4419|{SHOP_HEAD}|1",
-    f"b871eb9298d3|{SHOP_HEAD}|1",
+    *(f"{head}|{SHOP_HEAD}|1" for head in PREVIOUS),
     f"ffffffffffff|{SHOP_HEAD}|1",
     f"{PUBLIC_HEAD}|0041_legacy|1",
     f"{PUBLIC_HEAD}|0043_future|1",
@@ -107,8 +108,8 @@ class RuntimeHeads(unittest.TestCase):
                 self.assertNotIn("public_head=", output.getvalue())
 
     def test_old_schema_blocks_apply_check_and_task_activation(self):
-        for command in ("apply", "check", "activate"):
-            with self.subTest(command=command), tempfile.TemporaryDirectory() as temp:
+        for command, head in product(("apply", "check", "activate"), PREVIOUS):
+            with self.subTest(command=command, head=head), tempfile.TemporaryDirectory() as temp:
                 base = Path(temp)
                 state = base / "state"
                 state.mkdir()
@@ -121,7 +122,7 @@ class RuntimeHeads(unittest.TestCase):
 
                 def inspect(*args):
                     if args[1] == "exec":
-                        return f"c54a04bb4419|{SHOP_HEAD}|1\n"
+                        return f"{head}|{SHOP_HEAD}|1\n"
                     repo = IMAGES[args[-1].removeprefix("id-")]
                     return f"{repo}:{revision.sha}|{images[repo]}"
 

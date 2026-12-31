@@ -20,7 +20,7 @@
 
 .wo-analysis__stage {
   display: grid;
-  grid-template-columns: 5em 1fr 2.5em;
+  grid-template-columns: 6em 1fr 2.5em;
   align-items: center;
   gap: 8px;
   width: 100%;
@@ -42,11 +42,11 @@
   border-radius: 4px;
 }
 .wo-analysis__track { background: var(--mb-inset); }
-.wo-analysis__fill--0 { background: var(--mb-warning); }
+.wo-analysis__fill--0, .wo-analysis__fill--5, .wo-analysis__fill--6 { background: var(--mb-warning); }
 .wo-analysis__fill--1 { background: var(--mb-accent); }
 .wo-analysis__fill--2 { background: var(--mb-presales-purple); }
 .wo-analysis__fill--3 { background: var(--mb-success); }
-.wo-analysis__fill--4 { background: var(--mb-danger); }
+.wo-analysis__fill--4, .wo-analysis__fill--7, .wo-analysis__fill--8 { background: var(--mb-danger); }
 .wo-analysis__main-value { font-size: 30px; font-weight: 650; }
 .wo-analysis__unit, .wo-analysis__note, .wo-analysis__part-name small {
   color: var(--mb-text-2);
@@ -98,7 +98,7 @@
 .wo-analysis__numbers { color: var(--mb-text-2); font-variant-numeric: tabular-nums; }
 .wo-analysis__numbers span { min-width: 5em; }
 .wo-analysis__related { flex-wrap: wrap; }
-.wo-analysis__related span { font-size: 13px; }
+.wo-analysis__related span { font-size: 13px; overflow-wrap: anywhere; }
 
 @media (max-width: 720px) {
   .wo-analysis__charts { grid-template-columns: minmax(0, 1fr); }

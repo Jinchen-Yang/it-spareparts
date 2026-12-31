@@ -7,17 +7,19 @@ import { formatBusinessDateTime } from "../../../utils/date";
 const pageSize = 6;
 
 interface SelectedSource {
+  pn: string;
   sourceVersion?: number | null;
   sourceAvailableQty?: number;
 }
 
 export default function ReturnSourcePicker({
-  onPick, selected, refresh, busy,
+  onPick, selected, refresh, busy, atLimit,
 }: {
   onPick: (candidate: RepairReturnCandidate) => void;
   selected: ReadonlyMap<string, SelectedSource>;
   refresh: number;
   busy: boolean;
+  atLimit: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
@@ -54,7 +56,7 @@ export default function ReturnSourcePicker({
   return (
     <section className="wo-return-picker" aria-label="维保备件返还">
       <h3>维保备件返还</h3>
-      <p>仅显示可送修且有剩余数量的坏件。</p>
+      <p>返还余量仅供参考，余量为零也可选。请按实际送修件数填写。</p>
       <Input.Search
         aria-label="搜索返还编号或备件 PN"
         placeholder="搜索返还编号、PN 或描述"
@@ -72,19 +74,21 @@ export default function ReturnSourcePicker({
         <ul className="wo-return-list">
           {current.items.map(candidate => {
             const existing = selected.get(candidate.receiptId);
-            const unchanged = existing && existing.sourceVersion === candidate.version
-              && existing.sourceAvailableQty === candidate.availableQty;
+            const pnChanged = existing && existing.pn !== candidate.pn;
+            const update = existing && (existing.sourceVersion !== candidate.version
+              || existing.sourceAvailableQty !== candidate.availableQty);
             return (
               <li key={candidate.receiptId} className="wo-return-row">
                 <div>
                   <strong>{candidate.pn}</strong>
                   {candidate.description && <p>{candidate.description}</p>}
                   <small>{candidate.headNo || "未登记来源单号"} · {formatBusinessDateTime(candidate.occurredAt)}</small>
-                  <span className="wo-return-count">{candidate.condition} · 可选 {candidate.availableQty} 件</span>
+                  <span className="wo-return-count">{candidate.condition} · 参考 {candidate.availableQty} 件</span>
+                  {pnChanged && <p className="wo-invalid">来源 PN 已变更，请移除原任务条并重新选择。</p>}
                 </div>
-                <Button size="small" disabled={busy || !!unchanged} onClick={() => onPick(candidate)}
-                  aria-label={`${existing ? "更新" : "添加"}返还 ${candidate.headNo || ""} ${candidate.pn}`}>
-                  {unchanged ? "已加入" : existing ? "更新来源" : "加入维修单"}
+                <Button size="small" disabled={busy || !!pnChanged || (atLimit && !update)} onClick={() => onPick(candidate)}
+                  aria-label={`${update ? "更新" : "添加"}返还 ${candidate.headNo || ""} ${candidate.pn}`}>
+                  {update ? "更新来源" : existing ? "再加一条" : "加入维修单"}
                 </Button>
               </li>
             );

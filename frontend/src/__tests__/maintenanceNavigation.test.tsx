@@ -40,12 +40,15 @@ describe("维保信息架构（2 页定稿 + #267 需求单页）", () => {
     const item = matchNavItem("/maintenance/repair-orders")!;
     const permissions = [
       "page_repair_order_sales", "page_repair_order_supervisor",
-      "page_repair_order_technician", "page_repair_order_disposition",
+      "page_repair_order_manager", "page_repair_order_technician",
+      "page_repair_order_tracker", "page_repair_order_disposition",
     ];
     expect(item.anyPerm).toEqual(permissions);
     expect(isNavItemAllowed(item, "admin", { page_maintenance: true }, {})).toBe(false);
     for (const permission of permissions) {
       expect(isNavItemAllowed(item, "readonly", { [permission]: true }, {})).toBe(true);
+      expect(isNavItemAllowed(item, "admin", { [permission]: false }, {})).toBe(false);
+      expect(isNavItemAllowed(matchNavItem("/maintenance/cycle")!, "readonly", { [permission]: true }, {})).toBe(false);
     }
   });
 

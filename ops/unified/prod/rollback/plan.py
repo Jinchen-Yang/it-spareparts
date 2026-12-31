@@ -73,16 +73,38 @@ def inventory(containers: list[Container]) -> tuple[str, dict[str, str]]:
 def read_legacy(
     host: Host, snapshot: str, unified_ids: set[str],
 ) -> tuple[dict[str, str], dict[str, str]]:
+    """A rollback plan may contain only applications that can be started again."""
+    restart: tuple[dict[str, str], dict[str, str]] = ({}, {})
+    _check_snapshot(host, snapshot, unified_ids, restart=restart)
+    return restart
+
+
+def assert_legacy_stopped(host: Host, snapshot: str, unified_ids: set[str]) -> None:
+    """Read-only release barrier. Never export a restart set for one-off processes."""
+    _check_snapshot(host, snapshot, unified_ids, restart=None)
+
+
+def _check_snapshot(
+    host: Host, snapshot: str, unified_ids: set[str],
+    *, restart: tuple[dict[str, str], dict[str, str]] | None,
+) -> None:
     names = [line.strip() for line in snapshot.splitlines() if line.strip()]
     if len(names) != len(set(names)):
         raise SwitchError("duplicate legacy container")
-    legacy, retained = {}, {}
+    legacy, retained = restart if restart is not None else ({}, {})
+    exited_only = set()
     for name in dict.fromkeys([*STANDBY, *names]):
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name):
             raise SwitchError("invalid legacy container name")
         container = host.inspect(name)
-        if container.name != name or container.id in unified_ids or container.transient:
+        if (container.name != name or container.id in unified_ids
+                or container.id in legacy or container.id in retained):
             raise SwitchError(f"unexpected legacy identity: {name}")
+        if container.transient or container.service.startswith("migrate-"):
+            if not (restart is None and container.oneoff and container.status == "exited"
+                    and container.service == "backend" and re.fullmatch("shop-xgj-[0-9a-f]{12}-backend", name)):
+                raise SwitchError(f"unexpected legacy identity: {name}")
+            exited_only.add(container.id)
         infrastructure = name in STANDBY or name in COLLAB
         if container.ready and infrastructure:
             retained[container.id] = name
@@ -92,8 +114,7 @@ def read_legacy(
             raise SwitchError(f"invalid legacy container state: {name}")
     if not legacy:
         raise SwitchError("no stopped legacy containers to start")
-    verify_instances(host, legacy, retained, active=False)
-    return legacy, retained
+    verify_instances(host, legacy, retained, active=False, exited_only=frozenset(exited_only))
 
 
 def preflight(host: Host) -> Plan:

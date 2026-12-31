@@ -293,3 +293,34 @@ def test_overview_by_part_id_follows_merge(db, huawei_family):
     assert r.status_code == 200
     assert r.json()["part"]["pn_std"] == "02311DYQ"
     assert r.json()["part"]["redirected_from"] == "02311GHOST"
+
+
+def test_defer_similar_preserves_primary_match_and_all_nonexact_search_results(
+    db, huawei_family, monkeypatch,
+):
+    client = _mk_client(db, "defer_similar", "readonly")
+
+    def query(q, **opts):
+        response = client.get("/api/parts/search", params={"q": q, **opts})
+        assert response.status_code == 200
+        assert response.headers.get("cache-control") == "no-store"
+        return response.json()
+
+    full = query("02311DYQ")
+    assert full["similar_items"] and "similar_deferred" not in full
+    def unexpected(*args, **kwargs):
+        pytest.fail("精确命中的首个请求不应查询相似候选")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(part_resolver, "_fuzzy_rank", unexpected)
+        primary = query("02311DYQ", defer_similar=True)
+    assert primary == {**full, "similar_items": [], "similar_deferred": True}
+    assert query("02311", defer_similar=True) == query("02311")
+    assert query("02311DYQ", browse=True, defer_similar=True) == query("02311DYQ", browse=True)
+    assert query("02311DYQ", part_type="HDD", defer_similar=True) == query("02311DYQ", part_type="HDD")
+
+    db.add(DimPart(pn_std="02311-DYQ", description="同一简写的不同型号"))
+    db.commit()
+    ambiguous = query("02311DYQ", defer_similar=True)
+    assert ambiguous["ambiguous"] and not ambiguous["exact"]
+    assert ambiguous == query("02311DYQ")

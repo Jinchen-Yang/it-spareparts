@@ -73,6 +73,23 @@ it("uses the administrator's three independent server policies and ignores legac
   expect(await screen.findByText("inc|ex|both")).toBeInTheDocument();
 });
 
+it("口径加载中显示与路由级同形的骨架并以 status 角色播报，业务内容不渲染", () => {
+  const pending = deferred<{ data: unknown }>();
+  getSystemSettings.mockReturnValue(pending.promise);
+
+  render(
+    <TaxBasisProvider>
+      <TaxPolicyBoundary><div>敏感金额 ¥999</div></TaxPolicyBoundary>
+    </TaxBasisProvider>,
+  );
+
+  const status = screen.getByRole("status");
+  expect(status).toHaveAttribute("aria-label", "正在加载金额展示口径");
+  expect(status).toHaveAttribute("aria-busy", "true");
+  expect(status.querySelector(".ant-skeleton")).not.toBeNull();
+  expect(screen.queryByText("敏感金额 ¥999")).toBeNull();
+});
+
 it("keeps fallback policy internal but blocks monetary content when policy loading fails", async () => {
   getSystemSettings.mockRejectedValue(new Error("network down"));
 

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from rollback.host import read_snapshot, write_journal
-from rollback.plan import read_legacy
+from rollback.plan import assert_legacy_stopped
 
 from . import tasks
 from .revision import ReleaseError, Revision
@@ -23,7 +23,7 @@ def pending(state: Path) -> bool:
 
 def legacy_stopped(stack: Stack) -> None:
     snapshot = read_snapshot(stack.base / "state/running_containers.before")
-    read_legacy(stack.host, snapshot, {c.id for c in stack.host.project()})
+    assert_legacy_stopped(stack.host, snapshot, {c.id for c in stack.host.project()})
 
 
 def frozen(stack: Stack, expected: str | None = None) -> str:

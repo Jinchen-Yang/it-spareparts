@@ -298,7 +298,9 @@ export const NAV_GROUPS: NavGroup[] = [
         anyPerm: [
           "page_repair_order_sales",
           "page_repair_order_supervisor",
+          "page_repair_order_manager",
           "page_repair_order_technician",
+          "page_repair_order_tracker",
           "page_repair_order_disposition",
         ],
         accountScoped: true,

@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-RepairRole = Literal["supervisor", "sales", "technician", "admin"]
+RepairRole = Literal["supervisor", "sales", "technician", "admin", "manager", "tracker"]
 RepairMode = Literal["internal", "external"]
 RepairResult = Literal["fixed", "unfixed"]
 RepairDestination = Literal["company", "shop", "retry"]
@@ -28,6 +28,7 @@ class CreateLine(RepairInput):
 
 class CreateRepairOrder(RepairInput):
     mode: RepairMode
+    manager: Username | None = None
     assignee: Username | None = None
     note: Note = ""
     lines: Annotated[list[CreateLine], Field(min_length=1, max_length=100)]
@@ -53,6 +54,11 @@ class Action(RepairInput):
 class AssignAction(Action):
     type: Literal["assign"]
     assignee: Username
+
+
+class DispatchAction(Action):
+    type: Literal["dispatch"]
+    manager: Username
 
 
 class ClaimAction(Action):
@@ -89,6 +95,6 @@ class DisposeAction(Action):
 
 
 RepairOrderAction = Annotated[
-    AssignAction | ClaimAction | ReturnAction | ResultAction | EditAction | DisposeAction,
+    AssignAction | DispatchAction | ClaimAction | ReturnAction | ResultAction | EditAction | DisposeAction,
     Field(discriminator="type"),
 ]

@@ -2,7 +2,7 @@
 // 发版规范：每次更新 → ① 升 APP_VERSION ② 在 CHANGELOG 顶部新增一条（最新在最前）。
 // 升版后用户首次打开会在主页看到一次「更新提示」，并可点版本号查看完整日志。
 
-export const APP_VERSION = "1.53.0";
+export const APP_VERSION = "1.54.0";
 
 export interface ChangelogEntry {
   version: string;
@@ -11,6 +11,14 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.54.0",
+    date: "2026-12-31",
+    items: [
+      "检测与维修已分库。返还余量只供参考，按实际件数送修。",
+      "委内总管派给工程师，委外直接选跟进人。管理员可在「账号与权限」设置岗位。",
+    ],
+  },
   {
     version: "1.53.0",
     date: "2026-12-24",

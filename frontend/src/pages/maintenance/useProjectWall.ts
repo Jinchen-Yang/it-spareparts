@@ -231,9 +231,9 @@ export function useProjectWall({ lifecycle, status, keyword, sort, businessTypes
     return () => { active = false; observer.disconnect(); };
   }, [done, loading, page, load, rows]);
 
-  const rememberPosition = () => {
+  const rememberPosition = useCallback(() => {
     if (RESTORE_POSITION) lastVisit = { key: location.key, page, y: window.scrollY };
-  };
+  }, [location.key, page]);
   const retry = () => {
     if (error) void load(error.page, error.replace, error.restoreY);
   };

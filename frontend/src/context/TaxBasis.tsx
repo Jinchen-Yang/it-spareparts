@@ -10,9 +10,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Alert, Button, Spin } from "antd";
+import { Alert, Button } from "antd";
 import { getSystemSettings } from "../api/systemSettings";
 import type { SystemSettings, TaxDisplayBasis } from "../api/systemSettings";
+import PageSkeleton from "../components/PageSkeleton";
 import { money, moneyExact } from "../utils/format";
 
 export type TaxBasis = TaxDisplayBasis;
@@ -265,15 +266,9 @@ export function taxBasisCaption(basis: TaxBasis): string {
 export function TaxPolicyBoundary({ children }: { children: ReactNode }) {
   const { loading, loadFailed, refresh } = useTaxDisplayPolicy();
   if (loading) {
-    return (
-      <div
-        aria-label="正在加载金额展示口径"
-        style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 10, padding: "72px 0" }}
-      >
-        <Spin />
-        <span>正在加载金额展示口径…</span>
-      </div>
-    );
+    // 与路由级 Suspense 的 PageSkeleton 同形：口径加载 → 页面代码下载两段等待之间不再
+    // 从"小转圈"跳成"骨架"。语义不变：口径未就绪前业务页面一律不渲染。
+    return <PageSkeleton label="正在加载金额展示口径" />;
   }
   if (loadFailed) {
     return (

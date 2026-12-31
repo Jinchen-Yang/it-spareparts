@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { APP_VERSION, CHANGELOG, LATEST } from "../version";
 
+it("维修分库公告说明参考数量和不同派工路径", () => {
+  const note = CHANGELOG.find(entry => entry.version === "1.54.0")!.items.join("");
+  expect(note).toMatch(/参考/);
+  expect(note).toMatch(/委内总管.*工程师/);
+  expect(note).toMatch(/委外.*跟进人/);
+});
+
 describe("v1.35.0 release notes (archived)", () => {
   it("publishes project-level spend, master salesperson semantics and wall URL state", () => {
     const v135 = CHANGELOG.find((entry) => entry.version === "1.35.0")!;

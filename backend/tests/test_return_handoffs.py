@@ -20,15 +20,19 @@ from tests.test_maintenance_analytics import _part, _project
 from tests.test_maintenance_return_metrics import _receipt
 
 
-@pytest.fixture
-def receipt(db):
+def _install_return_views(db):
     script = (Path(__file__).resolve().parents[2] / "ops/unified/sql/20_returns.sql").read_text("utf8")
     ddl = re.sub(r"(?m)^(BEGIN;|COMMIT;|SET LOCAL ROLE \w+;|RESET ROLE;|\\.*)$", "", script)
     ddl = re.sub(r"(?m)^(?:GRANT|REVOKE)\b[^;]+;", "", ddl)
-    db.execute(text("CREATE SCHEMA unified"))
     with db.connection().connection.driver_connection.cursor() as cursor:
         cursor.execute(ddl)
     db.execute(text("SET LOCAL search_path TO public"))
+
+
+@pytest.fixture
+def receipt(db):
+    db.execute(text("CREATE SCHEMA unified"))
+    _install_return_views(db)
     db.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
     row = _receipt(db, _project(db, "HANDOFF"), _part(db, "SAFE-PN"), "6")
     row.return_type = "replaced"
@@ -178,14 +182,22 @@ def test_new_orders_and_imported_sources(db, receipt):
     )
     order.lines.append(MaintenanceRepairOrderLine(
         position=0, pn=row.pn, qty=2, description="test", source_receipt_id=row.rkd_line_id,
-        source_head_no=row.head_no, source_version=row.version,
+        source_head_no=row.head_no, source_version=row.version, source_reserved_qty=2,
     ))
     db.add(order)
     db.flush()
     assert _list(db, row)["available_qty"] == 3
     _send(db, row, 3)
+    # D-0089. Even at zero balance a new reference or a correction consumes nothing extra.
+    db.execute(text("UPDATE maintenance_repair_order_line SET qty=8"))
+    order.lines.append(MaintenanceRepairOrderLine(
+        position=1, pn=row.pn, qty=9, description="reference", source_receipt_id=row.rkd_line_id,
+        source_head_no=row.head_no, source_version=row.version,
+    ))
+    db.flush()
     with pytest.raises(IntegrityError), db.begin_nested():
-        db.execute(text("UPDATE maintenance_repair_order_line SET qty=4"))
+        db.execute(text("UPDATE maintenance_repair_order_line SET source_reserved_qty=4 WHERE position=0"))
+    assert active_deducted(db, row.rkd_line_id) == 5
     assert _list(db, row)["available_qty"] == 0
     assert _list(db, receipt)["available_qty"] == 6
     # A rollback in the receiving warehouse must leave neither an allocation nor an event.

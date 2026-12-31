@@ -119,17 +119,20 @@ class DailyTests(unittest.TestCase):
 
     def test_isolated_daily_restore_checks_cutover_and_inventory(self):
         directory = archive(self.base)
-        data = {"table:unified.cycle_cutover": 1, "head:public": "c54a04bb4419",
-                "head:shop": "0042_xgj_multi_shop_listings"}
+        data = {"table:unified.cycle_cutover": 1}
         with patch.object(backup, "local_engine"), \
                 patch.object(backup, "require_private_directory"), \
                 patch.object(backup, "inspect", return_value={"Id": "pg15"}), \
                 patch.object(backup, "rehearse_database", return_value=data) as restore, \
                 patch.object(restore_daily, "require_private_file"):
-            result = restore_daily.rehearse(directory)
-            restore.assert_called_once_with("pg15", directory / daily.DUMP, expected=None)
-            self.assertEqual(result["heads"], {"public": "c54a04bb4419", "shop": data["head:shop"]})
-            self.assertEqual(result["scope"], "daily_database_only")
+            for heads in backup.APPROVED_HEADS:
+                with self.subTest(heads=heads):
+                    restore.reset_mock()
+                    data.update({f"head:{schema}": version for schema, version in heads.items()})
+                    result = restore_daily.rehearse(directory)
+                    restore.assert_called_once_with("pg15", directory / daily.DUMP, expected=None)
+                    self.assertEqual(result["heads"], heads)
+                    self.assertEqual(result["scope"], "daily_database_only")
             data["table:unified.cycle_cutover"] = 0
             with self.assertRaises(backup.Refused):
                 restore_daily.rehearse(directory)
@@ -143,7 +146,7 @@ class DailyTests(unittest.TestCase):
         def result(text, code=0):
             return subprocess.CompletedProcess([], code, stdout=text)
 
-        healthy = "8a7ee280df36|0042_xgj_multi_shop_listings|1|52\n"
+        healthy = "7ea3da9b041c|0042_xgj_multi_shop_listings|1|52\n"
         standby = result("it-spareparts-db-1|running\nprivate|running")
         for release, sql, expected in [(0, healthy, 0), (1, healthy, 1), (0, "private", 1)]:
             with self.subTest(release=release), redirect_stdout(io.StringIO()) as out, \

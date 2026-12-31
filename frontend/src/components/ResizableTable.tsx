@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Table } from "antd";
 import type { TableProps } from "antd";
 import { Resizable, type ResizeCallbackData } from "react-resizable";
@@ -7,6 +7,7 @@ import { Resizable, type ResizeCallbackData } from "react-resizable";
  * 可拖拽列宽的 AntD Table 封装（解决"表头不能拖、内容显示不全"）。
  *
  * - 拖动表头右边界即可改列宽（react-resizable 标准做法）。
+ * - 拖动中的宽度更新按动画帧合并（见 onResize），避免每个 mousemove 整表重渲染。
  * - 没设 width 的列自动补默认宽（文字列更宽），这样截断列也能被拉宽。
  * - scroll.x 按各列宽之和自动算 → 列多 / 拉宽后横向滚动，绝不裁切。
  * - 分组表头（多级 columns.children）递归处理，只让叶子列可拖。
@@ -17,6 +18,14 @@ import { Resizable, type ResizeCallbackData } from "react-resizable";
  */
 
 const MIN_WIDTH = 60;
+
+// 非可视环境（个别测试 jsdom 不开 pretendToBeVisual）没有 rAF，退化为 16ms 定时器。
+const requestFrame: (cb: FrameRequestCallback) => number =
+  typeof requestAnimationFrame === "function"
+    ? (cb) => requestAnimationFrame(cb)
+    : (cb) => window.setTimeout(() => cb(performance.now()), 16);
+const cancelFrame: (id: number) => void =
+  typeof cancelAnimationFrame === "function" ? (id) => cancelAnimationFrame(id) : (id) => window.clearTimeout(id);
 
 type AnyColumn = any;
 
@@ -92,35 +101,58 @@ export default function ResizableTable<T extends object = any>({
 
   const [widths, setWidths] = useState<Record<string, number>>({});
 
-  // 列集变化时（按 signature）重新 seed：保留已有 key 的宽度，新 key 取存储/默认值
-  useEffect(() => {
+  const current = useRef({ storageKey, widths });
+  const frame = useRef<number | null>(null);
+  const pending = useRef(new Map<string, number>());
+
+  // 同一张表增删列时保留已有宽度。切换表格时仅使用对应存储与默认值。
+  useLayoutEffect(() => {
     const stored = storageKey ? readStored(storageKey) : {};
-    setWidths((prev) => {
-      const next: Record<string, number> = {};
-      const seed = (cols: AnyColumn[], prefix = "") =>
-        cols.forEach((c, i) => {
-          const path = `${prefix}${i}`;
-          if (c.children?.length) return seed(c.children, `${path}-`);
-          const key = leafKey(c, path);
-          next[key] = stored[key] ?? prev[key] ?? seedWidth(c);
-        });
-      seed(baseColumns);
-      return next;
-    });
+    const previous = current.current.storageKey === storageKey ? current.current.widths : {};
+    const next: Record<string, number> = {};
+    const seed = (cols: AnyColumn[], prefix = "") =>
+      cols.forEach((c, i) => {
+        const path = `${prefix}${i}`;
+        if (c.children?.length) return seed(c.children, `${path}-`);
+        const key = leafKey(c, path);
+        next[key] = stored[key] ?? previous[key] ?? seedWidth(c);
+      });
+    seed(baseColumns);
+    current.current = { storageKey, widths: next };
+    setWidths(next);
+
+    // 列集或表格已变化，旧帧不能覆盖新表。
+    return () => {
+      if (frame.current !== null) cancelFrame(frame.current);
+      frame.current = null;
+      pending.current.clear();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature, storageKey]);
 
+  // 每列保留帧内的最后一次拖动，整张表每帧只提交一次。
+  const flushResize = useCallback(() => {
+    frame.current = null;
+    const { widths: previous, storageKey: key } = current.current;
+    let next = previous;
+    pending.current.forEach((width, column) => {
+      if (previous[column] === width) return;
+      if (next === previous) next = { ...previous };
+      next[column] = width;
+    });
+    pending.current.clear();
+    if (next === previous) return;
+    current.current.widths = next;
+    setWidths(next);
+    if (key) writeStored(key, next);
+  }, []);
+
   const onResize = useCallback(
     (key: string) => (_e: React.SyntheticEvent, { size }: ResizeCallbackData) => {
-      setWidths((prev) => {
-        const w = Math.max(MIN_WIDTH, Math.round(size.width));
-        if (prev[key] === w) return prev;
-        const next = { ...prev, [key]: w };
-        if (storageKey) writeStored(storageKey, next);
-        return next;
-      });
+      pending.current.set(key, Math.max(MIN_WIDTH, Math.round(size.width)));
+      if (frame.current === null) frame.current = requestFrame(flushResize);
     },
-    [storageKey]
+    [flushResize],
   );
 
   const wrap = useCallback(
@@ -159,15 +191,18 @@ export default function ResizableTable<T extends object = any>({
     x: Math.max(totalWidth, typeof scroll?.x === "number" ? scroll.x : 0) || "max-content",
   };
 
+  // 每次渲染新建 components 对象会让 antd Table 认为表头/表体结构变了；按传入值记忆。
+  const mergedComponents = useMemo(
+    () => ({ ...components, header: { ...(components?.header as any), cell: ResizableTitle } }),
+    [components],
+  );
+
   return (
     <Table<T>
       {...rest}
       columns={wrappedColumns}
       scroll={mergedScroll}
-      components={{
-        ...components,
-        header: { ...(components?.header as any), cell: ResizableTitle },
-      }}
+      components={mergedComponents}
     />
   );
 }
