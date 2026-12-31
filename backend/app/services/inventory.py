@@ -1,4 +1,6 @@
 """库存服务（§7.4）：列表 + 人工修正（写审计、不碰 source_qty）。"""
+import hashlib
+import json
 from datetime import date
 from decimal import Decimal
 from functools import reduce
@@ -121,15 +123,32 @@ def warehouses(db: Session) -> list[str]:
     ).all()]
 
 
+class InventoryChanged(Exception):
+    """打开修正窗口之后，库存身份、期初或人工字段发生变化。"""
+
+
+def _edit_revision(inv: Inventory) -> str:
+    # 只比较影响本次操作的状态。成本回填不改变修正依据，数量保留数据库精度。
+    fields = (
+        inv.id, inv.raw_inventory_id, inv.part_id, inv.pn_std, inv.warehouse,
+        inv.snapshot_date, inv.import_batch_id, inv.source_qty,
+        inv.manual_qty, inv.is_qty_overridden, inv.safety_stock,
+    )
+    return hashlib.sha256(json.dumps(fields, default=str).encode()).hexdigest()
+
+
 def update_inventory(db: Session, inv_id: int, manual_qty: Decimal | None,
                      safety_stock: Decimal | None, clear_override: bool,
-                     reason: str | None, operated_by: str | None) -> dict | None:
+                     reason: str | None, operated_by: str | None, *,
+                     expected_revision: str | None = None) -> dict | None:
     """人工修正并写审计，不动 source_qty，只有有效数量变化才重算库存金额。"""
     # 人工数量也写库存金额，取价必须与同一轮成本回填串行。
     db.execute(select(func.pg_advisory_xact_lock(config.DATA_CHANGE_ADVISORY_LOCK_KEY)))
-    inv = db.get(Inventory, inv_id, populate_existing=True)
+    inv = db.get(Inventory, inv_id, populate_existing=True, with_for_update=True)
     if inv is None:
         return None
+    if expected_revision is not None and expected_revision != _edit_revision(inv):
+        raise InventoryChanged
     before = _row(inv)
     previous_qty = _display_qty(inv)
 
@@ -277,6 +296,7 @@ def list_dynamic(db: Session, q: str | None, page: int, page_size: int,
                               .order_by(Inventory.warehouse)).scalars():
             wh.setdefault(inv.part_id, []).append({
                 "id": inv.id, "warehouse": inv.warehouse, "qty": _d(_display_qty(inv)),
+                "edit_revision": _edit_revision(inv),
                 "source_qty": _d(inv.source_qty), "manual_qty": _d(inv.manual_qty),
                 "is_qty_overridden": inv.is_qty_overridden,
                 "safety_stock": _d(inv.safety_stock),

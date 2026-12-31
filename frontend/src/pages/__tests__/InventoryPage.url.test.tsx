@@ -87,3 +87,31 @@ it("提交关键词去掉首尾空白后再写入 URL 与请求，纯空白等�
   expect(await screen.findByText("结果 全部 1")).toBeInTheDocument();
   expect(router.state.location.search).toBe("?origin=review");
 });
+
+it("修正提交期间切换库存链接，成功后仅刷新当前链接", async () => {
+  localStorage.setItem("role", "admin");
+  let finish!: () => void;
+  api.defaults.adapter = async (config) => {
+    if (config.method === "put") {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { status: 200, statusText: "OK", headers: {}, config, data: {} };
+    }
+    requests.push(config.params);
+    const item = { ...row(config.params.q), warehouses: [{
+      id: 10, warehouse: "测试仓", source_qty: 3, manual_qty: 2, is_qty_overridden: true,
+      edit_revision: "old", safety_stock: null,
+    }] };
+    return { status: 200, statusText: "OK", headers: {}, config, data: { items: [item], total: 1 } };
+  };
+  const { router } = renderUrlPage(<InventoryPage />, "/inventory?q=旧型号");
+  await screen.findByText("旧型号");
+  fireEvent.click(document.querySelector(".ant-table-row-expand-icon")!);
+  fireEvent.click(await screen.findByText("修正"));
+  fireEvent.click(await screen.findByRole("button", { name: "撤销人工修正" }));
+  await waitFor(() => expect(finish).toBeDefined());
+  await act(() => router.navigate("/inventory?q=新型号"));
+  await screen.findByText("新型号");
+  await act(async () => finish());
+  await waitFor(() => expect(requests).toHaveLength(3));
+  expect(requests.map(p => p.q)).toEqual(["旧型号", "新型号", "新型号"]);
+});

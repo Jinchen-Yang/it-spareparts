@@ -27,6 +27,7 @@ class InventoryUpdate(BaseModel):
     safety_stock: Decimal | None = None
     clear_override: bool = False     # true 则撤销人工修正，恢复用 source_qty
     reason: str | None = None
+    expected_revision: str | None = None  # 兼容旧客户端
 
 
 @router.get("")
@@ -66,10 +67,14 @@ def update(
     db: Session = Depends(get_db),
     role: str = Depends(require_admin),
 ) -> dict:
-    res = inventory.update_inventory(
-        db, inv_id, body.manual_qty, body.safety_stock,
-        body.clear_override, body.reason, operated_by=role,
-    )
+    try:
+        res = inventory.update_inventory(
+            db, inv_id, body.manual_qty, body.safety_stock,
+            body.clear_override, body.reason, operated_by=role,
+            expected_revision=body.expected_revision,
+        )
+    except inventory.InventoryChanged as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "分仓库存已变化，请重新核对后再修正") from exc
     if res is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "库存记录不存在")
     return res

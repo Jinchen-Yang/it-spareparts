@@ -3,8 +3,8 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanupAntd, renderWithoutMotion } from "../../test/antdRender";
 
-const get = vi.hoisted(() => vi.fn());
-vi.mock("../../api", () => ({ default: { get } }));
+const { get, put } = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
+vi.mock("../../api", () => ({ default: { get, put } }));
 
 import InventoryPage from "../InventoryPage";
 
@@ -16,6 +16,7 @@ const row = (partId: number, pn: string) => ({
 
 beforeEach(() => {
   get.mockReset();
+  put.mockReset();
   localStorage.clear();
 });
 afterEach(cleanupAntd);
@@ -61,4 +62,79 @@ it("翻页失败重试原页与原搜索条件，不使用未提交的搜索草�
   expect(get).toHaveBeenLastCalledWith("/inventory/dynamic", {
     params: { q: undefined, page: 2, page_size: 20 },
   });
+});
+
+async function editInventory() {
+  localStorage.setItem("role", "admin");
+  const warehouse = {
+    id: 17, warehouse: "合成仓", source_qty: 7, manual_qty: 2, qty: 2,
+    is_qty_overridden: true, safety_stock: null, edit_revision: "original",
+  };
+  get.mockResolvedValue({ data: {
+    items: [{ ...row(1, "PN-EDIT"), warehouses: [warehouse] }], total: 1,
+  } });
+  renderWithoutMotion(<MemoryRouter><InventoryPage /></MemoryRouter>);
+  await screen.findByText("PN-EDIT");
+  fireEvent.click(document.querySelector(".ant-table-row-expand-icon")!);
+  fireEvent.click(await screen.findByText("修正"));
+  return screen.findByRole("button", { name: "保存修正" });
+}
+
+it("仅改安全库存时不覆盖人工数量，零是有效值，发现旧快照后保留输入并禁止重复保存", async () => {
+  const save = await editInventory();
+  put.mockRejectedValueOnce({ response: { status: 409 } });
+  const safety = screen.getByLabelText(/安全库存/);
+  const reason = screen.getByLabelText(/修改原因/);
+  fireEvent.change(safety, { target: { value: "0" } });
+  fireEvent.change(reason, { target: { value: "调整预警" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  expect(put).toHaveBeenCalledWith("/inventory/17", {
+    safety_stock: 0, reason: "调整预警", expected_revision: "original",
+  });
+  expect(await screen.findByText(/分仓库存已变化/)).toBeInTheDocument();
+  expect(reason).toHaveValue("调整预警");
+  expect(save).toBeDisabled();
+  expect(screen.getByRole("button", { name: "撤销人工修正" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "关闭并刷新" }));
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  expect(put).toHaveBeenCalledTimes(1);
+});
+
+it("撤销等待时不能再保存或取消，超时后只允许回读", async () => {
+  const save = await editInventory();
+  let fail!: () => void;
+  put.mockReturnValueOnce(new Promise((_, reject) => { fail = () => reject({ code: "ETIMEDOUT" }); }));
+  const undo = screen.getByRole("button", { name: "撤销人工修正" });
+  fireEvent.click(undo);
+  fireEvent.click(undo);
+  expect(put).toHaveBeenCalledWith("/inventory/17", {
+    clear_override: true, reason: "撤销人工修正", expected_revision: "original",
+  });
+  expect(save).toBeDisabled();
+  expect(screen.getByRole("button", { name: /取\s*消/ })).toBeDisabled();
+  fail();
+  expect(await screen.findByText(/未确认操作结果/)).toBeInTheDocument();
+  fireEvent.click(undo);
+  expect(put).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "关闭并刷新" }));
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+});
+
+it("只改人工数量时不能连点写两次，保存后刷新失败只重试读取", async () => {
+  const save = await editInventory();
+  get.mockRejectedValueOnce(new Error("read failed"));
+  put.mockResolvedValueOnce({});
+  fireEvent.change(screen.getByLabelText(/人工修正数量/), { target: { value: "3" } });
+  fireEvent.change(screen.getByLabelText(/修改原因/), { target: { value: "实盘" } });
+  fireEvent.click(save);
+  fireEvent.click(save);
+  const retry = await screen.findByRole("button", { name: /重\s*试/ });
+  expect(put).toHaveBeenCalledWith("/inventory/17", {
+    manual_qty: 3, reason: "实盘", expected_revision: "original",
+  });
+  fireEvent.click(retry);
+  await screen.findByText("PN-EDIT");
+  expect(put).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledTimes(3);
 });

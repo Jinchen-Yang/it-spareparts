@@ -6,6 +6,7 @@ import type { ColumnsType } from "antd/es/table";
 import ResizableTable from "../components/ResizableTable";
 import PageHeader from "../components/PageHeader";
 import api from "../api";
+import { parseApiError } from "../utils/apiError";
 import { money, splitFixed } from "../utils/format";
 import { useTaxBasis } from "../context/TaxBasis";
 
@@ -13,6 +14,7 @@ import { useTaxBasis } from "../context/TaxBasis";
 interface WhRow {
   id: number;
   warehouse: string;
+  edit_revision?: string;
   qty: number | null;
   source_qty: number | null;
   manual_qty: number | null;
@@ -48,13 +50,13 @@ export default function InventoryPage() {
   const [searchInput, setSearchInput] = useState(q);
   useEffect(() => { setSearchInput(q); }, [q]);
   const requestSeq = useRef(0);
+  const [refreshVersion, setRefreshVersion] = useState(0);
   const [rows, setRows] = useState<DynRow[]>([]);
   const [total, setTotal] = useState(0);
   const [matchTerms, setMatchTerms] = useState<number | null>(null);  // >0 时显示匹配度列
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<{ message: string; page: number; query: string } | null>(null);
   const [editing, setEditing] = useState<(WhRow & { pn_std: string }) | null>(null);
-  const [form] = Form.useForm();
   const basis = useTaxBasis("purchase");
 
   const load = useCallback(async (p = page, query = q) => {
@@ -84,7 +86,7 @@ export default function InventoryPage() {
   useEffect(() => {
     void load();
     return () => { ++requestSeq.current; };
-  }, [load]);
+  }, [load, refreshVersion]);
 
   const search = (raw: string) => {
     // URL 只保存规范化后的关键词，避免首尾空白产生不同链接。
@@ -92,34 +94,6 @@ export default function InventoryPage() {
     setSearchInput(query);
     if (query === q && page === 1) void load();
     else patchUrl({ q: query, page: "1" });
-  };
-
-  const openEdit = (r: WhRow, pn: string) => {
-    setEditing({ ...r, pn_std: pn });
-    form.setFieldsValue({ manual_qty: r.manual_qty, safety_stock: r.safety_stock, reason: "" });
-  };
-
-  const submitEdit = async () => {
-    const v = await form.validateFields();
-    try {
-      await api.put(`/inventory/${editing!.id}`, {
-        manual_qty: v.manual_qty,
-        safety_stock: v.safety_stock,
-        reason: v.reason,
-      });
-      message.success("已修正并记录审计（期初随之更新）");
-      setEditing(null);
-      load();
-    } catch {
-      message.error("修正失败（需要管理员权限）");
-    }
-  };
-
-  const clearOverride = async () => {
-    await api.put(`/inventory/${editing!.id}`, { clear_override: true, reason: "撤销人工修正" });
-    message.success("已撤销人工修正，恢复源系统数量");
-    setEditing(null);
-    load();
   };
 
   const whCols = (pn: string): ColumnsType<WhRow> => [
@@ -139,8 +113,8 @@ export default function InventoryPage() {
     { title: "快照日期", dataIndex: "snapshot_date", width: 100,
       render: (v) => v || "-" },
     ...(isAdmin ? [{
-      title: "操作", width: 70,
-      render: (_: unknown, r: WhRow) => <Button type="link" size="small" onClick={() => openEdit(r, pn)}>修正</Button>,
+      title: "操作", width: 70, fixed: "right",
+      render: (_: unknown, r: WhRow) => <Button type="link" size="small" disabled={loading} onClick={() => setEditing({ ...r, pn_std: pn })}>修正</Button>,
     }] as ColumnsType<WhRow> : []),
   ];
 
@@ -192,12 +166,12 @@ export default function InventoryPage() {
         subtitle="动态口径：期初（最近盘点/快照）+ 单据流水实时推算（型号级）；分仓分布为快照参考。8 月盘点导入后期初自动更新"
       />
       <Card>
-      <Space style={{ marginBottom: 16 }} wrap>
+      <div style={{ maxWidth: 300, marginBottom: 16 }}>
         <Input.Search
-          placeholder="型号 / 描述 / 品牌" style={{ width: 300 }}
+          placeholder="型号 / 描述 / 品牌"
           value={searchInput} onChange={(e) => setSearchInput(e.target.value)} onSearch={search} allowClear
         />
-      </Space>
+      </div>
       {error && (
         <Alert
           type="error" showIcon message="加载失败" description={error.message} style={{ marginBottom: 12 }}
@@ -213,7 +187,7 @@ export default function InventoryPage() {
           rowExpandable: (r) => r.warehouses.length > 0,
           expandedRowRender: (r) => (
             <Table<WhRow>
-              size="small" rowKey="id" pagination={false}
+              size="small" rowKey="id" pagination={false} scroll={{ x: "max-content" }}
               columns={whCols(r.pn_std)} dataSource={r.warehouses}
             />
           ),
@@ -225,32 +199,109 @@ export default function InventoryPage() {
         }}
       />
 
-      {isAdmin && <Modal
-        open={!!editing} title={`修正库存 · ${editing?.pn_std} @ ${editing?.warehouse}`}
-        onCancel={() => setEditing(null)} onOk={submitEdit} okText="保存修正"
-        footer={[
-          editing?.is_qty_overridden && (
-            <Button key="clear" danger onClick={clearOverride}>撤销人工修正</Button>
-          ),
-          <Button key="cancel" onClick={() => setEditing(null)}>取消</Button>,
-          <Button key="ok" type="primary" onClick={submitEdit}>保存修正</Button>,
-        ]}
-      >
-        <Alert type="info" showIcon style={{ marginBottom: 12 }}
-               message="修正的是快照（期初）数量——动态可用会随之变化" />
-        <Form form={form} layout="vertical">
-          <Form.Item label={`人工修正数量（源系统数量 ${editing?.source_qty}，留空不改）`} name="manual_qty">
-            <InputNumber style={{ width: "100%" }} min={0} />
-          </Form.Item>
-          <Form.Item label="安全库存" name="safety_stock">
-            <InputNumber style={{ width: "100%" }} min={0} />
-          </Form.Item>
-          <Form.Item label="修改原因" name="reason" rules={[{ required: true, message: "请填写修改原因（写入审计）" }]}>
-            <Input.TextArea rows={2} placeholder="如：盘点差异修正" />
-          </Form.Item>
-        </Form>
-      </Modal>}
+      {isAdmin && editing && <InventoryEditModal row={editing} onClose={refresh => {
+        setEditing(null);
+        if (refresh) setRefreshVersion(version => version + 1);
+      }} />}
       </Card>
     </>
+  );
+}
+
+interface EditValues {
+  manual_qty: number | null;
+  safety_stock: number | null;
+  reason: string;
+}
+
+function InventoryEditModal({ row, onClose }: {
+  row: WhRow & { pn_std: string };
+  onClose: (refresh: boolean) => void;
+}) {
+  const { message } = App.useApp();
+  const [form] = Form.useForm<EditValues>();
+  const writing = useRef(false);
+  const [pending, setPending] = useState<"save" | "clear">();
+  const [warning, setWarning] = useState<string | undefined>(
+    row.edit_revision ? undefined : "缺少分仓快照版本，请刷新后再修正。",
+  );
+  const blocked = !!pending || !!warning;
+
+  function close() {
+    if (!writing.current) onClose(!!warning);
+  }
+
+  async function submit(action: "save" | "clear") {
+    if (writing.current || blocked || !row.edit_revision) return;
+    writing.current = true;
+    setPending(action);
+    try {
+      let change;
+      if (action === "clear") {
+        change = { clear_override: true, reason: "撤销人工修正" };
+      } else {
+        const values = await form.validateFields().catch(() => null);
+        if (!values) return;
+        const manual = values.manual_qty != null && values.manual_qty !== row.manual_qty;
+        const safety = values.safety_stock != null && values.safety_stock !== row.safety_stock;
+        if (!manual && !safety) {
+          message.info("数量和安全库存均未改动");
+          return;
+        }
+        change = {
+          ...(manual && { manual_qty: values.manual_qty }),
+          ...(safety && { safety_stock: values.safety_stock }),
+          reason: values.reason.trim(),
+        };
+      }
+      await api.put(`/inventory/${row.id}`, { ...change, expected_revision: row.edit_revision });
+      message.success(action === "clear" ? "已撤销人工修正，恢复源系统数量" : "已保存修正并记录审计");
+      onClose(true);
+    } catch (error) {
+      const { status, message: detail } = parseApiError(error);
+      if (status === 409 || status === 404) {
+        setWarning("分仓库存已变化，本次未保存。请保留所需输入，关闭并刷新后重新核对。");
+      } else if (!status || status >= 500 || status === 408) {
+        setWarning("未确认操作结果。请关闭并刷新，先核对最新库存，避免重复提交。");
+      } else {
+        message.error(detail);
+      }
+    } finally {
+      writing.current = false;
+      setPending(undefined);
+    }
+  }
+
+  return (
+    <Modal open title={<div style={{ paddingRight: 28, overflowWrap: "anywhere" }}>
+      修正库存 · {row.pn_std} @ {row.warehouse}
+    </div>}
+      onCancel={close} closable={!pending} keyboard={!pending} maskClosable={!pending}
+      footer={<Space wrap>
+        {row.is_qty_overridden && (
+          <Button danger loading={pending === "clear"} disabled={blocked}
+            onClick={() => void submit("clear")}>撤销人工修正</Button>
+        )}
+        <Button disabled={!!pending} onClick={close}>{warning ? "关闭并刷新" : "取消"}</Button>
+        <Button type="primary" loading={pending === "save"} disabled={blocked}
+          onClick={() => void submit("save")}>保存修正</Button>
+      </Space>}
+    >
+      <Alert type={warning ? "warning" : "info"} showIcon style={{ marginBottom: 12 }}
+        message={warning ?? "修正快照数量会改变期初和动态可用数量。数量留空时保留原值。"} />
+      <Form form={form} layout="vertical" disabled={!!pending}
+        initialValues={{ manual_qty: row.manual_qty, safety_stock: row.safety_stock, reason: "" }}>
+        <Form.Item label={`人工修正数量（源系统数量 ${row.source_qty}）`} name="manual_qty">
+          <InputNumber style={{ width: "100%" }} min={0} />
+        </Form.Item>
+        <Form.Item label="安全库存" name="safety_stock">
+          <InputNumber style={{ width: "100%" }} min={0} />
+        </Form.Item>
+        <Form.Item label="修改原因" name="reason"
+          rules={[{ required: true, whitespace: true, message: "请填写修改原因（写入审计）" }]}>
+          <Input.TextArea rows={2} placeholder="如：盘点差异修正" />
+        </Form.Item>
+      </Form>
+    </Modal>
   );
 }
