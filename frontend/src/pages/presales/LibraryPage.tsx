@@ -97,8 +97,14 @@ export default function LibraryPage() {
       <div className="presales-toolbar"><LivePartSearch inputValue={query} onInputChange={setQuery} onChange={(parts) => { if (parts[0]) setQuery(parts[0].pn_std); }}
         inputProps={{ placeholder: "搜索 PN、品牌、参数或描述", "aria-label": "报价库搜索" }} renderThumb={(part) => <PartThumb partId={part.part_id} pn={part.pn_std} size={24} />} renderBadges={(part) => <PartQuoteBadges partId={part.part_id} />} /></div>
       {error && <Alert type="error" message="报价库加载失败" action={<Button onClick={() => setReload((value) => value + 1)}>重试</Button>} />}
-      <Table aria-label="有效报价库" rowKey={({ offer }) => offer.id} dataSource={rows} loading={loading} tableLayout="fixed" pagination={{ defaultPageSize: 20 }} columns={[
-        { title: "PN / 描述", key: "pn", sorter: (a, b) => a.part.pn_std.localeCompare(b.part.pn_std), render: (_, { part }) => <><Space><PartThumb partId={part.part_id} pn={part.pn_std} size={24} />{part.pn_std}</Space><div className="presales-muted">{part.description}</div></> },
+      <Table aria-label="有效报价库" rowKey={({ offer }) => offer.id} dataSource={rows} loading={loading} tableLayout="fixed" scroll={{ x: 1000 }} pagination={{ defaultPageSize: 20 }} columns={[
+        { title: "PN / 描述", key: "pn", sorter: (a, b) => a.part.pn_std.localeCompare(b.part.pn_std), render: (_, { part }) => <>
+          <div style={{ display: "flex", gap: 8 }}>
+            <PartThumb partId={part.part_id} pn={part.pn_std} size={24} />
+            <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{part.pn_std}</span>
+          </div>
+          <div className="presales-muted">{part.description}</div>
+        </> },
         { title: "有效报价 / 税口径", key: "price", defaultSortOrder: "ascend", sorter: (a, b) => Number(a.offer.unit_price) - Number(b.offer.unit_price), render: (_, { offer }) => <div aria-label={`报价 ${offer.id}`} aria-disabled={!isOfferActive(offer, now)}><OfferBadge offer={offer} />{offer.reporter && <div className="presales-muted">{offer.reporter.name}</div>}</div> },
         { title: "供货 / 来源", key: "source", width: 180, render: (_, { offer }) => <>{"stock_location" in offer && <div>所在地：{offer.stock_location || ""}</div>}{offer.inquiry_id == null ? <div>来源：主动报价</div> : sources[offer.inquiry_id] && <div>来源：{sources[offer.inquiry_id] === "proactive_offer" ? "主动报价" : "询价回复"}</div>}</> },
         { title: "报价时间", key: "time", sorter: (a, b) => (a.offer.valid_from ?? "").localeCompare(b.offer.valid_from ?? ""), width: 180, render: (_, { offer }) => <>{offer.valid_from && <div>{formatBusinessDateTime(offer.valid_from)}</div>}{!isOfferActive(offer, now) && <Tag>已失效</Tag>}</> },
@@ -107,9 +113,9 @@ export default function LibraryPage() {
       ]} locale={{ emptyText: query.trim() ? "没有可见的有效报价" : "输入 PN 搜索有效报价" }} />
       <p className="presales-muted">共 {rows.length} 条主报价 · 价格保留原税口径 · 报价一直有效，直到报价人更新或撤回</p>
     </div>
-    <Drawer title={selected ? `${selected.part.pn_std} · 报价详情` : "报价详情"} open={!!selected} onClose={() => setSelected(undefined)} width={680} destroyOnHidden>
-      {selected && <><p>{selected.part.description}</p><PriceRefBadge partId={selected.part.part_id} />
-        <Table aria-label={`${selected.part.pn_std} 更多报价`} rowKey="id" dataSource={detailOffers} tableLayout="fixed" pagination={{ pageSize: 5 }} columns={[
+    <Drawer title={selected ? <span style={{ overflowWrap: "anywhere" }}>{selected.part.pn_std} · 报价详情</span> : "报价详情"} open={!!selected} onClose={() => setSelected(undefined)} width={680} destroyOnHidden>
+      {selected && <><p style={{ overflowWrap: "anywhere" }}>{selected.part.description}</p><PriceRefBadge partId={selected.part.part_id} />
+        <Table aria-label={`${selected.part.pn_std} 更多报价`} rowKey="id" dataSource={detailOffers} tableLayout="fixed" scroll={{ x: 560 }} pagination={{ pageSize: 5 }} columns={[
           { title: "报价", key: "offer", defaultSortOrder: "ascend", sorter: (a, b) => Number(a.unit_price) - Number(b.unit_price), render: (_, offer) => <div aria-label={`报价 ${offer.id}`}><OfferBadge offer={offer} />{offer.reporter?.name}<Button type="link" disabled={!isOfferActive(offer, now)} onClick={() => reference(selected.part, offer)}>用这条报价建询价单</Button></div> },
           { title: "详情", key: "details", render: (_, offer) => <Descriptions column={1} size="small" items={[
             ...("qty_available" in offer ? [{ key: "qty", label: "可供数量", children: offer.qty_available }] : []),

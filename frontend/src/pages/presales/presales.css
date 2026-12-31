@@ -1,4 +1,15 @@
 .presales-page { min-width: 0; }
+@media (max-width: 680px) {
+  .presales-inquiry-dates .ant-picker-panels {
+    max-width: calc(100vw - 64px);
+    overflow-x: auto;
+  }
+  .presales-inquiry-dates .ant-picker-panel { flex-shrink: 0; }
+  .presales-inquiry-dates .ant-picker-panel .ant-picker-date-panel {
+    width: min(320px, calc(100vw - 64px));
+  }
+  .presales-inquiry-dates .ant-picker-date-panel .ant-picker-body .ant-picker-content { width: 100%; }
+}
 .presales-panel { padding: 20px; background: var(--mb-surface); border-radius: 12px; }
 .presales-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
 .presales-muted { color: var(--mb-text-3); font-size: 13px; }

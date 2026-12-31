@@ -132,21 +132,25 @@ export default function InquiryListPage() {
   const detail = detailId ? details[detailId] : undefined;
   const minimums = (detail?.lines ?? []).map((line) => lineOffers(detail, line).filter((offer) => isOfferActive(offer, now) && offer.is_tax_inclusive === true).map((offer) => Number(offer.unit_price)));
   return <section className="presales-page">
-    <PageHeader title="询价单" subtitle="创建询价、跟进采购回复与查看报价" extra={<Space><Button onClick={() => setReload((value) => value + 1)}>刷新</Button>
+    <PageHeader title="询价单" subtitle="创建询价、跟进采购回复与查看报价" extra={<Space wrap><Button onClick={() => setReload((value) => value + 1)}>刷新</Button>
       <Button onClick={() => setImportOpen(true)}>从 Excel 新建</Button><Button type="primary" onClick={() => navigate("/presales/inquiries/new")}>新建询价</Button></Space>} />
     <div className="presales-panel">
       <Tabs activeKey={scope} onChange={(value) => { setScope(value as typeof scope); setPage(1); }} items={[
         { key: "mine", label: "我的询价" }, { key: "shared", label: "共享给我" }, ...(canSeeAll ? [{ key: "all", label: "全部" }] : []),
       ]} />
       <div className="presales-toolbar">
-        <Segmented value={stage} options={[{ value: "", label: "全部状态" }, ...["草稿", "待处理", "处理中", "已回复", "已结束"].map((value) => ({ value, label: value }))]}
-          onChange={(value) => { setStage(value); setStatus(value === "草稿" ? "draft" : value === "已结束" ? "closed" : value ? "submitted" : undefined); setPage(1); }} />
+        <div style={{ maxWidth: "100%", overflowX: "auto" }}>
+          <Segmented value={stage} options={[{ value: "", label: "全部状态" }, ...["草稿", "待处理", "处理中", "已回复", "已结束"].map((value) => ({ value, label: value }))]}
+            onChange={(value) => { setStage(value); setStatus(value === "草稿" ? "draft" : value === "已结束" ? "closed" : value ? "submitted" : undefined); setPage(1); }} />
+        </div>
         <Input aria-label="搜索单号、客户或 PN" placeholder="单号 / 客户 / PN / 描述" allowClear value={query} style={{ width: 240 }} onChange={(event) => setQuery(event.target.value)} />
         <Select aria-label="询价类型" allowClear placeholder="类型" style={{ width: 120 }} value={kind} options={[{ value: "sales_inquiry", label: "销售询价" }, { value: "proactive_offer", label: "主动报价" }]}
           onChange={(value) => { setKind(value); setPage(1); }} />
         <Select aria-label="询价状态" allowClear placeholder="单据状态" style={{ width: 125 }} value={status} options={Object.entries(statuses).map(([value, label]) => ({ value, label }))}
           onChange={(value) => { setStatus(value); setStage(""); setPage(1); }} />
-        <DatePicker.RangePicker aria-label="最近动态日期" value={range} onChange={(value) => { setRange(value); setPage(1); }} />
+        <DatePicker.RangePicker aria-label="最近动态日期" style={{ maxWidth: "100%" }}
+          classNames={{ popup: { root: "presales-inquiry-dates" } }}
+          value={range} onChange={(value) => { setRange(value); setPage(1); }} />
       </div>
       <div className="presales-toolbar"><WorkbookExportButton label="合并下载" schemaName="presales_sales_summary" disabled={!exportIds.length || loading}
         fetchSchema={() => presalesWorkbooks.getSalesSummarySchema()} onExport={(visible) => presalesWorkbooks.exportSalesSummary(exportIds, visible)} filename="销售询价汇总.xlsx" />
