@@ -272,7 +272,7 @@ export default function CyclePoolPage() {
         <Alert type="error" showIcon message="无权访问坏件循环页面" />
       ) : (
         <Space direction="vertical" size="middle" style={{ width: "100%" }}>
-          <Space>
+          <div style={{ display: "flex", gap: 8, maxWidth: 348 }}>
             <Input
               allowClear
               aria-label="搜索 PN"
@@ -280,10 +280,10 @@ export default function CyclePoolPage() {
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onPressEnter={() => applySearch(draft)}
-              style={{ width: 280 }}
+              style={{ flex: 1, minWidth: 0 }}
             />
-            <Button autoInsertSpace={false} onClick={() => applySearch(draft)}>搜索</Button>
-          </Space>
+            <Button style={{ flexShrink: 0 }} autoInsertSpace={false} onClick={() => applySearch(draft)}>搜索</Button>
+          </div>
           {access.pool && (
             <PoolCard
               items={poolItems}
@@ -395,6 +395,7 @@ function PoolCard({
   return (
     <Card size="small" title="待修">
       <Table
+        scroll={{ x: 500 }}
         rowKey="part_id"
         loading={loading}
         columns={columns}
@@ -456,7 +457,7 @@ function ResultForm({
 
   return (
     <Space direction="vertical" style={{ width: "100%", marginTop: 16 }}>
-      <Typography.Text>
+      <Typography.Text style={{ overflowWrap: "anywhere" }}>
         {`正在填写 ${row.pn}，待修 ${row.pending_qty} 件`}
       </Typography.Text>
       <Space wrap>
@@ -520,6 +521,7 @@ function SummaryCard({
   return (
     <Card size="small" title="采购数量">
       <Table
+        scroll={{ x: 600 }}
         rowKey="part_id"
         loading={loading}
         columns={columns}
@@ -587,6 +589,7 @@ function RecordsCard({
       </Typography.Paragraph>
       <Table
         rowKey="record_id"
+        scroll={{ x: 1000 }}
         loading={loading}
         columns={columns}
         dataSource={items}

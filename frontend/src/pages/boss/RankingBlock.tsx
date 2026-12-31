@@ -155,13 +155,13 @@ export default function RankingBlock({
       ) : (
         <>
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
-            <div style={{ flex: "1 1 480px", minWidth: 300 }}>
+            <div style={{ flex: "1 1 480px", minWidth: 0 }}>
               <div style={{ fontWeight: 500, marginBottom: 6, color: "#3f7a45" }}>💰 赚钱榜</div>
               <Table size="small" rowKey="part_id" pagination={false} loading={loading}
                 locale={{ emptyText: "当前筛选范围内无可排名型号" }}
                 dataSource={data?.profitable || []} columns={cols} scroll={{ x: 860 }} />
             </div>
-            <div style={{ flex: "1 1 480px", minWidth: 300 }}>
+            <div style={{ flex: "1 1 480px", minWidth: 0 }}>
               <div style={{ fontWeight: 500, marginBottom: 6, color: "#c0524a" }}>📉 亏钱榜</div>
               <Table size="small" rowKey="part_id" pagination={false} loading={loading}
                 locale={{ emptyText: "当前筛选范围内无亏损型号" }}
