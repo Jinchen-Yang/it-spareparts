@@ -98,7 +98,7 @@ export function planBatch(
         const reason = label === "下架"
           ? (waiting ? "上次请求仍需核对" : "当前不能下架")
           : (waiting ? "上次请求仍需核对" : shopEntry.item.publish_mode === "update" ? "已建挂牌，请单独更新" : shopEntry.row.reason);
-        return `${shopEntry.row.product}${targetShop ? `（${targetShop}）` : ""} · ${reason}`;
+        return `${shopEntry.row.product}${shopEntry.row.shopLabel ? `（${shopEntry.row.shopLabel}）` : ""} · ${reason}`;
       }).filter((text): text is string => Boolean(text)));
     return {
       title: `确认批量${label}？`,

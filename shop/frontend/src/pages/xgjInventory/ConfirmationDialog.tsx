@@ -21,7 +21,7 @@ export function ConfirmationDialog({ confirmation, enabled, changed, cancel, sub
       <ul className="xgj-listing-operation-list">
         {confirmation.operations.map((operation) => <li key={operation.key}>
           <Typography.Paragraph strong>{operation.product}</Typography.Paragraph>
-          {operation.input.shop && <Typography.Text>店铺 · {operation.input.shop}</Typography.Text>}
+          {operation.shopLabel && <Typography.Text>店铺 · {operation.shopLabel}</Typography.Text>}
           {operation.detail && <Typography.Paragraph>{operation.detail}</Typography.Paragraph>}
           {operation.preview && <div className="xgj-batch-preview">
             {operation.action === "publish" && operation.input.mode === "relist" &&

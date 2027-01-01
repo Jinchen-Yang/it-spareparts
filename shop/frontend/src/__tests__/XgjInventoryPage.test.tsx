@@ -136,7 +136,10 @@ it("服务关闭时保留库存浏览并禁用上架", async () => {
 
 it("按需读取店铺在售，并按店铺列表分页", async () => {
   const storePages: string[] = [];
+  let resolveShops!: (value: Response) => void;
+  const shops = new Promise<Response>(resolve => { resolveShops = resolve; });
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/api/cycle-sell/shops") return shops;
     if (url === "/api/cycle-sell/categories") return Response.json({ items: [] });
     if (url.startsWith("/api/cycle-sell/inventory?")) {
       return Response.json({ items: [], total: 0, enabled: true });
@@ -154,7 +157,7 @@ it("按需读取店铺在售，并按店铺列表分页", async () => {
           image_url: null,
         }],
         total: 21,
-        shop: "京广回收服务器",
+        shop: "shopA",
       });
     }
     throw new Error(`未登记请求 ${url}`);
@@ -166,8 +169,14 @@ it("按需读取店铺在售，并按店铺列表分页", async () => {
   expect(await screen.findByText("没有符合条件的库存")).toBeTruthy();
   expect(storePages).toEqual([]);
   fireEvent.click(screen.getByRole("tab", { name: "店铺在售" }));
+  expect(await screen.findByText("在售服务器 1")).toBeTruthy();
+  expect(document.body.textContent).not.toContain("shopA");
+  resolveShops(Response.json({ items: [
+    { login: "shopA", name: "京广回收服务器", default: true, enabled: true, valid: true },
+    { login: "shopB", name: "二店", default: false, enabled: true, valid: true },
+  ] }));
   expect(await screen.findByText("京广回收服务器 · 在售 21 件商品")).toBeTruthy();
-  expect(screen.getByText("在售服务器 1")).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/shopA|shopB/);
   expect(screen.getByText("¥ 1599.99")).toBeTruthy();
   expect(screen.getByText("库存 3 件")).toBeTruthy();
   fireEvent.click(screen.getByTitle("2"));
@@ -677,14 +686,14 @@ it("类目未匹配时可在上架行手选，手填价格后无需等采购价"
 
 it("按真实类目和成交价预填，可修改单价并保留店铺", async () => {
   const { writes } = openInventory({ ...item, category_source: "rule", category_name: "固态硬盘",
-    shop: "shopB", title: "MZ7LH960 480G", price_source: "last_sale" });
+    shop: "shopB", shop_name: "二店", title: "MZ7LH960 480G", price_source: "last_sale" });
   expect(await screen.findByText("固态硬盘")).toBeTruthy();
   expect(screen.queryByRole("combobox", { name: "闲鱼类目" })).toBeNull();
   expect(screen.getByText(/上次成交 ¥19.99/)).toBeTruthy();
   fireEvent.change(screen.getByRole("spinbutton", { name: "单价（元）" }), { target: { value: "18" } });
   fireEvent.click(screen.getByRole("button", { name: /^上\s*架$/ }));
   const modal = await screen.findByRole("dialog");
-  expect(within(modal).getByText("店铺 · shopB")).toBeTruthy();
+  expect(within(modal).getByText("店铺 · 二店")).toBeTruthy();
   fireEvent.click(within(modal).getByText("确认上架"));
   await waitFor(() => expect(writes[0]?.body).toMatchObject({ shop: "shopB", price: 1800, category_id: "680108" }));
 }, 30_000);
@@ -759,13 +768,13 @@ it("草稿店铺失效时须手动重选唯一可用店铺，并保留手填价�
     fireEvent.click((await screen.findAllByText(name)).find(node => node.classList.contains("ant-select-item-option-content"))!);
   };
   fireEvent.change(await screen.findByRole("spinbutton", { name: "单价（元）" }), { target: { value: "45.67" } });
-  await choose("二店 · B");
+  await choose("二店");
   await screen.findByRole("spinbutton", { name: "单价（元）" });
   shops.pop();
   fireEvent.click(screen.getByRole("button", { name: /^刷\s*新$/ }));
   expect(await screen.findByText("所选店铺已不可用，请重新选择上架店铺")).toBeTruthy();
   expect((screen.getByRole("button", { name: /^上\s*架$/ }) as HTMLButtonElement).disabled).toBe(true);
-  await choose("一店 · A");
+  await choose("一店");
   expect(((await screen.findByRole("spinbutton", { name: "单价（元）" })) as HTMLInputElement).value).toBe("45.67");
   fireEvent.click(await confirmSelected());
   await waitFor(() => expect(posts[0]?.items).toMatchObject([{ payload: { shop: "A", price: 4567 } }]));
@@ -776,7 +785,7 @@ it("追加选中行后再次选择同一店铺，批次每项均锁定该店", a
     [{ login: "A", name: "一店" }, { login: "B", name: "二店" }]);
   const pick = async () => {
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量目标店铺" }));
-    fireEvent.click((await screen.findAllByText("二店 · B")).find(node => node.classList.contains("ant-select-item-option-content"))!);
+    fireEvent.click((await screen.findAllByText("二店")).find(node => node.classList.contains("ant-select-item-option-content"))!);
   };
   const targets = await screen.findAllByRole("checkbox", { name: /^选择 / });
   fireEvent.click(targets[0]);
@@ -1099,6 +1108,30 @@ it("未上架店铺投影保留库房默认选图，缺失 default_images 回退
   });
 }, 30_000);
 
+it("同名店铺按稳定序号区分，确认时显示店名且提交所选店铺标识", async () => {
+  const shops = [{ login: "shopB", name: "同名店" }, { login: "shopA", name: "同名店" }];
+  const { posts } = openWarehouse([{ ...available, shop: "shopB", listings: [] }], true, shops);
+  fireEvent.click(await screen.findByRole("checkbox", { name: "全选本页" }));
+  expect(screen.getByText(/默认店铺 · 同名店（2）/)).toBeTruthy();
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量目标店铺" }));
+  fireEvent.click((await screen.findAllByText("同名店（1）")).find(el => el.classList.contains("ant-select-item-option-content"))!);
+  fireEvent.click(screen.getByRole("button", { name: "批量上架" }));
+  const modal = await screen.findByRole("dialog");
+  expect(within(modal).getByText("店铺 · 同名店（1）")).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/shopA|shopB/);
+  fireEvent.click(within(modal).getByText("确认批量上架"));
+  await waitFor(() => expect(posts[0]?.items).toMatchObject([{ payload: { shop: "shopA" } }]));
+}, 30_000);
+
+it("店名为空或仅有账号标识时不把标识显示为店名", async () => {
+  openWarehouse([{ ...available, shop: "shopA", listings: [] }], true,
+    [{ login: "shopA", name: "shopA" }, { login: "shopB", name: " " }]);
+  await screen.findByText("店铺 · 未命名店铺（1）");
+  fireEvent.click(screen.getByText("多店矩阵"));
+  expect(await screen.findByText("未命名店铺（2）")).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/shopA|shopB/);
+}, 30_000);
+
 it("批量上架支持同一 SKU 一次选择多个目标店铺并按店铺展示回执", async () => {
   const shops = [
     { login: "shopA", name: "一店", is_pro: true },
@@ -1107,9 +1140,13 @@ it("批量上架支持同一 SKU 一次选择多个目标店铺并按店铺展�
   const { posts } = openWarehouse([{ ...available, shop: "shopA", listings: [] }], true, shops);
   fireEvent.click(await screen.findByRole("checkbox", { name: "全选本页" }));
   fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量目标店铺" }));
-  fireEvent.click((await screen.findAllByText("一店 · shopA")).find((n) => n.classList.contains("ant-select-item-option-content"))!);
-  fireEvent.click((await screen.findAllByText("二店 · shopB")).find((n) => n.classList.contains("ant-select-item-option-content"))!);
+  fireEvent.click((await screen.findAllByText("一店")).find((n) => n.classList.contains("ant-select-item-option-content"))!);
+  fireEvent.click((await screen.findAllByText("二店")).find((n) => n.classList.contains("ant-select-item-option-content"))!);
   fireEvent.click(screen.getByRole("button", { name: "批量上架" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText("店铺 · 一店")).toBeTruthy();
+  expect(dialog.getByText("店铺 · 二店")).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/shopA|shopB/);
   fireEvent.click(await screen.findByRole("button", { name: "确认批量上架" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].items.map((entry) => [entry.sku_id, (entry.payload as { shop?: string }).shop])).toEqual([
@@ -1117,8 +1154,10 @@ it("批量上架支持同一 SKU 一次选择多个目标店铺并按店铺展�
     [available.sku_id, "shopB"],
   ]);
   const history = within(await screen.findByRole("region", { name: "最近批次" }));
-  expect(history.getByText("shopA")).toBeTruthy();
-  expect(history.getByText("shopB")).toBeTruthy();
+  expect(history.getByText("一店")).toBeTruthy();
+  expect(history.getByText("二店")).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/shopA|shopB/);
+  expect(JSON.stringify(posts)).not.toMatch(/一店|二店/);
 }, 30_000);
 
 it("普通号限制单件数量为 1，鱼小铺零库存仍允许人工上架", async () => {
@@ -1132,7 +1171,7 @@ it("普通号限制单件数量为 1，鱼小铺零库存仍允许人工上架",
   expect(proPublish.disabled).toBe(false);
 
   fireEvent.mouseDown(screen.getByRole("combobox", { name: "当前操作店铺" }));
-  fireEvent.click((await screen.findAllByText("普通号店 · plainShop（普通号限1件）")).find((n) => n.classList.contains("ant-select-item-option-content"))!);
+  fireEvent.click((await screen.findAllByText("普通号店（普通号限1件）")).find((n) => n.classList.contains("ant-select-item-option-content"))!);
   expect(await screen.findByText("普通号限1件")).toBeTruthy();
   const qty = screen.getByRole("spinbutton", { name: "上架数量" }) as HTMLInputElement;
   expect(qty.value).toBe("1");
@@ -1173,7 +1212,7 @@ it("批量目标店铺对批量下架同样生效，且只下架所选店铺", a
   const { posts } = openWarehouse([row], true, shops);
   fireEvent.click(await screen.findByRole("checkbox", { name: "全选本页" }));
   fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量目标店铺" }));
-  fireEvent.click((await screen.findAllByText("二店 · shopB")).find((n) => n.classList.contains("ant-select-item-option-content"))!);
+  fireEvent.click((await screen.findAllByText("二店")).find((n) => n.classList.contains("ant-select-item-option-content"))!);
   fireEvent.click(screen.getByRole("button", { name: "批量下架" }));
   fireEvent.click(await screen.findByRole("button", { name: "确认批量下架" }));
   await waitFor(() => expect(posts).toHaveLength(1));
@@ -1237,6 +1276,9 @@ it("单店批量下架固定当前店，不跟随各行原挂牌切到另一店"
   const { posts, inventoryUrls } = openWarehouse([multiShopItem, other], true, shops);
   fireEvent.click(await screen.findByRole("checkbox", { name: "全选本页" }));
   fireEvent.click(screen.getByRole("button", { name: "批量下架" }));
+  const preview = await screen.findByRole("dialog");
+  expect(preview.textContent).toContain("（一店） · 当前不能下架");
+  expect(preview.textContent).not.toMatch(/shopA|shopB/);
   fireEvent.click(await screen.findByRole("button", { name: "确认批量下架" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].items).toEqual([
@@ -1277,7 +1319,7 @@ it("多店矩阵只勾选商品，批量目标明确显示当前店", async () =
   const targets = screen.getAllByRole("checkbox", { name: /^选择 MZ7LH960/ });
   expect(targets).toHaveLength(1);
   fireEvent.click(targets[0]);
-  expect(screen.getByText(/默认店铺 · shopA/)).toBeTruthy();
+  expect(screen.getByText(/默认店铺 · 一店/)).toBeTruthy();
 }, 30_000);
 
 it("批量目标店铺失效时取消勾选，不向默认店铺转移", async () => {
@@ -1285,7 +1327,7 @@ it("批量目标店铺失效时取消勾选，不向默认店铺转移", async (
   const { posts } = openWarehouse([{ ...available, shop: "shopA", listings: [] }], true, shops);
   fireEvent.click(await screen.findByRole("checkbox", { name: "全选本页" }));
   fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量目标店铺" }));
-  fireEvent.click((await screen.findAllByText("二店 · shopB")).find(el => el.classList.contains("ant-select-item-option-content"))!);
+  fireEvent.click((await screen.findAllByText("二店")).find(el => el.classList.contains("ant-select-item-option-content"))!);
   shops.pop();
   fireEvent.click(screen.getByRole("button", { name: /^刷\s*新$/ }));
   expect(await screen.findByText(/批量目标店铺已变化/)).toBeTruthy();
@@ -1301,7 +1343,7 @@ it.each([true, false])("旧回执没有店铺时，同一商品只能对应一�
   fireEvent.click(await screen.findByRole("checkbox", { name: "全选本页" }));
   if (multiShop) {
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量目标店铺" }));
-    for (const label of ["一店 · shopA", "二店 · shopB"]) {
+    for (const label of ["一店", "二店"]) {
       fireEvent.click((await screen.findAllByText(label)).find(n => n.classList.contains("ant-select-item-option-content"))!);
     }
   }
@@ -1358,7 +1400,7 @@ it("首店任务排队时仍能选择商品，按显式目标在二店上架", a
   const { posts } = openWarehouse([row], true, shops);
   fireEvent.click(await screen.findByRole("checkbox", { name: "全选本页" }));
   fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量目标店铺" }));
-  fireEvent.click((await screen.findAllByText("二店 · shopB")).find(el => el.classList.contains("ant-select-item-option-content"))!);
+  fireEvent.click((await screen.findAllByText("二店")).find(el => el.classList.contains("ant-select-item-option-content"))!);
   fireEvent.click(screen.getByRole("button", { name: "批量上架" }));
   fireEvent.click(await screen.findByRole("button", { name: "确认批量上架" }));
   await waitFor(() => expect(posts).toHaveLength(1));
@@ -1372,7 +1414,7 @@ it("跨页全选期间批量店铺失效，迟到的分页结果不能恢复勾�
   const { modes, inventoryUrls } = openWarehouse(rows, true, shops);
   fireEvent.click(await screen.findByRole("checkbox", { name: "全选本页" }));
   fireEvent.mouseDown(screen.getByRole("combobox", { name: "批量目标店铺" }));
-  fireEvent.click((await screen.findAllByText("二店 · shopB")).find(el => el.classList.contains("ant-select-item-option-content"))!);
+  fireEvent.click((await screen.findAllByText("二店")).find(el => el.classList.contains("ant-select-item-option-content"))!);
   let finish!: () => void;
   modes.allPages = new Promise<void>(resolve => { finish = resolve; });
   fireEvent.click(screen.getByRole("button", { name: "选择全部 21 项" }));

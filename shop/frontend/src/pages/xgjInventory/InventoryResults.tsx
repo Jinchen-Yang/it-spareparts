@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button, Checkbox, Tag, Typography } from "antd";
 import { Link } from "react-router-dom";
 import type { ShopOption, XgjShopListing } from "../../api/xgj-listings";
+import { shopName } from "./shopName";
 import { shopLoginsForItem } from "./batchPlan";
 import { rebaseDraft } from "./drafts";
 import { singleConfirmation } from "./listingActions";
@@ -25,8 +26,6 @@ function ShopStatusSummaryTags({
 }) {
   const others = listings.filter((row) => row.shop !== currentShop);
   if (!others.length) return null;
-  const shopName = (login: string, fallback?: string) =>
-    shops.find((s) => s.login === login)?.name ?? fallback ?? login;
   return (
     <div className="xgj-other-shops" aria-label="其他店铺状态">
       <Typography.Text type="secondary">他店：</Typography.Text>
@@ -41,7 +40,7 @@ function ShopStatusSummaryTags({
             className={onPickShop ? "xgj-other-shop-tag" : undefined}
             onClick={onPickShop ? () => onPickShop(row.shop) : undefined}
           >
-            {`${shopName(row.shop, row.shop_name)} ${meta.label}${detail}${qty}`}
+            {`${shopName(shops, row.shop, row)} ${meta.label}${detail}${qty}`}
           </Tag>
         );
       })}
@@ -143,7 +142,7 @@ export function InventoryResults({
               {!skuExpanded && form.shop && (
                 <div className="xgj-account-select">
                   <Typography.Text type="secondary">
-                    店铺 · {shops.find((s) => s.login === form.shop)?.name ?? item.shop_name ?? form.shop}
+                    店铺 · {row.shopLabel}
                   </Typography.Text>
                   {row.isNonPro && <Tag>普通号限1件</Tag>}
                 </div>

@@ -1,3 +1,4 @@
+import { shopName } from "./shopName";
 import type { ShopOption, XgjImageRef, XgjInventoryItem } from "../../api/xgj-listings";
 import {
   canChooseCategory, descriptionLength, entryKey, normalizedDescription, pnDescription, sameIds, weightedLength,
@@ -117,7 +118,8 @@ export function listingActions(
   const shop = form.shop ? { shop: form.shop } : {};
   const product = `${item.pn} ${item.quality === "good" ? "好件" : "坏件"}`;
   const key = entryKey(item.sku_id, form.shop);
-  const operationBase = { skuId: item.sku_id, shop: form.shop, key, product };
+  const shopLabel = form.shop ? shopName(shops, form.shop, item) : undefined;
+  const operationBase = { skuId: item.sku_id, shop: form.shop, shopLabel, key, product };
   const writable = !locked && !conflict && !shopUnavailable;
   const actions: { publish?: ListingOperation; delist?: ListingOperation; description?: ListingOperation } = {};
   if (!fields.reason && quantity != null && categoryId) {
@@ -183,7 +185,7 @@ export function listingActions(
       },
     };
   }
-  return { ...fields, product, actions };
+  return { ...fields, product, shopLabel, actions };
 }
 
 export function singleConfirmation(operation: ListingOperation): ListingConfirmation {

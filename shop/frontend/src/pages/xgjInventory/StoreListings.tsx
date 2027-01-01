@@ -5,6 +5,7 @@ import { listXgjStoreListings } from "../../api/xgj-listings";
 import { usePageCache } from "../../cache/PageCache";
 import { shopUrl } from "../../deployment";
 import { useShops } from "../XgjShopAccounts";
+import { shopName } from "./shopName";
 import { PAGE_SIZE } from "./model";
 
 export function StoreListings({ active, isAdmin }: { active: boolean; isAdmin: boolean }) {
@@ -30,15 +31,19 @@ export function StoreListings({ active, isAdmin }: { active: boolean; isAdmin: b
     retry: false,
   }, cache);
 
+  const selectedShop = currentShop ?? shops.find(row => row.default)?.login;
   const visible = noShop || lostAccess || listings.isError ? undefined : listings.data;
   return (
     <>
       <div className="xgj-listing-toolbar xgj-store-toolbar">
         {(shops.length > 1 || shops.some((row) => !row.default)) && <Select className="xgj-shop-picker" aria-label="查看店铺"
-          value={currentShop ?? shops.find((row) => row.default)?.login}
+          virtual={false}
+          value={selectedShop}
           onChange={(value) => { setShop(value); setPage(1); }}
-          options={shops.map((row) => ({ value: row.login, label: row.name === row.login ? row.name : row.name + " · " + row.login }))} />}
-        {visible && <Typography.Text strong>{visible.shop} · 在售 {visible.total} 件商品</Typography.Text>}
+          options={shops.map((row) => ({ value: row.login, label: shopName(shops, row.login) }))} />}
+        {visible && <Typography.Text strong>
+          {selectedShop && `${shopName(shops, selectedShop)} · `}在售 {visible.total} 件商品
+        </Typography.Text>}
         <Button disabled={noShop} loading={listings.isFetching} onClick={() => { void listings.refetch(); }}>刷新在售</Button>
       </div>
       {noShop && <Alert type="warning" message={isAdmin ? "暂无可用店铺，请到店铺账号同步授权" : "暂无可用店铺，请联系商城管理员同步授权"} />}

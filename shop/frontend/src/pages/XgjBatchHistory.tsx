@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { Alert, Button, Checkbox, Select, Tag, Typography } from "antd";
-import { getXgjBatch, listXgjBatches, type XgjBatch } from "../api/xgj-listings";
+import { getXgjBatch, listXgjBatches, type ShopOption, type XgjBatch } from "../api/xgj-listings";
+import { shopName } from "./xgjInventory/shopName";
 
 type BatchRow = XgjBatch["items"][number];
 const status = {
@@ -24,7 +25,8 @@ function label(batch: XgjBatch) {
   return `${date} · ${batch.items.length} 项 · ${batch.request_id.slice(0, 8)}`;
 }
 
-export default function XgjBatchHistory({ active, cache, receipt, busy, locate }: {
+export default function XgjBatchHistory({ active, cache, receipt, shops, busy, locate }: {
+  shops: ShopOption[];
   active: boolean;
   cache: QueryClient;
   receipt?: XgjBatch;
@@ -96,7 +98,7 @@ export default function XgjBatchHistory({ active, cache, receipt, busy, locate }
             return <li key={`${row.sku_id}:${row.shop ?? ""}:${index}`}>
               <div>
                 {row.pn ?? row.sku_id} {row.quality === "good" ? "好件" : row.quality === "bad" ? "坏件" : ""}
-                {row.shop && <Tag>{row.shop}</Tag>}
+                {row.shop && <Tag>{shopName(shops, row.shop)}</Tag>}
                 {row.pn && needsAttention(row) && <Button type="link" size="small" disabled={busy}
                   onClick={() => { setExpanded(false); locate(row.pn!); }}>查找商品</Button>}
               </div>

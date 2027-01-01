@@ -44,6 +44,7 @@ export type ListingDraft = ListingValues & {
 export type ListingOperation = {
   skuId: string;
   shop?: string;
+  shopLabel?: string;
   key: string;
   product: string;
   detail?: string;

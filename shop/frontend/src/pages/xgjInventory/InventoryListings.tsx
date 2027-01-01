@@ -1,5 +1,6 @@
 import { useState, type MutableRefObject } from "react";
 import { Alert, Button, Checkbox, Empty, Input, Pagination, Segmented, Select, Spin, Typography } from "antd";
+import { shopName } from "./shopName";
 import XgjBatchHistory from "../XgjBatchHistory";
 import { planBatch } from "./batchPlan";
 import { ConfirmationDialog } from "./ConfirmationDialog";
@@ -23,6 +24,7 @@ function InventoryToolbar({
 }) {
   const { search, activeShop, shops, rawItems, listing, syncing, syncCategories } = query;
   const { changeSearch, switchActiveShop } = selection;
+  const unavailable = !!activeShop && !shops.some(s => s.login === activeShop);
   return (
     <div className="xgj-listing-toolbar">
       <Input.Search
@@ -54,16 +56,18 @@ function InventoryToolbar({
           onChange={(value) => setViewMode(value as ViewMode)}
         />
       )}
-      {viewMode === "single" && (shops.length > 1 || (!!activeShop && !shops.some((s) => s.login === activeShop))) && (
+      {viewMode === "single" && (shops.length > 1 || unavailable) && (
         <Select
           className="xgj-shop-picker"
           aria-label="当前操作店铺"
-          value={activeShop ?? rawItems[0]?.shop ?? shops[0]?.login}
+          virtual={false}
+          value={unavailable ? undefined : activeShop ?? rawItems[0]?.shop ?? shops[0]?.login}
+          placeholder={listing.isPending ? "正在加载店铺" : "店铺不可用，请重新选择"}
           disabled={busy || pending}
           onChange={(shop) => !busy && !pending && switchActiveShop(shop)}
-          options={shops.map(({ login, name, is_pro }) => ({
+          options={shops.map(({ login, is_pro }) => ({
             value: login,
-            label: `${name === login ? name : `${name} · ${login}`}${is_pro === false ? "（普通号限1件）" : is_pro === true ? "（鱼小铺）" : ""}`,
+            label: `${shopName(shops, login)}${is_pro === false ? "（普通号限1件）" : is_pro === true ? "（鱼小铺）" : ""}`,
           }))}
         />
       )}
@@ -112,7 +116,7 @@ export function InventoryListings({ active, mutation, isAdmin }: { active: boole
           {canReplay && <Button disabled={busy || !enabled} onClick={() => { void runBatch(pending); }}>按原编号重试</Button>}
         </div>} />}
       {batchError && <Alert type="error" showIcon message={batchError} closable onClose={() => setBatchError(undefined)} />}
-      {(serverBatches || receipt) && <XgjBatchHistory key={receipt?.request_id ?? "recent"} receipt={receipt}
+      {(serverBatches || receipt) && <XgjBatchHistory key={receipt?.request_id ?? "recent"} receipt={receipt} shops={shops}
         active={active} cache={cache} busy={busy} locate={(pn) => {
           if (search.q === pn && search.page === 1) void reload();
           else changeSearch({ ...search, q: pn, page: 1 });
@@ -143,11 +147,13 @@ export function InventoryListings({ active, mutation, isAdmin }: { active: boole
             mode="multiple"
             className="xgj-shop-picker"
             aria-label="批量目标店铺"
-            placeholder={query.activeShop ? `默认店铺 · ${query.activeShop}（可多选）` : "选择批量目标店铺"}
+            virtual={false}
+            optionFilterProp="label"
+            placeholder={query.activeShop ? `默认店铺 · ${shopName(shops, query.activeShop)}（可多选）` : "选择批量目标店铺"}
             value={bulkShops}
             disabled={busy || !!pending}
             onChange={(values) => setBulkShops(values)}
-            options={shops.map(({ name, login }) => ({ value: login, label: name === login ? name : `${name} · ${login}` }))}
+            options={shops.map(({ login }) => ({ value: login, label: shopName(shops, login) }))}
           />
         )}
         {serverBatches && checkedRows.length > 0 && <Button type="link" size="small" disabled={busy} onClick={() => setSelected(new Map())}>清空选择</Button>}
@@ -168,7 +174,7 @@ export function InventoryListings({ active, mutation, isAdmin }: { active: boole
       {batchResult && <Alert showIcon type={batchResult.length === queuedCount ? "success" : "warning"}
         message={`已提交 ${queuedCount} 项，共 ${batchResult.length} 项`} closable onClose={() => setBatchResult(undefined)}
         description={<ul className="xgj-listing-operation-list">
-          {batchResult.map(({ operation, text }) => <li key={operation.key}>{`${operation.product}${operation.shop ? `（${operation.shop}）` : ""} · ${text}`}</li>)}
+          {batchResult.map(({ operation, text }) => <li key={operation.key}>{`${operation.product}${operation.shopLabel ? `（${operation.shopLabel}）` : ""} · ${text}`}</li>)}
         </ul>} />}
       <InventoryResults isAdmin={isAdmin} rows={rows} viewMode={viewMode} query={query} selection={selection} state={state}
         busy={busy || noShop} pending={pending} />

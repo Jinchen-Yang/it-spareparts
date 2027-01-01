@@ -170,7 +170,7 @@ export function ListingFields({
   const currentStatus = status[item.state];
   const canSubmit = enabled && !busy && !awaiting && feedback?.status !== "unknown";
   const saveCopyLabel = imagesChanged ? "保存图文" : "保存简介";
-  const shopDisplay = shops.find((shop) => shop.login === form.shop)?.name ?? item.shop_name ?? form.shop;
+  const shopDisplay = row.shopLabel;
 
   return (
     <div className={compact ? "xgj-matrix-shop-row" : "xgj-listing-shop-body"} aria-label={compact && form.shop ? `${product} ${shopDisplay}` : undefined}>
